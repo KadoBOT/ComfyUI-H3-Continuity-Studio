@@ -4,7 +4,7 @@ import copy
 import math
 import os
 import threading
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 from typing import NamedTuple
 
 import torch
@@ -425,6 +425,26 @@ def _identity(entry):
                                            'latent_width', 'latent_height', 'timeline')}
 
 
+def _json_canonical(value):
+    """Normalize JSON-compatible primitives/containers so live and disk-roundtripped dicts compare identically."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f'{WHO}: non-finite float value {value!r} is not serializable.')
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_canonical(item) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise TypeError(f'{WHO}: expected string key in descriptor dict, got {type(k).__qualname__}.')
+            out[k] = _json_canonical(v)
+        return out
+    raise TypeError(f'{WHO}: unsupported value type {type(value).__qualname__} for cache serialization.')
+
+
 def _is_valid_source_dir(folder, candidate):
     """Allow only `folder` itself or a subdirectory strictly inside `<folder>/takes`."""
     if not isinstance(candidate, str) or not candidate or not folder:
@@ -485,8 +505,10 @@ def _current_source(segment, descriptor=None):
         stamp = store.latent_stamp(src_dir, current)
     except OSError as error:
         raise ValueError(f'{WHO}: source latent is unavailable: {error}') from None
-    if descriptor is not None and stamp != descriptor['source_stamp']:
-        raise ValueError(f'{WHO}: source latent changed; prepare the Timeline again.')
+    if descriptor is not None:
+        expected_stamp = descriptor.get('source_stamp')
+        if not isinstance(expected_stamp, (list, tuple)) or list(stamp) != list(expected_stamp):
+            raise ValueError(f'{WHO}: source latent changed; prepare the Timeline again.')
     return current, stamp, src_dir
 
 
@@ -1564,12 +1586,14 @@ def _schedule_weights(strength, u):
 
 
 class ProtectionReceipt:
-    """An opaque execution witness: never a cacheable or persisted prepared setting."""
+    """Execution witness for protected sampling, supporting verified H3C_DiskCache serialization."""
     def __init__(self):
         self.lock = threading.Lock()
         self.complete = False
         self.accepted = set()
         self.descriptor = None
+        self.prepared = None
+        self.from_cache = False
         self.schedule = None
         self.calls = 0
         self.post_cfg_calls = 0
@@ -1578,6 +1602,131 @@ class ProtectionReceipt:
         self.feature_guard_calls = 0
         self.tail_noise_calls = 0
         self.windowed = False
+
+
+def cache_descriptor(
+    segment,
+    *,
+    strength=DEFAULT_STRENGTH,
+    mode='full',
+    attention_balance=1.0,
+    attention_blocks=LIGHTING_BLOCKS,
+    feature_guard=DEFAULT_FEATURE_GUARD,
+    tail_noise_aug=DEFAULT_TAIL_NOISE_AUG,
+    seam_adapter_strength=0.0,
+    on_context_windows='auto',
+    context_windows_state='none',
+):
+    """Build a deterministic JSON-serializable H3C_DiskCache descriptor for an active protection node."""
+    policy = 'auto' if on_context_windows is None else str(on_context_windows)
+    if policy not in CONTEXT_WINDOWS_POLICIES:
+        raise ValueError(f'{WHO}: unsupported on_context_windows policy {policy!r}; expected one of {CONTEXT_WINDOWS_POLICIES}.')
+    if mode not in MODES:
+        raise ValueError(f'{WHO}: unsupported protection mode {mode!r}; expected one of {MODES}.')
+    strength = float(strength)
+    if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
+        raise ValueError(f'{WHO}: strength must be between 0.0 and 1.0.')
+    attention_balance = float(attention_balance)
+    if not math.isfinite(attention_balance) or not 0.0 <= attention_balance <= 1000.0:
+        raise ValueError(f'{WHO}: attention_balance must be between 0.0 and 1000.0.')
+    blocks = sorted(parse_blocks(attention_blocks))
+    feature_guard = float(feature_guard)
+    if not math.isfinite(feature_guard) or not 0.0 <= feature_guard <= 1.0:
+        raise ValueError(f'{WHO}: feature_guard must be between 0.0 and 1.0.')
+    tail_noise_aug = float(tail_noise_aug)
+    if not math.isfinite(tail_noise_aug) or not 0.0 <= tail_noise_aug <= MAX_TAIL_NOISE_AUG:
+        raise ValueError(f'{WHO}: tail_noise_aug must be between 0.0 and {MAX_TAIL_NOISE_AUG:g}.')
+    seam_adapter_strength = float(seam_adapter_strength)
+    if not math.isfinite(seam_adapter_strength) or not 0.0 <= seam_adapter_strength <= 1.0:
+        raise ValueError(f'{WHO}: seam_adapter_strength must be between 0.0 and 1.0.')
+
+    resolved_source = getattr(segment, 'protection_source', None)
+    if not isinstance(resolved_source, dict) or resolved_source.get('status') != 'ready':
+        reason = resolved_source.get('reason') if isinstance(resolved_source, dict) else None
+        raise ValueError(f"{WHO}: source unavailable. {reason or 'Use a native Timeline segment.'}")
+    if resolved_source.get('context_noise'):
+        raise ValueError(f'{WHO}: turn off the old Context noise control before using sampler-level protection.')
+    if not is_dataclass(segment) or isinstance(segment, type):
+        raise ValueError(f'{WHO}: segment must be a native SegmentPlan.')
+    owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
+                    protection_source=copy.deepcopy(resolved_source))
+    front, _, anchor_desc = load_anchors(owned)
+    if 'source' in (owned.protection_source or {}):
+        anchor_video, anchor_offset = load_anchor_clip(owned, anchor_desc)
+    else:
+        anchor_video, anchor_offset = front, 0
+
+    seam_adapter_stamp = None
+    if seam_adapter_strength > 0.0 and getattr(owned, 'carried_video', None) is not None:
+        seam_adapter_stamp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_adapter_path())
+
+    return _json_canonical({
+        'method': METHOD,
+        'protection_mode': mode,
+        'strength': round(strength, 6),
+        'attention_balance': round(attention_balance, 6),
+        'attention_blocks': blocks,
+        'feature_guard': round(feature_guard, 6),
+        'tail_noise_aug': round(tail_noise_aug, 6),
+        'seam_adapter_strength': round(seam_adapter_strength, 6),
+        'seam_adapter_stamp': seam_adapter_stamp,
+        'on_context_windows': policy,
+        'context_windows_state': str(context_windows_state),
+        'same_shot': bool((owned.protection_source or {}).get('same_shot', True)),
+        'has_spatial_mask': bool(_has_spatial_mask(owned)),
+        'anchor': anchor_desc,
+        'anchor_offset': int(anchor_offset),
+        'anchor_clip_digest': disk_cache.content_digest(anchor_video).hex() if anchor_video is not None else None,
+    })
+
+
+def serialize_receipt(receipt, samples):
+    """Serialize a completed, sample-verified ProtectionReceipt for H3C_DiskCache persistence."""
+    if not isinstance(receipt, ProtectionReceipt):
+        raise disk_cache.Uncacheable('continuity protection receipt is invalid')
+    if not receipt.complete or not isinstance(receipt.descriptor, dict):
+        raise disk_cache.Uncacheable('continuity protection requires a completed sampling receipt')
+    digest = disk_cache.content_digest(samples)
+    if digest not in receipt.accepted:
+        raise disk_cache.Uncacheable('continuity protection receipt does not match sampled latent')
+    try:
+        return _json_canonical({
+            'version': 1,
+            'method': METHOD,
+            'accepted_digest': digest.hex(),
+            'descriptor': receipt.descriptor,
+            'prepared': receipt.prepared,
+        })
+    except (TypeError, ValueError) as err:
+        raise disk_cache.Uncacheable(f'continuity protection receipt is not serializable: {err}') from None
+
+
+def deserialize_receipt(payload):
+    """Reconstruct a cached ProtectionReceipt from H3C_DiskCache metadata."""
+    if not isinstance(payload, dict):
+        raise ValueError(f'{WHO}: cached protection receipt must be a JSON object.')
+    if payload.get('method') != METHOD:
+        raise ValueError(f'{WHO}: unsupported cached protection receipt method {payload.get("method")!r}.')
+    descriptor = payload.get('descriptor')
+    if not isinstance(descriptor, dict) or descriptor.get('method') != METHOD:
+        raise ValueError(f'{WHO}: cached protection receipt has invalid descriptor.')
+    accepted_hex = payload.get('accepted_digest')
+    if not isinstance(accepted_hex, str) or len(accepted_hex) != 64:
+        raise ValueError(f'{WHO}: cached protection receipt has invalid accepted_digest.')
+    try:
+        accepted_bytes = bytes.fromhex(accepted_hex)
+    except ValueError as err:
+        raise ValueError(f'{WHO}: cached protection receipt has invalid hex digest: {err}') from None
+    prepared = payload.get('prepared')
+    if prepared is not None and not isinstance(prepared, dict):
+        raise ValueError(f'{WHO}: cached protection receipt has invalid prepared metadata.')
+    rec = ProtectionReceipt()
+    rec.from_cache = True
+    rec.complete = True
+    rec.accepted = {accepted_bytes}
+    rec.descriptor = _json_canonical(descriptor)
+    rec.prepared = _json_canonical(prepared) if prepared is not None else None
+    return rec
 
 
 def _window_prefix_pairs(context_window, prefix_steps, window_t):
@@ -1978,6 +2127,28 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             for mask, shape in zip(masks.tensors, expected_shapes)])[0].float())
     else:
         expected_mask = None
+
+    configured_balancing = balance != 1 and bool(blocks) and bool(held)
+    receipt.prepared = _json_canonical({
+        'method': METHOD,
+        'base_descriptor': descriptor,
+        'anchor_offset': int(anchor_offset),
+        'protection_mode': mode,
+        'strength': round(float(strength), 6),
+        'configured_attention_balance': round(float(balance), 6) if configured_balancing else None,
+        'configured_attention_blocks': sorted(blocks) if configured_balancing else None,
+        'feature_guard': round(float(feature_guard), 6),
+        'feature_guard_blocks': list(active_fg_blocks) if active_fg_blocks else None,
+        'tail_noise_aug': round(float(tail_noise_aug), 6),
+        'seam_adapter_strength': round(float(seam_adapter_strength), 6) if (seam_adapter_strength > 0.0 and originals is not None) else 0.0,
+        'has_originals': originals is not None,
+        'has_spatial_mask': bool(has_spatial_mask),
+        'spatial_edit_has_active': bool(spatial_edit_has_active),
+        'windowed_at_prepare': bool(windowed),
+        'cw_policy': str(cw_policy),
+        'input_digest': expected_input.hex(),
+        'mask_digest': expected_mask.hex() if expected_mask is not None else None,
+    })
 
     anc_tensor = anchor_video if anchor_video is not None else capstone
     anc_stats = None
@@ -2394,16 +2565,72 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     return m, receipt
 
 
+def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
+    if (not cached_receipt.complete or not isinstance(cached_receipt.descriptor, dict)
+            or 'samples' not in latent
+            or disk_cache.content_digest(latent['samples']) not in cached_receipt.accepted):
+        raise ValueError(f'{WHO}: this output has no matching completed sampling receipt; sample again.')
+    if 'source' in (getattr(segment, 'protection_source', None) or {}):
+        _current_source(segment, cached_receipt.descriptor)
+    prep = receipt.prepared
+    if not isinstance(prep, dict):
+        raise ValueError(f'{WHO}: segment has no active prepared protection parameters; sample again.')
+    if cached_receipt.prepared is not None and cached_receipt.prepared != prep:
+        raise ValueError(f'{WHO}: cached output does not match current segment or protection settings; sample again.')
+    desc = _json_canonical(cached_receipt.descriptor)
+    is_windowed = bool(desc.get('windowed_protection', False))
+    if prep.get('windowed_at_prepare') and not is_windowed:
+        raise ValueError(f'{WHO}: cached output was not sampled in windowed protection mode; sample again.')
+    if is_windowed:
+        if prep.get('cw_policy') != 'auto' or not continuity_resolution.segment_has_windowed_protection_work(segment):
+            raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
+    expected_strength = 0.0 if is_windowed else prep['strength']
+    expected_balance = None if is_windowed else prep['configured_attention_balance']
+    expected_blocks = None if is_windowed else prep['configured_attention_blocks']
+    desc_strength = desc.get('strength')
+    desc_balance = desc.get('attention_balance')
+    desc_seam = desc.get('seam_adapter_strength', 0.0)
+    try:
+        strength_ok = desc_strength is not None and round(float(desc_strength), 6) == expected_strength
+        balance_ok = (None if desc_balance is None else round(float(desc_balance), 6)) == expected_balance
+        seam_ok = round(float(desc_seam), 6) == prep['seam_adapter_strength']
+    except (TypeError, ValueError):
+        strength_ok = False
+        balance_ok = False
+        seam_ok = False
+    if (desc.get('method') != METHOD
+            or desc.get('protection_mode') != prep['protection_mode']
+            or not strength_ok
+            or desc.get('anchor_offset') != prep['anchor_offset']
+            or not balance_ok
+            or desc.get('attention_blocks') != expected_blocks
+            or not seam_ok):
+        raise ValueError(f'{WHO}: cached output does not match current protection settings; sample again.')
+    if bool(desc.get('spatial_mask', False)) != bool(prep.get('has_spatial_mask', False)):
+        raise ValueError(f'{WHO}: cached output spatial mask state does not match current segment; sample again.')
+    if prep.get('has_spatial_mask') and (bool(desc.get('spatial_mask_empty', False)) != (not prep.get('spatial_edit_has_active', True))):
+        raise ValueError(f'{WHO}: cached output spatial mask activity does not match current segment; sample again.')
+    base_desc = prep.get('base_descriptor') or {}
+    for k, v in base_desc.items():
+        if desc.get(k) != v:
+            raise ValueError(f'{WHO}: cached output anchor metadata ({k}) does not match current segment; sample again.')
+    return copy.deepcopy(cached_receipt.descriptor)
+
+
 def validate_save(segment, latent):
     receipt = segment.protection_receipt
     if receipt is None and RECEIPT_KEY not in latent:
         return None
-    if not isinstance(receipt, ProtectionReceipt) or latent.get(RECEIPT_KEY) is not receipt:
+    latent_receipt = latent.get(RECEIPT_KEY)
+    if not isinstance(receipt, ProtectionReceipt) or not isinstance(latent_receipt, ProtectionReceipt):
         raise ValueError(f'{WHO}: connect this node\'s returned segment and sampler output to Save Segment.')
-    from .disk_cache import content_digest
-    if not receipt.complete or content_digest(latent['samples']) not in receipt.accepted:
-        raise ValueError(f'{WHO}: this output has no matching completed sampling receipt; sample again.')
-    return copy.deepcopy(receipt.descriptor)
+    if latent_receipt is receipt:
+        if not receipt.complete or disk_cache.content_digest(latent['samples']) not in receipt.accepted:
+            raise ValueError(f'{WHO}: this output has no matching completed sampling receipt; sample again.')
+        return copy.deepcopy(receipt.descriptor)
+    if not getattr(latent_receipt, 'from_cache', False):
+        raise ValueError(f'{WHO}: connect this node\'s returned segment and sampler output to Save Segment.')
+    return _validate_cached_receipt(segment, receipt, latent_receipt, latent)
 
 
 from comfy_api.latest import io
@@ -2503,7 +2730,7 @@ class H3C_ContinuityProtection(io.ComfyNode):
                          description='Sampler-level protection against darkening, color burn, saturation creep and '
                                      'edge halos across continuations and visual-memory cuts. Connect model to the '
                                      'guider, latent to the sampler and the returned segment to Save Segment. Turn off '
-                                     'old Context noise. Protected sampling bypasses disk cache. Coordinates with '
+                                     'old Context noise. Compatible with H3 Disk Cache. Coordinates with '
                                      'Context Windows on mixed-length timelines.',
                          inputs=[io.Model.Input('model'), io.Latent.Input('latent'), SegmentType.Input('segment'),
                                  io.Boolean.Input('enabled', default=True),
@@ -2656,11 +2883,11 @@ class H3C_ContinuityProtection(io.ComfyNode):
                        f'{frames}-frame clip, {cw_windows} windows of {cw_length} frames); '
                        f'full-clip x0 stabilization and attention balance skipped, '
                        f'{active_note} '
-                       f'Disk sampling cache bypassed.')
+                       f'Disk sampling cache supported.')
         else:
             message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
                        f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
-                       f'Disk sampling cache bypassed.')
+                       f'Disk sampling cache supported.')
         if stripped_windows:
             message += ' Stripped unused Context Windows handler (clip fits in 1 window).'
         if _has_spatial_mask(owned):

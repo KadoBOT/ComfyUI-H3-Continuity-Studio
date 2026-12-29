@@ -250,99 +250,454 @@ class GuideFrameTest(unittest.TestCase):
 class ProtectionSchedulerTest(unittest.TestCase):
     def setUp(self):
         SchedulerTest.setUp(self)
-        from h3_continuity import protection
+        from h3_continuity import protection, windows
         from tests.python.test_protection_latent import carried
-        from tests.python.test_protection_sampling import patcher
+        from tests.python.test_protection_sampling import patcher, run as run_protected_sampler
         self.protection = protection
+        self.windows = windows
+        self.carried = carried
+        self.patcher = patcher
+        self.anchor_state = {
+            'front': torch.ones(1, 24, 1, 4, 4),
+            'descriptor': dict(method=protection.METHOD, source_stamp=[1, 2], capstone_suppressed='guide'),
+        }
+        self.bypass_protection_wrapper = False
 
-        def timeline_output(width, box, manifest, fresh, kind):
+        def timeline_output(width, box, manifest, fresh, kind, frames):
             with torch.random.fork_rng():
                 torch.manual_seed(42)
-                latent, segment, front = carried()
+                context = max(22, frames - 85) if frames > 0 else 39
+                latent, segment, _ = carried(context=context)
             if kind == 'cut_memory':
                 latent = dict(samples=latent['samples'])
                 segment.carried_video = None
+                segment.carried_audio = None
+                segment.ending_video = None
+                segment.ending_audio = None
                 segment.context_frames = 0
                 segment.protection_source = dict(status='ready', mode='cut_memory', context_noise=False)
             elif kind:
-                segment.timeline={kind:'b'}
-                segment.protection_source=None
+                segment.timeline = {kind: 'b'}
+                segment.protection_source = None
             elif fresh:
                 segment.carried_video = None
                 segment.context_frames = 0
-            return ([[torch.zeros(1,3),{}]], latent, 7, segment)
+            return ([[torch.zeros(1, 3), {}]], latent, 7, segment)
 
+        def protected_sampler(model, positive, latent, seed, steps):
+            if (not self.bypass_protection_wrapper
+                    and hasattr(model, 'model_options')
+                    and model.model_options.get('h3c_protection')):
+                with mock.patch.object(protection, '_current_source'):
+                    outputs, _ = run_protected_sampler(model, latent, steps=max(2, int(steps)))
+                return (outputs[0],)
+            return sampled(positive, latent, seed, steps)
+
+        def fake_load_anchors(segment):
+            desc = dict(self.anchor_state['descriptor'])
+            if (segment.protection_source or {}).get('mode') == 'cut_memory':
+                desc.setdefault('mode', 'cut_memory')
+            return (self.anchor_state['front'].clone(), None, desc)
+
+        self._real_load_anchors = protection.load_anchors
         extras = {
-            'TestProtectionTimeline': stand_in('TestProtectionTimeline',
-                dict(width='INT',box='INT',manifest='STRING',fresh='BOOLEAN',kind='STRING'),
-                ('CONDITIONING','LATENT','INT','H3C_SEGMENT'),timeline_output),
-            'TestProtectionModel': stand_in('TestProtectionModel',{},('MODEL',),lambda:(patcher(),)),
-            'TestProtectedSampler': stand_in('TestProtectedSampler',
-                dict(model='MODEL',positive='CONDITIONING',latent='LATENT',seed='INT',steps='INT'),('LATENT',),
-                lambda model,positive,latent,seed,steps:sampled(positive,latent,seed,steps)),
-            'H3C_ContinuityProtection':protection.H3C_ContinuityProtection,
+            'TestProtectionTimeline': stand_in(
+                'TestProtectionTimeline',
+                dict(width='INT', box='INT', manifest='STRING', fresh='BOOLEAN', kind='STRING', frames='INT'),
+                ('CONDITIONING', 'LATENT', 'INT', 'H3C_SEGMENT'),
+                timeline_output,
+            ),
+            'TestProtectionModel': stand_in('TestProtectionModel', {}, ('MODEL',), lambda: (patcher(),)),
+            'TestProtectedSampler': stand_in(
+                'TestProtectedSampler',
+                dict(model='MODEL', positive='CONDITIONING', latent='LATENT', seed='INT', steps='INT'),
+                ('LATENT',),
+                protected_sampler,
+            ),
+            'H3C_ContinuityProtection': protection.H3C_ContinuityProtection,
+            'H3C_ContextWindows': windows.H3C_ContextWindows,
+            'H3C_SaveSegment': continuity.H3C_SaveSegment,
         }
-        for patch in (mock.patch.dict(nodes.NODE_CLASS_MAPPINGS,extras),
-                      mock.patch.object(protection,'load_anchors',return_value=(torch.ones(1,24,1,4,4),None,
-                                        dict(method=protection.METHOD,source_stamp=[1,2],capstone_suppressed='guide')))):
-            patch.start();self.addCleanup(patch.stop)
+        for patch in (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, extras),
+            mock.patch.object(protection, 'load_anchors', side_effect=fake_load_anchors),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def final(self):
+        return SEEN['TestSink']['latent']
 
     def graph(self, *, enabled=True, fresh=False, manifest='a', mode='use', key=None, kind='',
-              strength=0.70, prot_mode='full', feature_guard=0.0, tail_noise_aug=0.0,
-              seam_adapter_strength=0.0):
-        graph=prompt(manifest=manifest,mode=mode)
-        graph['tl']['class_type']='TestProtectionTimeline'
-        graph['tl']['inputs']['fresh']=fresh
-        graph['tl']['inputs']['kind']=kind
-        graph['model']=dict(class_type='TestProtectionModel',inputs={})
-        graph['protect']=dict(class_type='H3C_ContinuityProtection',inputs=dict(
-            model=['model',0],latent=['tl',1],segment=['tl',3],enabled=enabled,
-            strength=strength,mode=prot_mode,feature_guard=feature_guard,tail_noise_aug=tail_noise_aug,
-            seam_adapter_strength=seam_adapter_strength))
-        graph['s1']['class_type']='TestProtectedSampler'
-        graph['s1']['inputs'].update(model=['protect',0],latent=['protect',1])
-        if key is not None:graph['cache']['inputs']['keys.key3']=['protect',key]
+              strength=0.70, prot_mode='full', attention_balance=1.0,
+              attention_blocks='31-33, 36-44, 47', feature_guard=0.0, tail_noise_aug=0.0,
+              seam_adapter_strength=0.0, on_context_windows='auto', second_pass=768,
+              frames=0, with_cw=False, cw_downstream=False, cw_length=124, cw_overlap=39,
+              cw_segment_linked=False):
+        graph = prompt(manifest=manifest, mode=mode, second_pass=second_pass)
+        graph['tl']['class_type'] = 'TestProtectionTimeline'
+        graph['tl']['inputs']['fresh'] = fresh
+        graph['tl']['inputs']['kind'] = kind
+        graph['tl']['inputs']['frames'] = frames
+        graph['model'] = dict(class_type='TestProtectionModel', inputs={})
+        model_ref = ['model', 0]
+        if with_cw and not cw_downstream:
+            cw_inputs = dict(
+                model=model_ref,
+                context_length=cw_length,
+                context_overlap=cw_overlap,
+                fuse_method='pyramid',
+                freenoise=True,
+                split_conds_to_windows=False,
+                min_frames=0,
+            )
+            if cw_segment_linked:
+                cw_inputs['segment'] = ['tl', 3]
+            graph['cw'] = dict(class_type='H3C_ContextWindows', inputs=cw_inputs)
+            model_ref = ['cw', 0]
+        graph['protect'] = dict(class_type='H3C_ContinuityProtection', inputs=dict(
+            model=model_ref, latent=['tl', 1], segment=['tl', 3], enabled=enabled,
+            strength=strength, mode=prot_mode, attention_balance=attention_balance,
+            attention_blocks=attention_blocks, feature_guard=feature_guard,
+            tail_noise_aug=tail_noise_aug, seam_adapter_strength=seam_adapter_strength,
+            on_context_windows=on_context_windows))
+        sampler_model_ref = ['protect', 0]
+        if with_cw and cw_downstream:
+            cw_inputs = dict(
+                model=sampler_model_ref,
+                context_length=cw_length,
+                context_overlap=cw_overlap,
+                fuse_method='pyramid',
+                freenoise=True,
+                split_conds_to_windows=False,
+                min_frames=0,
+            )
+            if cw_segment_linked:
+                cw_inputs['segment'] = ['protect', 2]
+            graph['cw'] = dict(class_type='H3C_ContextWindows', inputs=cw_inputs)
+            sampler_model_ref = ['cw', 0]
+        graph['s1']['class_type'] = 'TestProtectedSampler'
+        graph['s1']['inputs'].update(model=sampler_model_ref, latent=['protect', 1])
+        if key is not None:
+            graph['cache']['inputs']['keys.key3'] = ['protect', key]
         return graph
 
-    def test_protected_runs_bypass_load_and_save_even_with_explicit_keys(self):
-        for mode in ('use','refresh'):
-            for key in (None,1,2):
-                with mock.patch.object(disk_cache,'save',wraps=disk_cache.save) as save, \
-                        mock.patch.object(disk_cache,'load',wraps=disk_cache.load) as load:
-                    run(self.graph(mode=mode,key=key))
-                    run(self.graph(mode=mode,key=key,manifest='next'))
-                self.assertIn('TestProtectedSampler',RAN)
-                self.assertEqual(save.call_count,0)
-                self.assertEqual(load.call_count,0)
+    def test_protected_continuation_and_cut_memory_cache_and_lazy_skip_sampler(self):
+        for kind in ('', 'cut_memory'):
+            with self.subTest(kind=kind or 'continuation'):
+                with mock.patch.object(disk_cache, 'save', wraps=disk_cache.save) as save, \
+                        mock.patch.object(disk_cache, 'load', wraps=disk_cache.load) as load:
+                    run(self.graph(kind=kind, second_pass=768), cache_type=execution.CacheType.NONE)
+                    self.assertIn('TestProtectedSampler', RAN)
+                    first = self.final()
+                    self.assertIn(self.protection.RECEIPT_KEY, first)
+                    self.assertTrue(first[self.protection.RECEIPT_KEY].complete)
 
-    def test_protected_cut_memory_bypasses_cache(self):
-        with mock.patch.object(disk_cache,'save',wraps=disk_cache.save) as save, \
-                mock.patch.object(disk_cache,'load',wraps=disk_cache.load) as load:
-            run(self.graph(kind='cut_memory'))
-            run(self.graph(kind='cut_memory',manifest='next'))
-        self.assertIn('TestProtectedSampler',RAN)
-        self.assertEqual(save.call_count,0)
-        self.assertEqual(load.call_count,0)
+                    run(self.graph(kind=kind, manifest='next', second_pass=1536),
+                        cache_type=execution.CacheType.NONE)
+                    self.assertNotIn('TestProtectedSampler', RAN)
+                    self.assertEqual(SEEN['TestSecondPass']['size'], 1536)
+                    again = self.final()
+                    for a, b in zip(first['samples'].tensors, again['samples'].tensors):
+                        self.assertTrue(torch.equal(a, b))
+                    cached_receipt = again[self.protection.RECEIPT_KEY]
+                    self.assertTrue(cached_receipt.from_cache)
+                    self.assertTrue(cached_receipt.complete)
+                    self.assertIn(disk_cache.content_digest(again['samples']), cached_receipt.accepted)
+                self.assertEqual(save.call_count, 1)
+                self.assertEqual(load.call_count, 1)
+
+                # mode='refresh' forces re-sampling and replaces the cached entry.
+                run(self.graph(kind=kind, mode='refresh', manifest='r'),
+                    cache_type=execution.CacheType.NONE)
+                self.assertIn('TestProtectedSampler', RAN)
+
+    def test_explicit_protection_keys_and_uncompleted_receipts_do_not_cache(self):
+        for mode in ('use', 'refresh'):
+            for key in (1, 2):
+                with mock.patch.object(disk_cache, 'save', wraps=disk_cache.save) as save, \
+                        mock.patch.object(disk_cache, 'load', wraps=disk_cache.load) as load:
+                    run(self.graph(mode=mode, key=key))
+                    run(self.graph(mode=mode, key=key, manifest='next'))
+                self.assertIn('TestProtectedSampler', RAN)
+                self.assertEqual(save.call_count, 0)
+                self.assertEqual(load.call_count, 0)
+
+        # If a sampler bypasses the protected model wrapper so receipt.complete stays False, disk cache refuses to save.
+        self.bypass_protection_wrapper = True
+        try:
+            run(self.graph(manifest='bypass1'), cache_type=execution.CacheType.NONE)
+            self.assertEqual(os.listdir(self.root), [])
+            run(self.graph(manifest='bypass2'), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+        finally:
+            self.bypass_protection_wrapper = False
+
+    def test_protected_settings_or_anchor_change_invalidates_cache(self):
+        run(self.graph(manifest='base'), cache_type=execution.CacheType.NONE)
+        self.assertIn('TestProtectedSampler', RAN)
+        run(self.graph(manifest='hit'), cache_type=execution.CacheType.NONE)
+        self.assertNotIn('TestProtectedSampler', RAN)
+
+        mutations = (
+            dict(strength=0.35),
+            dict(prot_mode='photometric'),
+            dict(prot_mode='contrast_only'),
+            dict(feature_guard=0.55),
+            dict(tail_noise_aug=0.06),
+            dict(seam_adapter_strength=0.40),
+            dict(attention_blocks='31-33'),
+        )
+        for idx, kwargs in enumerate(mutations):
+            with self.subTest(change=kwargs):
+                run(self.graph(manifest=f'mut_{idx}', **kwargs), cache_type=execution.CacheType.NONE)
+                self.assertIn('TestProtectedSampler', RAN)
+
+        # Re-rendering the root anchor (changed source_stamp or anchor tensor) invalidates the cache key.
+        self.anchor_state['descriptor'] = dict(
+            method=self.protection.METHOD, source_stamp=[999, 4096], capstone_suppressed='guide',
+        )
+        run(self.graph(manifest='anchor_stamp_changed'), cache_type=execution.CacheType.NONE)
+        self.assertIn('TestProtectedSampler', RAN)
+
+        run(self.graph(manifest='anchor_stamp_hit'), cache_type=execution.CacheType.NONE)
+        self.assertNotIn('TestProtectedSampler', RAN)
+
+        self.anchor_state['front'] = torch.full((1, 24, 1, 4, 4), 2.5)
+        run(self.graph(manifest='anchor_tensor_changed'), cache_type=execution.CacheType.NONE)
+        self.assertIn('TestProtectedSampler', RAN)
+
+    def test_protected_save_segment_end_to_end_on_live_and_cache_hit(self):
+        from h3_continuity import timing
+        from tests.python.test_protection_sampling import run as run_protected_sampler
+
+        seq_dir = tempfile.mkdtemp(prefix='h3c-prot-e2e-')
+        self.addCleanup(shutil.rmtree, seq_dir, True)
+        root_tokens = timing.tokens_for_frames(124)
+        root_video = torch.randn(1, 24, root_tokens, 4, 4) * 0.4 + 0.2
+        root_audio = torch.randn(1, 32, 2, timing.ticks_for_frames(124)) * 0.2
+        root_entry = {
+            'index': 1, 'stem': 'seg_0001', 'frames': 124, 'context_frames': 0,
+            'carried_audio': False, 'latent_width': 64, 'latent_height': 64,
+            'video': None, 'audio_sample_rate': None, 'description': 'root',
+            'created': '2026-12-29T00:00:01', 'timeline': {'box': 'b1', 'layout': 'v1'},
+        }
+        store.save_segment(seq_dir, root_entry, root_video, root_audio, None)
+        store.write_manifest(seq_dir, {'segments': [root_entry]})
+
+        def make_cont_tl(width, box, manifest, frames):
+            with torch.random.fork_rng():
+                torch.manual_seed(77)
+                context = max(22, frames - 85) if frames > 0 else 39
+                latent, seg, _ = self.carried(context=context)
+            current_root = store.load_manifest(seq_dir)['segments'][0]
+            seg.sequence = continuity.SequenceRef('seq_e2e', seq_dir, 2, current_root, root_video, root_audio)
+            seg.timeline = {'box': 'b2', 'seed': 7}
+            seg.box_order = ['b1', 'b2']
+            seg.protection_source = dict(
+                status='ready', mode='continuation', same_shot=True,
+                source=dict(current_root), context_noise=False, capstone_suppressed='guide',
+            )
+            return ([[torch.zeros(1, 3), {}]], latent, 7, seg)
+
+        def real_sampler(model, positive, latent, seed, steps):
+            outputs, _ = run_protected_sampler(model, latent, steps=max(2, int(steps)))
+            return (outputs[0],)
+
+        class FakeCore:
+            @staticmethod
+            def execute(model, length, overlap, fuse_method, freenoise, split_conds_to_windows=False):
+                cloned = model.clone()
+                cloned.model_options['context_handler'] = types.SimpleNamespace(
+                    context_length=length, context_overlap=overlap,
+                )
+                return types.SimpleNamespace(args=(cloned,))
+
+        e2e_nodes = {
+            'TestE2ETimeline': stand_in(
+                'TestE2ETimeline', dict(width='INT', box='INT', manifest='STRING', frames='INT'),
+                ('CONDITIONING', 'LATENT', 'INT', 'H3C_SEGMENT'), make_cont_tl,
+            ),
+            'TestE2ESampler': stand_in(
+                'TestE2ESampler',
+                dict(model='MODEL', positive='CONDITIONING', latent='LATENT', seed='INT', steps='INT'),
+                ('LATENT',), real_sampler,
+            ),
+        }
+
+        def build_e2e_graph(manifest_tag, second_pass_size, *, frames=124, downstream_cw=False):
+            g = {
+                'cfg': {'class_type': 'TestSettings', 'inputs': {'width': 64, 'steps': 4, 'second_pass': second_pass_size}},
+                'tl': {'class_type': 'TestE2ETimeline', 'inputs': {'width': ['cfg', 0], 'box': 2, 'manifest': manifest_tag, 'frames': frames}},
+                'model': {'class_type': 'TestProtectionModel', 'inputs': {}},
+                'protect': {
+                    'class_type': 'H3C_ContinuityProtection',
+                    'inputs': {
+                        'model': ['model', 0], 'latent': ['tl', 1], 'segment': ['tl', 3],
+                        'enabled': True, 'strength': 0.70, 'mode': 'photometric',
+                        'feature_guard': 0.55, 'tail_noise_aug': 0.0, 'seam_adapter_strength': 0.0,
+                        'on_context_windows': 'auto',
+                    },
+                },
+                's1': {
+                    'class_type': 'TestE2ESampler',
+                    'inputs': {
+                        'model': ['protect', 0], 'positive': ['tl', 0],
+                        'latent': ['protect', 1], 'seed': ['tl', 2], 'steps': ['cfg', 1],
+                    },
+                },
+                'cache': {
+                    'class_type': 'H3C_DiskCache',
+                    'inputs': {
+                        'result': ['s1', 0],
+                        'keys.key0': ['tl', 0], 'keys.key1': ['tl', 1], 'keys.key2': ['tl', 2],
+                        'mode': 'use', 'namespace': 'e2e_first_pass',
+                    },
+                },
+                's2': {'class_type': 'TestSecondPass', 'inputs': {'latent': ['cache', 0], 'size': ['cfg', 2]}},
+                'out': {
+                    'class_type': 'H3C_SaveSegment',
+                    'inputs': {
+                        'segment': ['protect', 2], 'latent': ['s2', 0],
+                        'fps': 24.0, 'write_full_video': False, 'crf': 16,
+                    },
+                },
+            }
+            if downstream_cw:
+                g['cw'] = {
+                    'class_type': 'H3C_ContextWindows',
+                    'inputs': {
+                        'model': ['protect', 0], 'segment': ['protect', 2],
+                        'context_length': 124, 'context_overlap': 39,
+                        'fuse_method': 'pyramid', 'freenoise': True,
+                        'split_conds_to_windows': False, 'min_frames': 0,
+                    },
+                }
+                g['s1']['inputs']['model'] = ['cw', 0]
+            return g
+
+        with mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, e2e_nodes), \
+                mock.patch.object(self.protection, 'load_anchors', side_effect=self._real_load_anchors), \
+                mock.patch.object(self.windows, '_core', return_value=FakeCore), \
+                mock.patch('h3_continuity.timeline_api.service.authorize_sequence', return_value=None):
+            # Run 1 (live Pass-1 + DiskCache save + SaveSegment)
+            run(build_e2e_graph('run1', 768), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+            seg2_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            dp_live = seg2_live['timeline']['degradation_protection']
+            self.assertEqual(dp_live['method'], self.protection.METHOD)
+            self.assertEqual(dp_live['protection_mode'], 'photometric')
+            self.assertEqual(dp_live['source_box'], 'b1')
+
+            # Run 2 (Pass-2 size raised -> DiskCache hit skips sampler, SaveSegment validates cached receipt)
+            run(build_e2e_graph('run2', 1536), cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestE2ESampler', RAN)
+            self.assertEqual(SEEN['TestSecondPass']['size'], 1536)
+            seg2_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertEqual(seg2_cached['timeline']['degradation_protection'], dp_live)
+
+            # Run 3 (re-render root Box 1 anchor on disk -> DiskCache auto-invalidates and re-samples Box 2)
+            new_root_video = root_video + 0.25
+            store.save_segment(seq_dir, root_entry, new_root_video, root_audio, None)
+            lat_path = store._latent_path(seq_dir, root_entry)
+            st = os.stat(lat_path)
+            os.utime(lat_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            run(build_e2e_graph('run3', 1536), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+
+            # Run 4-5 (downstream H3C_ContextWindows on multi-window 209f continuing clip: live windowed + cache hit + SaveSegment!)
+            run(build_e2e_graph('run4_cw', 768, frames=209, downstream_cw=True), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+            seg2_win_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertIs(seg2_win_live['timeline']['degradation_protection']['windowed_protection'], True)
+            run(build_e2e_graph('run5_cw', 1536, frames=209, downstream_cw=True), cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestE2ESampler', RAN)
+            seg2_win_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertEqual(
+                seg2_win_cached['timeline']['degradation_protection'],
+                seg2_win_live['timeline']['degradation_protection'],
+            )
+
+    def test_context_windows_single_vs_multi_window_and_error_policy_with_disk_cache(self):
+        class FakeCore:
+            @staticmethod
+            def execute(model, length, overlap, fuse_method, freenoise, split_conds_to_windows=False):
+                cloned = model.clone()
+                cloned.model_options['context_handler'] = types.SimpleNamespace(
+                    context_length=length, context_overlap=overlap,
+                )
+                return types.SimpleNamespace(args=(cloned,))
+
+        with mock.patch.object(self.windows, '_core', return_value=FakeCore):
+            # 1. Single-window continuing clip (124f <= 124f) with unwired CW: protection strips CW, caches & hits, invalidates on strength.
+            run(self.graph(with_cw=True, cw_length=124, frames=124, strength=0.70, manifest='cw1'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=124, strength=0.70, manifest='cw2', second_pass=1536),
+                cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=124, strength=0.35, manifest='cw3'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+
+            # 2. Multi-window cut_memory clip (209f > 124f) with on_context_windows='auto': passes through & ignores protection widgets.
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', manifest='mw_cm1'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.20, prot_mode='photometric', manifest='mw_cm2'),
+                cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestProtectedSampler', RAN)
+
+            # 3. Multi-window continuing clip (209f > 124f) with on_context_windows='auto': windowed protection caches & hits!
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.55, manifest='mw_cont1'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.55, manifest='mw_cont2', second_pass=1536),
+                cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.25, manifest='mw_cont3'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+
+            # 4. Single-window clip with segment wired into H3C_ContextWindows: CW skips, protection runs & caches cleanly.
+            run(self.graph(with_cw=True, cw_length=124, frames=124, cw_segment_linked=True, manifest='cws1'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=124, cw_segment_linked=True, manifest='cws2'),
+                cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestProtectedSampler', RAN)
+
+            # 5. on_context_windows='error' with active CW raises Uncacheable so live protection rejects it.
+            err_graph = self.graph(with_cw=True, cw_length=124, frames=124, on_context_windows='error', manifest='cwe')
+            lat, seg, _ = self.carried()
+            exec_list = types.SimpleNamespace(
+                output_cache=types.SimpleNamespace(
+                    get_local=lambda nid: types.SimpleNamespace(outputs=(None, lat, 7, seg)) if nid == 'tl' else None
+                )
+            )
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(DynamicPrompt(err_graph), 'cache', 'first_pass',
+                                        {'key0': [], 'key1': lat, 'key2': 7}, exec_list)
 
     def test_disabled_or_fresh_keeps_the_existing_sampling_cache(self):
-        for enabled,fresh in ((False,False),(True,True)):
-            with mock.patch.object(disk_cache,'save',wraps=disk_cache.save) as save, \
-                    mock.patch.object(disk_cache,'load',wraps=disk_cache.load) as load:
-                run(self.graph(enabled=enabled,fresh=fresh,strength=0.70,prot_mode='full',
-                               feature_guard=0.0,tail_noise_aug=0.0,seam_adapter_strength=0.0))
-                run(self.graph(enabled=enabled,fresh=fresh,manifest='next',strength=0.35,prot_mode='contrast_only',
-                               feature_guard=0.55,tail_noise_aug=0.08,seam_adapter_strength=0.5))
-            self.assertNotIn('TestProtectedSampler',RAN)
-            self.assertEqual(save.call_count,1)
-            self.assertEqual(load.call_count,1)
+        for enabled, fresh in ((False, False), (True, True)):
+            with mock.patch.object(disk_cache, 'save', wraps=disk_cache.save) as save, \
+                    mock.patch.object(disk_cache, 'load', wraps=disk_cache.load) as load:
+                run(self.graph(enabled=enabled, fresh=fresh, strength=0.70, prot_mode='full',
+                               feature_guard=0.0, tail_noise_aug=0.0, seam_adapter_strength=0.0))
+                run(self.graph(enabled=enabled, fresh=fresh, manifest='next', strength=0.35, prot_mode='contrast_only',
+                               feature_guard=0.55, tail_noise_aug=0.08, seam_adapter_strength=0.5))
+            self.assertNotIn('TestProtectedSampler', RAN)
+            self.assertEqual(save.call_count, 1)
+            self.assertEqual(load.call_count, 1)
 
     def test_bridge_replacement_and_layer_pass_through_keeps_cache_hits(self):
-        for kind in ('bridge','replacement','layer'):
-            for manifest in ('a','next'):
-                graph=self.graph(kind=kind,manifest=manifest)
-                graph['cache']['inputs']['namespace']=kind
+        for kind in ('bridge', 'replacement', 'layer'):
+            for manifest in ('a', 'next'):
+                graph = self.graph(kind=kind, manifest=manifest)
+                graph['cache']['inputs']['namespace'] = kind
                 run(graph)
-            self.assertNotIn('TestProtectedSampler',RAN)
+            self.assertNotIn('TestProtectedSampler', RAN)
 
 
 class WeightFingerprintTest(unittest.TestCase):
@@ -846,22 +1201,30 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         SchedulerTest.setUp(self)
         from h3_continuity import protection, windows
         from tests.python.test_protection_latent import carried
-        from tests.python.test_protection_sampling import patcher
+        from tests.python.test_protection_sampling import patcher, run as run_protected_sampler
 
         def timeline_output(width, box, manifest, fresh, frames, cut_memory):
             with torch.random.fork_rng():
                 torch.manual_seed(42)
-                latent, segment, _ = carried()
-            segment.frames = frames
+                context = max(22, frames - 85) if frames > 0 else 39
+                latent, segment, _ = carried(context=context)
             if fresh or cut_memory:
+                latent = dict(samples=latent['samples'])
                 segment.carried_video = None
                 segment.carried_audio = None
                 segment.ending_video = None
                 segment.ending_audio = None
                 segment.context_frames = 0
             if cut_memory:
-                segment.protection_source = {"mode": "cut_memory"}
+                segment.protection_source = {"status": "ready", "mode": "cut_memory", "context_noise": False}
             return ([[torch.full((1, 3, 4), float(box)), {}]], latent, 7, segment)
+
+        def combo_sampler(model, positive, latent, sigmas, seed, steps):
+            if hasattr(model, "model_options") and model.model_options.get("h3c_protection"):
+                with mock.patch.object(protection, "_current_source"):
+                    outputs, _ = run_protected_sampler(model, latent, steps=max(2, int(steps)))
+                return (outputs[0],)
+            return sampled(positive, latent, seed, steps)
 
         class _FakeCoreWindows:
             @classmethod
@@ -905,7 +1268,7 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
                     "steps": "INT",
                 },
                 ("LATENT",),
-                lambda model, positive, latent, sigmas, seed, steps: sampled(positive, latent, seed, steps),
+                combo_sampler,
             ),
             "H3C_ContextWindows": windows.H3C_ContextWindows,
             "H3C_ContinuityProtection": protection.H3C_ContinuityProtection,
@@ -993,10 +1356,13 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.3, manifest="b"))
         self.assertNotIn("TestComboSampler", RAN)
 
-        # Multi-window continuing clip with protection enabled: windowed protection requires a live receipt -> bypasses cache.
-        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c0"))
+        # Multi-window continuing clip with protection enabled: windowed protection caches and hits on repeat run,
+        # and invalidates when protection settings change.
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, prot_strength=0.7, manifest="c0"))
         self.assertIn("TestComboSampler", RAN)
-        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c1"))
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, prot_strength=0.7, manifest="c1"))
+        self.assertNotIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, prot_strength=0.3, manifest="c2"))
         self.assertIn("TestComboSampler", RAN)
 
         # Enabling SigmasTail on continuing clip (protection disabled) misses cache, hits on repeat, misses on tail_steps change.
@@ -1013,10 +1379,12 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         run(self._graph(fresh=True, frames=107, tail_strength=1.2, tail_steps=8, context_length=141, manifest="g"))
         self.assertNotIn("TestComboSampler", RAN)
 
-        # Single-window continuing clip: protection runs and bypasses disk cache.
-        run(self._graph(fresh=False, frames=107, manifest="h"))
+        # Single-window continuing clip: full protection caches and hits on repeat run, and invalidates on strength change.
+        run(self._graph(fresh=False, frames=107, prot_strength=0.7, manifest="h"))
         self.assertIn("TestComboSampler", RAN)
-        run(self._graph(fresh=False, frames=107, manifest="i"))
+        run(self._graph(fresh=False, frames=107, prot_strength=0.7, manifest="i"))
+        self.assertNotIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=107, prot_strength=0.4, manifest="j"))
         self.assertIn("TestComboSampler", RAN)
 
 
