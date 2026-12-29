@@ -854,6 +854,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
 
     def test_single_track_request_export_stems_slices_range_and_passes_movie_offset(self):
         import copy as _copy
+        import re as _re
         parsed = _make_single_track_timeline((24, 24, 24))
         insert_bridge = {
             "box": "box_2",
@@ -884,8 +885,14 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_leading_movie_frames",
                     "_virtual_parts_for_range",
                     "audio_parts",
+                    "_virtual_audio_parts",
                 ],
-                {"store": _FakeStore, "timeline": timeline},
+                {"store": _FakeStore, "timeline": timeline, "re": _re},
+            )
+            at_funcs = _extract_functions(
+                "h3_continuity/audio_tracks.py",
+                ["_unsliced_clip_span", "clip_spans_on_output"],
+                {"audio_windows": audio_windows},
             )
             assembled_calls = []
 
@@ -906,6 +913,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 _slice_parts_to_range=node_funcs["_slice_parts_to_range"],
                 _leading_movie_frames=node_funcs["_leading_movie_frames"],
                 audio_parts=node_funcs["audio_parts"],
+                _virtual_audio_parts=node_funcs["_virtual_audio_parts"],
                 _assemble_routed_audio=_fake_assemble_routed_audio,
             )
             fake_store = types.SimpleNamespace(
@@ -926,8 +934,24 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 splice=lambda *a, **kw: ["br_2"],
                 spliced=lambda *a, **kw: [insert_bridge],
             )
+            # Box-attached soundtrack clip spanning box_1 (1s) + box_2 (1s) + box_3 (1s) across the 12f (0.5s) insert bridge.
+            # On the full output timeline, clip starts at 0.0s and ends at 3.5s (1.0 + 0.5 bridge + 1.0 + 1.0).
+            box_clip = {
+                "slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 3.0,
+                "fade_in_sec": 1.0,
+                "fade_out_sec": 1.0,
+                "windows": [
+                    {"box": "box_1", "start": 0.0, "offset": 0.0, "source_start": 0.0, "duration": 1.0},
+                    {"box": "box_2", "start": 1.0, "offset": 0.0, "source_start": 1.0, "duration": 1.0},
+                    {"box": "box_3", "start": 2.0, "offset": 0.0, "source_start": 2.0, "duration": 1.0},
+                ],
+            }
             fake_audio_tracks = types.SimpleNamespace(
-                marked=lambda p, ref: [{"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+                marked=lambda p, ref: [box_clip],
+                clip_spans_on_output=at_funcs["clip_spans_on_output"],
             )
             sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
             sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
@@ -945,6 +969,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "copy": _copy,
                     "FULL_VIDEO_CRF": 16,
                     "rules": timeline,
+                    "timing": timing,
                     "store": fake_store,
                     "continuity": fake_continuity,
                     "stacks": fake_stacks,
@@ -976,7 +1001,40 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 self.assertEqual([(p[0]["index"], p[1], p[2]) for p in ordered], [(2, 6, 18), (3, 0, 6)])
                 self.assertEqual(kw["movie_offset"], 30)
                 self.assertFalse(kw["loop_wrap"])
+                # Unsliced full span is (0.0, 3.5); shifted by -42/24 (-1.75s) -> (-1.75, 1.75)
+                self.assertEqual(kw["clip_spans"], {"audio1": (-1.75, 1.75)})
                 self.assertEqual(res["stems"][0]["samples"], 24 * 2000)
+
+                # Range [48, 72) (after 12f inserted bridge): full span (0.0, 3.5) shifted by -2.0s -> (-2.0, 1.5)
+                res_after = funcs["request_export_stems"]({
+                    "name": "demo",
+                    "stem_format": "wav",
+                    "audio_routing": "mix",
+                    "in_frame": 48,
+                    "out_frame": 72,
+                })
+                self.assertTrue(res_after["ok"], res_after)
+                self.assertEqual(assembled_calls[-1][1]["clip_spans"], {"audio1": (-2.0, 1.5)})
+
+                # Range [0, 24) (before 12f inserted bridge): full span (0.0, 3.5) shifted by 0.0s -> (0.0, 3.5)
+                res_before = funcs["request_export_stems"]({
+                    "name": "demo",
+                    "stem_format": "wav",
+                    "audio_routing": "mix",
+                    "in_frame": 0,
+                    "out_frame": 24,
+                })
+                self.assertTrue(res_before["ok"], res_before)
+                self.assertEqual(assembled_calls[-1][1]["clip_spans"], {"audio1": (0.0, 3.5)})
+
+                # Non-range full export preserves unsliced span (0.0, 3.5)
+                res_full = funcs["request_export_stems"]({
+                    "name": "demo",
+                    "stem_format": "wav",
+                    "audio_routing": "mix",
+                })
+                self.assertTrue(res_full["ok"], res_full)
+                self.assertEqual(assembled_calls[-1][1]["clip_spans"], {"audio1": (0.0, 3.5)})
 
                 # Out-of-bounds range is rejected cleanly before assembling audio
                 oob = funcs["request_export_stems"]({
@@ -987,7 +1045,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 })
                 self.assertFalse(oob["ok"])
                 self.assertIn("exceeds timeline length", oob["error"])
-                self.assertEqual(len(assembled_calls), 1)
+                self.assertEqual(len(assembled_calls), 4)
             finally:
                 delivery.export_audio_stems = orig_export_stems
 

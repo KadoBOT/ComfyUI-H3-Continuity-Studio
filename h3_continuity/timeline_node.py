@@ -3400,6 +3400,23 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
                 movie_offset = 0
             parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
+            if soundtrack and parts_for_st is not None:
+                if has_range:
+                    full_st_parts = continuity._virtual_audio_parts(joined, virtual_parts, timeline=parsed)
+                elif len(joined["segments"]) < len(parsed.boxes):
+                    full_virtual = continuity._virtual_parts_for_range(
+                        joined, spliced, replaced, timeline=parsed
+                    )
+                    full_st_parts = continuity._virtual_audio_parts(joined, full_virtual, timeline=parsed)
+                else:
+                    full_st_parts = parts_for_st
+                clip_spans = audio_tracks.clip_spans_on_output(
+                    soundtrack,
+                    full_st_parts,
+                    output_offset_sec=(float(in_frame) / timing.FPS) if has_range else 0.0,
+                )
+            else:
+                clip_spans = None
             final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
                 folder,
                 soundtrack,
@@ -3411,6 +3428,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 delivery=spec,
                 movie_offset=movie_offset,
                 loudness_report=loudness_report,
+                clip_spans=clip_spans,
             )
         stems = _delivery.export_audio_stems(
             folder,
