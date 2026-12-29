@@ -577,13 +577,17 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 ))
                 self.assertTrue(math.isnan(
                     chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
-                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24,
+                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file=None,
                     )
                 ))
+                omitted_audio_fp = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24,
+                )
                 literal_fp = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
                     sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
                 )
-                self.assertIsInstance(literal_fp, tuple)
+                self.assertIsInstance(omitted_audio_fp, tuple)
+                self.assertEqual(omitted_audio_fp, literal_fp)
                 self.assertEqual(
                     literal_fp,
                     chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
@@ -675,9 +679,22 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 continue
             with self.subTest(node=name):
                 self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
+                sig = inspect.signature(node_cls.validate_inputs)
+                has_var_kw = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                self.assertTrue(
+                    has_var_kw,
+                    f"{name}.validate_inputs must accept **kwargs",
+                )
                 self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
+                self.assertIs(
+                    node_cls.validate_inputs(_extra_kwarg="x"),
+                    True,
+                    f"{name}.validate_inputs(_extra_kwarg='x') must accept extra kwargs",
+                )
                 schema = node_cls.define_schema()
-                params = set(inspect.signature(node_cls.validate_inputs).parameters)
+                params = set(sig.parameters)
                 missing = [
                     inp.id
                     for inp in schema.inputs

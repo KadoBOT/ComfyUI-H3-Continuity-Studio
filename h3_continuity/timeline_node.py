@@ -3688,8 +3688,6 @@ class H3C_Timeline(io.ComfyNode):
                 value += (("loop", loop_info["source_record"] if loop_info else None, loop_guide_stamp),)
             return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
 
-        if not isinstance(name, str):
-            return float("nan")
         return validation.safe_fingerprint(_compute)
 
     @classmethod
