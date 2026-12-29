@@ -79,7 +79,6 @@ const CSS = `
 .h3ct-bulk-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
 }
-.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
 .h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
 .h3ct-bulk-hint[hidden] { display: none !important; }
 .h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
@@ -101,10 +100,13 @@ const CSS = `
   padding: 8px 18px; border-bottom: 1px solid var(--h3c-border); background: var(--h3c-surface-low); font-size: 12px;
 }
 .h3cb-paste-link {
-  padding: 0; border: 0; background: transparent; color: var(--h3c-focus-color);
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--h3c-focus-color);
   font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
 }
 .h3cb-paste-link:hover { text-decoration: underline; }
+.h3cb-paste-link:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cb-paste-body {
   gap: 6px; padding: 12px 18px;
 }
@@ -112,7 +114,7 @@ const CSS = `
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius); background: var(--h3c-bg); cursor: pointer;
 }
-.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-paste-item input[type="checkbox"] { margin: 0; }
 .h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: var(--h3c-text); }
 .h3cb-paste-item-preview { font-size: 12px; color: var(--h3b-muted); }
@@ -685,7 +687,7 @@ export class BulkInspector {
     this.framesInput.type = 'number';
     this.framesInput.min = '1';
     this.framesInput.step = '1';
-    this.framesInput.setAttribute('aria-label', 'Bulk frame length');
+    this.framesInput.setAttribute('aria-label', 'Frames (bulk)');
     this.framesInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       if (this.framesInput.value.trim() === '') return;
@@ -944,7 +946,9 @@ export class BulkInspector {
         scInput: el('input', 'h3ct-lora-strength'),
         removeBtn: null,
       };
+      const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
+      item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
       item.toggle.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -952,6 +956,7 @@ export class BulkInspector {
         next[item.index].enabled = item.toggle.checked;
         this._applyLoras(next);
       });
+      item.select.setAttribute('aria-label', `Shared LoRA ${rowNum} model`);
       item.select.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -1110,8 +1115,13 @@ export class BulkInspector {
       for (let i = 0; i < common.length; i += 1) {
         const entry = common[i];
         const item = this._acquireLoraRow(i);
+        const rowNum = i + 1;
+        const toggleLabel = `Enable shared LoRA ${rowNum}`;
+        const selectLabel = `Shared LoRA ${rowNum} model`;
         item.list = common;
         item.index = i;
+        if (item.toggle.getAttribute('aria-label') !== toggleLabel) item.toggle.setAttribute('aria-label', toggleLabel);
+        if (item.select.getAttribute('aria-label') !== selectLabel) item.select.setAttribute('aria-label', selectLabel);
         item.toggle.checked = entry.enabled !== false;
         item.toggle.disabled = blocked || noLoraEligible;
         item.select.disabled = blocked || noLoraEligible;

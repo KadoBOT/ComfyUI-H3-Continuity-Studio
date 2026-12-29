@@ -792,3 +792,78 @@ test('copyAttributes and pasteAttributes emit Studio toasts and announcer messag
   }
 });
 
+test('bulk inspector labels pooled LoRA controls per row index and aligns Frames accessible name with visible label', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b4', 'b5']);
+
+  // Frames input accessible name must start with its visible label "Frames" (WCAG 2.2 SC 2.5.3).
+  const framesVisibleLabel = findAll(editor.bulkInspector.framesInput.parentNode, (n) => n.tagName === 'SPAN')
+    .map((n) => n.textContent.trim())
+    .join(' ');
+  assert.equal(framesVisibleLabel, 'Frames');
+  const framesAriaLabel = editor.bulkInspector.framesInput.getAttribute('aria-label') ?? '';
+  assert.equal(framesAriaLabel, 'Frames (bulk)');
+  assert.equal(framesAriaLabel.startsWith(framesVisibleLabel), true);
+
+  // Add two shared LoRA rows and confirm row-indexed aria-labels on toggle and select (WCAG 2.2 SC 4.1.2).
+  editor.bulkInspector.loraAddBtn.click();
+  editor.bulkInspector.loraAddBtn.click();
+  const toggles = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-toggle'));
+  const selects = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-select'));
+  assert.equal(toggles.length, 2);
+  assert.equal(selects.length, 2);
+  assert.equal(toggles[0].getAttribute('aria-label'), 'Enable shared LoRA 1');
+  assert.equal(selects[0].getAttribute('aria-label'), 'Shared LoRA 1 model');
+  assert.equal(toggles[1].getAttribute('aria-label'), 'Enable shared LoRA 2');
+  assert.equal(selects[1].getAttribute('aria-label'), 'Shared LoRA 2 model');
+
+  // Remove the first LoRA row and confirm pooled row labels refresh to index 1 (no stale index 2).
+  const removeBtns = findAll(editor.bulkInspector.loraListEl, (n) => n.tagName === 'BUTTON' && n.textContent === 'Remove');
+  assert.equal(removeBtns.length, 2);
+  removeBtns[0].click();
+  const remainingToggles = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-toggle'));
+  const remainingSelects = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-select'));
+  assert.equal(remainingToggles.length, 1);
+  assert.equal(remainingSelects.length, 1);
+  assert.equal(remainingToggles[0].getAttribute('aria-label'), 'Enable shared LoRA 1');
+  assert.equal(remainingSelects[0].getAttribute('aria-label'), 'Shared LoRA 1 model');
+});
+
+test('clearing bulk selection moves focus out of hidden bulk panel into single-clip panelEl without stealing external focus', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  document.body.append(editor.root);
+
+  // Case 1: Focus on Clear Selection button inside bulk panel -> clicking moves focus into panelEl (active tab).
+  editor.setSelectedIds(['b2', 'b3']);
+  assert.equal(editor.bulkInspector.root.hidden, false);
+  editor.bulkInspector.clearBtn.focus();
+  assert.equal(document.activeElement, editor.bulkInspector.clearBtn);
+
+  editor.bulkInspector.clearBtn.click();
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor.bulkInspector.root.contains(document.activeElement), false);
+  assert.equal(editor.panelEl.contains(document.activeElement), true);
+  assert.equal(document.activeElement, editor.tabButtons[editor.activeTab]);
+
+  // Case 2: When active tab button is disabled, focusSurface still moves focus out of hidden bulk panel into panelEl.
+  editor.setSelectedIds(['b2', 'b3']);
+  const activeTabBtn = editor.tabButtons[editor.activeTab];
+  activeTabBtn.disabled = true;
+  editor.bulkInspector.clearBtn.focus();
+  editor.bulkInspector.clearBtn.click();
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor.bulkInspector.root.contains(document.activeElement), false);
+  assert.equal(editor.panelEl.contains(document.activeElement), true);
+  activeTabBtn.disabled = false;
+
+  // Case 3: When focus is outside bulkInspector.root (e.g. clicking a timeline clip), hiding bulk panel does not steal focus.
+  editor.setSelectedIds(['b2', 'b3']);
+  const outsideBtn = document.createElement('button');
+  document.body.append(outsideBtn);
+  outsideBtn.focus();
+  assert.equal(document.activeElement, outsideBtn);
+
+  editor.select(0);
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(document.activeElement, outsideBtn);
+});

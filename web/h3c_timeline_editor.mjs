@@ -2,13 +2,13 @@ import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {TrackEditor} from './h3c_track_editor.mjs?v=f0781a25ac10';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6e6e5a70113c';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=cc8a9617de97';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=99669dce077b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=bda946196e3d';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=94d8edf062d9';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
@@ -30,11 +30,12 @@ import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_parti
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b75d2772d6b0';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=eb2558f50ca5';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b47fa441d8eb';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
@@ -52,7 +53,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=95851f51d248';
+} from './h3c_bulk_inspector.mjs?v=396b26151826';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -529,7 +530,6 @@ const CSS = `
 .h3ct-lora-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
-.h3ct-lora-toggle { width: 15px; height: 15px; margin: 0; accent-color: var(--h3b-accent); cursor: pointer; flex: 0 0 auto; }
 .h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
   font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
@@ -809,7 +809,9 @@ const CSS = `
     min-height: 36px; height: 36px; }
 }
 .h3ct-structure { display: flex; flex-direction: column; gap: 6px; }
-.h3ct-structure[hidden], .h3ct-panel .h3cm-wrap[hidden] { display: none; }
+.h3ct-raw-prompt { display: flex; flex-direction: column; min-width: 0; }
+.h3ct-structure[hidden], .h3ct-raw-prompt[hidden], .h3ct-panel .h3cm-wrap[hidden] { display: none; }
+.h3ct-raw-banner[hidden], .h3ct-trigger-notice[hidden] { display: none !important; }
 .h3ct-structure > .h3sw-section { border-top: 0; }
 .h3ct-structure > .h3sw-section > .h3sw-head { min-height: 30px; padding: 2px 0; font-size: 12px; color: #aab1bd; }
 .h3ct-structure > .h3sw-section > .h3sw-body { padding-left: 0; }
@@ -1554,6 +1556,8 @@ export class TimelineEditor {
     this.layerShotsNote = el('p', 'h3ct-hint');
     this.layerTakesNote = el('p', 'h3ct-hint');
     this.promptMarks = new MentionLayer(this.promptEl, this.mentionHooks());
+    this.rawPromptEl = el('div', 'h3ct-raw-prompt');
+    this.rawPromptEl.append(this.promptMarks.root);
 
     const shared = this.sharedRoot = el('div', 'h3ct-shared');
     this.sharedEl = el('textarea', 'h3ct-text');
@@ -1686,7 +1690,7 @@ export class TimelineEditor {
     const moreToolsBody = el('div', 'h3ct-more-tools-body');
     moreToolsBody.append(this.addBeatButton);
     this.moreToolsDetails.append(el('summary', null, '+ More tools'), moreToolsBody);
-    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared, this.moreToolsDetails);
+    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.rawPromptEl, this.reviseDetails, shared, this.moreToolsDetails);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     const flushRefsDisclosure = (forceOpen = false) => {
@@ -2512,13 +2516,13 @@ export class TimelineEditor {
   }
 
   _syncTriggerWordsNotice({ structured = !this.rawPrompt } = {}) {
-    if (this.promptMarks?.root) {
+    if (this.rawPromptEl) {
       const slot = this._ensureTriggerWordsNotice();
-      if (slot.root.parentNode !== this.promptMarks.root) {
-        if (this._rawBannerEl && this._rawBannerEl.parentNode === this.promptMarks.root) {
+      if (slot.root.parentNode !== this.rawPromptEl) {
+        if (this._rawBannerEl && this._rawBannerEl.parentNode === this.rawPromptEl) {
           this._rawBannerEl.after(slot.root);
         } else {
-          this.promptMarks.root.prepend(slot.root);
+          this.rawPromptEl.prepend(slot.root);
         }
       }
       const info = structured ? null : this.host?.triggerWordsInfo?.();
@@ -2545,11 +2549,11 @@ export class TimelineEditor {
   }
 
   _syncRawBanner(box, structured) {
-    if (!this.promptMarks?.root) return;
+    if (!this.rawPromptEl) return;
     if (!this._rawBannerEl) {
       this._rawBannerEl = el('div', 'h3ct-raw-banner');
       this._rawBannerEl.style.cssText = 'position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:6px;padding:6px 8px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5';
-      this.promptMarks.root.prepend(this._rawBannerEl);
+      this.rawPromptEl.prepend(this._rawBannerEl);
     }
     const banner = this._rawBannerEl;
     if (structured) {
@@ -7695,6 +7699,11 @@ export class TimelineEditor {
     if (sharedChanged) this.sharedEl.value = this.state.prompt;
     if (sharedChanged || sharedBorrowed) this.sharedMarks.render();
     const isBulk = Boolean(box) && this.selectedIds.size > 1;
+    const bulkRoot = this.bulkInspector?.root ?? null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocusFromBulk = Boolean(
+      !isBulk && box && bulkRoot && !bulkRoot.hidden && activeEl && bulkRoot.contains?.(activeEl),
+    );
     if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
@@ -7710,6 +7719,9 @@ export class TimelineEditor {
     }
     this.setTab(this.activeTab, { flush: false });
     this._markAllTabsDirty();
+    if (restoreFocusFromBulk) {
+      focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});
+    }
     this.renderVideoPicker();
     if (!box) {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
@@ -8505,7 +8517,8 @@ export class TimelineEditor {
     if (this.structurePromptButton) this.structurePromptButton.hidden = structured || hasSpec;
     if (this.promptModeEl) this.promptModeEl.hidden = !structured && !hasSpec;
     this.structureEl.hidden = !structured;
-    this.promptMarks.root.hidden = structured;
+    if (this.rawPromptEl) this.rawPromptEl.hidden = structured;
+    else this.promptMarks.root.hidden = structured;
     this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
     this._syncRawBanner(box, structured);
     if (!structured) {

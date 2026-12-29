@@ -1241,15 +1241,16 @@ const CSS = `
 .h3cet-marker { position: absolute; top: 1px; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateX(-50%); padding: 0; border: 0; background: transparent; cursor: pointer; z-index: 10; display: inline-flex; align-items: center; justify-content: center; }
 .h3cet-marker::before { content: ""; width: 9px; height: 12px; border: 1px solid rgba(255,255,255,0.55); border-radius: 2px 2px 5px 5px; background: var(--h3cet-marker-color, #f0b86c); display: block; transition: transform 120ms ease; }
 .h3cet-marker:hover::before, .h3cet-marker:focus-visible::before { transform: scale(1.15); }
-.h3cet-mem-row { display: flex; position: relative; flex-shrink: 0; background: #11141c; overflow: visible; z-index: 5; }
+.h3cet-root .h3cet-mem-row { box-sizing: content-box; display: flex; position: relative; flex-shrink: 0; background: #11141c; overflow: visible; z-index: 5; }
 .h3cet-mem-row.is-above { border-bottom: 1px solid rgba(110,165,255,0.18); }
 .h3cet-mem-row.is-below { overflow: visible; z-index: 5; border-bottom: 1px solid rgba(180,142,240,0.16); }
 .h3cet-mem-track { flex: 1; position: relative; overflow: visible; }
 .h3cet-mem-svg { display: block; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .h3cet-bus-pill { pointer-events: auto; cursor: pointer; }
-.h3cet-bus-pill:hover rect { filter: brightness(1.18); }
+.h3cet-bus-pill-hit { fill: transparent; stroke: none; pointer-events: all; }
+.h3cet-bus-pill:hover rect:not(.h3cet-bus-pill-hit) { filter: brightness(1.18); }
 .h3cet-bus-pill:focus-visible { outline: none; }
-.h3cet-bus-pill:focus-visible rect { stroke: #ffd166; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(255,209,102,0.85)); }
+.h3cet-bus-pill:focus-visible rect:not(.h3cet-bus-pill-hit) { stroke: #ffd166; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(255,209,102,0.85)); }
 .h3cet-video-row { display: flex; background: #14171f; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-bridges-row { display: flex; background: #121521; border-bottom: 1px solid #283049; position: relative; flex-shrink: 0; z-index: 6; }
 .h3cet-rail.is-nested { padding-left: 9px; background: #141825; border-left: 2px solid #596ec4; }
@@ -6078,19 +6079,22 @@ export class ExpandedTimeline {
           minWidth: 108, maxWidth: 270, fontSize: 10.2, padX: 12,
         }) + extraPin);
         const pillH = 19;
+        const hitH = 24;
         const px = Math.max(6, Math.min(midX - pillW / 2, trackW - pillW - 6));
         const py = railY - pillH / 2;
+        const hitY = railY - hitH / 2;
 
         let gEntry = pool.pills[pillCount];
         if (!gEntry) {
           const g = svgEl('g', { class: 'h3cet-bus-pill', role: 'button', tabindex: '0' });
           const title = svgEl('title');
+          const hit = svgEl('rect', { class: 'h3cet-bus-pill-hit', fill: 'transparent', stroke: 'none' });
           const rect = svgEl('rect', { rx: '9.5', 'stroke-width': '1' });
           const pin = svgEl('circle', { r: '2.5' });
           const txt = svgEl('text', { 'text-anchor': 'middle', 'font-size': '10.2', 'font-weight': '600' });
-          g.append(title, rect, pin, txt);
+          g.append(title, hit, rect, pin, txt);
           pool.pillsLayer.append(g);
-          gEntry = { g, title, rect, pin, txt, bus: null };
+          gEntry = { g, title, hit, rect, pin, txt, bus: null };
           const activatePill = () => {
             const activeBus = gEntry.bus;
             if (!activeBus) return;
@@ -6124,6 +6128,10 @@ export class ExpandedTimeline {
         const pillTitle = bus.note && !bus.label.includes(bus.note) ? `${bus.label} — ${bus.note}` : bus.label;
         gEntry.g.setAttribute('aria-label', pillTitle);
         setText(gEntry.title, pillTitle);
+        gEntry.hit.setAttribute('x', px.toFixed(1));
+        gEntry.hit.setAttribute('y', hitY.toFixed(1));
+        gEntry.hit.setAttribute('width', String(pillW));
+        gEntry.hit.setAttribute('height', String(hitH));
         gEntry.rect.setAttribute('x', px.toFixed(1));
         gEntry.rect.setAttribute('y', py.toFixed(1));
         gEntry.rect.setAttribute('width', String(pillW));
