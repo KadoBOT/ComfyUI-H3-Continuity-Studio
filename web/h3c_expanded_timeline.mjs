@@ -3,9 +3,9 @@
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0194171aef99';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b4327cc109af';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=338b59dcaca3';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a1dbb17861fa';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e75cca02da8a';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -20,9 +20,9 @@ import {
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=19224f62e769';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c5554ce0c748';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=f15be9eec44b';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=e0efcb98a3a6';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=1167ed6c91a2';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -31,7 +31,7 @@ import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0194171aef99';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2ef2ff03450b';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=b188446f1cfa';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=5cfbad0b0ff7';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -40,7 +40,7 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=8abfa9285601';
+} from './h3c_visual_memory_diagrams.mjs?v=68e17f12cdf7';
 import {
   resolveSnap,
   resolveSnapFrame,
@@ -1140,7 +1140,10 @@ const CSS = `
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
 .h3cet-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
 .h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: auto; }
-.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 84px; }
+.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 112px; }
+.h3cet-bar > .h3cti-bar .h3cti-search-icon { left: 6px; }
+.h3cet-bar > .h3cti-bar .h3cti-search,
+.h3cx-studio .h3cet-bar > .h3cti-bar .h3cti-search { padding: 3px 4px 3px 22px; font-size: 11.5px; }
 .h3cet-bar > .h3cti-bar .h3cti-count,
 .h3cet-bar > .h3cti-bar .h3cti-toggle { flex-shrink: 0; }
 .h3cet-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }

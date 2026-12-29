@@ -12,9 +12,13 @@ export const THEME_CSS = `
   --h3c-surface-low: #181c23;
   --h3c-surface-recessed: #12151b;
   --h3c-surface-hover: #252a33;
+  --h3c-surface-elevated: #222630;
+  --h3c-media-bg: #000000;
+  --h3c-overlay-scrim: rgba(13, 15, 20, 0.86);
 
   /* Borders, radii & elevation */
   --h3c-border: #2c313c;
+  --h3c-border-subtle: #262b36;
   --h3c-border-strong: #414754;
   --h3c-border-control: #6b768c;
   --h3c-state-active-border: #5b84c9;
@@ -32,6 +36,8 @@ export const THEME_CSS = `
   --h3c-icon-muted: #8892a4;
   --h3c-placeholder: #9ca5b5;
   --h3c-action-muted: #939cab;
+  --h3c-accent-text: #e3edff;
+  --h3c-text-on-accent: #ffffff;
 
   /* Buttons & canonical Studio accent blue */
   --h3b-bg: #252a33;
@@ -46,6 +52,33 @@ export const THEME_CSS = `
   --h3b-accent-hover-line: #6b97e0;
   --h3b-pressed: #2a3a55;
   --h3b-pressed-line: #5b84c9;
+
+  /* Semantic status tokens (danger, warning, success) */
+  --h3c-danger: #b82330;
+  --h3c-danger-border: #d6404d;
+  --h3c-danger-hover: #9c1b27;
+  --h3c-danger-hover-border: #c2303e;
+  --h3c-danger-surface: #522026;
+  --h3c-danger-surface-border: #b84a4f;
+  --h3c-danger-text: #ffb4ab;
+
+  --h3c-warning-surface: #3b2d15;
+  --h3c-warning-border: #b58632;
+  --h3c-warning-text: #f5cf82;
+  --h3c-warning-accent: #ffb95f;
+
+  --h3c-success-surface: #244838;
+  --h3c-success-border: #3d7a5e;
+  --h3c-success-text: #9de2be;
+
+  /* Visual memory semantic diagram tokens */
+  --h3c-memory-scene: #56cc8a;
+  --h3c-memory-cast: #b48ef0;
+  --h3c-memory-cast-hover: #c5a4f7;
+  --h3c-memory-cast-ink: #160e24;
+  --h3c-memory-pin: #8ee068;
+  --h3c-memory-pin-hover: #a0ea7d;
+  --h3c-memory-pin-ink: #0e160d;
 
   /* Focus outlines & target sizes */
   --h3c-focus-color: #8fbcff;
@@ -371,6 +404,16 @@ export const THEME_CSS = `
   background: var(--h3b-accent-hover);
   border-color: var(--h3b-accent-hover-line);
 }
+.h3c-btn-danger {
+  background: var(--h3c-danger);
+  border-color: var(--h3c-danger-border);
+  color: var(--h3c-text-on-accent, #ffffff);
+  font-weight: 600;
+}
+.h3c-btn-danger:hover:not(:disabled) {
+  background: var(--h3c-danger-hover);
+  border-color: var(--h3c-danger-hover-border);
+}
 
 /* Shared 24px minimum pointer-target utilities (WCAG 2.2 SC 2.5.8 / C42) */
 .h3c-target-24 {
@@ -394,6 +437,7 @@ export const THEME_CSS = `
 
 /* Shared 24px minimum hit-target checkboxes across Studio, dialogs, standalone TimelineEditor, SceneMapEditor, and .h3c-checkbox-target */
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"],
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"],
 .h3c-checkbox-target > input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
@@ -414,6 +458,7 @@ export const THEME_CSS = `
   vertical-align: middle;
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]::before,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]::before,
 .h3c-checkbox-target > input[type="checkbox"]::before {
   content: "";
   width: 16px;
@@ -425,10 +470,12 @@ export const THEME_CSS = `
   transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:hover:not(:disabled)::before,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:hover:not(:disabled)::before,
 .h3c-checkbox-target > input[type="checkbox"]:hover:not(:disabled)::before {
   border-color: #8493ab;
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:checked::before,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:checked::before,
 .h3c-checkbox-target > input[type="checkbox"]:checked::before {
   border-color: var(--h3b-accent-line, #5283d6);
   background-color: var(--h3b-accent, #3d6bb8);
@@ -438,6 +485,7 @@ export const THEME_CSS = `
   background-size: 12px 12px;
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:indeterminate::before,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:indeterminate::before,
 .h3c-checkbox-target > input[type="checkbox"]:indeterminate::before {
   border-color: var(--h3b-accent-line, #5283d6);
   background-color: var(--h3b-accent, #3d6bb8);
@@ -447,11 +495,13 @@ export const THEME_CSS = `
   background-size: 12px 12px;
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:focus-visible,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:focus-visible,
 .h3c-checkbox-target > input[type="checkbox"]:focus-visible {
   outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
   outline-offset: var(--h3c-focus-offset, 1px);
 }
 :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:disabled,
+:is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:disabled,
 .h3c-checkbox-target > input[type="checkbox"]:disabled {
   opacity: 0.45;
   cursor: default;
@@ -462,6 +512,7 @@ export const THEME_CSS = `
     --h3c-state-active-border: Highlight;
   }
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"],
+  :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"],
   .h3c-checkbox-target > input[type="checkbox"] {
     appearance: auto;
     -webkit-appearance: auto;
@@ -471,11 +522,14 @@ export const THEME_CSS = `
   }
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]::before,
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]::after,
+  :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]::before,
+  :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]::after,
   .h3c-checkbox-target > input[type="checkbox"]::before,
   .h3c-checkbox-target > input[type="checkbox"]::after {
     content: none;
   }
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:disabled,
+  :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"]:disabled,
   .h3c-checkbox-target > input[type="checkbox"]:disabled {
     opacity: 1;
   }
