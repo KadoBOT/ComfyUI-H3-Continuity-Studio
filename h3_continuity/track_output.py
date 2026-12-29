@@ -287,24 +287,78 @@ def _entries(manifest):
     return found
 
 
+def _stamp_entry_files(folder, entry_dir, entry, stamps, *, include_overlap):
+    video = entry.get('video') or {}
+    files = [video.get('file')]
+    if include_overlap:
+        overlap_file = (video.get('overlap') or {}).get('file')
+        if overlap_file:
+            files.append(overlap_file)
+    has_latents_fn = getattr(store, 'has_segment_latents', None)
+    if entry.get('audio_sample_rate') or (has_latents_fn is not None and has_latents_fn(entry_dir, entry)):
+        stem = entry.get('stem')
+        if stem:
+            files.append(stem + '.safetensors')
+    for file in files:
+        if not file:
+            continue
+        full_path = os.path.join(entry_dir, file)
+        label = file if entry_dir == folder else os.path.relpath(full_path, folder)
+        try:
+            stat = os.stat(full_path)
+            stamps.append([label, stat.st_size, stat.st_mtime_ns])
+        except OSError:
+            stamps.append([label, None])
+
+
 def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None, delivery=None):
     stamps = []
     include_overlap = (quality != 'draft')
-    for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
-        video = entry.get('video') or {}
-        files = [video.get('file')]
-        if include_overlap:
-            overlap_file = (video.get('overlap') or {}).get('file')
-            if overlap_file:
-                files.append(overlap_file)
-        if entry.get('audio_sample_rate'): files.append(entry['stem']+'.safetensors')
-        for file in files:
-            if not file: continue
-            try:
-                stat = os.stat(os.path.join(folder, file))
-                stamps.append([file, stat.st_size, stat.st_mtime_ns])
-            except OSError:
-                stamps.append([file, None])
+    entries = [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]
+    seen_entries = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            seen_entries.add((os.path.normpath(folder), entry.get('stem'), entry.get('created')))
+        _stamp_entry_files(folder, folder, entry, stamps, include_overlap=include_overlap)
+
+    take_index = None
+    for i, box in enumerate(parsed.boxes):
+        if not ((parsed.layers and parsed.layers.get(box.id)) or stacks.has_clip_edits(parsed, i)):
+            continue
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder)
+        base_pair = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
+        audio_pair = stacks._resolve_audio_base_entry(
+            folder, parsed, manifest, i, base_pair=base_pair, take_index=take_index
+        )
+        for pair in (base_pair, audio_pair):
+            if pair is None:
+                continue
+            p_dir, p_entry = pair
+            if not isinstance(p_entry, dict):
+                continue
+            ekey = (os.path.normpath(p_dir), p_entry.get('stem'), p_entry.get('created'))
+            if ekey not in seen_entries:
+                seen_entries.add(ekey)
+                _stamp_entry_files(folder, p_dir, p_entry, stamps, include_overlap=include_overlap)
+        base_entry = base_pair[1] if base_pair is not None else None
+        if base_entry is not None:
+            for patch, p_dir, p_entry in stacks._active_patches(
+                folder, parsed, manifest, i, base_entry, take_index=take_index
+            ):
+                if isinstance(p_entry, dict):
+                    resolved_dir = p_dir or folder
+                    ekey = (os.path.normpath(resolved_dir), p_entry.get('stem'), p_entry.get('created'))
+                    if ekey not in seen_entries:
+                        seen_entries.add(ekey)
+                        _stamp_entry_files(folder, resolved_dir, p_entry, stamps, include_overlap=include_overlap)
+                if patch.get('spatial_mask') is not None:
+                    stamps.append([
+                        'spatial_mask',
+                        box.id,
+                        patch.get('id'),
+                        stacks._spatial_mask_stamp(patch.get('spatial_mask')),
+                    ])
     source=manifest.get('source') or {}
     for file in [source.get('file'),source.get('audio')]:
         if not file: continue
@@ -320,7 +374,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
         audio_source_take = getattr(parsed, 'audio_source_take', None)
         if audio_source_take and any(audio_source_take):
             clip_edits['audio_source_take'] = audio_source_take
-            take_index = stacks.TakeIndex(folder)
+            if take_index is None:
+                take_index = stacks.TakeIndex(folder)
             audio_take_stamps = []
             for take_id in audio_source_take:
                 if not take_id:
