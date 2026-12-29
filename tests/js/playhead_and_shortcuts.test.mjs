@@ -3861,6 +3861,22 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when shortcuts modal is open');
     studio.closeShortcutsDialog();
+
+    // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both)
+    studio.setShortcutMode('modifier', { announce: false });
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked in modifier shortcutMode');
+    studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
+
+    studio.setShortcutMode('off', { announce: false });
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
+    studio.setShortcutMode('single', { announce: false });
   } finally {
     globalThis.setTimeout = origSetTimeout;
     document.createElement = origCreateElement;
