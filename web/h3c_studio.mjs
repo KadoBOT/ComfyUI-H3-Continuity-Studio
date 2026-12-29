@@ -2148,8 +2148,8 @@ export class Studio {
         if (regions?.laneFooter) regions.laneFooter.hidden = effective;
         if (regions?.hint) regions.hint.hidden = effective && !regions.hint.classList?.contains?.('problem');
         if (effective) {
-          editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
           if (!wasEffective || !editor.expandedTimeline?.active) {
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
             // Unhide expanded root BEFORE computing default zoom so viewportEl.clientWidth is live (not 0).
             editor.expandedTimeline?.setActive?.(true, {render: false});
             const targetZoom = this.currentZoom();
@@ -6859,8 +6859,10 @@ export class Studio {
       this.shuttleSpeed = (inlinePlaying || (media && !media.paused)) ? 1 : 0;
     }
     if (media) {
-      if (active.kind === 'video') media.defaultPlaybackRate = next;
-      media.playbackRate = next;
+      try {
+        if (active.kind === 'video') media.defaultPlaybackRate = next;
+        media.playbackRate = next;
+      } catch { /* ignore */ }
     }
     et?.setPlaybackRate?.(next);
     this.syncTransport?.();
@@ -6988,7 +6990,7 @@ export class Studio {
         const media = this._mediaOf(active);
         if (media) {
           media.pause?.();
-          media.playbackRate = baseRate;
+          try { media.playbackRate = baseRate; } catch { /* ignore */ }
         }
         et?.setPlaybackRate?.(baseRate);
         this.shuttleSpeed = 0;
@@ -7005,7 +7007,10 @@ export class Studio {
         }
         const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
         this.shuttleSpeed = next;
-        inlineVid.playbackRate = next;
+        try {
+          inlineVid.defaultPlaybackRate = next;
+          inlineVid.playbackRate = next;
+        } catch { /* ignore */ }
         inlineVid.play?.()?.catch?.(() => {});
         this.syncTransport?.();
         return;
@@ -7024,14 +7029,17 @@ export class Studio {
       }
       const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
       this.shuttleSpeed = next;
+      const speed = Math.abs(next);
+      const framesPerTick = speed >= 4 ? 2 : 1;
+      const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * speed)));
       const stepReverse = () => {
-        if (!this.isTimelineExpanded?.() || this.host?.editor !== editor) {
+        if (!this.isTimelineExpanded?.() || this.host?.editor !== editor || !editor?.state?.boxes?.length) {
           this._stopReverseShuttle();
           this.syncTransport?.();
           return;
         }
         const cur = Number.isFinite(editor.playheadFrame) ? editor.playheadFrame : 0;
-        const nextFrame = Math.max(0, Math.round(cur - 1));
+        const nextFrame = Math.max(0, Math.round(cur - framesPerTick));
         editor.setPlayhead(nextFrame);
         if (nextFrame <= 0) {
           this._stopReverseShuttle();
@@ -7040,7 +7048,7 @@ export class Studio {
       };
       stepReverse();
       if (this.shuttleSpeed < 0 && (Number(editor.playheadFrame) || 0) > 0) {
-        this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
+        this._reverseTimer = setInterval(stepReverse, intervalMs);
         this._reverseTimer.unref?.();
       }
       this.syncTransport?.();

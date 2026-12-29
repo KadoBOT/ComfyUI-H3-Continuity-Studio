@@ -2477,6 +2477,11 @@ export class ExpandedTimeline {
 
   stopInlinePlayback() {
     this._stopInlineVideo();
+    const compVid = this._composerPreviewVideo();
+    if (compVid && compVid.paused === false) {
+      try { compVid.pause?.(); } catch { /* ignore */ }
+      this.editor?.onPlayheadChange?.(this._playheadFrame);
+    }
   }
 
   syncQueuingState() {
@@ -8643,9 +8648,7 @@ export class ExpandedTimeline {
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
-      const rate = this._effectivePlaybackRate();
-      vid.defaultPlaybackRate = rate;
-      vid.playbackRate = rate;
+      this._applyVideoPlaybackRate(vid);
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
       body.append(vid);
@@ -9943,25 +9946,34 @@ export class ExpandedTimeline {
     return Math.min(4, Math.max(0.25, num));
   }
 
+  _applyVideoPlaybackRate(vid, rate = this._effectivePlaybackRate()) {
+    if (!vid) return;
+    try {
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
+    } catch { /* ignore */ }
+  }
+
+  _composerPreviewVideo(before = null) {
+    if (!this._composerEl?.querySelector) return null;
+    const sel = before ? `[data-bridge-preview-video="${before}"]` : '[data-bridge-preview-video]';
+    return this._composerEl.querySelector(sel) ?? null;
+  }
+
   setPlaybackRate(rate) {
     const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
       ? 1
       : Math.min(4, Math.max(0.25, Number(rate)));
     this.playbackRate = next;
-    if (this._inlineVideoEl) {
-      this._inlineVideoEl.defaultPlaybackRate = next;
-      this._inlineVideoEl.playbackRate = next;
-    }
-    const compVid = this._composerEl?.querySelector?.('[data-bridge-preview-video]');
-    if (compVid) {
-      compVid.defaultPlaybackRate = next;
-      compVid.playbackRate = next;
-    }
+    this._applyVideoPlaybackRate(this._inlineVideoEl, next);
+    this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
     return next;
   }
 
   isInlinePlaying() {
-    return Boolean((this._playingBoxId || this._playingKey) && this._inlineVideoEl);
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return true;
+    const compVid = this._composerPreviewVideo();
+    return Boolean(compVid && compVid.paused === false);
   }
 
   hasAnyPlayableClip() {
@@ -10008,7 +10020,7 @@ export class ExpandedTimeline {
 
   toggleSelectedPlayback() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans) return false;
@@ -10021,12 +10033,10 @@ export class ExpandedTimeline {
         this._playBridge(brSpan, brEntry.card, brEntry.thumb);
         return true;
       }
-      const compVid = this._composerEl?.querySelector?.(`[data-bridge-preview-video="${before}"]`);
+      const compVid = this._composerPreviewVideo(before);
       if (compVid) {
-        if (compVid.paused) {
-          const rate = this._effectivePlaybackRate();
-          compVid.defaultPlaybackRate = rate;
-          compVid.playbackRate = rate;
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
           compVid.play?.()?.catch?.(() => {});
         } else compVid.pause?.();
         return true;
@@ -10058,7 +10068,7 @@ export class ExpandedTimeline {
 
   togglePlaybackAtPlayhead() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans?.items?.length) return false;
@@ -10092,7 +10102,7 @@ export class ExpandedTimeline {
   }
 
   startInlinePlayback() {
-    if (this.isInlinePlaying()) return this._inlineVideoEl;
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return this._inlineVideoEl;
     if (!this._spans) return null;
     if (this._selectedBridgeBefore) {
       const before = this._selectedBridgeBefore;
@@ -10103,7 +10113,17 @@ export class ExpandedTimeline {
         this._playBridge(brSpan, brEntry.card, brEntry.thumb);
         return this._inlineVideoEl;
       }
+      const compVid = this._composerPreviewVideo(before);
+      if (compVid) {
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        }
+        return compVid;
+      }
     }
+    const openCompVid = this._composerPreviewVideo();
+    if (openCompVid && openCompVid.paused === false) return openCompVid;
     const idx = this._activeClipIndex();
     if (idx != null) {
       const box = this.editor?.state?.boxes?.[idx];
@@ -10156,9 +10176,7 @@ export class ExpandedTimeline {
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
-      const rate = this._effectivePlaybackRate();
-      vid.defaultPlaybackRate = rate;
-      vid.playbackRate = rate;
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
@@ -10224,9 +10242,7 @@ export class ExpandedTimeline {
       vid.loop = !isTrimmed;
       vid.playsInline = true;
       vid.preload = 'auto';
-      const rate = this._effectivePlaybackRate();
-      vid.defaultPlaybackRate = rate;
-      vid.playbackRate = rate;
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';

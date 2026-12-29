@@ -2440,26 +2440,38 @@ test('Studio.shuttle handles J/K/L directly in Expanded Timeline without collaps
     assert.equal(studio.isTimelineExpanded(), true, 'L must not collapse Expanded Timeline');
     assert.equal(et.isInlinePlaying(), true, 'L starts inline playback when idle');
     assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(et._inlineVideoEl.defaultPlaybackRate, 1, 'L sets defaultPlaybackRate alongside playbackRate');
     assert.equal(et._inlineVideoEl.playbackRate, 1);
+    assert.equal(et.playbackRate, 1.5, 'et.playbackRate stays at baseRate during shuttle');
     assert.equal(studio.transport.fwdSpeedEl.hidden, true);
 
     studio.shuttle(1);
     assert.equal(studio.isTimelineExpanded(), true);
     assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(et._inlineVideoEl.defaultPlaybackRate, 2);
     assert.equal(et._inlineVideoEl.playbackRate, 2);
+    assert.equal(et.playbackRate, 1.5);
     assert.equal(studio.transport.fwdSpeedEl.hidden, false);
     assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
 
     studio.shuttle(1);
     assert.equal(studio.isTimelineExpanded(), true);
     assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(et._inlineVideoEl.defaultPlaybackRate, 4);
     assert.equal(et._inlineVideoEl.playbackRate, 4);
     assert.equal(studio.transport.fwdSpeedEl.textContent, '4×');
+
+    // Layout update (applyTimelineExpanded) while already expanded must not clobber active 4x shuttle
+    studio.applyTimelineExpanded();
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(et._inlineVideoEl.defaultPlaybackRate, 4, 'applyTimelineExpanded must not reset active shuttle defaultPlaybackRate');
+    assert.equal(et._inlineVideoEl.playbackRate, 4, 'applyTimelineExpanded must not reset active shuttle playbackRate');
 
     // 2. Selecting a fixed playback speed while at 4x shuttle clears shuttle badge and updates inline rate
     studio.setPlaybackRate(0.5);
     assert.equal(studio.isTimelineExpanded(), true);
     assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(et._inlineVideoEl.defaultPlaybackRate, 0.5);
     assert.equal(et._inlineVideoEl.playbackRate, 0.5);
     assert.equal(studio.transport.fwdSpeedEl.hidden, true);
     assert.equal(studio.transport.rateSelect.value, '0.5');
@@ -2494,7 +2506,7 @@ test('Studio.shuttle handles J/K/L directly in Expanded Timeline without collaps
 
     studio.shuttle(-1);
     assert.equal(studio.shuttleSpeed, -4);
-    assert.equal(editor.playheadFrame, 7);
+    assert.equal(editor.playheadFrame, 6, '-4x reverse shuttle steps 2 frames per tick to avoid 16ms clamping cap');
     assert.equal(studio.transport.revSpeedEl.textContent, '4×');
 
     // 4. Stop shuttle (K): stops reverse shuttle, clears badges, preserves user's chosen rateSelect
@@ -2514,7 +2526,51 @@ test('Studio.shuttle handles J/K/L directly in Expanded Timeline without collaps
     assert.equal(studio._reverseTimer, null);
     assert.equal(studio.transport.revSpeedEl.hidden, true);
 
-    // 6. Unrendered clips: L does not collapse, J still steps playhead backward while staying expanded
+    // 6. Composer bridge preview video is supported by startInlinePlayback() when no bridge card is mounted
+    editor.bridgeStatusOf = (before) => (before === 'c3'
+      ? { video: { file: { filename: 'bridge_c3.mp4', type: 'output' } } }
+      : null);
+    const brSpan = et._spans?.bridgeSpans?.c3;
+    const brEntry = et._bridgeNodes.get('c3');
+    et.openBridgeComposer('c3', brSpan.boxIndex, brEntry.card);
+    et._selectedBridgeBefore = 'c3';
+    et._bridgeNodes.delete('c3');
+    const compVid = et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]');
+    assert.ok(compVid, 'composer bridge preview video exists');
+    compVid.paused = true;
+    compVid.play = () => { compVid.paused = false; return Promise.resolve(); };
+    compVid.pause = () => { compVid.paused = true; };
+    studio.shuttle(1);
+    assert.equal(compVid.paused, false, 'L starts composer bridge preview video');
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(compVid.defaultPlaybackRate, 1);
+    assert.equal(compVid.playbackRate, 1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(compVid.defaultPlaybackRate, 2);
+    assert.equal(compVid.playbackRate, 2);
+    studio.shuttle(0);
+    assert.equal(compVid.paused, true, 'K pauses composer bridge preview video');
+    assert.equal(studio.shuttleSpeed, 0);
+    et.closeComposer();
+    et._selectedBridgeBefore = null;
+
+    // 7. Throwing playbackRate setters (Safari/codec safety) do not break setPlaybackRate or shuttle
+    const throwingVid = {
+      set defaultPlaybackRate(_v) { throw new Error('NotSupportedError'); },
+      set playbackRate(_v) { throw new Error('NotSupportedError'); },
+      play() { return Promise.resolve(); },
+      pause() {},
+    };
+    et._inlineVideoEl = throwingVid;
+    et._playingKey = 'c1';
+    assert.doesNotThrow(() => studio.setPlaybackRate(2));
+    assert.doesNotThrow(() => studio.shuttle(1));
+    et._inlineVideoEl = null;
+    et._playingKey = null;
+    studio.shuttle(0);
+
+    // 8. Unrendered clips: L does not collapse, J still steps playhead backward while staying expanded
     editor.statusOf = () => null;
     editor.bridgeStatusOf = () => null;
     studio.shuttle(1);
