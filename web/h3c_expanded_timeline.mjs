@@ -1,11 +1,11 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=8b79dd536183';
+import * as model from './h3c_timeline_model.mjs?v=8929b332a32a';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8b79dd536183';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=e9eaa39cb1a0';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8929b332a32a';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=de21354b529e';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=55a133bc7b31';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=1ced6206b6c7';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,21 +16,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=1364988bb68e';
+} from './h3c_audio_mix_overlay.mjs?v=ddb4501ad59e';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=759ce5c191c0';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=770212e49efa';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0c194af629be';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=05b6fe326bac';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=124fac9883ed';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8b79dd536183';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8929b332a32a';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=562924ca70e3';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=5006a4a9361b';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import {
   MEMORY_MODES,
@@ -47,8 +47,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=394a12bbc23e';
-import { placeClip } from './h3c_track_editor.mjs?v=991597a12e31';
+} from './h3c_timeline_interactions.mjs?v=a64aff9ce3aa';
+import { placeClip } from './h3c_track_editor.mjs?v=734b76c13d9e';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -4148,7 +4148,7 @@ export class ExpandedTimeline {
 
     // 2. Timeline markers (M) — live lookup by marker.id so edited frames/labels never go stale!
     const markerNodes = [];
-    const maxMarkerFrame = Math.max(0, Math.round(spans.totalFrames || model.totalFrames(this.editor?.state)) - 1);
+    const maxMarkerFrame = Math.max(0, Math.round(spans.baseFrames || model.totalFrames(this.editor?.state)) - 1);
     for (const marker of this.editor?.state?.markers ?? []) {
       const clampedFrame = Math.max(0, Math.min(maxMarkerFrame, Math.round(Number(marker.frame) || 0)));
       const pin = el('button', 'h3cet-marker');

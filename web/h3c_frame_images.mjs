@@ -1,7 +1,7 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8b79dd536183';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=8b79dd536183';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8929b332a32a';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=8929b332a32a';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=385aad750561';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -204,6 +204,7 @@ export class FrameImages {
     const saved=parseState(this.host.read());
     if (serialize(saved)!==serialize(editor.state)) {
       editor.state=saved;
+      editor.setRippleMarkers?.(editor.rippleMarkers!==false);
       const index=saved.boxes.findIndex(box=>box.id===selectedId);
       editor.selected=index>=0?index:Math.min(editor.selected,Math.max(0,saved.boxes.length-1));
     }

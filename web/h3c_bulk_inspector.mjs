@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8b79dd536183';
-import * as videoLayers from './h3c_layers.mjs?v=8b79dd536183';
+import * as model from './h3c_timeline_model.mjs?v=8929b332a32a';
+import * as videoLayers from './h3c_layers.mjs?v=8929b332a32a';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
@@ -272,72 +272,102 @@ function finalizeMultiTrackIfNeeded(state, context) {
 export function applyBulkFrames(state, indices, rawFrames, context) {
   const num = Number(rawFrames);
   if (!Number.isFinite(num) || num <= 0) return { changed: false, skippedImported: 0 };
+  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
+  const bakedTrimIds = new Set();
   let changed = false;
   let skippedImported = 0;
-  for (const idx of indices) {
-    if (!state.boxes[idx]) continue;
-    if (model.isImported(state, idx)) {
-      skippedImported += 1;
-      continue;
+  model.withSuppressedMarkerReconcile(state, () => {
+    for (const idx of indices) {
+      if (!state.boxes[idx]) continue;
+      if (model.isImported(state, idx)) {
+        skippedImported += 1;
+        continue;
+      }
+      if (model.hasRenderableClipEdits(state, idx) && state.boxes[idx].id) {
+        bakedTrimIds.add(state.boxes[idx].id);
+      }
+      const prev = state.boxes[idx].frames;
+      model.setFrames(state, idx, num, context);
+      if (state.boxes[idx].frames !== prev) changed = true;
     }
-    const prev = state.boxes[idx].frames;
-    model.setFrames(state, idx, num, context);
-    if (state.boxes[idx].frames !== prev) changed = true;
+    if (changed) finalizeMultiTrackIfNeeded(state, context);
+  });
+  if (changed && beforeMarkers) {
+    model.reconcileMarkers(state, beforeMarkers, bakedTrimIds.size ? { bakedTrimIds } : undefined);
   }
-  if (changed) finalizeMultiTrackIfNeeded(state, context);
   return { changed, skippedImported };
 }
 
 export function applyBulkExact(state, indices, exact, context) {
   const flag = Boolean(exact);
+  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
+  const bakedTrimIds = new Set();
   let changed = false;
   let skippedImported = 0;
-  for (const idx of indices) {
-    if (!state.boxes[idx]) continue;
-    if (model.isImported(state, idx)) {
-      skippedImported += 1;
-      continue;
+  model.withSuppressedMarkerReconcile(state, () => {
+    for (const idx of indices) {
+      if (!state.boxes[idx]) continue;
+      if (model.isImported(state, idx)) {
+        skippedImported += 1;
+        continue;
+      }
+      if (model.hasRenderableClipEdits(state, idx) && state.boxes[idx].id) {
+        bakedTrimIds.add(state.boxes[idx].id);
+      }
+      const prev = Boolean(state.boxes[idx].exact);
+      const prevFrames = state.boxes[idx].frames;
+      model.setExact(state, idx, flag, context);
+      if (Boolean(state.boxes[idx].exact) !== prev || state.boxes[idx].frames !== prevFrames) changed = true;
     }
-    const prev = Boolean(state.boxes[idx].exact);
-    const prevFrames = state.boxes[idx].frames;
-    model.setExact(state, idx, flag, context);
-    if (Boolean(state.boxes[idx].exact) !== prev || state.boxes[idx].frames !== prevFrames) changed = true;
+    if (changed) finalizeMultiTrackIfNeeded(state, context);
+  });
+  if (changed && beforeMarkers) {
+    model.reconcileMarkers(state, beforeMarkers, bakedTrimIds.size ? { bakedTrimIds } : undefined);
   }
-  if (changed) finalizeMultiTrackIfNeeded(state, context);
   return { changed, skippedImported };
 }
 
 export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
   if (!model.JOINS.includes(kind)) return { changed: false, skippedFirst: false, blockedStack: [] };
+  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
   let changed = false;
   let skippedFirst = false;
   const blockedStack = [];
   const wantsContinue = kind === 'continue' || kind === 'transition';
 
-  for (const idx of indices) {
-    const box = state.boxes[idx];
-    if (!box) continue;
-    if (idx === 0) {
-      skippedFirst = true;
-      continue;
-    }
-    if (wantsContinue) {
-      // Check continuity stacking through videoLayers.continueAfterStack before switching to Continue.
-      const trial = model.parseState(model.serialize(state));
-      model.setJoin(trial, idx, kind, note !== undefined ? note : (trial.boxes[idx].join?.note ?? ''), context);
-      const stackProblem = videoLayers.continueAfterStack(trial, idx - 1);
-      if (stackProblem) {
-        blockedStack.push({ index: idx, message: stackProblem });
+  model.withSuppressedMarkerReconcile(state, () => {
+    for (const idx of indices) {
+      const box = state.boxes[idx];
+      if (!box) continue;
+      if (idx === 0) {
+        skippedFirst = true;
         continue;
       }
+      if (wantsContinue) {
+        // Check continuity stacking through videoLayers.continueAfterStack before switching to Continue.
+        const trial = model.parseState(model.serialize(state));
+        model.setJoin(trial, idx, kind, note !== undefined ? note : (trial.boxes[idx].join?.note ?? ''), context);
+        const stackProblem = videoLayers.continueAfterStack(trial, idx - 1);
+        if (stackProblem) {
+          blockedStack.push({ index: idx, message: stackProblem });
+          continue;
+        }
+      }
+      const prevKind = model.joinKind(box);
+      const prevNote = box.join?.note ?? '';
+      const nextNote = note !== undefined ? note : prevNote;
+      model.setJoin(state, idx, kind, nextNote, context);
+      if (model.joinKind(box) !== prevKind || (box.join?.note ?? '') !== prevNote) changed = true;
     }
-    const prevKind = model.joinKind(box);
-    const prevNote = box.join?.note ?? '';
-    const nextNote = note !== undefined ? note : prevNote;
-    model.setJoin(state, idx, kind, nextNote, context);
-    if (model.joinKind(box) !== prevKind || (box.join?.note ?? '') !== prevNote) changed = true;
-  }
-  if (changed) finalizeMultiTrackIfNeeded(state, context);
+    if (changed) finalizeMultiTrackIfNeeded(state, context);
+  });
+  if (changed && beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
   return { changed, skippedFirst, blockedStack };
 }
 
@@ -418,25 +448,41 @@ export function applyBulkLoras(state, indices, overrides) {
 export function applyPasteAttributes(state, indices, clipboard, selectedGroups, context) {
   if (!clipboard || !indices?.length) return { changed: false, notes: [] };
   const groups = new Set(selectedGroups ?? []);
+  const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+    ? model.snapshotClipPlacements(state)
+    : null;
+  const bakedTrimIds = new Set();
+  if (groups.has('length')) {
+    for (const idx of indices) {
+      if (state.boxes[idx] && !model.isImported(state, idx) && model.hasRenderableClipEdits(state, idx) && state.boxes[idx].id) {
+        bakedTrimIds.add(state.boxes[idx].id);
+      }
+    }
+  }
   let changed = false;
   const notes = [];
 
-  if (groups.has('length')) {
-    const exactRes = applyBulkExact(state, indices, clipboard.exact, context);
-    const framesRes = applyBulkFrames(state, indices, clipboard.frames, context);
-    if (exactRes.changed || framesRes.changed) changed = true;
-    const skipped = Math.max(exactRes.skippedImported, framesRes.skippedImported);
-    if (skipped > 0) {
-      notes.push(`Skipped ${skipped} imported clip${skipped === 1 ? '' : 's'} for length.`);
+  model.withSuppressedMarkerReconcile(state, () => {
+    if (groups.has('length')) {
+      const exactRes = applyBulkExact(state, indices, clipboard.exact, context);
+      const framesRes = applyBulkFrames(state, indices, clipboard.frames, context);
+      if (exactRes.changed || framesRes.changed) changed = true;
+      const skipped = Math.max(exactRes.skippedImported, framesRes.skippedImported);
+      if (skipped > 0) {
+        notes.push(`Skipped ${skipped} imported clip${skipped === 1 ? '' : 's'} for length.`);
+      }
     }
-  }
-  if (groups.has('join')) {
-    const joinRes = applyBulkJoin(state, indices, clipboard.joinKind, context, { note: clipboard.joinNote });
-    if (joinRes.changed) changed = true;
-    if (joinRes.skippedFirst) notes.push('Skipped Clip 1 for cut/join.');
-    if (joinRes.blockedStack.length) {
-      notes.push(`Kept ${joinRes.blockedStack.length} clip${joinRes.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
+    if (groups.has('join')) {
+      const joinRes = applyBulkJoin(state, indices, clipboard.joinKind, context, { note: clipboard.joinNote });
+      if (joinRes.changed) changed = true;
+      if (joinRes.skippedFirst) notes.push('Skipped Clip 1 for cut/join.');
+      if (joinRes.blockedStack.length) {
+        notes.push(`Kept ${joinRes.blockedStack.length} clip${joinRes.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
+      }
     }
+  });
+  if (changed && beforeMarkers) {
+    model.reconcileMarkers(state, beforeMarkers, bakedTrimIds.size ? { bakedTrimIds } : undefined);
   }
   if (groups.has('seed_mode')) {
     const seedRes = applyBulkSeedMode(state, indices, clipboard.seed_mode);

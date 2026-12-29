@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8b79dd536183';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8929b332a32a';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8b79dd536183';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8929b332a32a';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 export const FPS = 24;
@@ -482,6 +482,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
 export function commitClipEditsForRender(state, index, context) {
   const box = state?.boxes?.[index];
   if (!box || !hasRenderableClipEdits(state, index)) return false;
+  const beforeMarkers = captureMarkersBefore(state);
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -528,6 +529,7 @@ export function commitClipEditsForRender(state, index, context) {
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
   }
+  autoReconcileMarkers(state, beforeMarkers, box.id ? { bakedTrimIds: new Set([box.id]) } : undefined);
   return true;
 }
 
@@ -535,7 +537,7 @@ export function setExact(state, index, exact, context) {
   const beforeMarkers = captureMarkersBefore(state);
   const hadEdits = hasRenderableClipEdits(state, index);
   const boxId = state?.boxes?.[index]?.id;
-  if (hadEdits) commitClipEditsForRender(state, index, context);
+  if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
   if (exact) state.boxes[index].exact = true;
   else delete state.boxes[index].exact;
   normalize(state, context);
@@ -547,7 +549,7 @@ export function setFrames(state, index, frames, context) {
   const hadEdits = hasRenderableClipEdits(state, index);
   const boxId = state?.boxes?.[index]?.id;
   const prevVisible = tracks.enabled(state) ? visibleFrames(state, index) : 0;
-  if (hadEdits) commitClipEditsForRender(state, index, context);
+  if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
   const box = state.boxes[index], fresh = isFresh(state, index);
   const most = maxFrames(state);
   box.frames = box.exact ? fitExact(frames, fresh, context, most) : snapFrames(frames, fresh, context, most);
@@ -5427,6 +5429,10 @@ export function withSuppressedMarkerReconcile(state, fn) {
   }
 }
 
+export function isMarkerReconcileSuppressed(state) {
+  return Boolean(state && typeof state === 'object' && _markerReconcileSuppressed.has(state));
+}
+
 export function snapshotClipPlacements(state) {
   const duration = (_, i) => visibleFrames(state, i);
   const raw = tracks.placements(state, duration);
@@ -5452,8 +5458,11 @@ export function snapshotClipPlacements(state) {
   });
   const isTracks = tracks.enabled(state);
   const visibleSpans = isTracks ? tracks.visibleSpans(state, duration) : null;
+  const trackPriority = isTracks
+    ? new Map((state.tracks ?? []).map((t, i) => [t.id, i]))
+    : null;
   const total = totalFrames(state);
-  return { placements, byId, isTracks, visibleSpans, total };
+  return { placements, byId, isTracks, visibleSpans, trackPriority, total };
 }
 
 function captureMarkersBefore(state) {
@@ -5527,15 +5536,54 @@ export function reconcileMarkers(state, beforeSnapshot, options = {}) {
       continue;
     }
 
-    const newP = after.byId.get(oldP.id);
+    let anchorOld = oldP;
+    let newP = after.byId.get(oldP.id);
+    if (!newP && beforeSnapshot.isTracks) {
+      // Topmost cutaway clip was deleted: fall back to the highest-priority surviving clip
+      // covering `f` (e.g. underlying v1 beneath a deleted v2 cutaway).
+      const priority = beforeSnapshot.trackPriority;
+      let best = null;
+      let bestPri = -Infinity;
+      for (const cand of beforeSnapshot.placements) {
+        if (cand.id === oldP.id) continue;
+        if (f < cand.start || f >= cand.end) continue;
+        if (!after.byId.has(cand.id) && !splitRanges?.has(cand.id)) continue;
+        const pri = priority?.get(cand.track) ?? -1;
+        if (pri >= bestPri) {
+          bestPri = pri;
+          best = cand;
+        }
+      }
+      if (best) {
+        anchorOld = best;
+        const fallbackSplit = splitRanges?.get(best.id);
+        if (fallbackSplit?.length) {
+          const fallbackMedia = best.trim_in + (f - best.start);
+          const seg = fallbackSplit.find((s) => fallbackMedia >= s.mediaIn && fallbackMedia < s.mediaOut)
+            ?? (fallbackMedia < fallbackSplit[0].mediaIn ? fallbackSplit[0] : fallbackSplit[fallbackSplit.length - 1]);
+          const childP = seg ? after.byId.get(seg.id) : null;
+          if (childP) {
+            const clampedOffset = childP.visible > 0
+              ? Math.max(0, Math.min(childP.visible - 1, fallbackMedia - seg.mediaIn))
+              : 0;
+            marker.frame = Math.max(0, Math.min(maxFrame, childP.start + clampedOffset));
+            nextMarkers.push(marker);
+          }
+          continue;
+        }
+        newP = after.byId.get(best.id);
+      }
+    }
     if (!newP) {
-      // Owning clip was deleted: drop orphaned marker.
+      // No surviving clip covered `f`: drop orphaned marker.
       continue;
     }
 
-    const targetOffset = bakedTrimIds?.has(oldP.id)
-      ? localOffset
-      : (localMedia - newP.trim_in);
+    const anchorOffset = f - anchorOld.start;
+    const anchorMedia = anchorOld.trim_in + anchorOffset;
+    const targetOffset = bakedTrimIds?.has(anchorOld.id)
+      ? anchorOffset
+      : (anchorMedia - newP.trim_in);
     const clampedOffset = newP.visible > 0
       ? Math.max(0, Math.min(newP.visible - 1, targetOffset))
       : 0;

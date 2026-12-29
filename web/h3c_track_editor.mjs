@@ -1,13 +1,13 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=46136584559a';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=8b79dd536183';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8b79dd536183';
+import * as model from './h3c_timeline_model.mjs?v=8929b332a32a';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8929b332a32a';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=562924ca70e3';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=394a12bbc23e';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5006a4a9361b';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=a64aff9ce3aa';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -150,13 +150,13 @@ export class TrackEditor {
   this.overlap=new OverlapInspector(editor);this.root.append(this.rows,this.overlap.root);
   if(!document.getElementById('h3ct-track-editor-style')){const style=el('style');style.id='h3ct-track-editor-style';style.textContent=CSS;document.head.append(style);}
  }
- mutate(operation) {
+ mutate(operation, {reconcileMarkers=true}={}) {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
   const ripple=this.editor.rippleMarkers!==false;
   model.setMarkerRipple(state,ripple);
-  const beforeMarkers=state.markers?.length?model.snapshotClipPlacements(state):null;
+  const beforeMarkers=reconcileMarkers&&state.markers?.length?model.snapshotClipPlacements(state):null;
   try{const selected=model.withSuppressedMarkerReconcile(state,()=>operation(state));tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
    if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
@@ -823,7 +823,7 @@ export class TrackEditor {
    onEnd:(_e,{dragged})=>{
     if(!dragged)return;
     cleanupUi();
-    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
+    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;},{reconcileMarkers:false});
    },
    onCancel:()=>{
     cleanupUi();

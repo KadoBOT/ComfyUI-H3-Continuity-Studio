@@ -1,6 +1,6 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=8b79dd536183';
+import * as model from './h3c_timeline_model.mjs?v=8929b332a32a';
 import { hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -648,9 +648,12 @@ export function formatShortTimecode(frame, fps = model.FPS) {
 export function buildMarkerIndexEntries(state) {
   const markers = Array.isArray(state?.markers) ? state.markers : [];
   if (!markers.length) return [];
+  const total = model.totalFrames(state);
+  const maxFrame = total > 0 ? total - 1 : null;
   return markers
     .map((marker) => {
-      const frame = Math.max(0, Math.round(Number(marker?.frame) || 0));
+      const raw = Math.max(0, Math.round(Number(marker?.frame) || 0));
+      const frame = maxFrame !== null ? Math.min(maxFrame, raw) : raw;
       const label = String(marker?.label ?? '').trim();
       const notes = String(marker?.notes ?? '').trim();
       const id = String(marker?.id ?? '');

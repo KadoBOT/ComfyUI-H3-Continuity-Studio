@@ -96,7 +96,7 @@ export class StillPromptPreparation {
   }
   usePrepared() {
     this.editor.frameImages?.live();const state=copy(this.editor.state),count=usePreparedStillPrompts(state);if(!count)return;
-    this.invalidate();this.host.undoStep?.();this.editor.state=state;this.editor.commit(false);this.host.undoStep?.();this.refresh();this.render();
+    this.invalidate();this.host.undoStep?.();this.editor.state=state;this.editor.setRippleMarkers?.(this.editor.rippleMarkers!==false);this.editor.commit(false);this.host.undoStep?.();this.refresh();this.render();
   }
   async cancel() {
     if(this.cancelling||!this.host.cancelStillPrompts)return;

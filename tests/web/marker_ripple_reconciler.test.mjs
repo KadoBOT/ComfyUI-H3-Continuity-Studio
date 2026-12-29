@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs';
-import * as tracks from '../../web/h3c_tracks.mjs';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
-import { Studio } from '../../web/h3c_studio.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs?v=8929b332a32a';
+import * as tracks from '../../web/h3c_tracks.mjs?v=2beaad31d4e1';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=3c96eda760c4';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=0c7e2efe0528';
+import { Studio } from '../../web/h3c_studio.mjs?v=81c6404768e4';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=fa352042d199';
+import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=5006a4a9361b';
+import { applyPasteAttributes } from '../../web/h3c_bulk_inspector.mjs?v=23be0f64cb2f';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=9e43acd951ff';
+import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=385aad750561';
 
 function setupDom() {
   installDom();
@@ -105,6 +111,13 @@ function makeEditorHost(initialState) {
     queue: () => {},
     viewUrl: (f) => `/view?file=${encodeURIComponent(f)}`,
     changed: () => {},
+    watch: () => ({}),
+    runningBox: () => null,
+    runningBridge: () => null,
+    progress: () => null,
+    queueCount: () => 0,
+    referenceContext: () => ({}),
+    history: { endGroup() {} },
     undoStep: () => {
       if (undoStack[cursor] !== text) {
         undoStack.splice(cursor + 1);
@@ -436,15 +449,19 @@ test('multi-track edits (ripple delete, lift delete, move, trimClip) reconcile m
   );
 });
 
-test('UI ripple toggle synchronizes compact and expanded buttons and controls edit behavior', () => {
+test('UI ripple toggle synchronizes Studio and standalone toolbar button and controls edit behavior', () => {
   setupDom();
   const state = makeThreeClipState([
     { id: 'm1', frame: 50, label: 'Beat 50', color: '#6ea8fe' },
   ]);
-  const { editor } = makeEditorHost(state);
+  const { host, editor } = makeEditorHost(state);
+  const studio = new Studio();
+  studio.open({ ...host, editor, title: () => 'Test', state: () => 'ready' });
+  const studioToggle = findAll(studio.root, (n) => n.dataset?.action === 'toggle-ripple-markers')[0];
+  assert.equal(studioToggle, editor.rippleMarkersButton);
 
   assert.equal(editor.rippleMarkersButton.getAttribute('aria-pressed'), 'true');
-  editor.rippleMarkersButton.click();
+  studioToggle.dispatchEvent({ type: 'click', target: studioToggle, bubbles: true, preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.rippleMarkers, false);
   assert.equal(editor.rippleMarkersButton.getAttribute('aria-pressed'), 'false');
 
@@ -457,6 +474,7 @@ test('UI ripple toggle synchronizes compact and expanded buttons and controls ed
   // Toggle back ON via setRippleMarkers
   editor.setRippleMarkers(true);
   assert.equal(editor.rippleMarkersButton.getAttribute('aria-pressed'), 'true');
+  studio.close();
 });
 
 test('legacy out-of-bounds markers clamp in Studio.jumpToMarker and compact/expanded ruler renderers', () => {
@@ -522,4 +540,286 @@ test('undo/redo restores both clips and rippled/removed markers atomically in a 
   assert.equal(host.redo(), true);
   assert.equal(editor.state.boxes.length, 2);
   assert.deepEqual(editor.state.markers.map((m) => [m.id, m.frame]), [['m1', 10], ['m3', 51]]);
+});
+
+test('multi-track cutaway deletion re-anchors markers to highest-priority surviving clip and drops only when no clip survives', () => {
+  setupDom();
+  const mtState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Cutaway test',
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+      { id: 'v3', type: 'video', name: 'Video 3' },
+    ],
+    boxes: [
+      { id: 'v1_base', track: 'v1', start: 0, frames: 100, exact: true, prompt: 'Base', cut: true, seed: 1, first: '', last: '' },
+      { id: 'v2_cut', track: 'v2', start: 30, frames: 30, exact: true, prompt: 'Cutaway', cut: true, seed: 2, first: '', last: '' },
+      { id: 'v3_top', track: 'v3', start: 35, frames: 20, exact: true, prompt: 'Top', cut: true, seed: 3, first: '', last: '' },
+      { id: 'v2_gap', track: 'v2', start: 110, frames: 30, exact: true, prompt: 'Over gap', cut: true, seed: 4, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_under_v3', frame: 45, label: 'Under v3+v2+v1', color: '#f0b84a' },
+      { id: 'm_over_gap', frame: 120, label: 'Over gap on v2', color: '#ff8a8a' },
+    ],
+  }));
+
+  const { editor } = makeEditorHost(mtState);
+
+  // 1. Delete v3_top while also moving v2_cut by +5: m_under_v3 re-anchors to highest-priority surviving clip (v2_cut, not v1_base) -> 45 + 5 = 50
+  editor.trackEditor.mutate((s) => {
+    s.boxes = s.boxes.filter((b) => b.id !== 'v3_top');
+    const v2 = s.boxes.find((b) => b.id === 'v2_cut');
+    v2.start += 5;
+    return 'v2_cut';
+  });
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m_under_v3', 50],
+      ['m_over_gap', 120],
+    ],
+  );
+
+  // 2. Delete v2_cut: v1_base ([0, 100)) still survives underneath frame 50 -> marker survives at 50!
+  editor.trackEditor.deleteSelected({ lift: true, ids: ['v2_cut'] });
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m_under_v3', 50],
+      ['m_over_gap', 120],
+    ],
+  );
+
+  // 3. Delete v2_gap (no underlying clip on v1 at frame 120): m_over_gap is dropped!
+  editor.trackEditor.deleteSelected({ lift: true, ids: ['v2_gap'] });
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m_under_v3', 50],
+    ],
+  );
+});
+
+test('ExpandedTimeline marker pins clamp against baseFrames (not output totalFrames) when an inserting bridge is active', () => {
+  setupDom();
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Bridge sequence',
+    boxes: [
+      { id: 'b1', frames: 39, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', frames: 39, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
+    ],
+    bridges: [
+      { before: 'b2', mode: 'insert', frames: 29, seed: 9, prompt: 'Bridge' },
+    ],
+    markers: [
+      { id: 'm_oob', frame: 500, label: 'Legacy OOB', color: '#ff8a8a' },
+    ],
+  }));
+  const { editor } = makeEditorHost(state);
+  const baseTotal = model.totalFrames(editor.state); // 78
+  const expectedMax = baseTotal - 1; // 77 (NOT 78 + 29 - 1 = 106)
+
+  const expanded = new ExpandedTimeline(editor);
+  expanded.active = true;
+  expanded.render();
+  assert.ok(expanded._spans.totalFrames > expanded._spans.baseFrames, 'inserting bridge should inflate output totalFrames');
+  const pin = findAll(expanded.rulerMarkerLayer, (n) => n.dataset?.markerId === 'm_oob')[0];
+  assert.ok(pin, 'expected expanded marker pin to render');
+  assert.equal(pin.dataset.frame, String(expectedMax));
+});
+
+test('multi-track TrackEditor.slipDrag keeps markers stationary via mutate({ reconcileMarkers: false })', () => {
+  setupDom();
+  const mtState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Slip test',
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 56, trim_in: 5, trim_out: 44, prompt: 'V1-A', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', track: 'v1', start: 39, frames: 34, prompt: 'V1-B', cut: false, seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm1', frame: 15, label: 'Mid b1', color: '#f0b84a' },
+      { id: 'm2', frame: 50, label: 'Mid b2', color: '#6ea8fe' },
+    ],
+  }));
+  const { editor } = makeEditorHost(mtState);
+  const ok = editor.trackEditor.mutate(
+    (s) => {
+      model.slipClip(s, 0, 6);
+      return 'b1';
+    },
+    { reconcileMarkers: false },
+  );
+  assert.equal(ok, true);
+  assert.equal(editor.state.boxes[0].trim_in, 11);
+  assert.equal(editor.state.boxes[0].trim_out, 50);
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 15],
+      ['m2', 50],
+    ],
+  );
+});
+
+test('commitClipEditsForRender, splitBox, Studio insert-after, and importVideoBatch relink reconcile markers', async () => {
+  setupDom();
+
+  // 1. commitClipEditsForRender bakes trim_in and reconciles downstream markers while preserving local offset
+  const bakeState = makeThreeClipState([
+    { id: 'm1', frame: 15, label: 'On b1', color: '#f0b84a' },
+    { id: 'm2', frame: 50, label: 'On b2', color: '#6ea8fe' },
+  ]);
+  model.trimClip(bakeState, 0, { trim_in: 5, trim_out: 30 }); // b1 visible 25f [0,25), m1->10, m2->36 (25+11)
+  assert.deepEqual(bakeState.markers.map((m) => [m.id, m.frame]), [['m1', 10], ['m2', 36]]);
+  const baked = model.commitClipEditsForRender(bakeState, 0, 39);
+  assert.equal(baked, true);
+  // b1 has continuing follower b2, so commitClipEditsForRender snaps 25 -> 22 (17+5): m1 stays at 10, m2 shifts to 22 + 11 = 33
+  assert.deepEqual(bakeState.markers.map((m) => [m.id, m.frame]), [['m1', 10], ['m2', 33]]);
+
+  // 2. splitBox (h3c_shot_split.mjs) splits multi-shot clip and maps markers to left/right halves + downstream
+  const splitState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Split test',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 73,
+        prompt: '[Shot 1] Wide alley.\n[Shot 2] At 00:01.500, Close-up on hand.',
+        cut: true,
+        seed: 1,
+        first: '',
+        last: '',
+      },
+      { id: 'b2', frames: 34, prompt: 'Next', cut: false, seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_left', frame: 10, label: 'Shot 1', color: '#f0b84a' },
+      { id: 'm_right', frame: 55, label: 'Shot 2', color: '#6ea8fe' },
+      { id: 'm_down', frame: 85, label: 'Clip 2 (offset 12)', color: '#7cd4a7' },
+    ],
+  }));
+  const timing = splitBox(splitState, 0, 2, 39);
+  const b2Start = tracks.startFrame(splitState, 'b2', (_, i) => model.visibleFrames(splitState, i));
+  assert.equal(splitState.markers.find((m) => m.id === 'm_left').frame, 10);
+  assert.equal(splitState.markers.find((m) => m.id === 'm_right').frame, timing.left + (55 - (timing.cut + (timing.carry ? 1 : 0))));
+  assert.equal(splitState.markers.find((m) => m.id === 'm_down').frame, b2Start + 12);
+
+  // 3. Studio._insertOutlineClipAfter (single-track) shifts downstream markers
+  const insertState = makeThreeClipState([
+    { id: 'm1', frame: 10, label: 'Clip 1', color: '#f0b84a' },
+    { id: 'm2', frame: 50, label: 'Clip 2 (offset 11)', color: '#6ea8fe' },
+  ]);
+  const { host, editor } = makeEditorHost(insertState);
+  const studio = new Studio();
+  studio.open({ ...host, editor, title: () => 'Test', state: () => 'ready' });
+  studio._insertOutlineClipAfter(0);
+  const b2AfterInsert = tracks.startFrame(editor.state, 'b2', (_, i) => model.visibleFrames(editor.state, i));
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 10],
+      ['m2', b2AfterInsert + 11],
+    ],
+  );
+  studio.close();
+
+  // 4. importVideoBatch relink shifts downstream markers when relinked clip duration changes
+  const relinkState = makeThreeClipState([
+    { id: 'm1', frame: 10, label: 'Clip 1', color: '#f0b84a' },
+    { id: 'm2', frame: 50, label: 'Clip 2 (offset 11)', color: '#6ea8fe' },
+  ]);
+  await importVideoBatch(
+    [{ name: 'new.mp4', type: 'video/mp4' }],
+    {
+      state: relinkState,
+      host: {
+        importVideo: async () => ({ box_id: 'b1', frames: 60, entry: { source_name: 'new.mp4', created: 't1' } }),
+        setActiveTake: () => {},
+      },
+      relinkIndex: 0,
+    },
+  );
+  assert.deepEqual(
+    relinkState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 10],
+      ['m2', 60 + 11],
+    ],
+  );
+});
+
+test('composite applyPasteAttributes and multi-select single-track move avoid intermediate premature clamping', () => {
+  setupDom();
+
+  // 1. applyPasteAttributes changing exact=false + frames=73 on Clip 1 & Clip 2 without prematurely clamping Clip 3 marker
+  const pasteState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Paste test',
+    boxes: [
+      { id: 'b1', frames: 39, exact: true, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', frames: 34, exact: true, prompt: 'Shot 2', cut: false, seed: 2, first: '', last: '' },
+      { id: 'b3', frames: 34, prompt: 'Shot 3', cut: false, seed: 3, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm3', frame: 95, label: 'Clip 3 (offset 22)', color: '#7cd4a7' },
+    ],
+  }));
+  applyPasteAttributes(pasteState, [0, 1], { exact: false, frames: 73 }, ['length'], 39);
+  const b3Start = tracks.startFrame(pasteState, 'b3', (_, i) => model.visibleFrames(pasteState, i));
+  assert.equal(pasteState.markers[0].frame, b3Start + 22);
+
+  // 2. Multi-select single-track move() reconciles once after all selected clips finish moving
+  const moveState = makeThreeClipState([
+    { id: 'm1', frame: 10, label: 'Clip 1 (offset 10)', color: '#f0b84a' },
+    { id: 'm2', frame: 50, label: 'Clip 2 (offset 11)', color: '#6ea8fe' },
+    { id: 'm3', frame: 85, label: 'Clip 3 (offset 12)', color: '#7cd4a7' },
+  ]);
+  const { editor } = makeEditorHost(moveState);
+  editor.selected = 0;
+  editor.selectedIds = new Set(['b1', 'b2']);
+  editor.move(+1);
+  // Order becomes: b3, b1, b2
+  const sB3 = tracks.startFrame(editor.state, 'b3', (_, i) => model.visibleFrames(editor.state, i));
+  const sB1 = tracks.startFrame(editor.state, 'b1', (_, i) => model.visibleFrames(editor.state, i));
+  const sB2 = tracks.startFrame(editor.state, 'b2', (_, i) => model.visibleFrames(editor.state, i));
+  assert.deepEqual(
+    editor.state.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m3', sB3 + 12],
+      ['m1', sB1 + 10],
+      ['m2', sB2 + 11],
+    ],
+  );
+});
+
+test('buildMarkerIndexEntries clamps legacy OOB markers and StillPromptPreparation.usePrepared preserves ripple pref', () => {
+  setupDom();
+  const state = makeThreeClipState([
+    { id: 'm_oob', frame: 999, label: 'Legacy OOB', color: '#ff8a8a' },
+  ]);
+  const entries = buildMarkerIndexEntries(state);
+  assert.equal(entries[0].frame, model.totalFrames(state) - 1);
+
+  // StillPromptPreparation.usePrepared swaps editor.state: rippleMarkers=false must remain applied to new state
+  const { editor } = makeEditorHost(state);
+  editor.setRippleMarkers(false);
+  assert.equal(model.getMarkerRipple(editor.state), false);
+  editor.state.boxes[0].previews = [{ target: { kind: 'first' }, still_prompt: 'Old manual prompt' }];
+  editor.state.still_prompt_preparation = {
+    version: 1,
+    instructions: '',
+    source: {},
+    prompts: [{ prompt: 'Prepared still prompt', members: [{ box: 'b1', target: { kind: 'first' } }] }],
+  };
+  editor.commit(false);
+  const prevState = editor.state;
+  const prep = new StillPromptPreparation(editor, () => {});
+  prep.usePrepared();
+  assert.notEqual(editor.state, prevState, 'usePrepared should swap editor.state');
+  assert.equal(editor.rippleMarkers, false);
+  assert.equal(model.getMarkerRipple(editor.state), false);
 });
