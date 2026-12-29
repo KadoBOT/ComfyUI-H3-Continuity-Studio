@@ -210,7 +210,7 @@ class ProjectTools(ToolGroup):
         test_fraction: Annotated[float, Field(ge=0.0, le=0.5)] = 0.25,
         split_seed: int = 42,
     ) -> dict[str, Any]:
-        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."""
+        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Automatically includes missing immediate `carried_from` parent clips as context-only `lineage_parent` records when `include_lineage_parents=True` (default). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."""
         provided = sum(
             1 for flag in (project_id is not None, project_ids is not None, folder is not None) if flag
         )

@@ -102,7 +102,8 @@ const CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
   word-break: break-all; color: #f0f3f8;
 }
-.h3cd-result-pairs { font-size: 12px; color: #d5f2df; }
+.h3cd-result-pairs { font-size: 12px; color: inherit; }
+.h3cd-result-pairs[data-has-orphans="true"] { color: #f8e2b5; }
 .h3cd-result-splits { font-size: 12px; color: #c5ccd8; }
 .h3cd-skipped-projects {
   margin-top: 2px; padding: 8px 10px; border-radius: 5px; font-size: 12px;
@@ -600,7 +601,9 @@ export class DatasetExportDialog {
             parts.push(`${orphaned} ${orphaned === 1 ? 'continuation' : 'continuations'} missing parent clip`);
           }
           pairSummaryText = `${parts.join(' · ')}.`;
-          resultBox.append(el('div', 'h3cd-result-pairs', pairSummaryText));
+          const pairsEl = el('div', 'h3cd-result-pairs', pairSummaryText);
+          if (orphaned > 0) pairsEl.setAttribute('data-has-orphans', 'true');
+          resultBox.append(pairsEl);
         }
         if (dest) {
           resultBox.append(el('div', 'h3cd-result-path', isPreview ? `Target folder: ${dest}` : dest));

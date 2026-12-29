@@ -159,6 +159,9 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   findAll(pairDialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
   await flush();
   const pairResultBox = pairDialog.querySelector('.h3cd-result');
+  const pairLine = findAll(pairResultBox, (n) => n.className === 'h3cd-result-pairs')[0];
+  assert.ok(pairLine);
+  assert.equal(pairLine.getAttribute('data-has-orphans'), 'true');
   assert.match(pairResultBox.textContent, /4 verified pairs/);
   assert.match(pairResultBox.textContent, /4 parent clips included for pairs/);
   assert.match(pairResultBox.textContent, /1 continuation missing parent clip/);

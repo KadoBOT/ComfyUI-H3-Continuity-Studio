@@ -746,8 +746,8 @@ def _filter_sequence_candidates(
             skipped.append(rec)
             if curation_eligible and isinstance(entry, dict):
                 cand_created = entry.get("created")
-                if isinstance(cand_created, str) and cand_created:
-                    curation_skipped_by_created.setdefault(cand_created, []).append((skip_idx, item))
+                if isinstance(cand_created, str) and cand_created.strip():
+                    curation_skipped_by_created.setdefault(cand_created.strip(), []).append((skip_idx, item))
 
         if source == "take" and active_only:
             _skip("active_only", curation_eligible=True)
@@ -772,8 +772,9 @@ def _filter_sequence_candidates(
             _skip("missing_latent")
             continue
 
-        created = entry.get("created")
-        if isinstance(created, str) and created:
+        raw_created = entry.get("created")
+        created = raw_created.strip() if isinstance(raw_created, str) and raw_created.strip() else None
+        if created:
             if created in seen:
                 _skip("duplicate_created")
                 continue
@@ -783,7 +784,9 @@ def _filter_sequence_candidates(
             _skip("duplicate_created")
             continue
 
-        mark_rec = marks_map.get(created) if isinstance(created, str) else None
+        mark_rec = marks_map.get(raw_created) if isinstance(raw_created, str) else None
+        if mark_rec is None and created is not None:
+            mark_rec = marks_map.get(created)
         rating = int(mark_rec.get("rating", 0)) if isinstance(mark_rec, dict) else 0
         tag = str(mark_rec.get("tag", "")) if isinstance(mark_rec, dict) else ""
 
@@ -800,8 +803,9 @@ def _filter_sequence_candidates(
             continue
 
         carried_from = entry.get("carried_from")
+        has_carried_from = isinstance(carried_from, str) and bool(carried_from.strip())
         context_frames = int(entry.get("context_frames") or 0)
-        if continuation_only and not (carried_from or context_frames > 0):
+        if continuation_only and not (has_carried_from or context_frames > 0):
             _skip("not_continuation", curation_eligible=True)
             continue
 
@@ -815,7 +819,7 @@ def _filter_sequence_candidates(
             _skip(header_error)
             continue
 
-        if isinstance(created, str) and created:
+        if created:
             seen.add(created)
         seen_latents.add(norm_latent)
 
@@ -846,11 +850,19 @@ def _filter_sequence_candidates(
         primary_matches = list(matched)
         for sample in primary_matches:
             child_entry = sample["entry"]
+            if int(child_entry.get("context_frames") or 0) <= 0:
+                continue
             parent_created = child_entry.get("carried_from")
             if not isinstance(parent_created, str) or not parent_created.strip():
                 continue
             parent_created = parent_created.strip()
-            if parent_created == child_entry.get("created") or parent_created in seen:
+            raw_child_created = child_entry.get("created")
+            child_created = (
+                raw_child_created.strip()
+                if isinstance(raw_child_created, str) and raw_child_created.strip()
+                else None
+            )
+            if parent_created == child_created or parent_created in seen:
                 continue
             for skip_idx, p_item in curation_skipped_by_created.get(parent_created, ()):
                 if skip_idx in promoted_skip_indices:
@@ -885,7 +897,10 @@ def _filter_sequence_candidates(
                 seen_latents.add(p_norm_latent)
                 promoted_skip_indices.add(skip_idx)
 
-                p_mark = marks_map.get(parent_created)
+                p_raw_created = p_entry.get("created")
+                p_mark = marks_map.get(p_raw_created) if isinstance(p_raw_created, str) else None
+                if p_mark is None:
+                    p_mark = marks_map.get(parent_created)
                 p_rating = int(p_mark.get("rating", 0)) if isinstance(p_mark, dict) else 0
                 p_tag = str(p_mark.get("tag", "")) if isinstance(p_mark, dict) else ""
                 p_prompt, p_spec = _resolve_prompt(p_entry, boxes_by_id, layers_by_key)
@@ -1119,8 +1134,8 @@ def _summarize_lineage_counts(records: list[dict[str, Any]]) -> tuple[int, int, 
         entry = rec["entry"] if isinstance(rec.get("entry"), dict) else rec
         seq_key = str(rec.get("sequence") or "")
         created = entry.get("created")
-        if isinstance(created, str) and created:
-            created_by_seq.setdefault(seq_key, set()).add(created)
+        if isinstance(created, str) and created.strip():
+            created_by_seq.setdefault(seq_key, set()).add(created.strip())
 
     verified_pair_count = 0
     orphaned_continuation_count = 0
@@ -1133,8 +1148,10 @@ def _summarize_lineage_counts(records: list[dict[str, Any]]) -> tuple[int, int, 
         if context_frames <= 0 or not isinstance(carried_from, str) or not carried_from.strip():
             continue
         parent_id = carried_from.strip()
+        raw_created = entry.get("created")
+        own_created = raw_created.strip() if isinstance(raw_created, str) and raw_created.strip() else None
         seq_key = str(rec.get("sequence") or "")
-        if parent_id != entry.get("created") and parent_id in created_by_seq.get(seq_key, ()):
+        if parent_id != own_created and parent_id in created_by_seq.get(seq_key, ()):
             verified_pair_count += 1
         else:
             orphaned_continuation_count += 1

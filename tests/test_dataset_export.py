@@ -2178,6 +2178,97 @@ class DatasetExportTest(unittest.TestCase):
         self.assertEqual(cli_res["verified_pair_count"], 0)
         self.assertEqual(cli_res["orphaned_continuation_count"], 1)
 
+    def test_lineage_closure_whitespace_context_frames_dry_run_parity_and_non_bool_rejection(self):
+        """Whitespace-padded IDs match, context_frames==0 skips parent closure, dry_run matches real counts, and non-bool is rejected."""
+        # 1. Non-bool include_lineage_parents is rejected
+        for bad_val in ("false", "true", 1, 0, None):
+            with self.assertRaises(ValueError):
+                dataset_export.export_sequence_dataset(
+                    self.seq_dir,
+                    os.path.join(self.tmp.name, "exports", "bad_bool"),
+                    include_lineage_parents=bad_val,  # type: ignore[arg-type]
+                    dry_run=True,
+                )
+
+        # 2. Whitespace-padded created / carried_from resolves in Pass 2 and _summarize_lineage_counts
+        ws_seq = os.path.join(self.tmp.name, "h3_sequences", "ws_lineage_seq")
+        os.makedirs(ws_seq, exist_ok=True)
+        seg1 = {
+            "index": 1, "stem": "seg_0001", "frames": 81, "context_frames": 0, "played": 81,
+            "created": "  2026-12-01T10:00:00  ",
+        }
+        seg2 = {
+            "index": 2, "stem": "seg_0002", "frames": 97, "context_frames": 22, "played": 75,
+            "created": " 2026-12-01T10:01:00 ",
+            "carried_from": "\t2026-12-01T10:00:00 ",
+        }
+        with open(os.path.join(ws_seq, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": "ws_lineage_seq", "segments": [seg1, seg2], "takes": []}, handle)
+        _write_fake_safetensors(os.path.join(ws_seq, "seg_0001.safetensors"), seg1)
+        _write_fake_safetensors(os.path.join(ws_seq, "seg_0002.safetensors"), seg2)
+        with open(os.path.join(ws_seq, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(
+                {"version": 1, "takes": {seg1["created"]: {"rating": 1, "tag": ""}, seg2["created"]: {"rating": 5, "tag": ""}}},
+                handle,
+            )
+
+        ws_out = os.path.join(self.tmp.name, "exports", "ws_lineage_out")
+        dry_ws = dataset_export.export_sequence_dataset(
+            ws_seq, ws_out, min_rating=4, continuation_only=True, dry_run=True
+        )
+        real_ws = dataset_export.export_sequence_dataset(
+            ws_seq, ws_out, min_rating=4, continuation_only=True, dry_run=False
+        )
+        for key in ("sample_count", "lineage_parent_count", "verified_pair_count", "orphaned_continuation_count"):
+            self.assertEqual(dry_ws[key], real_ws[key], f"dry_run parity mismatch on {key}")
+        self.assertEqual(real_ws["sample_count"], 2)
+        self.assertEqual(real_ws["lineage_parent_count"], 1)
+        self.assertEqual(real_ws["verified_pair_count"], 1)
+        self.assertEqual(real_ws["orphaned_continuation_count"], 0)
+
+        # 3. Primary with context_frames == 0 and non-empty carried_from does NOT pull in unused lineage_parent
+        zctx_seq = os.path.join(self.tmp.name, "h3_sequences", "zero_ctx_seq")
+        os.makedirs(zctx_seq, exist_ok=True)
+        z1 = {"index": 1, "stem": "seg_0001", "frames": 81, "context_frames": 0, "played": 81, "created": "2026-12-02T10:00:00"}
+        z2 = {
+            "index": 2, "stem": "seg_0002", "frames": 81, "context_frames": 0, "played": 81,
+            "created": "2026-12-02T10:01:00", "carried_from": "2026-12-02T10:00:00",
+        }
+        with open(os.path.join(zctx_seq, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": "zero_ctx_seq", "segments": [z1, z2], "takes": []}, handle)
+        _write_fake_safetensors(os.path.join(zctx_seq, "seg_0001.safetensors"), z1)
+        _write_fake_safetensors(os.path.join(zctx_seq, "seg_0002.safetensors"), z2)
+        with open(os.path.join(zctx_seq, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(
+                {"version": 1, "takes": {z1["created"]: {"rating": 1, "tag": ""}, z2["created"]: {"rating": 5, "tag": ""}}},
+                handle,
+            )
+
+        zctx_out = os.path.join(self.tmp.name, "exports", "zctx_out")
+        res_zctx = dataset_export.export_sequence_dataset(zctx_seq, zctx_out, min_rating=4, continuation_only=True)
+        self.assertEqual(res_zctx["sample_count"], 1)
+        self.assertEqual(res_zctx["lineage_parent_count"], 0)
+        self.assertEqual(res_zctx["verified_pair_count"], 0)
+        self.assertEqual(res_zctx["orphaned_continuation_count"], 0)
+
+        # 4. Corpus dry_run vs real export lineage-count parity
+        corpus_sources = [
+            {"sequence_folder": ws_seq, "project_metadata": {"id": "p_ws", "sequence": "ws_lineage_seq"}},
+            {"sequence_folder": zctx_seq, "project_metadata": {"id": "p_zctx", "sequence": "zero_ctx_seq"}},
+        ]
+        corpus_out = os.path.join(self.tmp.name, "exports", "corpus_parity")
+        dry_corp = dataset_export.export_sequences_dataset(
+            corpus_sources, corpus_out, min_rating=4, continuation_only=True, dry_run=True
+        )
+        real_corp = dataset_export.export_sequences_dataset(
+            corpus_sources, corpus_out, min_rating=4, continuation_only=True, dry_run=False
+        )
+        for key in ("sample_count", "lineage_parent_count", "verified_pair_count", "orphaned_continuation_count"):
+            self.assertEqual(dry_corp[key], real_corp[key], f"corpus dry_run parity mismatch on {key}")
+        self.assertEqual(real_corp["lineage_parent_count"], 1)
+        self.assertEqual(real_corp["verified_pair_count"], 1)
+        self.assertEqual(real_corp["orphaned_continuation_count"], 0)
+
     def test_folder_corpus_skips_unrendered_projects_while_explicit_ids_stay_strict(self):
         """Folder export skips draft/unrendered projects and reports skipped_projects; explicit project_ids fails fast."""
         _seq_a_dir, _meta_a, tl_a = self._build_extra_sequence("alpha_seq")

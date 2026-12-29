@@ -817,6 +817,189 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(strict_bundle["meta"]["num_orphaned_continuations"], 4)
             self.assertTrue(any("could not resolve carried_from parent" in msg for msg in cm.output))
 
+    def test_lineage_parent_loader_edge_cases_empty_primary_splits_dedup_whitespace_and_context_frames(self) -> None:
+        import types
+
+        from tools.training import dataset as train_ds
+        from tools.training import train as train_mod
+
+        def _write_bundle(bundle_dir: Path, seq_name: str, records: list[dict[str, Any]], tensors: dict[str, torch.Tensor]) -> None:
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True, exist_ok=True)
+            for fname, tensor in tensors.items():
+                save_file({"video": tensor}, str(samples_dir / fname))
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "sequence": seq_name,
+                        "samples_dir": "samples",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (bundle_dir / "manifest.jsonl").open("w", encoding="utf-8") as handle:
+                for rec in records:
+                    handle.write(json.dumps(rec) + "\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Empty-primary sequence with only a lineage_parent must NOT steal the test split slot
+            #    or crash train._load_dataset_splits().
+            splits_root = root / "empty_primary_splits"
+            torch.manual_seed(201)
+            t_lat = torch.randn(1, 24, 17, 16, 24)
+            _write_bundle(
+                splits_root / "b_seq_a",
+                "seq_a",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_a", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-01T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                splits_root / "b_seq_b",
+                "seq_b",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_b", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-02T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                splits_root / "b_seq_orphan_parent",
+                "seq_orphan_parent",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_orphan_parent", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-03T00:00:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            ds_splits = train_ds.build_dataset_bundle(
+                splits_root, held_out_sequences=["seq_orphan_parent"], max_per_sequence=None
+            )
+            self.assertEqual(ds_splits["meta"]["num_lineage_parents"], 0)
+            self.assertNotIn("seq_orphan_parent", ds_splits["meta"]["split_assignments"])
+            self.assertGreaterEqual(ds_splits["meta"]["num_train_clips"], 1)
+            self.assertGreaterEqual(ds_splits["meta"]["num_test_clips"], 1)
+            tr_clips, te_clips, _tr_pairs, _te_pairs, _meta = train_mod._load_dataset_splits(
+                splits_root,
+                recipe=types.SimpleNamespace(dataset={"held_out_sequences": ["seq_orphan_parent"]}),  # type: ignore[arg-type]
+            )
+            self.assertGreaterEqual(len(tr_clips), 1)
+            self.assertGreaterEqual(len(te_clips), 1)
+
+            # 2) Cross-bundle dedup: same created as primary in Bundle A and lineage_parent in Bundle B
+            #    must not load lineage_parent twice or overwrite primary in by_created.
+            dedup_root = root / "dedup_bundles"
+            _write_bundle(
+                dedup_root / "bundle_a",
+                "shared_seq",
+                [
+                    {
+                        "sample_id": "seg_0001_primary", "sequence": "shared_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-04T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                dedup_root / "bundle_b",
+                "shared_seq",
+                [
+                    {
+                        "sample_id": "seg_0001_parent", "sequence": "shared_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-04T00:00:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "seg_0002", "sequence": "shared_seq", "index": 2, "frames": 56,
+                        "context_frames": 22, "created": "2026-12-04T00:01:00Z",
+                        "carried_from": "2026-12-04T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0002.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat, "seg_0002.safetensors": t_lat},
+            )
+            ds_dedup = train_ds.build_dataset_bundle(dedup_root, max_per_sequence=None)
+            self.assertEqual(ds_dedup["meta"]["num_clips"], 2)
+            self.assertEqual(ds_dedup["meta"]["num_lineage_parents"], 0)
+            self.assertEqual(ds_dedup["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(ds_dedup["continuation_pairs"][0]["prev_sample_id"], "seg_0001_primary")
+
+            # 3) Whitespace-padded created/carried_from resolves cleanly, context_frames==0 does not load
+            #    unused lineage_parent, and Pass 2 rejects self-reference by value across distinct records.
+            edge_dir = root / "edge_bundle"
+            _write_bundle(
+                edge_dir,
+                "edge_seq",
+                [
+                    # Whitespace-padded parent + child -> verified pair
+                    {
+                        "sample_id": "ws_parent", "sequence": "edge_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "  2026-12-05T00:00:00Z  ", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/ws_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "ws_child", "sequence": "edge_seq", "index": 2, "frames": 56,
+                        "context_frames": 22, "created": " 2026-12-05T00:01:00Z ",
+                        "carried_from": "\t2026-12-05T00:00:00Z ", "sample_role": "primary",
+                        "files": {"latent": "samples/ws_child.safetensors"},
+                    },
+                    # context_frames == 0 with non-empty carried_from -> unused parent must NOT be loaded
+                    {
+                        "sample_id": "unused_parent", "sequence": "edge_seq", "index": 3, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:02:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/unused_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "zero_ctx_child", "sequence": "edge_seq", "index": 4, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:03:00Z",
+                        "carried_from": "2026-12-05T00:02:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/zero_ctx_child.safetensors"},
+                    },
+                    # Distinct primary records sharing the same created value -> Pass 2 rejects self-ref by value
+                    {
+                        "sample_id": "self_a", "sequence": "edge_seq", "index": 5, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_a.safetensors"},
+                    },
+                    {
+                        "sample_id": "self_b", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "context_frames": 22, "created": "2026-12-05T00:04:00Z",
+                        "carried_from": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_b.safetensors"},
+                    },
+                ],
+                {
+                    "ws_parent.safetensors": t_lat,
+                    "ws_child.safetensors": t_lat,
+                    "unused_parent.safetensors": t_lat,
+                    "zero_ctx_child.safetensors": t_lat,
+                    "self_a.safetensors": t_lat,
+                    "self_b.safetensors": t_lat,
+                },
+            )
+            with self.assertLogs("tools.training.dataset", level="WARNING"):
+                ds_edge = train_ds.build_dataset_bundle(edge_dir, max_per_sequence=None)
+            self.assertEqual(ds_edge["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(ds_edge["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(ds_edge["meta"]["num_orphaned_continuations"], 1)
+            self.assertEqual(ds_edge["continuation_pairs"][0]["curr_sample_id"], "ws_child")
+            self.assertEqual(ds_edge["continuation_pairs"][0]["prev_sample_id"], "ws_parent")
+
     def test_multi_project_corpus_export_preserves_sequences_splits_caps_and_metadata(self) -> None:
         from h3_continuity.dataset_export import export_sequences_dataset
 

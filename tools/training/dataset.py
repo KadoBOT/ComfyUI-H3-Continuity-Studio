@@ -426,6 +426,7 @@ def _load_h3c_bundles(
         seq_samples = loaded_by_seq.setdefault(seq_name, [])
         primary_loaded = 0
         needed_parents: set[str] = set()
+        loaded_created: set[str] = set()
 
         for bdir, st_path, proj, rec in primary_entries:
             if per_seq_limit is not None and primary_loaded >= per_seq_limit:
@@ -443,9 +444,9 @@ def _load_h3c_bundles(
             ctx_frames = int(rec.get("context_frames") or 0)
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
+            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
             carried_from = (
-                rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
+                _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
             )
             rating = int(rec.get("rating") or 0)
             tag = str(rec.get("tag") or "")
@@ -505,12 +506,14 @@ def _load_h3c_bundles(
                 }
             )
             primary_loaded += 1
-            if carried_from:
-                needed_parents.add(carried_from.strip())
+            if created:
+                loaded_created.add(created)
+            if ctx_frames > 0 and carried_from and carried_from != created:
+                needed_parents.add(carried_from)
 
         for bdir, st_path, _proj, rec in parent_entries:
-            created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
-            if per_seq_limit is not None and (not created or created not in needed_parents):
+            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
+            if not created or created not in needed_parents or created in loaded_created:
                 continue
 
             with safe_open(str(st_path), framework="pt", device="cpu") as f:
@@ -525,10 +528,11 @@ def _load_h3c_bundles(
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
             carried_from = (
-                rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
+                _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
             )
             rating = int(rec.get("rating") or 0)
 
+            loaded_created.add(created)
             num_lineage_parents += 1
             seq_samples.append(
                 {
@@ -544,7 +548,11 @@ def _load_h3c_bundles(
                 }
             )
 
-    loaded_sequences = sorted(seq for seq, samples in loaded_by_seq.items() if samples)
+    loaded_sequences = sorted(
+        seq
+        for seq, samples in loaded_by_seq.items()
+        if any(s.get("sample_role") != "lineage_parent" for s in samples)
+    )
     if loaded_sequences != sorted_sequences:
         loaded_seq_set = set(loaded_sequences)
         pruned_exported = {s: v for s, v in exported_splits.items() if s in loaded_seq_set}
@@ -563,17 +571,25 @@ def _load_h3c_bundles(
     # Pass 2: Build lineage-verified continuation_pairs per resolved sequence
     for seq_name, seq_samples in loaded_by_seq.items():
         split_label = splits.get(seq_name, "train")
-        by_created: dict[str, dict[str, Any]] = {
-            s["created"]: s for s in seq_samples if isinstance(s.get("created"), str) and s["created"]
-        }
+        by_created: dict[str, dict[str, Any]] = {}
+        for s in seq_samples:
+            s_created = _clean_label(s.get("created")) if isinstance(s.get("created"), str) else None
+            if s_created and s_created not in by_created:
+                by_created[s_created] = s
         for curr in seq_samples:
             if curr.get("sample_role") == "lineage_parent":
                 continue
-            carried_from = curr.get("carried_from")
+            carried_from = _clean_label(curr.get("carried_from")) if isinstance(curr.get("carried_from"), str) else None
             if curr["context_frames"] <= 0 or not carried_from:
                 continue
             parent = by_created.get(carried_from)
-            if parent is None or parent is curr:
+            curr_created = _clean_label(curr.get("created")) if isinstance(curr.get("created"), str) else None
+            parent_created = (
+                _clean_label(parent.get("created"))
+                if parent is not None and isinstance(parent.get("created"), str)
+                else None
+            )
+            if parent is None or parent is curr or (curr_created is not None and parent_created == curr_created):
                 num_orphaned_continuations += 1
                 logger.warning(
                     "Continuation sample %s in sequence %s could not resolve carried_from parent %r; skipping pair.",
