@@ -412,49 +412,353 @@ def _normalize_seed_in_dict(obj: dict[str, Any]) -> None:
         obj['seed'] = parse_uint64_seed(obj['seed'])
 
 
-def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
+_PATCH_KINDS = ('ai_chunk', 'take', 'audio_patch', 'keyframe_chunk')
+_PREVIEW_PNG_RE = re.compile(r'^[A-Za-z0-9_-]+\.png$')
+_SHA256_HEX_RE = re.compile(r'^[a-f0-9]{64}$')
+_UNSAFE_FILENAME_RE = re.compile(r'[\\/:\x00]')
+
+
+def _is_finite_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _snap_frames(raw_len: int, fresh: bool) -> int:
+    offset = 5 if fresh else 0
+    return 17 * max(1, round((raw_len - offset) / 17)) + offset
+
+
+def _box_is_fresh_with_candidate(
+    tl: dict[str, Any],
+    index: int | None,
+    candidate: dict[str, Any],
+    *,
+    replacing: bool = True,
+) -> bool:
+    if bool(candidate.get('cut')):
+        return True
+    boxes = list(tl.get('boxes') or [])
+    if replacing and index is not None and 0 <= index < len(boxes):
+        boxes[index] = candidate
+        probe_idx = index
+    else:
+        insert_at = index if index is not None and 0 <= index <= len(boxes) else len(boxes)
+        boxes.insert(insert_at, candidate)
+        probe_idx = insert_at
+    probe_tl = {**tl, 'boxes': boxes}
+    return _is_fresh(probe_tl, probe_idx)
+
+
+def _box_base_frames(box: dict[str, Any], *, fresh: bool | None = None) -> int | None:
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict):
+        freeze_frames = freeze.get('frames', 24)
+        if type(freeze_frames) is int and freeze_frames >= 1:
+            return freeze_frames
+    raw_frames = box.get('frames')
+    if _is_finite_number(raw_frames) and float(raw_frames) > 0:
+        raw_len = round(float(raw_frames))
+    else:
+        raw_seconds = box.get('seconds')
+        if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
+            raw_len = round(float(raw_seconds) * 24)
+        else:
+            return None
+    if bool(box.get('exact')) or bool(box.get('imported')):
+        return raw_len
+    if fresh is not None:
+        return _snap_frames(raw_len, fresh)
+    return raw_len
+
+
+def _validate_spatial_mask_file(file_desc: Any, label: str = 'spatial_mask.file') -> None:
+    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
+        raise StudioError(f'{label} must be a PNG file descriptor object.', code='invalid_arguments')
+    filename = file_desc['filename'].strip()
+    raw_subfolder = file_desc.get('subfolder', '')
+    if raw_subfolder is not None and not isinstance(raw_subfolder, str):
+        raise StudioError(f'{label} subfolder must be a string.', code='invalid_arguments')
+    subfolder = raw_subfolder or ''
+    file_type = file_desc.get('type')
+    if (
+        not filename.lower().endswith('.png')
+        or _UNSAFE_FILENAME_RE.search(filename)
+        or '..' in filename
+        or subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in re.split(r'[\\/]', subfolder)
+        or file_type not in ('output', 'input', 'temp')
+    ):
+        raise StudioError(f'{label} must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    if file_type == 'output' and subfolder.strip('/\\') == 'h3_previews':
+        if not _PREVIEW_PNG_RE.fullmatch(filename):
+            raise StudioError(f'{label} in output/h3_previews must be a generated PNG filename.', code='invalid_arguments')
+
+
+def _validate_patch_spatial_mask(
+    kind: str | None,
+    mask: Any,
+    *,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
+    limit: int | None = None,
+) -> None:
     if mask is None:
         return
     if kind is not None and kind not in ('ai_chunk', 'keyframe_chunk'):
         raise StudioError('spatial_mask is only supported on ai_chunk and keyframe_chunk patches.', code='invalid_arguments')
     if not isinstance(mask, dict):
         raise StudioError('spatial_mask must be a JSON object or null.', code='invalid_arguments')
-    file_desc = mask.get('file')
-    if not isinstance(file_desc, dict) or not isinstance(file_desc.get('filename'), str) or not file_desc['filename'].strip():
-        raise StudioError('spatial_mask.file must be a PNG file descriptor object.', code='invalid_arguments')
-    filename = file_desc['filename'].strip()
-    subfolder = str(file_desc.get('subfolder') or '')
-    file_type = file_desc.get('type')
-    if (
-        not filename.lower().endswith('.png')
-        or '/' in filename
-        or '\\' in filename
-        or '..' in filename
-        or subfolder.startswith(('/', '\\'))
-        or ':' in subfolder
-        or '\x00' in subfolder
-        or '..' in subfolder.replace('\\', '/').split('/')
-        or file_type not in ('output', 'input', 'temp')
-    ):
-        raise StudioError('spatial_mask.file must be a safe PNG inside a ComfyUI folder.', code='invalid_arguments')
+    _validate_spatial_mask_file(mask.get('file'), 'spatial_mask.file')
     feather = mask.get('feather_px', 0)
     if feather is not None:
-        if isinstance(feather, bool) or not isinstance(feather, (int, float)) or not math.isfinite(float(feather)) or not 0.0 <= float(feather) <= 128.0:
+        if not _is_finite_number(feather) or not 0.0 <= float(feather) <= 128.0:
             raise StudioError('spatial_mask.feather_px must be a finite number between 0 and 128.', code='invalid_arguments')
+    dilation = mask.get('dilation_px')
+    if dilation is not None:
+        if not _is_finite_number(dilation) or not 0.0 <= float(dilation) <= 128.0:
+            raise StudioError('spatial_mask.dilation_px must be a finite number between 0 and 128.', code='invalid_arguments')
     invert = mask.get('invert', False)
     if invert is not None and type(invert) is not bool:
         raise StudioError('spatial_mask.invert must be a boolean.', code='invalid_arguments')
     bbox = mask.get('bbox')
     if bbox is not None:
         if (
-            not isinstance(bbox, list)
+            not isinstance(bbox, (list, tuple))
             or len(bbox) != 4
-            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in bbox)
+            or any(not _is_finite_number(v) for v in bbox)
         ):
             raise StudioError('spatial_mask.bbox must be a 4-element normalized [x, y, w, h] list.', code='invalid_arguments')
         bx, by, bw, bh = (float(v) for v in bbox)
         if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
             raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
+    raw_keyframes = mask.get('keyframes')
+    if raw_keyframes is not None:
+        if not isinstance(raw_keyframes, list):
+            raise StudioError('spatial_mask.keyframes must be a list.', code='invalid_arguments')
+        seen_frames: set[int] = set()
+        for idx, entry in enumerate(raw_keyframes):
+            if not isinstance(entry, dict):
+                raise StudioError(f'spatial_mask.keyframes[{idx}] must be an object.', code='invalid_arguments')
+            kf_frame = entry.get('frame')
+            if type(kf_frame) is not int:
+                raise StudioError(f'spatial_mask.keyframes[{idx}].frame must be a whole number.', code='invalid_arguments')
+            if kf_frame < 0:
+                raise StudioError(f'spatial_mask.keyframes[{idx}].frame ({kf_frame}) must be >= 0.', code='invalid_arguments')
+            if in_frame is not None and out_frame is not None and not (in_frame <= kf_frame < out_frame):
+                raise StudioError(
+                    f'spatial_mask.keyframes[{idx}].frame ({kf_frame}) must be within [{in_frame}, {out_frame}).',
+                    code='invalid_arguments',
+                )
+            if limit is not None and kf_frame >= limit:
+                raise StudioError(
+                    f'spatial_mask.keyframes[{idx}].frame ({kf_frame}) exceeds clip frames ({limit}).',
+                    code='invalid_arguments',
+                )
+            if kf_frame in seen_frames:
+                raise StudioError(f'spatial_mask.keyframes contains duplicate frame {kf_frame}.', code='invalid_arguments')
+            seen_frames.add(kf_frame)
+            for field, positive_only in (
+                ('tx', False),
+                ('ty', False),
+                ('sx', True),
+                ('sy', True),
+                ('rot_deg', False),
+            ):
+                raw_val = entry.get(field)
+                if raw_val is not None:
+                    if not _is_finite_number(raw_val):
+                        raise StudioError(
+                            f'spatial_mask.keyframes[{idx}].{field} must be a finite number.',
+                            code='invalid_arguments',
+                        )
+                    if positive_only and float(raw_val) <= 0.0:
+                        raise StudioError(
+                            f'spatial_mask.keyframes[{idx}].{field} must be > 0.',
+                            code='invalid_arguments',
+                        )
+            raw_kf_file = entry.get('file')
+            if raw_kf_file is not None:
+                _validate_spatial_mask_file(raw_kf_file, f'spatial_mask.keyframes[{idx}].file')
+
+
+def _validate_keyframe_image(image: Any, label: str = 'keyframe_image') -> None:
+    if not isinstance(image, dict):
+        raise StudioError(f'{label} must be an object.', code='invalid_arguments')
+    file_type = image.get('type')
+    filename = image.get('filename')
+    raw_subfolder = image.get('subfolder', '')
+    if (
+        file_type not in ('input', 'output', 'temp')
+        or not isinstance(filename, str)
+        or filename in ('', '.', '..')
+        or _UNSAFE_FILENAME_RE.search(filename)
+        or (raw_subfolder is not None and not isinstance(raw_subfolder, str))
+    ):
+        raise StudioError(f'{label} must be a safe file descriptor in ComfyUI input, output, or temp.', code='invalid_arguments')
+    subfolder = raw_subfolder or ''
+    if (
+        subfolder.startswith(('/', '\\'))
+        or ':' in subfolder
+        or '\x00' in subfolder
+        or '..' in re.split(r'[\\/]', subfolder)
+    ):
+        raise StudioError(f'{label} subfolder must stay inside its ComfyUI folder.', code='invalid_arguments')
+    if file_type == 'output' and subfolder.strip('/\\') == 'h3_previews':
+        if not _PREVIEW_PNG_RE.fullmatch(filename):
+            raise StudioError(f'{label} in output/h3_previews must be a generated PNG filename.', code='invalid_arguments')
+        if 'visible_text' in image or 'text_contract' in image:
+            vt = image.get('visible_text')
+            tc = image.get('text_contract')
+            if (
+                not isinstance(vt, list)
+                or any(not isinstance(text, str) for text in vt)
+                or not isinstance(tc, str)
+                or not _SHA256_HEX_RE.fullmatch(tc)
+            ):
+                raise StudioError(f'{label} lettering metadata requires visible_text strings and a SHA-256 text_contract.', code='invalid_arguments')
+
+
+def _validate_patch_guides(
+    patch: dict[str, Any],
+    *,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
+) -> None:
+    kind = patch.get('kind')
+    if kind == 'audio_patch':
+        return
+    if kind == 'keyframe_chunk':
+        raw_guides = patch.get('keyframe_guides')
+        if raw_guides is not None:
+            if not isinstance(raw_guides, list):
+                raise StudioError('keyframe_guides must be a list.', code='invalid_arguments')
+            seen_frames: set[int] = set()
+            for idx, entry in enumerate(raw_guides):
+                if not isinstance(entry, dict):
+                    raise StudioError(f'keyframe_guides[{idx}] must be an object.', code='invalid_arguments')
+                frame = entry.get('frame')
+                if type(frame) is not int:
+                    raise StudioError(f'keyframe_guides[{idx}].frame must be a whole number.', code='invalid_arguments')
+                if frame < 0:
+                    raise StudioError(f'keyframe_guides[{idx}].frame ({frame}) must be >= 0.', code='invalid_arguments')
+                if in_frame is not None and out_frame is not None and not (in_frame <= frame < out_frame):
+                    raise StudioError(
+                        f'keyframe_guides[{idx}].frame ({frame}) must be within [{in_frame}, {out_frame}).',
+                        code='invalid_arguments',
+                    )
+                if frame in seen_frames:
+                    raise StudioError(f'keyframe_guides contains duplicate frame {frame}.', code='invalid_arguments')
+                seen_frames.add(frame)
+                raw_img = entry.get('image')
+                if raw_img is not None:
+                    _validate_keyframe_image(raw_img, f'keyframe_guides[{idx}].image')
+                raw_prompt = entry.get('retouch_prompt')
+                if raw_prompt is not None and not isinstance(raw_prompt, str):
+                    raise StudioError(f'keyframe_guides[{idx}].retouch_prompt must be text.', code='invalid_arguments')
+            return
+        raw_image = patch.get('keyframe_image')
+        if raw_image is None:
+            raw_image = patch.get('guide_image')
+        if raw_image is not None:
+            _validate_keyframe_image(raw_image, 'keyframe_image')
+        raw_guide_frame = patch.get('guide_frame')
+        if raw_guide_frame is not None:
+            if type(raw_guide_frame) is not int:
+                raise StudioError('guide_frame must be a whole number.', code='invalid_arguments')
+            if raw_guide_frame < 0:
+                raise StudioError(f'guide_frame ({raw_guide_frame}) must be >= 0.', code='invalid_arguments')
+            if in_frame is not None and out_frame is not None and not (in_frame <= raw_guide_frame < out_frame):
+                raise StudioError(
+                    f'guide_frame ({raw_guide_frame}) must be within [{in_frame}, {out_frame}).',
+                    code='invalid_arguments',
+                )
+        raw_retouch = patch.get('retouch_prompt')
+        if raw_retouch is not None and not isinstance(raw_retouch, str):
+            raise StudioError('retouch_prompt must be text.', code='invalid_arguments')
+        return
+    raw_image = patch.get('keyframe_image')
+    if raw_image is not None:
+        _validate_keyframe_image(raw_image, 'keyframe_image')
+
+
+def _validate_patch_object(
+    patch: Any,
+    *,
+    limit: int | None = None,
+    require_bounds: bool = True,
+    skip_spatial_mask: bool = False,
+) -> None:
+    if not isinstance(patch, dict):
+        raise StudioError('Patch must be a JSON object.', code='invalid_arguments')
+    patch_id = patch.get('id')
+    if not isinstance(patch_id, str) or not patch_id.strip():
+        raise StudioError('Patch requires a non-empty string id.', code='invalid_arguments')
+    kind = patch.get('kind')
+    if kind is not None and kind not in _PATCH_KINDS:
+        raise StudioError(f'Patch {patch_id!r} kind must be one of {_PATCH_KINDS!r}.', code='invalid_arguments')
+    if require_bounds and kind is None:
+        raise StudioError(f'Patch {patch_id!r} requires a valid kind.', code='invalid_arguments')
+    in_frame = patch.get('in_frame')
+    out_frame = patch.get('out_frame')
+    has_bounds = in_frame is not None or out_frame is not None
+    if require_bounds or has_bounds:
+        if type(in_frame) is not int or type(out_frame) is not int:
+            raise StudioError(f'Patch {patch_id!r} in_frame and out_frame must be whole numbers.', code='invalid_arguments')
+        if in_frame < 0 or out_frame <= in_frame:
+            raise StudioError(f'Patch {patch_id!r} range [{in_frame}, {out_frame}) is invalid.', code='invalid_arguments')
+        if limit is not None and out_frame > limit:
+            raise StudioError(f'Patch {patch_id!r} out_frame ({out_frame}) exceeds clip frames ({limit}).', code='invalid_arguments')
+    else:
+        in_frame = None
+        out_frame = None
+    if not skip_spatial_mask and 'spatial_mask' in patch:
+        _validate_patch_spatial_mask(kind, patch.get('spatial_mask'), in_frame=in_frame, out_frame=out_frame, limit=limit)
+    _validate_patch_guides(patch, in_frame=in_frame, out_frame=out_frame)
+
+
+def _validate_box_freeze_and_trims(box: dict[str, Any], label: str, *, fresh: bool | None = None) -> None:
+    freeze = box.get('freeze')
+    if freeze is not None:
+        if not isinstance(freeze, dict):
+            raise StudioError(f'{label} freeze must be a JSON object.', code='invalid_arguments')
+        source_take = freeze.get('source_take')
+        if not isinstance(source_take, str) or not source_take.strip():
+            raise StudioError(f'{label} freeze needs a non-empty source_take.', code='invalid_arguments')
+        source_frame = freeze.get('source_frame')
+        if type(source_frame) is not int or source_frame < 0:
+            raise StudioError(f'{label} freeze source_frame must be a non-negative integer.', code='invalid_arguments')
+        freeze_frames = freeze.get('frames', 24)
+        if type(freeze_frames) is not int or freeze_frames < 1:
+            raise StudioError(f'{label} freeze frames must be a positive integer.', code='invalid_arguments')
+
+    base_frames = _box_base_frames(box, fresh=fresh)
+    trim_in = box.get('trim_in')
+    if trim_in is not None:
+        if type(trim_in) is not int or trim_in < 0:
+            raise StudioError(f'{label} trim_in must be a non-negative integer.', code='invalid_arguments')
+        if base_frames is not None and trim_in >= base_frames:
+            raise StudioError(f'{label} trim_in ({trim_in}) must be less than clip frames ({base_frames}).', code='invalid_arguments')
+
+    trim_out = box.get('trim_out')
+    if trim_out is not None:
+        if type(trim_out) is not int or trim_out < 1:
+            raise StudioError(f'{label} trim_out must be a positive integer.', code='invalid_arguments')
+        effective_trim_in = trim_in if trim_in is not None else 0
+        if trim_out <= effective_trim_in:
+            raise StudioError(f'{label} trim_out ({trim_out}) must be greater than trim_in ({effective_trim_in}).', code='invalid_arguments')
+        if base_frames is not None and trim_out > base_frames:
+            raise StudioError(f'{label} trim_out ({trim_out}) exceeds clip frames ({base_frames}).', code='invalid_arguments')
+
+
+def _box_has_clip_edits(box: dict[str, Any]) -> bool:
+    patches = box.get('patches')
+    return bool(
+        (isinstance(patches, list) and len(patches) > 0)
+        or box.get('trim_in') is not None
+        or box.get('trim_out') is not None
+        or box.get('freeze') is not None
+    )
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1149,6 +1453,12 @@ def apply_timeline_operations(
                 payload['seed'] = parse_uint64_seed(item.seed)
             else:
                 _normalize_seed_in_dict(payload)
+            if 'patches' in payload and payload['patches'] is not None:
+                if not isinstance(payload['patches'], list):
+                    raise StudioError(f'box:{box_id} patches must be a list.', code='invalid_arguments')
+                for patch_item in payload['patches']:
+                    if isinstance(patch_item, dict):
+                        _normalize_seed_in_dict(patch_item)
             boxes = tl['boxes']
             existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
             if existing_idx is not None:
@@ -1164,15 +1474,31 @@ def apply_timeline_operations(
                     payload.pop('lora_overrides', None)
                 elif 'lora_overrides' in payload:
                     payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
-                existing.update(payload)
+                candidate = copy.deepcopy(existing)
+                candidate.update(payload)
                 if detaching_spec:
-                    existing.pop('prompt_spec', None)
+                    candidate.pop('prompt_spec', None)
                 if clearing_loras:
-                    existing.pop('lora_overrides', None)
+                    candidate.pop('lora_overrides', None)
                 if requested_loop is False:
-                    existing.pop('loop_to_start', None)
+                    candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
-                    existing['loop_to_start'] = True
+                    candidate['loop_to_start'] = True
+                candidate_fresh = _box_is_fresh_with_candidate(tl, existing_idx, candidate, replacing=True)
+                _validate_box_freeze_and_trims(candidate, f'box:{box_id}', fresh=candidate_fresh)
+                if 'patches' in payload and payload['patches'] is not None:
+                    seen_patch_ids: set[str] = set()
+                    box_limit = _box_base_frames(candidate, fresh=candidate_fresh)
+                    for patch_item in candidate['patches']:
+                        _validate_patch_object(patch_item, limit=box_limit, require_bounds=True)
+                        pid = patch_item['id']
+                        if pid in seen_patch_ids:
+                            raise StudioError(f'Duplicate patch id {pid!r} on box {box_id!r}.', code='invalid_arguments')
+                        seen_patch_ids.add(pid)
+                    _validate_box_patch_channels(candidate)
+                    patch_touched_box_ids.add(box_id)
+                existing.clear()
+                existing.update(candidate)
                 target_idx = existing_idx
             else:
                 if 'prompt_spec' in payload:
@@ -1188,6 +1514,19 @@ def apply_timeline_operations(
                 if requested_loop is True:
                     payload['loop_to_start'] = True
                 insert_idx = item.index if item.index is not None else item.box_index
+                candidate_fresh = _box_is_fresh_with_candidate(tl, insert_idx, payload, replacing=False)
+                _validate_box_freeze_and_trims(payload, f'box:{box_id}', fresh=candidate_fresh)
+                if 'patches' in payload and payload['patches'] is not None:
+                    seen_patch_ids: set[str] = set()
+                    box_limit = _box_base_frames(payload, fresh=candidate_fresh)
+                    for patch_item in payload['patches']:
+                        _validate_patch_object(patch_item, limit=box_limit, require_bounds=True)
+                        pid = patch_item['id']
+                        if pid in seen_patch_ids:
+                            raise StudioError(f'Duplicate patch id {pid!r} on box {box_id!r}.', code='invalid_arguments')
+                        seen_patch_ids.add(pid)
+                    _validate_box_patch_channels(payload)
+                    patch_touched_box_ids.add(box_id)
                 if insert_idx is not None and 0 <= insert_idx <= len(boxes):
                     boxes.insert(insert_idx, payload)
                     target_idx = insert_idx
@@ -1197,6 +1536,8 @@ def apply_timeline_operations(
             if requested_loop is True:
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
+            if _box_has_clip_edits(boxes[target_idx]):
+                _ensure_requires(tl, 'clip-edits-1')
             _sync_structured_prompts_requires(tl)
             _sync_clip_loras_requires(tl)
             applied.append(f'upsert_box:{box_id}')
@@ -1208,26 +1549,62 @@ def apply_timeline_operations(
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
                 box_mask_compile_targets.pop(key, None)
+            box_idx_by_id = {
+                b['id']: i
+                for i, b in enumerate(tl['boxes'])
+                if isinstance(b, dict) and isinstance(b.get('id'), str)
+            }
             if isinstance(tl.get('bridges'), list):
-                tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
+                kept_bridges = []
+                for br in tl['bridges']:
+                    if not isinstance(br, dict):
+                        kept_bridges.append(br)
+                        continue
+                    before_id = br.get('before')
+                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+                    if b_idx is not None and _previous_index(tl, b_idx, adjacent=True) is not None:
+                        kept_bridges.append(br)
+                tl['bridges'] = kept_bridges
+            if isinstance(tl.get('cut_transitions'), list):
+                kept_transitions = []
+                for tr in tl['cut_transitions']:
+                    if not isinstance(tr, dict):
+                        kept_transitions.append(tr)
+                        continue
+                    before_id = tr.get('before')
+                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+                    if (
+                        b_idx is not None
+                        and _previous_index(tl, b_idx, adjacent=True) is not None
+                        and _is_fresh(tl, b_idx)
+                    ):
+                        kept_transitions.append(tr)
+                tl['cut_transitions'] = kept_transitions
             _cleanup_loop_flags(tl)
+            _sync_join_bridges_requires(tl)
             _sync_structured_prompts_requires(tl)
+            _sync_cut_transitions_requires(tl)
+            _sync_clip_loras_requires(tl)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
             if not item.box_id:
                 raise StudioError('trim_box requires box_id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
+            candidate = copy.deepcopy(box)
             if item.trim_in is not None:
                 if item.trim_in < 0:
                     raise StudioError('trim_in must be >= 0.', code='invalid_arguments')
-                box['trim_in'] = item.trim_in
+                candidate['trim_in'] = item.trim_in
             if item.clear_trim_out:
-                box.pop('trim_out', None)
+                candidate.pop('trim_out', None)
             elif item.trim_out is not None:
-                if item.trim_out <= (box.get('trim_in') or 0):
+                if item.trim_out <= (candidate.get('trim_in') or 0):
                     raise StudioError('trim_out must exceed trim_in.', code='invalid_arguments')
-                box['trim_out'] = item.trim_out
+                candidate['trim_out'] = item.trim_out
+            _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
+            box.clear()
+            box.update(candidate)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'trim_box:{item.box_id}')
@@ -1321,12 +1698,17 @@ def apply_timeline_operations(
         elif op == 'freeze_frame':
             if not item.box_id:
                 raise StudioError('freeze_frame requires box_id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
+            candidate = copy.deepcopy(box)
             if item.freeze is None:
-                box.pop('freeze', None)
+                candidate.pop('freeze', None)
             else:
-                box['freeze'] = copy.deepcopy(item.freeze)
-                box.pop('loop_to_start', None)
+                candidate['freeze'] = copy.deepcopy(item.freeze)
+                candidate.pop('loop_to_start', None)
+            _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
+            box.clear()
+            box.update(candidate)
+            if item.freeze is not None:
                 _ensure_requires(tl, 'clip-edits-1')
             _cleanup_loop_flags(tl)
             applied.append(f'freeze_frame:{item.box_id}')
@@ -1334,12 +1716,11 @@ def apply_timeline_operations(
         elif op == 'add_patch':
             if not item.box_id or not isinstance(item.patch, dict) or not item.patch.get('id'):
                 raise StudioError('add_patch requires box_id and patch object with id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
             explicit_nonnull_mask = 'spatial_mask' in patch and patch.get('spatial_mask') is not None
-            if 'spatial_mask' in patch:
-                _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
+            _validate_patch_object(patch, limit=_box_base_frames(box, fresh=_is_fresh(tl, idx)), require_bounds=True)
             _validate_patch_visual_boxes_and_lock(patch.get('kind'), patch, box=box)
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
@@ -1355,7 +1736,7 @@ def apply_timeline_operations(
             pid = item.patch_id or (item.patch or {}).get('id')
             if not item.box_id or not pid or not isinstance(item.patch, dict):
                 raise StudioError('update_patch requires box_id, patch_id, and patch fields.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
             patches = box.get('patches') or []
             target_patch = next((p for p in patches if isinstance(p, dict) and p.get('id') == pid), None)
             if target_patch is None:
@@ -1366,28 +1747,37 @@ def apply_timeline_operations(
             was_box_locked = target_patch.get('lock_to_boxes') is True
             explicit_mask_in_updates = 'spatial_mask' in updates
             explicit_nonnull_mask = explicit_mask_in_updates and updates.get('spatial_mask') is not None
-            if explicit_mask_in_updates:
-                _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
             candidate = copy.deepcopy(target_patch)
             candidate.update(updates)
             if explicit_nonnull_mask and 'lock_to_boxes' not in updates and was_box_locked:
                 candidate['lock_to_boxes'] = False
-            _validate_patch_visual_boxes_and_lock(next_kind, candidate, box=box, updates=updates)
             if was_box_locked and updates.get('lock_to_boxes') is False and not explicit_mask_in_updates:
                 candidate['spatial_mask'] = None
-            target_patch.clear()
-            target_patch.update(candidate)
-            if target_patch.get('lock_to_boxes') is True:
-                if explicit_nonnull_mask:
-                    box_mask_compile_targets.pop((item.box_id, pid), None)
-                elif (
+            will_recompile = (
+                candidate.get('lock_to_boxes') is True
+                and not explicit_nonnull_mask
+                and (
                     not was_box_locked
                     or 'visual_boxes' in updates
                     or 'in_frame' in updates
                     or 'out_frame' in updates
                     or updates.get('lock_to_boxes') is True
-                    or target_patch.get('spatial_mask') is None
-                ):
+                    or candidate.get('spatial_mask') is None
+                )
+            )
+            _validate_patch_object(
+                candidate,
+                limit=_box_base_frames(box, fresh=_is_fresh(tl, idx)),
+                require_bounds=False,
+                skip_spatial_mask=will_recompile,
+            )
+            _validate_patch_visual_boxes_and_lock(next_kind, candidate, box=box, updates=updates)
+            target_patch.clear()
+            target_patch.update(candidate)
+            if target_patch.get('lock_to_boxes') is True:
+                if explicit_nonnull_mask:
+                    box_mask_compile_targets.pop((item.box_id, pid), None)
+                elif will_recompile:
                     box_mask_compile_targets[(item.box_id, pid)] = (box, target_patch)
             else:
                 box_mask_compile_targets.pop((item.box_id, pid), None)
@@ -1411,8 +1801,11 @@ def apply_timeline_operations(
             applied.append(f'remove_patch:{item.box_id}/{item.patch_id}')
 
         elif op == 'add_marker':
-            if not isinstance(item.marker, dict) or not item.marker.get('id'):
+            if not isinstance(item.marker, dict) or not isinstance(item.marker.get('id'), str) or not item.marker['id'].strip():
                 raise StudioError('add_marker requires marker object with id and frame.', code='invalid_arguments')
+            frame = item.marker.get('frame')
+            if type(frame) is not int or frame < 0:
+                raise StudioError('add_marker requires marker.frame to be a non-negative integer.', code='invalid_arguments')
             markers = tl.setdefault('markers', [])
             marker = copy.deepcopy(item.marker)
             existing = next((m for m in markers if isinstance(m, dict) and m.get('id') == marker['id']), None)
@@ -2181,7 +2574,7 @@ def apply_timeline_operations(
         raw_h = doc_settings.get('height')
         mask_width = raw_w if type(raw_w) is int and raw_w > 0 else _DEFAULT_MASK_WIDTH
         mask_height = raw_h if type(raw_h) is int and raw_h > 0 else _DEFAULT_MASK_HEIGHT
-        for (_, _), (box, patch) in box_mask_compile_targets.items():
+        for (compile_box_id, _), (box, patch) in box_mask_compile_targets.items():
             if patch.get('lock_to_boxes') is not True:
                 continue
             boxes_list = patch.get('visual_boxes')
@@ -2217,7 +2610,21 @@ def apply_timeline_operations(
                     'Host /h3c/patches/mask-from-boxes response did not include spatial_mask.',
                     code='invalid_response',
                 )
-            _validate_patch_spatial_mask(patch.get('kind'), compiled)
+            compile_box_idx = next(
+                (i for i, b in enumerate(tl.get('boxes') or []) if isinstance(b, dict) and b.get('id') == compile_box_id),
+                None,
+            )
+            compile_limit = _box_base_frames(
+                box,
+                fresh=_is_fresh(tl, compile_box_idx) if compile_box_idx is not None else None,
+            )
+            _validate_patch_spatial_mask(
+                patch.get('kind'),
+                compiled,
+                in_frame=in_f,
+                out_frame=out_f,
+                limit=compile_limit,
+            )
             patch['spatial_mask'] = compiled
 
     return applied
@@ -2578,7 +2985,7 @@ class TimelineTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
-        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
+        profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
         container: Literal['mp4', 'mov', 'mkv'] | None = None,
         video_codec: Literal['h264', 'hevc', 'prores_422', 'prores_422_hq', 'dnxhr_hq', 'dnxhr_hqx', 'ffv1'] | None = None,
         crf: StrictInt | None = None,
@@ -2588,6 +2995,7 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
+        audio_clip_protection: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
@@ -2600,7 +3008,7 @@ class TimelineTools(ToolGroup):
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, LUFS loudness normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, audio clip protection, LUFS loudness normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         extra: dict[str, Any] = {'quality': quality}
         for key, value in (
             ('profile', profile),
@@ -2613,6 +3021,7 @@ class TimelineTools(ToolGroup):
             ('audio_routing', audio_routing),
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
+            ('audio_clip_protection', audio_clip_protection),
             ('loudness_preset', loudness_preset),
             ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
@@ -2693,16 +3102,19 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
+        audio_clip_protection: bool | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional audio clip protection and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
             'generated_gain_db': generated_gain_db,
             'soundtrack_gain_db': soundtrack_gain_db,
         }
+        if audio_clip_protection is not None:
+            extra['audio_clip_protection'] = audio_clip_protection
         if loudness_preset is not None:
             extra['loudness_preset'] = loudness_preset
         if loudness_target_lufs is not None:

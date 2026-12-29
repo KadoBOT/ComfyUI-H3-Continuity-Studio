@@ -3992,97 +3992,124 @@ export class TimelineEditor {
     if (status?.flatten && (status.flatten.mode === 'instant' || status.flatten.mode === 'gpu')) {
       return status.flatten;
     }
-    if (box.layers?.length) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
-    }
-    if (box.freeze) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
-    }
-    if (model.isClipRetimed(box)) {
-      return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
-    }
     const rendered = model.renderedFrames(this.state, index);
-    const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
+    const ctx = model.isFresh(this.state, index) ? 0 : (this.host?.context?.() ?? 39);
     const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
-    const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
-    const unrendered = active.filter((p) => {
-      if (!model.isAiPatch(p)) return false;
-      const pStatus = this.patchStatusOf(box, p.id);
-      if (pStatus) return pStatus.status === 'pending';
-      return Boolean(status && !p.source_take);
-    });
-    if (unrendered.length) {
-      return {
-        mode: 'gpu',
-        blocked: true,
-        reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
-        needs_audio_vae: true,
-      };
-    }
-    if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };
-    }
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const hasTrim = trimIn > 0 || trimOut < rendered;
-    const clipStartL = trimIn > 0 ? (ctx + trimIn) : 0;
-    const clipEndL = ctx + trimOut;
-    if (hasTrim) {
-      const spanL = clipEndL - clipStartL;
-      if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
-        return { mode: 'gpu', reason: FLATTEN_COPY.offGridTrim, needs_audio_vae: true };
+
+    const evaluateCore = () => {
+      if (box.layers?.length) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
       }
-    }
-    if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
-      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: FLATTEN_COPY.patchFade, needs_audio_vae: needsAudio };
-    }
-    if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
-      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: FLATTEN_COPY.spatialMask, needs_audio_vae: needsAudio };
-    }
-    const isFullClipAiPatch = (p) => {
-      if (!model.isAiPatch(p)) return false;
-      const pStatus = this.patchStatusOf(box, p.id);
-      const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
-      return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
-        ? Boolean(winMeta.is_full_clip)
-        : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
-        : savedTotalL <= model.MAX_FRAMES;
-    };
-    let fullVideoPatchId = null;
-    let fullAudioPatchId = null;
-    if (!hasTrim) {
-      const videoActive = active.filter((p) => model.patchChannels(p).video);
-      const audioActive = active.filter((p) => model.patchChannels(p).audio);
-      if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
-        fullVideoPatchId = videoActive[0].id;
+      if (box.freeze) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
       }
-      if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
-        fullAudioPatchId = audioActive[0].id;
+      if (model.isClipRetimed(box)) {
+        return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
       }
-      if (active.length && active.every((p) => {
+      const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
+      const unrendered = active.filter((p) => {
+        if (!model.isAiPatch(p)) return false;
+        const pStatus = this.patchStatusOf(box, p.id);
+        if (pStatus) return pStatus.status === 'pending';
+        return Boolean(status && !p.source_take);
+      });
+      if (unrendered.length) {
+        return {
+          mode: 'gpu',
+          blocked: true,
+          reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
+          needs_audio_vae: true,
+        };
+      }
+      if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };
+      }
+      if (box.imported === true) {
+        return { mode: 'gpu', reason: 'Imported clip requires a full GPU flatten.', needs_audio_vae: true };
+      }
+      const clipStartL = trimIn > 0 ? (ctx + trimIn) : 0;
+      const clipEndL = ctx + trimOut;
+      if (hasTrim) {
+        const spanL = clipEndL - clipStartL;
+        if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
+          return { mode: 'gpu', reason: FLATTEN_COPY.offGridTrim, needs_audio_vae: true };
+        }
+      }
+      if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
+        const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+        return { mode: 'gpu', reason: FLATTEN_COPY.patchFade, needs_audio_vae: needsAudio };
+      }
+      if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
+        const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+        return { mode: 'gpu', reason: FLATTEN_COPY.spatialMask, needs_audio_vae: needsAudio };
+      }
+      const isFullClipAiPatch = (p) => {
+        if (!model.isAiPatch(p)) return false;
+        const pStatus = this.patchStatusOf(box, p.id);
+        const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
+        return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+          ? Boolean(winMeta.is_full_clip)
+          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+          : savedTotalL <= model.MAX_FRAMES;
+      };
+      let fullVideoPatchId = null;
+      let fullAudioPatchId = null;
+      if (!hasTrim) {
+        const videoActive = active.filter((p) => model.patchChannels(p).video);
+        const audioActive = active.filter((p) => model.patchChannels(p).audio);
+        if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
+          fullVideoPatchId = videoActive[0].id;
+        }
+        if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
+          fullAudioPatchId = audioActive[0].id;
+        }
+        if (active.length && active.every((p) => {
+          const ch = model.patchChannels(p);
+          return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
+        })) {
+          return { mode: 'instant', reason: FLATTEN_COPY.fullClipInstant, needs_audio_vae: false };
+        }
+      }
+      const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
+        && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
+      for (let patchIdx = 0; patchIdx < active.length; patchIdx += 1) {
+        const p = active[patchIdx];
         const ch = model.patchChannels(p);
-        return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
-      })) {
-        return { mode: 'instant', reason: FLATTEN_COPY.fullClipInstant, needs_audio_vae: false };
+        if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
+        const startL = ctx + p.in_frame;
+        const endL = ctx + p.out_frame;
+        const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
+        if (startL % model.GRID !== 0 || !endOk) {
+          const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
+          return { mode: 'gpu', reason: FLATTEN_COPY.offGridPatch(patchIdx + 1), needs_audio_vae: needsAudio };
+        }
       }
+      return { mode: 'instant', reason: FLATTEN_COPY.allOnGridInstant, needs_audio_vae: false };
+    };
+
+    const res = evaluateCore();
+    if (res.mode !== 'gpu' || res.blocked) return res;
+    const visible = Math.max(1, model.visibleFrames(this.state, index));
+    const outCtx = (box.imported === true || box.freeze || trimIn > 0 || model.isFresh(this.state, index)) ? 0 : ctx;
+    const span = outCtx + visible;
+    const gridFrames = span <= model.GRID_BASE
+      ? model.GRID_BASE
+      : model.GRID_BASE + model.GRID * Math.ceil((span - model.GRID_BASE) / model.GRID);
+    if (gridFrames > 991) {
+      const spanDesc = outCtx > 0
+        ? `${visible} visible + ${outCtx} context frames (${gridFrames} grid frames)`
+        : `${visible} visible frames (${gridFrames} grid frames)`;
+      return {
+        mode: 'gpu',
+        blocked: true,
+        reason: `Clip ${index + 1} is ${spanDesc}, exceeding the full GPU flatten maximum of 991 frames. Trim or split the clip before flattening.`,
+        needs_audio_vae: Boolean(res.needs_audio_vae),
+      };
     }
-    const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
-      && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
-    for (let patchIdx = 0; patchIdx < active.length; patchIdx += 1) {
-      const p = active[patchIdx];
-      const ch = model.patchChannels(p);
-      if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
-      const startL = ctx + p.in_frame;
-      const endL = ctx + p.out_frame;
-      const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
-      if (startL % model.GRID !== 0 || !endOk) {
-        const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
-        return { mode: 'gpu', reason: FLATTEN_COPY.offGridPatch(patchIdx + 1), needs_audio_vae: needsAudio };
-      }
-    }
-    return { mode: 'instant', reason: FLATTEN_COPY.allOnGridInstant, needs_audio_vae: false };
+    return res;
   }
 
   async queueFlatten(boxId) {
@@ -4094,11 +4121,13 @@ export class TimelineEditor {
     if (index < 0) return false;
     const box = this.state.boxes[index];
     const prevVisible = tracks.enabled(this.state) ? model.visibleFrames(this.state, index) : 0;
+    const wasImported = box.imported === true;
     this.host.undoStep?.();
     delete box.patches;
     delete box.trim_in;
     delete box.trim_out;
     delete box.source_take;
+    delete box.audio_source_take;
     delete box.source_box;
     delete box.freeze;
     delete box.speed;
@@ -4106,11 +4135,26 @@ export class TimelineEditor {
     delete box.audio_pitch_preserve;
     delete box.layers;
     delete box.switch;
+    delete box.imported;
+    delete box.import_name;
+    if (wasImported && !box.cut) {
+      box.cut = true;
+    }
     if (Number.isInteger(frames) && frames > 0) {
       box.frames = frames;
       const fresh = model.isFresh(this.state, index);
       if (frames !== model.playedFrames(frames, false, fresh)) box.exact = true;
       else delete box.exact;
+    }
+    const curFrames = Number.isInteger(box.frames) && box.frames > 0 ? box.frames : 0;
+    if (curFrames > 0) {
+      const gridFrames = curFrames <= model.GRID_BASE
+        ? model.GRID_BASE
+        : model.GRID_BASE + model.GRID * Math.ceil((curFrames - model.GRID_BASE) / model.GRID);
+      const curMax = model.maxFrames(this.state);
+      if (gridFrames > curMax) {
+        this.state.max_frames = Math.min(991, Math.max(curMax, gridFrames));
+      }
     }
     if (tracks.enabled(this.state) && model.visibleFrames(this.state, index) > prevVisible) {
       tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });

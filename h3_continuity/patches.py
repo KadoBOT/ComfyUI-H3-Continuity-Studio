@@ -1263,16 +1263,6 @@ def _check_flatten_eligibility_core(
     audio_dir, audio_entry = resolved_audio if resolved_audio is not None else (base_dir, base_entry)
     has_audio_override = not audio_override_missing and (audio_entry is not base_entry or audio_dir != base_dir)
     is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
-    if is_imported:
-        visible = rules.visible_frames(timeline, box_index)
-        max_frames = getattr(timeline, "max_frames", MAX_FRAMES) or MAX_FRAMES
-        if visible > max_frames:
-            return FlattenEligibility(
-                "gpu",
-                f"Clip exceeds H3 max length ({visible} > {max_frames} frames) for Flatten; split or trim to <= {max_frames} frames first.",
-                bool(base_entry.get("audio_sample_rate")) if base_entry else True,
-                blocked=True,
-            )
 
     box_id = timeline.boxes[box_index].id
     if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
