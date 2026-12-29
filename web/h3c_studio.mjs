@@ -1,13 +1,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a2b4a3b57b7a';
-import {LibraryManager} from './h3c_library_manager.mjs?v=eff484be1b8a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=1371786b9beb';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=703a11aef1da';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -16,19 +16,19 @@ import { addPictures } from './h3c_pictures.mjs?v=7c3cfd121447';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=78572a13566d';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=28a7821bf5ff';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
+import {historyShortcut} from './h3c_history.mjs?v=eddff104de8d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
+import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=102e3ee4f718';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b61e448eef3b';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -67,7 +67,7 @@ function findActiveNestedDialog(studio) {
   return null;
 }
 
-const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
+const LIBRARY = ['references', 'cast', 'story', 'prepare', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
 const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
@@ -91,6 +91,7 @@ const boxStart = (state, index) => {
   return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
+const REFERENCES_TABS = [['prepare', 'Prepare'], ['pictures', 'Pictures'], ['refmods', 'RefMods']];
 const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
 const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
 const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
@@ -261,8 +262,8 @@ const CSS = `
 .h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
-.h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
-.h3cx-page[data-page=assets] > .h3cx-page > details > summary{display:none}
+.h3cx-page[data-page=assets] .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
+.h3cx-page[data-page=assets] .h3cx-page > details > summary{display:none}
 .h3cx-focus .h3cr-preparation{border:0;padding:0}
 .h3cx-focus .h3cr-preparation>summary{display:none}
 .h3cx-focus .h3cr-body{padding-top:0}
@@ -575,6 +576,12 @@ const CSS = `
 .h3cx-conn-pill.is-stalled { background:#3b2d15; border:1px solid #b58632; color:#f5cf82; }
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
+.h3cx-slots-actions { display:flex; align-items:center; gap:6px; margin:0 0 10px; }
+.h3cx-slots-manage-refs { width:100%; justify-content:center; font-size:12px !important; }
+.h3cx-references-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+.h3cx-references-slots-btn { flex:0 0 auto; font-size:12px !important; }
+.h3cx-references-pane { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.h3cx-references-pane[hidden] { display:none !important; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
 .h3cx-library-nav button[aria-selected="true"] { background:#293e60; border-color:#729cdd; }
 .h3cx-library .h3ct-row, .h3cx-library .h3cr-actions { flex-wrap:wrap; }
@@ -711,7 +718,8 @@ const CSS = `
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
  .h3cx-bar .h3cx-library-nav { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
- .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
+ .h3cx-studio .h3cx-references-bar .h3cx-references-slots-btn { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
@@ -1380,7 +1388,7 @@ export class Studio {
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
-    this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
+    this.libraryToggle = button('Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
     this.timelineToggle = button('Timeline', 'Show or hide Timeline dock', () => this.setTimelineMinimized(!this.isTimelineMinimized()), 'h3cx-timeline-toggle');
     this.timelineToggle.setAttribute('aria-controls', 'h3cx-track');
@@ -1395,7 +1403,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
@@ -1960,7 +1968,7 @@ export class Studio {
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
-    this.library.setAttribute('aria-label', 'References');
+    this.library.setAttribute('aria-label', 'Slots');
     const nav = this.workspaceNav;
     this.pageButtons = {};
     this.pages = {};
@@ -1993,13 +2001,53 @@ export class Studio {
     this.referencesSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.castSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
-    this.pages.assets.append(this.referencesSocketBanner, el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.referencesBar = el('div', 'h3cx-references-bar');
+    this.referencesTabs = el('div', 'h3cx-subtabs');
+    this.referencesTabButtons = {};
+    this.referencesPanes = {};
+    this.referencesTab = 'prepare';
+    const referencesTabEntries = [];
+    for (const [name, label] of REFERENCES_TABS) {
+      const tab = this.referencesTabButtons[name] = button(label, `Show ${label}`, () => this.setReferencesTab(name), 'h3cx-subtab');
+      tab.id = `h3cx-references-tab-${name}`;
+      const pane = this.referencesPanes[name] = el('div', 'h3cx-references-pane');
+      pane.id = `h3cx-references-pane-${name}`;
+      referencesTabEntries.push({key: name, tab, panel: pane});
+      this.referencesTabs.append(tab);
+    }
+    this.referencesTablist = bindTablist({
+      container: this.referencesTabs,
+      tabs: referencesTabEntries,
+      activeKey: this.referencesTab,
+      prefix: 'h3cx-references',
+      label: 'References sections',
+      onSelect: (name) => this.setReferencesTab(name),
+    });
+    this.referencesSlotsBtn = button(
+      'Graph Slots',
+      'Show or hide Slots sidebar',
+      () => (this.mobileMedia.matches
+        ? this.setMobilePage(this.mobilePage === 'references' ? (this.focusPage ? 'focus' : 'viewer') : 'references')
+        : this.setReferencesVisible(!this.referencesVisible)),
+      'h3cx-references-slots-btn',
+    );
+    this.referencesSlotsBtn.setAttribute('aria-controls', 'h3cx-references');
+    this.referencesBar.append(this.referencesTabs, this.referencesSlotsBtn);
+    this.referencesPrepareEmpty = el('p', 'h3cx-note', 'Reference image preparation is unavailable on this host.');
+    this.referencesPanes.prepare.append(this.referencesPrepareEmpty);
+    this.referencesPanes.pictures.append(this.pages.pictures);
+    this.referencesPanes.refmods.append(this.pages.refmods);
+    this.pages.assets.append(this.referencesBar, this.referencesSocketBanner, ...Object.values(this.referencesPanes));
+    this.setReferencesTab('prepare');
     this.pages.cast.append(this.castSocketBanner);
     this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
-    this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
-    decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
-    this.libraryHead.append(el('h2', 'h3cx-title', 'References'), this.libraryCloseBtn);
-    this.library.append(this.libraryHead, this.pages.timeline);
+    this.libraryCloseBtn = button('', 'Close Slots sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
+    decorateIcon(this.libraryCloseBtn, 'close', 'Close Slots');
+    this.libraryHead.append(el('h2', 'h3cx-title', 'Slots'), this.libraryCloseBtn);
+    const libraryActions = el('div', 'h3cx-slots-actions');
+    this.libraryManageRefsBtn = button('Manage References', 'Open the References workspace', () => this.openFocus('assets'), 'h3cx-slots-manage-refs');
+    libraryActions.append(this.libraryManageRefsBtn);
+    this.library.append(this.libraryHead, libraryActions, this.pages.timeline);
     this.storyPage = el('div', 'h3cx-story-page');
     this.storyTabs = el('div', 'h3cx-subtabs');
     this.storyTabs.setAttribute('role', 'tablist');
@@ -2143,7 +2191,7 @@ export class Studio {
     this.mobileNav = el('nav', 'h3cx-mobile-nav');
     this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');
     this.mobileButtons = {};
-    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','References'],['timeline','Timeline'],['more','More']]) {
+    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','Slots'],['timeline','Timeline'],['more','More']]) {
       const control = this.mobileButtons[page] = button(label, `Open ${label}`, () => {
         if (page === 'viewer') this.backToViewer();
         else if (page === 'clip') this.setPage('box');
@@ -2195,7 +2243,7 @@ export class Studio {
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
-    main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
+    main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
@@ -3425,7 +3473,7 @@ export class Studio {
     this._grabFrameBusy = false;
     this._userToggledBackend = null;
     this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
-    this._storyAiControls?.reload?.();
+    this._storyAiControls?.reload?.({force: true});
     this.refreshProjectTrigger();
     this.refreshNativeStory({checkpoints: false});
     this.refreshCheckpoints();
@@ -3866,7 +3914,8 @@ export class Studio {
     const activeMedia = this._mediaOf(active);
     const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
-      libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
+      libraryPage:this.libraryPage, focusPage:this.focusPage, referencesTab:this.referencesTab,
+      inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
       inspectorVisible:this.inspectorVisible,
       mobilePage:this.mobilePage,
@@ -3902,11 +3951,18 @@ export class Studio {
       editor.audioLanes.selectText();
       this.inspectorTarget = {kind:'text'};
     } else this.inspectorTarget = fallback;
+    const rawFocus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) || ['prepare', 'pictures', 'refmods'].includes(snapshot.page) ? snapshot.page : null);
+    const focusRefTab = ['prepare', 'pictures', 'refmods'].includes(rawFocus) ? rawFocus : null;
+    const focus = focusRefTab ? 'assets' : rawFocus;
+    const targetRefTab = focusRefTab ?? (['prepare', 'pictures', 'refmods'].includes(snapshot.referencesTab) ? snapshot.referencesTab : 'prepare');
+    this.referencesTab = targetRefTab;
     this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
-    let focus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) ? snapshot.page : null);
-    if(focus==='pictures'||focus==='refmods')focus='assets';
-    if (FOCUS.includes(focus)) this.openFocus(focus, {link, refreshCast: false});
-    else this.backToViewer();
+    if (FOCUS.includes(focus)) {
+      this.openFocus(focus === 'assets' ? targetRefTab : focus, {link, refreshCast: false});
+    } else {
+      this.backToViewer();
+      this.setReferencesTab(targetRefTab);
+    }
     this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
     this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
@@ -4201,9 +4257,14 @@ export class Studio {
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
     this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
+    if (this.referencesSlotsBtn) {
+      const slotsOpen = this.mobileMedia.matches ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
+    }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : 'viewer');
   }
 
   setInspectorVisible(visible) {
@@ -4225,7 +4286,7 @@ export class Studio {
     else if (!next && wasVisible && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
   }
 
@@ -4248,7 +4309,7 @@ export class Studio {
     } else if (this.mobileMedia?.matches && page === 'viewer' && prevPage === 'clip') {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
     if (page === 'timeline' && this.mobileMedia?.matches) {
       this.trackWidth = 0;
@@ -4290,6 +4351,11 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
+    if (this.referencesSlotsBtn) {
+      const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
+    }
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 124)}px`);
     const editor = this.host?.editor;
     if (editor) {
@@ -4311,8 +4377,8 @@ export class Studio {
   }
 
   openFocus(page, {link = true, refreshCast = true, moveFocus = true} = {}) {
-    const referenceSection=page==='pictures'||page==='refmods'?page:null;
-    if(referenceSection)page='assets';
+    const referenceSection = page === 'prepare' || page === 'pictures' || page === 'refmods' ? page : null;
+    if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -4328,11 +4394,14 @@ export class Studio {
     this.page = page;
     this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
       : page[0].toUpperCase() + page.slice(1);
-    if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
-    if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
-    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
+    if (page === 'assets') {
+      if (this.host?.editor?.pictures?.root) this.host.editor.pictures.root.open = true;
+      if (this.host?.editor?.refmodsEl) this.host.editor.refmodsEl.open = true;
+      this.setReferencesTab(referenceSection ?? this.referencesTab ?? 'prepare');
+    }
+    if (page === 'cast' && refreshCast) this.host?.editor.cast?.refresh({link});
     if (this.mobileMedia.matches) this.setMobilePage('focus');
-    // Below 900 px the Inspector and References float over the centre, where this page opens.
+    // Below 900 px the Inspector and Slots float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
     this.renderNavigation();
     if (moveFocus) focusSurface(this.focus, {preferred: this.focusTitle});
@@ -4352,7 +4421,13 @@ export class Studio {
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
-      if (shouldRestoreFocus) restoreFocus(origin);
+      if (shouldRestoreFocus) {
+        const stopAt = this.root?.hidden ? this.root : null;
+        const fallback = this.mobileMedia?.matches
+          ? (this.mobileButtons?.viewer ?? this.root)
+          : (this.pageButtons?.viewer ?? this.libraryToggle ?? this.root);
+        if (!restoreFocus(origin, fallback, {stopAt})) restoreFocus(this.root, null, {stopAt});
+      }
     }
   }
 
@@ -4395,7 +4470,7 @@ export class Studio {
   }
 
   setPage(page, {link = true} = {}) {
-    if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
+    if (FOCUS.includes(page) || page === 'prepare' || page === 'pictures' || page === 'refmods') return this.openFocus(page, {link});
     if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
     this.backToViewer();
     this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null, reveal: true});
@@ -6721,6 +6796,8 @@ export class Studio {
     this.place(regions.panel, this.pages.box);
     this.place(regions.cast, this.pages.cast);
     this.place(regions.references, this.pages.timeline);
+    if (regions.referencePreparation) this.place(regions.referencePreparation, this.referencesPanes.prepare);
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = Boolean(regions.referencePreparation);
     this.place(regions.pictures, this.pages.pictures);
     this.place(regions.refmods, this.pages.refmods);
     this.place(regions.sharedPrompt, this.projectPrompt);
@@ -6798,11 +6875,13 @@ export class Studio {
     this._restoreLinkIcons();
     this.restore(this.borrowed);
     this.borrowed = [];
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = false;
     this.endLive();
     this.setScreen();
     const editor = this.host?.editor;
     editor?.setLaneView();
     this.host = null;
+    this.setReferencesTab('prepare');
     this.emptyImportMismatch = null;
     this.closeExportMenu?.();
     this.closeGrabFrameMenu?.();
@@ -6954,6 +7033,8 @@ export class Studio {
     this.returnStory();
     this.story = host;
     if (!host) return;
+    const storySession = (this._storySession = (this._storySession ?? 0) + 1);
+    const isActiveStory = () => host === this.host && this._storySession === storySession;
     this._lastStoryResult = null;
     this._storyBusy = false;
 
@@ -7414,6 +7495,9 @@ export class Studio {
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    const setBackendStatus = (options) => renderAsyncStatus(backendNote, {hiddenWhenEmpty: false, ...options});
+    const dirtyAiFields = new Set();
+    const aiSettingsLock = createAsyncLock();
     const backendRevealWrap = el('div', 'h3c-socket-callout-actions');
     const backendRevealBtn = button(
       OPTIONAL_SOCKET_COPY.text_generator.revealLabel,
@@ -7452,20 +7536,30 @@ export class Studio {
       setText(keyStatus, hasKey ? (currentHost ? `API key saved for ${currentHost}` : 'API key saved') : 'No API key saved');
       forgetKeyBtn.hidden = !hasKey;
     };
-    const forgetKeyBtn = button('Forget key', 'Remove the saved API key for this host', async () => {
+    const forgetKeyBtn = button('Forget key', 'Remove the saved API key for this host', () => runAsyncAction({
+      button: forgetKeyBtn,
+      busyLabel: 'Forgetting…',
+      lock: aiSettingsLock,
+    }, async () => {
       const baseUrl = urlInput.value.trim() || (settingsHost ? `https://${settingsHost}` : '');
       if (!baseUrl || !host.storyClient?.saveApiKey) return;
       try {
         const res = await host.storyClient.saveApiKey(baseUrl, '');
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
         const removedHost = this._hostFromUrl(baseUrl) || settingsHost;
         if (Array.isArray(res?.hosts)) savedHosts = [...res.hosts];
         else if (removedHost) savedHosts = savedHosts.filter((h) => h !== removedHost);
         settingsHasKey = false;
         keyInput.value = '';
         syncKeyStatus();
-        backendNote.textContent = removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.';
-      } catch (err) { backendNote.textContent = err.message; }
-    });
+        setBackendStatus({message: removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.', showRetry: false});
+      } catch (err) {
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
+        setBackendStatus({error: err, fallbackError: 'Could not remove the saved API key.', showRetry: false, role: 'alert'});
+      }
+    }));
     forgetKeyBtn.hidden = true;
     const keyMeta = el('div', 'h3cx-key-meta');
     keyMeta.append(keyStatus, forgetKeyBtn);
@@ -7496,18 +7590,20 @@ export class Studio {
     const chunkMediaRouteCaption = el('p', 'h3cx-note h3cx-chunk-media-route', formatMediaRouteCaption(null, 'auto'));
 
     const applyAiResponse = (res) => {
-      if (host !== this.host || !res?.settings) return;
+      if (!isActiveStory() || !res?.settings) return;
       const s = res.settings;
       host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
       this.syncStarterCta();
-      backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
-      if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
-      if (document.activeElement !== modelInput) modelInput.value = s.model || '';
+      if (!dirtyAiFields.has('preferred_backend')) {
+        backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
+      }
+      if (!dirtyAiFields.has('base_url') && document.activeElement !== urlInput) urlInput.value = s.base_url || '';
+      if (!dirtyAiFields.has('model') && document.activeElement !== modelInput) modelInput.value = s.model || '';
       const pictures = s.pictures ?? s.send_pictures;
-      picturesInput.checked = pictures !== false;
-      if (document.activeElement !== thinkingSelect) thinkingSelect.value = normalizeThinkingEffort(s.thinking);
+      if (!dirtyAiFields.has('pictures')) picturesInput.checked = pictures !== false;
+      if (!dirtyAiFields.has('thinking') && document.activeElement !== thinkingSelect) thinkingSelect.value = normalizeThinkingEffort(s.thinking);
       const savedMode = CHUNK_MEDIA_MODES.some(([id]) => id === s.chunk_media_mode) ? s.chunk_media_mode : 'auto';
-      if (document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
+      if (!dirtyAiFields.has('chunk_media_mode') && document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
       const route = res.chunk_media_route ?? res.media_route ?? null;
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(route, chunkMediaModeSelect.value));
       this.patchInspector?.syncDefaultMediaMode?.(savedMode, route);
@@ -7516,73 +7612,195 @@ export class Studio {
       settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
       settingsHasKey = Boolean(res.has_key);
       syncKeyStatus();
-      const chosen = this._userToggledBackend ?? res.active_backend ?? backendSelect.value;
-      backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+      const chosen = dirtyAiFields.has('preferred_backend')
+        ? backendSelect.value
+        : (this._userToggledBackend ?? res.active_backend ?? backendSelect.value);
+      setBackendStatus({
+        message: chosen === 'http' && !urlInput.value.trim()
+          ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+          : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`,
+        showRetry: false,
+      });
       syncBackendReveal();
     };
 
-    urlInput.addEventListener('input', () => { syncKeyStatus(); syncBackendReveal(); });
+    urlInput.addEventListener('input', () => { dirtyAiFields.add('base_url'); syncKeyStatus(); syncBackendReveal(); });
+    urlInput.addEventListener('change', () => { dirtyAiFields.add('base_url'); syncKeyStatus(); syncBackendReveal(); });
+    modelInput.addEventListener('input', () => { dirtyAiFields.add('model'); });
+    modelInput.addEventListener('change', () => { dirtyAiFields.add('model'); });
+    picturesInput.addEventListener('change', () => { dirtyAiFields.add('pictures'); });
+    thinkingSelect.addEventListener('change', () => { dirtyAiFields.add('thinking'); });
     chunkMediaModeSelect.addEventListener('change', () => {
+      dirtyAiFields.add('chunk_media_mode');
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(null, chunkMediaModeSelect.value));
     });
     backendSelect.addEventListener('change', () => {
+      dirtyAiFields.add('preferred_backend');
       this._userToggledBackend = backendSelect.value;
-      backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+      setBackendStatus({
+        message: backendSelect.value === 'http' && !urlInput.value.trim()
+          ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+          : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`,
+        showRetry: false,
+      });
       syncBackendReveal();
     });
 
-    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
+    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', () => runAsyncAction({
+      button: saveAiBtn,
+      busyLabel: 'Saving…',
+      lock: aiSettingsLock,
+    }, async () => {
+      const payload = {
+        preferred_backend: backendSelect.value,
+        base_url: urlInput.value.trim(),
+        model: modelInput.value.trim(),
+        pictures: !!picturesInput.checked,
+        thinking: thinkingSelect.value,
+        chunk_media_mode: chunkMediaModeSelect.value,
+      };
+      aiSettingsResource.invalidate();
+      let saved;
       try {
-        const saved = await host.storyClient.saveSettings({
-          preferred_backend: backendSelect.value,
-          base_url: urlInput.value.trim(),
-          model: modelInput.value.trim(),
-          pictures: !!picturesInput.checked,
-          thinking: thinkingSelect.value,
-          chunk_media_mode: chunkMediaModeSelect.value,
-        });
-        if (keyInput.value.trim() && urlInput.value.trim()) {
-          const keyRes = await host.storyClient.saveApiKey(urlInput.value.trim(), keyInput.value.trim());
-          keyInput.value = '';
-          if (Array.isArray(keyRes?.hosts)) savedHosts = [...keyRes.hosts];
-        }
-        if (host.storyClient?.loadSettings) {
-          const fresh = await host.storyClient.loadSettings({
-            project_id: host.projectStore?.projectId || undefined,
-            timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-          }).catch(() => saved);
-          applyAiResponse(fresh);
+        saved = await host.storyClient.saveSettings(payload);
+      } catch (err) {
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
+        setBackendStatus({error: err, fallbackError: 'Could not save AI settings.', showRetry: false, role: 'alert'});
+        return;
+      }
+      if (!isActiveStory()) return;
+
+      if (backendSelect.value === payload.preferred_backend) {
+        dirtyAiFields.delete('preferred_backend');
+        if (this._userToggledBackend === payload.preferred_backend) this._userToggledBackend = null;
+      }
+      if (urlInput.value.trim() === payload.base_url) dirtyAiFields.delete('base_url');
+      if (modelInput.value.trim() === payload.model) dirtyAiFields.delete('model');
+      if (!!picturesInput.checked === payload.pictures) dirtyAiFields.delete('pictures');
+      if (thinkingSelect.value === payload.thinking) dirtyAiFields.delete('thinking');
+      if (chunkMediaModeSelect.value === payload.chunk_media_mode) dirtyAiFields.delete('chunk_media_mode');
+
+      const reconcileSaved = (response) => {
+        if (!isActiveStory()) return;
+        if (response?.settings) {
+          applyAiResponse(response);
+          aiSettingsResource.setData(response);
         } else {
-          host.setAiHttpReady?.(Boolean((saved?.settings?.base_url ?? urlInput.value).trim() && (saved?.settings?.model ?? modelInput.value).trim()));
+          host.setAiHttpReady?.(Boolean(payload.base_url && payload.model));
           this.syncStarterCta();
           syncKeyStatus();
         }
-        backendNote.textContent = 'AI settings saved.';
-      } catch (err) { backendNote.textContent = err.message; }
-    });
+      };
+
+      let fallbackSaved = saved;
+      const trimmedKey = keyInput.value.trim();
+      if (trimmedKey && payload.base_url) {
+        try {
+          const keyRes = await host.storyClient.saveApiKey(payload.base_url, trimmedKey);
+          if (!isActiveStory()) return;
+          keyInput.value = '';
+          const savedHost = this._hostFromUrl(payload.base_url);
+          const mergedHosts = Array.isArray(keyRes?.hosts)
+            ? [...keyRes.hosts]
+            : [...new Set([...savedHosts, ...(savedHost ? [savedHost] : [])])];
+          savedHosts = mergedHosts;
+          settingsHasKey = true;
+          if (fallbackSaved && typeof fallbackSaved === 'object') {
+            fallbackSaved = {
+              ...fallbackSaved,
+              hosts: mergedHosts,
+              host: fallbackSaved.host || savedHost,
+              has_key: true,
+            };
+          }
+        } catch (keyErr) {
+          if (!isActiveStory()) return;
+          if (host.storyClient?.loadSettings) {
+            const fresh = await host.storyClient.loadSettings({
+              project_id: host.projectStore?.projectId || undefined,
+              timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+            }).catch(() => fallbackSaved);
+            if (!isActiveStory()) return;
+            reconcileSaved(fresh);
+          } else {
+            reconcileSaved(fallbackSaved);
+          }
+          setBackendStatus({
+            message: `AI settings saved, but the API key could not be saved: ${formatUserError(keyErr, 'Please try again.')}`,
+            showRetry: false,
+            role: 'alert',
+          });
+          return;
+        }
+      }
+
+      if (host.storyClient?.loadSettings) {
+        const fresh = await host.storyClient.loadSettings({
+          project_id: host.projectStore?.projectId || undefined,
+          timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+        }).catch(() => fallbackSaved);
+        if (!isActiveStory()) return;
+        reconcileSaved(fresh);
+      } else {
+        reconcileSaved(fallbackSaved);
+      }
+      setBackendStatus({message: 'AI settings saved.', showRetry: false});
+    }));
     aiBody.append(backendNote, backendRevealWrap, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
 
     form.append(premiseSection, pacingSection, directionSection, aiBox);
     this.storyPage.replaceChildren(form);
 
-    const reloadAiSettings = () => {
-      host.storyClient?.loadSettings?.({
+    const aiSettingsResource = createAsyncResource({
+      isAvailable: () => typeof host.storyClient?.loadSettings === 'function',
+      fallbackError: 'Could not load AI settings.',
+      load: async () => host.storyClient?.loadSettings?.({
         project_id: host.projectStore?.projectId || undefined,
         timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-      }).then((res) => applyAiResponse(res))
-        .catch(() => {
-          backendNote.textContent = formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback');
-          syncBackendReveal();
+      }),
+    });
+
+    const reloadAiSettings = ({force = false} = {}) => {
+      if (!isActiveStory()) return Promise.resolve(undefined);
+      if (typeof host.storyClient?.loadSettings !== 'function') {
+        aiSettingsResource.reset();
+        setBackendStatus({
+          message: formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback'),
+          showRetry: false,
         });
+        syncBackendReveal();
+        return Promise.resolve(undefined);
+      }
+      setBackendStatus({message: 'Loading AI settings…', showRetry: false});
+      const pending = aiSettingsResource.load(undefined, {force: true});
+      const reqGen = aiSettingsResource.generation;
+      return pending.then((res) => {
+        if (!isActiveStory() || !aiSettingsResource.isCurrent(reqGen)) return undefined;
+        if (aiSettingsResource.status === 'error') {
+          setBackendStatus({
+            prefix: 'Could not load AI settings: ',
+            resource: aiSettingsResource,
+            showRetry: true,
+            onRetry: () => reloadAiSettings({force}),
+          });
+          syncBackendReveal();
+          return undefined;
+        }
+        if (res) {
+          if (force) {
+            dirtyAiFields.clear();
+            this._userToggledBackend = null;
+          }
+          applyAiResponse(res);
+        }
+        return res;
+      });
     };
     this._storyAiControls = {
       backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingSelect,
-      chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote,
+      chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, saveAiBtn, keyStatus, backendNote,
       backendRevealWrap, backendRevealBtn, syncBackendReveal,
       templateEl, visualStyleInput, existingModeSelect, autoCastInput,
       syncDurationUI, syncFormatPills, syncActionButtons,
@@ -7590,6 +7808,7 @@ export class Studio {
       readStoryOptions,
       runAction,
       reload: reloadAiSettings,
+      aiSettingsResource,
     };
     reloadAiSettings();
 
@@ -7851,6 +8070,8 @@ export class Studio {
   }
 
   returnStory() {
+    this._storySession = (this._storySession ?? 0) + 1;
+    this._storyAiControls?.aiSettingsResource?.destroy?.();
     this.storyEl.replaceChildren();
     this.storyPage.replaceChildren();
     this.storyOutlineList = null;
@@ -7866,6 +8087,36 @@ export class Studio {
     this._storyBusy = false;
     this.story = undefined;
     this.syncStoryTabs();
+  }
+
+  destroy() {
+    this.close?.();
+    this.workspaceTabs?.destroy?.();
+    this.referencesTablist?.destroy?.();
+    this.announcer?.destroy?.();
+  }
+
+  setReferencesTab(name) {
+    if (!this.referencesTabButtons?.[name] || this.referencesTabButtons[name].hidden) name = 'prepare';
+    this.referencesTab = name;
+    this.referencesTablist?.sync(name);
+    if (this.referencesPanes) {
+      for (const [key, pane] of Object.entries(this.referencesPanes)) {
+        pane.hidden = key !== name;
+      }
+    }
+    if (name === 'prepare' && this.focusPage === 'assets') {
+      const preparation = this.host?.editor?.cast?.preparation;
+      if (preparation) {
+        if (!preparation.root.open) preparation.root.open = true;
+        else preparation.refresh?.();
+      }
+    } else if (name === 'pictures' && this.host?.editor?.pictures?.root) {
+      this.host.editor.pictures.root.open = true;
+    } else if (name === 'refmods' && this.host?.editor?.refmodsEl) {
+      this.host.editor.refmodsEl.open = true;
+    }
+    this.syncSocketSetupBanners?.();
   }
 
   setStoryTab(name) {
@@ -10061,12 +10312,12 @@ export class Studio {
         prepRoot.addEventListener?.('toggle', this._onCastPrepToggle);
       }
     }
-    const refPrepOpen = Boolean(prepRoot?.open);
+    const prepActiveAndOpen = this.referencesTab === 'prepare' && Boolean(prepRoot?.open);
     if (this.castSocketBanner) {
-      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !refPrepOpen);
+      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
     }
     if (this.referencesSocketBanner) {
-      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
+      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !prepActiveAndOpen);
     }
     this._storyAiControls?.syncBackendReveal?.();
   }

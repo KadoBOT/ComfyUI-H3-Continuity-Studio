@@ -640,6 +640,16 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertEqual(len(stem_calls), 1)
         self.assertEqual(audio_calls[0][2]["movie_offset"], 36)
         self.assertEqual(stem_calls[0][2]["movie_offset"], 36)
+        self.assertIs(stem_calls[0][2]["clip_protect"], True)
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            {"segments": []},
+            {},
+            rows,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True, "audio_clip_protection": False},
+        )
+        self.assertIs(stem_calls[1][2]["clip_protect"], False)
         windows = audio_windows.on_output(
             st_clip,
             audio_windows.resolve(st_clip, []),
@@ -650,6 +660,197 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertAlmostEqual(windows[0]["start"], 0.0)
         self.assertAlmostEqual(windows[0]["source_start"], 1.75)  # 0.25 + 36/24
         self.assertAlmostEqual(windows[0]["duration"], 1.0)
+
+        # Also verify clip_spans_on_output is called on full timeline coverage and shifted by -in_frame/24
+        span_calls = []
+
+        def fake_clip_spans(st, full_cov, *, output_offset_sec=0.0):
+            span_calls.append((st, full_cov, output_offset_sec))
+            return {"audio1": (0.0 - output_offset_sec, 3.5 - output_offset_sec)}
+
+        fake_audio_tracks.clip_spans_on_output = fake_clip_spans
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            {"segments": []},
+            {},
+            rows,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
+        )
+        self.assertEqual(len(span_calls), 1)
+        self.assertAlmostEqual(span_calls[0][2], 48 / 24.0)
+        # Full coverage spans all 84 frames (clip_a 24 + bridge 12 + clip_b 24 + clip_c 24)
+        self.assertEqual(sum(p["frames"] for p in span_calls[0][1]), 84)
+        self.assertEqual(audio_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
+        self.assertEqual(stem_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
+
+    def test_non_range_so_far_and_partial_preserve_full_box_windows_clip_spans(self):
+        """Non-range so_far / partial / preview exports must compute clip_spans_on_output
+        against the full timeline so box_windows fade-out spans are not prematurely truncated."""
+        import copy
+        import re
+
+        # Extract real _unsliced_clip_span + clip_spans_on_output from audio_tracks.py
+        at_funcs = _extract_functions(
+            "h3_continuity/audio_tracks.py",
+            ["_unsliced_clip_span", "clip_spans_on_output"],
+            {"audio_windows": audio_windows},
+        )
+        real_clip_spans = at_funcs["clip_spans_on_output"]
+
+        # 1) Multi-track track_output._assemble_rows_audio: so_far (truncated rows) and partial (cleared sources)
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                {"id": "clip_b", "track": "v1", "start": 24, "frames": 48, "cut": True, "exact": True, "prompt": "b"},
+            ],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        box_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 3.0,
+            "fade_out_sec": 1.0,
+            "windows": [
+                {"box": "clip_a", "start": 0.0, "offset": 0.0, "source_start": 0.0, "duration": 1.0},
+                {"box": "clip_b", "start": 1.0, "offset": 0.0, "source_start": 1.0, "duration": 2.0},
+            ],
+        }
+        audio_calls = []
+        fake_audio_tracks = types.SimpleNamespace(
+            marked=lambda p, ref: [box_clip],
+            clip_spans_on_output=real_clip_spans,
+            soundtrack_audio=lambda st, cov, **kw: (audio_calls.append((st, cov, kw)), ("st", 48000))[1],
+            soundtrack_slot_audios=lambda st, cov, **kw: {"audio1": ("st", 48000)},
+        )
+        fake_media = types.SimpleNamespace(
+            entry_audio_window=lambda *a, **kw: None,
+            assemble_entry_audio=lambda *a, **kw: None,
+            mix_audio_buses=lambda gen, st, **kw: st,
+        )
+        fake_ct = types.SimpleNamespace(by_before=lambda *a, **kw: {}, is_audio_active=lambda *a, **kw: False)
+        to_ns = {
+            "os": os,
+            "tracks": tracks,
+            "rules": timeline,
+            "store": _FakeStore,
+            "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
+            "audio_tracks": fake_audio_tracks,
+            "media": fake_media,
+            "cut_transitions": fake_ct,
+        }
+        to_funcs = _extract_functions(
+            "h3_continuity/track_output.py",
+            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            to_ns,
+        )
+        full_rows = to_funcs["edit_list"](parsed, {"segments": [], "bridges": []})
+        # so_far truncates rows to only clip_a (24 frames = 1.0s)
+        so_far_rows = [r for r in full_rows if r["outputEnd"] <= 24]
+        self.assertEqual(len(so_far_rows), 1)
+        to_funcs["_assemble_rows_audio"](
+            "/tmp", parsed, {"segments": []}, {}, so_far_rows, spec={"audio_routing": "replace"}
+        )
+        self.assertEqual(audio_calls[-1][2]["clip_spans"], {"audio1": (0.0, 3.0)})
+
+        # partial clears missing clip_b's sources (as _prepare_rows does for mode='partial')
+        partial_rows = [
+            full_rows[0],
+            {**full_rows[1], "sources": [], "sound": None, "missing": "clip_b"},
+        ]
+        self.assertEqual(partial_rows[-1]["sources"], [])
+        to_funcs["_assemble_rows_audio"](
+            "/tmp", parsed, {"segments": []}, {}, partial_rows, spec={"audio_routing": "replace"}
+        )
+        self.assertEqual(audio_calls[-1][2]["clip_spans"], {"audio1": (0.0, 3.0)})
+
+        # 2) Single-track nodes._plan_full_video: non-range _sofar.mp4 (len(segments) < len(timeline.boxes))
+        st_timeline = _make_single_track_timeline((24, 48))
+        st_box_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 3.0,
+            "fade_out_sec": 1.0,
+            "windows": [
+                {"box": "box_1", "start": 0.0, "offset": 0.0, "source_start": 0.0, "duration": 1.0},
+                {"box": "box_2", "start": 1.0, "offset": 0.0, "source_start": 1.0, "duration": 2.0},
+            ],
+        }
+        partial_manifest = {
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_1",
+                    "frames": 24,
+                    "context_frames": 0,
+                    "video": {"file": "seg_1.mp4", "fps": 24},
+                    "timeline": {"box": "box_1"},
+                }
+            ]
+        }
+        nodes_ns = {
+            "copy": copy,
+            "re": re,
+            "timing": timing,
+            "store": types.SimpleNamespace(
+                played_frames=_FakeStore.played_frames,
+                full_video_fingerprint=lambda *a, **kw: "fp-sofar",
+            ),
+            "audio_tracks": types.SimpleNamespace(
+                soundtrack_sources=lambda st: [],
+                clip_spans_on_output=real_clip_spans,
+                named=lambda st: "",
+            ),
+            "media": types.SimpleNamespace(
+                resolve_delivery_spec=delivery.resolve_delivery_spec,
+                delivery_fingerprint_key=delivery.delivery_fingerprint_key,
+            ),
+            "_not_rebuilt": lambda e: str(e),
+            "_plural": lambda n, w: f"{n} {w}",
+            "_video_seams": lambda folder, ordered: [None] * len(ordered),
+            "_video_transitions": lambda ordered, tl: [None] * len(ordered),
+            "_video_windows": lambda folder, ordered: [],
+            "_prev_segment_for": lambda *a, **kw: None,
+        }
+        with mock.patch.dict(sys.modules, {
+            "h3_continuity.cut_transitions": types.SimpleNamespace(fingerprint_payload=lambda x: ()),
+            "h3_continuity.export_seams": types.SimpleNamespace(
+                seams_signature=lambda *a, **kw: None,
+                boundaries_from_ordered_parts=lambda *a, **kw: [],
+            ),
+        }):
+            nodes_funcs = _extract_functions(
+                "h3_continuity/nodes.py",
+                [
+                    "ordered_parts",
+                    "_entry_trim_bounds",
+                    "_virtual_parts_for_range",
+                    "audio_parts",
+                    "_virtual_audio_parts",
+                    "_plan_full_video",
+                ],
+                nodes_ns,
+            )
+            plan, note = nodes_funcs["_plan_full_video"](
+                "/tmp",
+                "demo",
+                partial_manifest,
+                16,
+                [],
+                [st_box_clip],
+                [],
+                defer_audio=True,
+                timeline=st_timeline,
+            )
+        self.assertEqual(note, "")
+        self.assertIsNotNone(plan)
+        # plan["_deferred_audio"][6] is soundtrack_clip_spans; must span full 3.0s (box_1 + box_2), not 1.0s
+        self.assertEqual(plan["_deferred_audio"][6], {"audio1": (0.0, 3.0)})
 
     def test_single_track_request_export_stems_slices_range_and_passes_movie_offset(self):
         import copy as _copy

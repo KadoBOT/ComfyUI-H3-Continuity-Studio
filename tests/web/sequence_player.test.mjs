@@ -2198,4 +2198,105 @@ test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer r
   seqCase.studio.sequencePlayer?.destroy?.();
 });
 
+test('buildSequencePlaylist computes unsliced soundtrack spanStartSec/spanEndSec before clamping to totalDuration', async () => {
+  const {computeTrackMixGain} = await import('../../web/h3c_sequence_player.mjs');
+  const audioFile = {filename: 'score.wav', subfolder: 'h3_sequences/seq', type: 'output'};
+
+  // 1. Partially rendered sequence: Box 1 (2s) rendered, Box 2 (2s) unrendered; 4s soundtrack with 1s fade-out.
+  const partialState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: audioFile,
+        start: 0,
+        source_start: 0,
+        duration: 4,
+        in_full_video: true,
+        fade_in_sec: 0,
+        fade_out_sec: 1,
+      },
+    ],
+  };
+  const partialStatus = {
+    ok: true,
+    boxes: [makeStatusBox('a', 'a.mp4', {frames: 48}), {id: 'b', status: 'pending'}],
+  };
+  const partialPl = buildSequencePlaylist(partialState, partialStatus, viewUrl);
+  assert.equal(partialPl.mode, 'so_far');
+  assert.equal(partialPl.totalDuration, 2);
+  assert.equal(partialPl.audioTracks.length, 1);
+  const partialTrack = partialPl.audioTracks[0];
+  assert.equal(partialTrack.windows.length, 1);
+  assert.equal(partialTrack.windows[0].outputEndSec, 2);
+  assert.equal(partialTrack.spanStartSec, 0);
+  assert.equal(partialTrack.spanEndSec, 4);
+  // At t=1.5s (0.5s before end of rendered prefix), must NOT prematurely fade out (fade-out starts at 3.0s).
+  assert.equal(computeTrackMixGain(partialTrack, partialPl.audioTracks, 1.5), 1);
+
+  // 2. Extended soundtrack clip (duration 6s, fade_out_sec 1.5s) on a 2s fully rendered sequence.
+  const extState = {
+    version: 1,
+    boxes: [{id: 'a', frames: 48, exact: true}],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: audioFile,
+        start: 0,
+        source_start: 0,
+        duration: 6,
+        in_full_video: true,
+        fade_in_sec: 0,
+        fade_out_sec: 1.5,
+      },
+    ],
+  };
+  const extStatus = {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]};
+  const extPl = buildSequencePlaylist(extState, extStatus, viewUrl);
+  assert.equal(extPl.totalDuration, 2);
+  assert.equal(extPl.audioTracks[0].windows[0].outputEndSec, 2);
+  assert.equal(extPl.audioTracks[0].spanStartSec, 0);
+  assert.equal(extPl.audioTracks[0].spanEndSec, 6);
+  assert.equal(computeTrackMixGain(extPl.audioTracks[0], extPl.audioTracks, 1.5), 1);
+
+  // 3. Partially rendered sequence with box_windows spanning rendered Box 1 (2s) + unrendered Box 2 (2s).
+  const boxBoundState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: audioFile,
+        start: 0,
+        source_start: 0,
+        duration: 4,
+        in_full_video: true,
+        fade_in_sec: 0,
+        fade_out_sec: 1,
+        box_windows: {
+          version: 1,
+          source: {file: audioFile},
+          placement: {start: 0, source_start: 0, duration: 4},
+          by_box: {
+            a: {offset: 0, source_start: 0, duration: 2},
+            b: {offset: 0, source_start: 2, duration: 2},
+          },
+        },
+      },
+    ],
+  };
+  const boxBoundPl = buildSequencePlaylist(boxBoundState, partialStatus, viewUrl);
+  assert.equal(boxBoundPl.totalDuration, 2);
+  assert.equal(boxBoundPl.audioTracks[0].spanStartSec, 0);
+  assert.equal(boxBoundPl.audioTracks[0].spanEndSec, 4);
+  assert.equal(computeTrackMixGain(boxBoundPl.audioTracks[0], boxBoundPl.audioTracks, 1.5), 1);
+});
+
 
