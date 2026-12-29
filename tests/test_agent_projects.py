@@ -548,7 +548,7 @@ class NativeProjectsTest(unittest.TestCase):
 
         # Exactly 1 connection per list_projects call
         self.assertEqual(len(connect_calls), 2)
-        self.assertEqual(page1['next_cursor'], '2')
+        self.assertEqual(page1['next_cursor'], projects._encode_cursor('proj-02-multi', '10'))
         self.assertIsNone(page2['next_cursor'])
 
         combined = page1['projects'] + page2['projects']
@@ -595,7 +595,7 @@ class NativeProjectsTest(unittest.TestCase):
             page = projects.list_projects(cursor=None, limit=4)
 
         self.assertEqual(len(page['projects']), 4)
-        self.assertEqual(page['next_cursor'], '4')
+        self.assertEqual(page['next_cursor'], projects._encode_cursor('proj-003', '2'))
         # Early pagination stops at offset + limit + 1 = 5 evaluations instead of all 15
         self.assertEqual(len(exec_calls), 5)
 
@@ -781,6 +781,246 @@ class NativeProjectsTest(unittest.TestCase):
                 self.assertEqual(len(context_result), 1)
                 self.assertIn('assets', context_result[0])
                 self.assertIn('native_status', context_result[0])
+
+    def test_list_projects_zero_deepcopy_and_bounded_sqlite_fetches_on_200_projects(self):
+        for i in range(200):
+            pid = f'proj-{i:04d}'
+            ui, api = fixture(pid)
+            line = json.loads(api['2']['inputs']['timeline'])
+            ui['nodes'][0]['widgets_values'][0] = f'seq_{i:04d}'
+            api['2']['inputs']['name'] = f'seq_{i:04d}'
+            project_store.save_current(pid, title=f'Project {i:04d}', sequence=f'seq_{i:04d}', timeline=line)
+            project_store.save_workflow_snapshot(pid, ui, api, extra={'timeline_node': '2'})
+
+        def run_instrumented(cursor, limit=50):
+            deepcopy_calls = 0
+            orig_deepcopy = copy.deepcopy
+
+            def counting_deepcopy(*args, **kwargs):
+                nonlocal deepcopy_calls
+                deepcopy_calls += 1
+                return orig_deepcopy(*args, **kwargs)
+
+            fetched_rows = 0
+            orig_fetch = projects._fetch_saved_project_rows
+
+            def counting_fetch(*args, **kwargs):
+                nonlocal fetched_rows
+                rows = orig_fetch(*args, **kwargs)
+                fetched_rows += len(rows)
+                return rows
+
+            with mock.patch.object(copy, 'deepcopy', side_effect=counting_deepcopy), \
+                 mock.patch.object(projects, '_fetch_saved_project_rows', side_effect=counting_fetch):
+                res = projects.list_projects(cursor=cursor, limit=limit)
+            return res, deepcopy_calls, fetched_rows
+
+        page1, dc1, rows1 = run_instrumented(cursor=None, limit=50)
+        page2, dc2, rows2 = run_instrumented(cursor=page1['next_cursor'], limit=50)
+        page3, dc3, rows3 = run_instrumented(cursor=page2['next_cursor'], limit=50)
+
+        self.assertEqual(dc1, 0, 'Page 1 list_projects must not call copy.deepcopy')
+        self.assertEqual(dc2, 0, 'Page 2 list_projects must not call copy.deepcopy')
+        self.assertEqual(dc3, 0, 'Page 3 list_projects must not call copy.deepcopy')
+
+        self.assertLessEqual(rows1, 52, f'Page 1 fetched {rows1} SQLite rows; expected bounded window')
+        self.assertLessEqual(rows2, 52, f'Page 2 fetched {rows2} SQLite rows; expected bounded window')
+        self.assertLessEqual(rows3, 52, f'Page 3 fetched {rows3} SQLite rows; expected bounded window')
+
+        self.assertEqual([r['target']['project_id'] for r in page1['projects']], [f'proj-{i:04d}' for i in range(0, 50)])
+        self.assertEqual([r['target']['project_id'] for r in page2['projects']], [f'proj-{i:04d}' for i in range(50, 100)])
+        self.assertEqual([r['target']['project_id'] for r in page3['projects']], [f'proj-{i:04d}' for i in range(100, 150)])
+        self.assertEqual(page1['next_cursor'], projects._encode_cursor('proj-0049', '2'))
+        self.assertEqual(page2['next_cursor'], projects._encode_cursor('proj-0099', '2'))
+        self.assertEqual(page3['next_cursor'], projects._encode_cursor('proj-0149', '2'))
+
+    def test_list_projects_keyset_multi_timeline_and_legacy_numeric_cursors(self):
+        # Multi-timeline project with 3 valid nodes ('10', '2', '30') and 1 attached ('5')
+        ui_m, api_m = fixture('proj-a')
+        for nid in (10, 30, 5):
+            node = copy.deepcopy(ui_m['nodes'][0])
+            node['id'] = nid
+            if nid == 5:
+                node['properties'] = {'h3c_project': {'mode': 'attached', 'id': 'managed-5'}}
+            ui_m['nodes'].append(node)
+            api_m[str(nid)] = copy.deepcopy(api_m['2'])
+        project_store.save_current('proj-a', title='Multi A', sequence='seq_a', timeline=json.loads(api_m['2']['inputs']['timeline']))
+        project_store.save_workflow_snapshot('proj-a', ui_m, api_m)
+
+        project_store.save_current('proj-b', title='Snapless B', sequence='seq_b', timeline={'version': 1, 'prompt': '', 'boxes': []})
+
+        # Paginate with limit=1 across every boundary using keyset cursors
+        collected = []
+        cursor = None
+        for _ in range(10):
+            page = projects.list_projects(cursor=cursor, limit=1)
+            collected.extend((r['target']['project_id'], r['target']['timeline_node']) for r in page['projects'])
+            cursor = page['next_cursor']
+            if cursor is None:
+                break
+        self.assertIsNone(cursor)
+        self.assertEqual(collected, [('proj-a', '10'), ('proj-a', '2'), ('proj-a', '30'), ('proj-b', '1')])
+
+        # Backward compatibility with legacy numeric offset cursors
+        legacy_0 = projects.list_projects(cursor='0', limit=2)
+        legacy_2 = projects.list_projects(cursor='2', limit=2)
+        self.assertEqual([(r['target']['project_id'], r['target']['timeline_node']) for r in legacy_0['projects']], [('proj-a', '10'), ('proj-a', '2')])
+        self.assertEqual(legacy_0['next_cursor'], projects._encode_cursor('proj-a', '2'))
+        self.assertEqual([(r['target']['project_id'], r['target']['timeline_node']) for r in legacy_2['projects']], [('proj-a', '30'), ('proj-b', '1')])
+        self.assertIsNone(legacy_2['next_cursor'])
+
+        # Invalid cursors are rejected cleanly
+        valid_cursor = projects._encode_cursor('proj-a', '10')
+        tampered_cursor = valid_cursor[:7] + '!!!@@@' + valid_cursor[7:] + '$%^'
+        for bad in (
+            '-1',
+            -1,
+            'not-a-cursor',
+            'k1_',
+            'k1_!!!',
+            tampered_cursor,
+            valid_cursor + '=',
+            'k1_' + 'A' * 1024,
+            '1' * 1025,
+            1.9,
+            0.0,
+            '1_0',
+            '+1',
+            ' 1',
+            '1 ',
+            '²',
+            True,
+            False,
+        ):
+            with self.subTest(bad_cursor=bad), self.assertRaises(projects.APIError) as ctx:
+                projects.list_projects(cursor=bad, limit=2)
+            self.assertEqual(ctx.exception.code, 'invalid_request')
+
+        # Valid non-negative int cursors remain supported
+        self.assertEqual(
+            [(r['target']['project_id'], r['target']['timeline_node']) for r in projects.list_projects(cursor=2, limit=2)['projects']],
+            [('proj-a', '30'), ('proj-b', '1')],
+        )
+
+    def test_list_projects_handles_unhashable_links_and_malformed_ui_per_project(self):
+        # 1. Unhashable link ID in links list and unhashable link pointer on widget port
+        ui_unhashable, api_unhashable = fixture('p01-unhashable')
+        ui_unhashable['links'] = [[['bad-link-id'], 99, 0, 2, 0, 'INT']]
+        ui_unhashable['nodes'][0]['inputs'][0]['link'] = {'nested': 'pointer'}
+        project_store.save_current(
+            'p01-unhashable',
+            title='Unhashable Link',
+            sequence='seq_p01',
+            timeline=json.loads(api_unhashable['2']['inputs']['timeline']),
+        )
+        project_store.save_workflow_snapshot('p01-unhashable', ui_unhashable, api_unhashable, extra={'timeline_node': '2'})
+
+        # 2. Malformed UI structure that fails _prepare_ui_readiness_context (e.g. non-list inputs on timeline node)
+        ui_malformed, api_malformed = fixture('p02-malformed')
+        ui_malformed['nodes'][0]['inputs'] = None
+        project_store.save_current(
+            'p02-malformed',
+            title='Malformed UI',
+            sequence='seq_p02',
+            timeline=json.loads(api_malformed['2']['inputs']['timeline']),
+        )
+        project_store.save_workflow_snapshot('p02-malformed', ui_malformed, api_malformed, extra={'timeline_node': '2'})
+
+        # 3. Valid project after malformed ones should still be returned cleanly
+        ui_valid, api_valid = fixture('p03-valid')
+        projects.register({'kind': 'native', 'project_id': 'p03-valid', 'timeline_node': '2'}, ui_valid, api_valid)
+
+        listed = projects.list_projects(cursor=None, limit=50)['projects']
+        ids = [row['target']['project_id'] for row in listed]
+        self.assertEqual(ids, ['p01-unhashable', 'p03-valid'])
+
+    def test_list_projects_execution_ready_equivalence_across_workflow_variants(self):
+        # 1. Single-node execution-ready
+        ui1, api1 = fixture('p01-single')
+        projects.register({'kind': 'native', 'project_id': 'p01-single', 'timeline_node': '2'}, ui1, api1)
+
+        # 2. Multi-node (H3C_Timeline x2 + H3C_Story)
+        ui2, api2 = fixture('p02-multi')
+        node_10 = copy.deepcopy(ui2['nodes'][0])
+        node_10['id'] = 10
+        story_node = {
+            'id': 3,
+            'type': 'H3C_Story',
+            'inputs': [{'name': 'state', 'widget': {'name': 'state'}}],
+            'widgets_values': ['{}'],
+        }
+        ui2['nodes'].extend([node_10, story_node])
+        api2['10'] = copy.deepcopy(api2['2'])
+        api2['3'] = {'class_type': 'H3C_Story', 'inputs': {'state': '{}'}}
+        project_store.save_current('p02-multi', title='Multi', sequence='seq_p02', timeline=json.loads(api2['2']['inputs']['timeline']))
+        project_store.save_workflow_snapshot('p02-multi', ui2, api2)
+
+        # 3. Primitive-linked (ready)
+        self.ui, self.api = fixture('p03-prim')
+        self.target = {'kind': 'native', 'project_id': 'p03-prim', 'timeline_node': '2'}
+        self.linked('width', 768, 'PrimitiveInt')
+        self.registered()
+
+        # 4. Computed-linked after edit (not ready)
+        self.ui, self.api = fixture('p04-computed')
+        self.target = {'kind': 'native', 'project_id': 'p04-computed', 'timeline_node': '2'}
+        self.linked('width', 768, 'SomeComputedWidth')
+        before_comp = self.registered()
+        doc_comp = json.loads(before_comp['document_json'])
+        doc_comp['settings']['width'] = 1024
+        projects.save(self.target, before_comp['revision'], doc_comp)
+
+        # 5. Subgraph workflow (not ready)
+        ui5, api5 = fixture('p05-subgraph')
+        ui5['definitions'] = {'subgraphs': [{'id': 'sub-1', 'nodes': [], 'links': []}]}
+        project_store.save_current('p05-subgraph', title='Subgraph', sequence='seq_p05', timeline=json.loads(api5['2']['inputs']['timeline']))
+        project_store.save_workflow_snapshot('p05-subgraph', ui5, api5, extra={'timeline_node': '2'})
+
+        # 6. Attached workflow (skipped silently)
+        ui6, api6 = fixture('p06-attached')
+        ui6['nodes'][0]['properties'] = {'h3c_project': {'mode': 'attached', 'id': 'managed-6'}}
+        project_store.save_current('p06-attached', title='Attached', sequence='seq_p06', timeline=json.loads(api6['2']['inputs']['timeline']))
+        project_store.save_workflow_snapshot('p06-attached', ui6, api6, extra={'timeline_node': '2'})
+
+        # 7. Snapshotless workflow (not ready)
+        project_store.save_current('p07-nosnap', title='NoSnap', sequence='seq_p07', timeline={'version': 1, 'prompt': '', 'boxes': []})
+
+        listed = projects.list_projects(cursor=None, limit=50)['projects']
+        keys = [(r['target']['project_id'], r['target']['timeline_node']) for r in listed]
+        self.assertEqual(
+            keys,
+            [
+                ('p01-single', '2'),
+                ('p02-multi', '10'),
+                ('p02-multi', '2'),
+                ('p03-prim', '2'),
+                ('p04-computed', '2'),
+                ('p05-subgraph', '2'),
+                ('p07-nosnap', '1'),
+            ],
+        )
+        expected_ready = {
+            ('p01-single', '2'): True,
+            ('p02-multi', '10'): True,
+            ('p02-multi', '2'): True,
+            ('p03-prim', '2'): True,
+            ('p04-computed', '2'): False,
+            ('p05-subgraph', '2'): False,
+            ('p07-nosnap', '1'): False,
+        }
+        for row in listed:
+            key = (row['target']['project_id'], row['target']['timeline_node'])
+            view = projects.read(row['target'])
+            self.assertEqual(row['execution_ready'], expected_ready[key], key)
+            self.assertEqual(row['execution_ready'], view['execution_ready'], key)
+            self.assertEqual(row['revision'], view['revision'], key)
+
+        # Verify _summarize_target does not mutate workflow_ui or workflow_api in place
+        snap = project_store.load_workflow_snapshot('p03-prim')
+        snap_before = json.dumps(snap, sort_keys=True)
+        current = {'sequence': 'renamed_in_memory', 'timeline_json': '{"version":1,"boxes":[]}', 'revision': 99}
+        projects._summarize_target({'kind': 'native', 'project_id': 'p03-prim', 'timeline_node': '2'}, 99, 'renamed_in_memory', snap, current)
+        self.assertEqual(json.dumps(snap, sort_keys=True), snap_before)
 
 
 if __name__ == '__main__':
