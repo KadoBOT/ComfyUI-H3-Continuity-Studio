@@ -1,39 +1,39 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd0fa3ab38e1';
-import {LibraryManager} from './h3c_library_manager.mjs?v=d48044d1b37d';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
+import {LibraryManager} from './h3c_library_manager.mjs?v=e6198f96ea1a';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=bf81bdbac91e';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=b8ff3545dfc2';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=cee7128982d6';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=f4a239d17d79';
-import { addPictures } from './h3c_pictures.mjs?v=99c65c102b8b';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=3f0ae8419978';
+import { addPictures } from './h3c_pictures.mjs?v=e17ba8457c6b';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=40211bb42a22';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=233bff055f44';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=8a637ed6d9d1';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=7a7fd8159904';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
-import {historyShortcut} from './h3c_history.mjs?v=3f481134f879';
+import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=5b1654c7de19';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=43210c391da5';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=37fe40b87b02';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=fcd4c29ee761';
-import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=241e5d5ec826';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=48ba22dde60f';
+import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=b19e25f7071c';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=df0f4c91b628';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -91,7 +91,7 @@ const boxStart = (state, index) => {
   return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
-const REFERENCES_TABS = [['prepare', 'Prepare'], ['pictures', 'Pictures'], ['refmods', 'RefMods']];
+const REFERENCES_TABS = [['prepare', 'Prepare'], ['pictures', 'Pictures'], ['refmods', CACHED_REF_COPY.sectionTitle()]];
 const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
 const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
 const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
@@ -2743,7 +2743,7 @@ export class Studio {
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     body.append(
-      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, cached references, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
       folderField,

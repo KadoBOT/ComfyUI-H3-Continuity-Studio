@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=f4a239d17d79';
+import * as model from '../../web/h3c_timeline_model.mjs?v=3f0ae8419978';
 import * as tracks from '../../web/h3c_tracks.mjs?v=2beaad31d4e1';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=8da4a236d007';
-import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=7f0ac4a7849b';
-import { Studio } from '../../web/h3c_studio.mjs?v=42024ed98736';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=dbe4db9adeb6';
-import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=fcd4c29ee761';
-import { applyPasteAttributes, applyBulkFrames, applyBulkExact } from '../../web/h3c_bulk_inspector.mjs?v=be9d65c682c7';
-import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=dd503e9996e0';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=3f4174f470fe';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=eb172e9e7c31';
+import { Studio } from '../../web/h3c_studio.mjs?v=da50d1b2443c';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=1e1a6b834acb';
+import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=48ba22dde60f';
+import { applyPasteAttributes, applyBulkFrames, applyBulkExact, applyBulkJoin } from '../../web/h3c_bulk_inspector.mjs?v=59949e2de7ec';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=2acacdb40d37';
 import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=385aad750561';
 
 function setupDom() {
@@ -903,14 +903,13 @@ test('splitBox rounds fractional shot timestamps and does not shift continuing-c
   assert.equal(contState.markers.find((m) => m.id === 'm_down').frame, contB2Start + 12);
 });
 
-test('applyBulkFrames and applyBulkExact reconcile markers when baking trimmed clip to same box.frames / exact', () => {
+test('applyBulkFrames, applyBulkExact, and applyBulkJoin reconcile markers while respecting #491 non-destructive protection', () => {
   setupDom();
 
-  // 1. applyBulkFrames: b1 has frames=39, trim_in=10 (visible=29). Setting frames=39 bakes trim_in
-  //    and expands visible duration from 29 -> 39 (+10), shifting b2 marker by +10.
-  const bulkFramesState = model.parseState(JSON.stringify({
+  // 1. Trimmed clips are protected by #491: applyBulkFrames / applyBulkExact skip them and leave markers intact.
+  const protectedState = model.parseState(JSON.stringify({
     version: 1,
-    prompt: 'Bulk frames bake test',
+    prompt: 'Bulk protected trim test',
     boxes: [
       { id: 'b1', frames: 39, trim_in: 10, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
       { id: 'b2', frames: 34, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
@@ -920,36 +919,72 @@ test('applyBulkFrames and applyBulkExact reconcile markers when baking trimmed c
       { id: 'm2', frame: 29 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
     ],
   }));
-  assert.equal(model.visibleFrames(bulkFramesState, 0), 29);
-  const framesRes = applyBulkFrames(bulkFramesState, [0], 39, 39);
-  assert.equal(framesRes.changed, true);
-  assert.equal(bulkFramesState.boxes[0].trim_in, undefined);
-  assert.equal(model.visibleFrames(bulkFramesState, 0), 39);
+  const framesProtectedRes = applyBulkFrames(protectedState, [0], 68, 39);
+  assert.equal(framesProtectedRes.changed, false);
+  assert.equal(framesProtectedRes.skippedProtected, 1);
+  assert.equal(protectedState.boxes[0].trim_in, 10);
   assert.deepEqual(
-    bulkFramesState.markers.map((m) => [m.id, m.frame]),
+    protectedState.markers.map((m) => [m.id, m.frame]),
     [
       ['m1', 8],
-      ['m2', 39 + 10],
+      ['m2', 29 + 10],
+    ],
+  );
+  const exactProtectedRes = applyBulkExact(protectedState, [0], true, 39);
+  assert.equal(exactProtectedRes.changed, false);
+  assert.equal(exactProtectedRes.skippedProtected, 1);
+  assert.equal(protectedState.boxes[0].trim_in, 10);
+
+  // 2. Editable freeze clip updated via applyBulkFrames reconciles downstream markers.
+  const freezeState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Bulk freeze hold test',
+    boxes: [
+      { id: 'b1', frames: 39, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      {
+        id: 'fz',
+        frames: 24,
+        prompt: 'Freeze',
+        cut: true,
+        seed: 2,
+        first: '',
+        last: '',
+        freeze: { source_take: 'take_b1', source_frame: 20, frames: 24 },
+      },
+      { id: 'b2', frames: 34, prompt: 'Shot 2', cut: true, seed: 3, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_fz', frame: 39 + 5, label: 'On freeze (local 5)', color: '#f0b84a' },
+      { id: 'm_b2', frame: 39 + 24 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
+    ],
+  }));
+  const freezeRes = applyBulkFrames(freezeState, [1], 40, 39);
+  assert.equal(freezeRes.changed, true);
+  assert.equal(freezeRes.updatedFreeze, 1);
+  assert.equal(freezeState.boxes[1].freeze.frames, 40);
+  assert.deepEqual(
+    freezeState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m_fz', 39 + 5],
+      ['m_b2', 39 + 40 + 10],
     ],
   );
 
-  // 2. applyBulkExact: b1 has frames=39, exact=true, trim_in=10 (visible=29). Setting exact=true bakes trim_in
-  //    and reconciles markers even though exact flag was already true.
+  // 3. Unprotected clips updated via applyBulkExact + applyBulkJoin reconcile markers cleanly.
   const bulkExactState = model.parseState(JSON.stringify({
     version: 1,
-    prompt: 'Bulk exact bake test',
+    prompt: 'Bulk exact + join test',
     boxes: [
-      { id: 'b1', frames: 39, exact: true, trim_in: 10, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b1', frames: 48, exact: true, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
       { id: 'b2', frames: 34, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
     ],
     markers: [
-      { id: 'm1', frame: 8, label: 'On trimmed b1 (local 8)', color: '#f0b84a' },
-      { id: 'm2', frame: 29 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
+      { id: 'm1', frame: 8, label: 'On b1 (local 8)', color: '#f0b84a' },
+      { id: 'm2', frame: 48 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
     ],
   }));
-  const exactRes = applyBulkExact(bulkExactState, [0], true, 39);
+  const exactRes = applyBulkExact(bulkExactState, [0], false, 39);
   assert.equal(exactRes.changed, true);
-  assert.equal(bulkExactState.boxes[0].trim_in, undefined);
   const b2StartAfterExact = tracks.startFrame(bulkExactState, 'b2', (_, i) => model.visibleFrames(bulkExactState, i));
   assert.deepEqual(
     bulkExactState.markers.map((m) => [m.id, m.frame]),
@@ -958,5 +993,25 @@ test('applyBulkFrames and applyBulkExact reconcile markers when baking trimmed c
       ['m2', b2StartAfterExact + 10],
     ],
   );
+
+  // Multi-track applyBulkJoin switching to continue snaps clip length and ripple-pulls following selected clips + markers.
+  const mtJoinState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Multi-track bulk join test',
+    tracks: [{ id: 'v1', name: 'V1', kind: 'video', order: 0 }],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 39, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', track: 'v1', start: 39, frames: 68, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
+      { id: 'b3', track: 'v1', start: 39 + 68, frames: 39, prompt: 'Shot 3', cut: true, seed: 3, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm2', frame: 39 + 10, label: 'On b2', color: '#f0b84a' },
+      { id: 'm3', frame: 39 + 68 + 12, label: 'On b3', color: '#6ea8fe' },
+    ],
+  }));
+  const joinRes = applyBulkJoin(mtJoinState, [1, 2], 'continue', 39);
+  assert.equal(joinRes.changed, true);
+  assert.equal(mtJoinState.markers.find((m) => m.id === 'm2').frame, mtJoinState.boxes[1].start + 10);
+  assert.equal(mtJoinState.markers.find((m) => m.id === 'm3').frame, mtJoinState.boxes[2].start + 12);
 });
 

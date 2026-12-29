@@ -16,7 +16,7 @@ The page is still running the frontend it loaded before the update. After updati
 
 ## A clip says it needs a render
 
-A clip is current only while its prompt, seed, length, join, pictures, RefMods, guides, audio clips, timed text, memory and the node's settings match its saved render, and (for a continuing clip) the clip before it. Point at the clip's marker for the reason. Nothing renders until you ask.
+A clip is current only while its prompt, seed, length, join, pictures, cached references, guides, audio clips, timed text, memory and the node's settings match its saved render, and (for a continuing clip) the clip before it. Point at the clip's marker for the reason. Nothing renders until you ask.
 
 ## "Render box N first"
 
@@ -67,7 +67,7 @@ The Studio says **clip**; older notes, saved JSON and some messages say **box**.
 - **Quality is the model's.** Continuity features give H3 more context; they don't guarantee identity or geometry. Inspect each join.
 - **Arbitrary-view geometry from still generators is experimental.** Reference delivery does not establish exact reconstructed geometry.
 - **Long clips** (past 362 frames) need ComfyUI's Context Windows node and `max_frames`; the Studio keeps `max_frames` but can't set it, and the Story planner stops at 362. Results were measured on one GPU setup and judged from frame statistics, not by eye. See [Long clips](../build/long-clips.md).
-- **Bridges** send no external reference pictures, guides, timed text or memory. Time-inserting bridges (`Latent Insert` and `FLF2VA Insert`) lengthen only the full video; **In-Place Replace (0s)** (`mode: "edit"`) keeps total duration and locked recordings unchanged.
+- **Bridges** send no external reference pictures, guides, timed text or memory. Time-inserting bridges (`Continuation Insert` and `First-to-Last Insert`) lengthen only the full video; **In-Place Replace (0s)** (`mode: "edit"`) keeps total duration and locked recordings unchanged.
 - **Legacy `mode: "replace"` bridges are unavailable.** Earlier experimental T2VA dual-end replacement candidates jumped at their joins, so legacy `mode: "replace"` remains disabled. Switch any legacy replacement entry to **In-Place Replace (0s)** (`mode: "edit"`) in **Settings → Bridge** to bridge cuts inside locked recordings with zero duration change.
 - **Dialogue cues** are typed, imported or taken from the Story; nothing transcribes, aligns or checks lips for you.
 - **Voice clips** never play in the full video.
