@@ -845,7 +845,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             def _emit_rgb(rgb_arr):
                 nonlocal encoded_frames
                 if caption_renderer is not None:
-                    rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float)
+                    rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float, target_space=target_space)
                 container.mux(video.encode(media._rgb_to_frame(rgb_arr, video, target_space, hdr)))
                 encoded_frames += 1
             decay_box_id = None

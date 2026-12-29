@@ -4918,7 +4918,7 @@ class H3C_Timeline(io.ComfyNode):
                 width,
                 height,
                 run_frames,
-                start_clip_frame=window.output_start_l - base_ctx,
+                start_clip_frame=window.output_start_l - eff_base_ctx,
             )
             latent = latents.apply_spatial_mask(
                 latent,
@@ -4935,7 +4935,7 @@ class H3C_Timeline(io.ComfyNode):
             else (patch["seed"] if patch.get("seed") is not None else box.seed)
         )
         run_video, _ = latents.split_h3_latent(latent, "H3 Timeline")
-        seg_context = base_ctx if window.is_full_clip else max(0, base_ctx - window.output_start_l)
+        seg_context = eff_base_ctx if window.is_full_clip else max(0, eff_base_ctx - window.output_start_l)
         sequence = continuity.SequenceRef(name, folder, index + 1, base_entry, None, None)
         segment = continuity.SegmentPlan(
             sequence=sequence,
@@ -5851,7 +5851,7 @@ class H3C_Timeline(io.ComfyNode):
         # Build post-flatten timeline view with box `index`'s edits and legacy layers cleared so restacking and
         # layout/settings match the saved native flattened clip cleanly.
         parsed_after = copy.deepcopy(parsed)
-        flatten_mod._apply_flattened_box_state(parsed_after, index, visible)
+        flatten_mod._apply_flattened_box_state(parsed_after, index, visible, out_ctx=out_ctx)
 
         base_tl = {
             k: v
