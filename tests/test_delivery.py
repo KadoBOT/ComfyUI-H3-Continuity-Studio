@@ -1174,9 +1174,9 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
         stubs = self._base_stubs()
         sub_names = (
             "atomic_io", "audio_tracks", "box_checks", "bridges", "conditioning", "cut_transitions",
-            "dialogue", "frame_extraction", "imported_videos", "interrupt", "latents", "media", "nodes",
+            "dialogue", "disk_cache", "frame_extraction", "imported_videos", "interrupt", "latents", "media", "nodes",
             "partial_video", "patches", "reference_replacements", "refmods", "regeneration", "replacement",
-            "replacement_candidates", "run_record", "shot_preview", "stacks", "store", "studio_pictures",
+            "replacement_candidates", "run_record", "shot_preview", "stacks", "stills", "store", "studio_pictures",
             "track_output", "validation", "visual_memory", "voice_clips",
         )
         for sub in sub_names:
@@ -1254,7 +1254,7 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
 
             mt_calls = []
 
-            def fake_assemble_audio(fld, nm, p, m, crf, mode="full", *, active_bridges=None, delivery=None):
+            def fake_assemble_audio(fld, nm, p, m, crf, mode="full", *, active_bridges=None, delivery=None, loudness_report=None):
                 self.assertFalse(lock_state["held"], "track_output.assemble_audio must run outside sequence lock")
                 mt_calls.append((fld, nm, mode, active_bridges, delivery["stem_format"]))
                 return wave, wave, {"audio1": wave}
