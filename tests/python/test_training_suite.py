@@ -1392,7 +1392,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(entry_train["metrics"], {"val_rf_velocity_mse_after": 6.8})
 
-    def test_verify_and_package_path_traversal_symlinks_case_manifest_and_external_dir(self) -> None:
+    def test_verify_and_package_path_traversal_case_manifest_and_external_dir(self) -> None:
         base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
 
@@ -1427,29 +1427,14 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             self.assertIn("ROGUE_UPPER.SAFETENSORS", str(ctx_upper.exception))
             upper_file.unlink()
 
-            # 3b. Dangling symlink inside weights_dir is rejected
-            dangling_link = w_dir / "dangling.safetensors"
-            dangling_link.symlink_to(tmp_dir / "nonexistent_target.safetensors")
-            with self.assertRaises(ValueError) as ctx_dangling:
-                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
-            self.assertIn("Symlink", str(ctx_dangling.exception))
-            dangling_link.unlink()
-
-            # 3c. Declared bundled entry that is a symlink is rejected
-            outside_file = tmp_dir / "outside.safetensors"
-            outside_file.write_bytes((WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors").read_bytes())
-            adapter_fp = w_dir / "h3_seam_transition_adapter_v1.safetensors"
-            adapter_bytes = adapter_fp.read_bytes()
-            adapter_fp.unlink()
-            adapter_fp.symlink_to(outside_file)
-            with self.assertRaises(ValueError) as ctx_sym:
-                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
-            self.assertIn("symlink", str(ctx_sym.exception).lower())
-            adapter_fp.unlink()
-            adapter_fp.write_bytes(adapter_bytes)
-
-            # 3d. Path traversal in manifest filename and recipe_rel is rejected
-            for bad_fname in ("../escape.safetensors", "sub/nested.safetensors", "bad\\name.safetensors", "not_st.pt"):
+            # 3d. Path traversal and stem-less filename in manifest filename and recipe_rel is rejected
+            for bad_fname in (
+                "../escape.safetensors",
+                "sub/nested.safetensors",
+                "bad\\name.safetensors",
+                "not_st.pt",
+                ".safetensors",
+            ):
                 with self.subTest(bad_fname=bad_fname):
                     bad_m = json.loads(json.dumps(base_manifest))
                     entry = bad_m["artifacts"].pop("h3_seam_transition_adapter_v1.safetensors")
@@ -1460,23 +1445,34 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
 
-            # Path traversal in recipe.artifact_filename during package_artifact
-            bad_recipe = dataclasses.replace(cal_recipe, artifact={**cal_recipe.artifact, "filename": "../escape.safetensors"})
-            with self.assertRaises(ValueError):
-                train_pkg.package_artifact(
-                    bad_recipe,
-                    WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
-                    manifest_path=m_path,
-                    weights_dir=w_dir,
-                    metrics={"stage_a1_psnr_db": 30.7},
-                    copy_to_weights_dir=True,
-                    root=REPO_ROOT,
-                )
+            # Path traversal and stem-less recipe.artifact_filename during package_artifact
+            for bad_recipe_fname in ("../escape.safetensors", ".safetensors"):
+                with self.subTest(bad_recipe_fname=bad_recipe_fname):
+                    bad_recipe = dataclasses.replace(
+                        cal_recipe,
+                        artifact={**cal_recipe.artifact, "filename": bad_recipe_fname},
+                    )
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            bad_recipe,
+                            WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                            manifest_path=m_path,
+                            weights_dir=w_dir,
+                            metrics={"stage_a1_psnr_db": 30.7},
+                            copy_to_weights_dir=True,
+                            root=REPO_ROOT,
+                        )
 
-            # Path traversal / non-string / absolute recipe_rel
+            # Path traversal / non-string / absolute / leading-slash recipe_rel
             outside_recipe = tmp_dir / "outside_recipe.yaml"
             outside_recipe.write_text((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"), encoding="utf-8")
-            for bad_recipe_rel in ("../outside_recipe.yaml", str(outside_recipe), "configs\\training\\seam_transition_adapter.yaml", 123):
+            for bad_recipe_rel in (
+                "../outside_recipe.yaml",
+                str(outside_recipe),
+                "/configs/training/seam_transition_adapter.yaml",
+                "configs\\training\\seam_transition_adapter.yaml",
+                123,
+            ):
                 with self.subTest(bad_recipe_rel=bad_recipe_rel):
                     bad_m = json.loads(json.dumps(base_manifest))
                     bad_m["artifacts"]["h3_seam_transition_adapter_v1.safetensors"]["recipe"] = bad_recipe_rel
@@ -1510,6 +1506,63 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                             root=REPO_ROOT,
                         )
                     self.assertEqual(training_cli.main(["verify-manifest", "--manifest", str(bad_mp)]), 1)
+
+    def test_verify_and_package_reject_symlinks_in_weights_dir(self) -> None:
+        base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        adapter_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+
+            m_path = w_dir / "manifest.json"
+            m_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # Dangling symlink inside weights_dir is rejected
+            dangling_link = w_dir / "dangling.safetensors"
+            try:
+                dangling_link.symlink_to(tmp_dir / "nonexistent_target.safetensors")
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(ValueError) as ctx_dangling:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("Symlink", str(ctx_dangling.exception))
+            dangling_link.unlink()
+
+            # Declared bundled entry that is a symlink is rejected by verify_manifest
+            outside_file = tmp_dir / "outside.safetensors"
+            outside_file.write_bytes((WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors").read_bytes())
+            adapter_fp = w_dir / "h3_seam_transition_adapter_v1.safetensors"
+            adapter_fp.unlink()
+            try:
+                adapter_fp.symlink_to(outside_file)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(ValueError) as ctx_sym:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("symlink", str(ctx_sym.exception).lower())
+
+            # package_artifact(..., copy_to_weights_dir=True) refuses to overwrite a symlink destination
+            manifest_before = m_path.read_text(encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_pkg_sym:
+                train_pkg.package_artifact(
+                    adapter_recipe,
+                    WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    metrics={"max_carry_err": 0.0},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+            self.assertIn("symlink", str(ctx_pkg_sym.exception).lower())
+            self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
 
     def test_evaluate_cli_invariants_on_bundled_weights(self) -> None:
         cases = (

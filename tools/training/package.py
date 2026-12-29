@@ -151,6 +151,7 @@ def _validate_safetensors_filename(filename: Any, *, context: str = "artifact fi
         or "\\" in filename
         or filename != Path(filename).name
         or not filename.endswith(".safetensors")
+        or filename == ".safetensors"
     ):
         raise ValueError(
             f"Invalid {context} {filename!r}: must be a flat '.safetensors' basename without path separators"
@@ -169,7 +170,7 @@ def _resolve_contained_recipe_path(root_path: Path, recipe_rel: Any, *, filename
     if "\\" in recipe_rel:
         raise ValueError(f"Manifest entry {filename!r} recipe path must use forward slashes: {recipe_rel!r}")
     rel_path = Path(recipe_rel)
-    if rel_path.is_absolute():
+    if rel_path.is_absolute() or recipe_rel.startswith("/") or bool(rel_path.drive):
         raise ValueError(f"Manifest entry {filename!r} recipe path must be relative: {recipe_rel!r}")
     resolved_root = root_path.resolve()
     resolved_candidate = (root_path / rel_path).resolve()
@@ -219,7 +220,6 @@ def extract_metrics_payload(
     *,
     expected_recipe: str | None = None,
     expected_sha256: str | None = None,
-    require_passed: bool = False,
 ) -> dict[str, Any]:
     """Normalize and validate a flat metrics dict, an ``evaluate.py`` report, or a ``train.py`` results JSON."""
     if payload is None:
@@ -454,7 +454,6 @@ def package_artifact(
         metrics,
         expected_recipe=recipe.name,
         expected_sha256=digest,
-        require_passed=require_metrics,
     )
     if not resolved_metrics:
         msg = (
