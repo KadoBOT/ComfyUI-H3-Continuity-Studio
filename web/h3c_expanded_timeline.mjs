@@ -1910,6 +1910,7 @@ export class ExpandedTimeline {
     this._composerDraggedPos = null;
 
     // Inline card video playback state
+    this.playbackRate = 1;
     this._playingBoxId = null;
     this._playingKey = null;
     this._playingLayerId = null;
@@ -2622,6 +2623,11 @@ export class ExpandedTimeline {
 
   stopInlinePlayback() {
     this._stopInlineVideo();
+    const compVid = this._composerPreviewVideo();
+    if (compVid && compVid.paused === false) {
+      try { compVid.pause?.(); } catch { /* ignore */ }
+      this.editor?.onPlayheadChange?.(this._playheadFrame);
+    }
   }
 
   syncQueuingState() {
@@ -7039,6 +7045,7 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
     this._composerDraggedPos = null;
@@ -7050,12 +7057,14 @@ export class ExpandedTimeline {
     this._endComposerDrag?.();
     if (!this._composerEl && !this._composerTarget) return false;
     this._closeSubPopover();
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     this._composerEl?.remove?.();
     this._composerEl = null;
     this._composerFocus?.deactivate?.({ restoreFocus: shouldRestore });
     this._composerTarget = null;
     this._composerAnchor = null;
     this._composerDraggedPos = null;
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (this.active && this.editor?.state) {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
@@ -7461,7 +7470,9 @@ export class ExpandedTimeline {
       body.append(this._buildMoreDrawer(state, box, idx, layer, layerId, video, summary, clipRefs, connected, renderIndex, readOnly));
     }
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (savedScrollTop > 0) body.scrollTop = savedScrollTop;
     showImages(panel);
     this._syncLivePreviewDom();
@@ -9086,8 +9097,16 @@ export class ExpandedTimeline {
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
+      this._applyVideoPlaybackRate(vid);
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
+      const syncCompTransport = () => this.editor?.onPlayheadChange?.(this._playheadFrame);
+      vid.addEventListener('play', () => {
+        this._stopInlineVideo();
+        syncCompTransport();
+      });
+      vid.addEventListener('pause', syncCompTransport);
+      vid.addEventListener('ended', syncCompTransport);
       body.append(vid);
     }
 
@@ -9179,7 +9198,9 @@ export class ExpandedTimeline {
     chips.append(bypassBtn, rmBtn, el('span', 'h3cet-grow'), genBtn);
     body.append(chips);
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     this._syncLivePreviewDom();
   }
 
@@ -10380,8 +10401,48 @@ export class ExpandedTimeline {
 
   // ==================== INLINE PLAYBACK & TRANSPORT ====================
 
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  _applyVideoPlaybackRate(vid, rate = this._effectivePlaybackRate()) {
+    if (!vid) return;
+    try {
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
+    } catch { /* ignore */ }
+  }
+
+  _composerPreviewVideo(before = null) {
+    if (!this._composerEl?.querySelector) return null;
+    const sel = before ? `[data-bridge-preview-video="${before}"]` : '[data-bridge-preview-video]';
+    return this._composerEl.querySelector(sel) ?? null;
+  }
+
+  _pauseComposerPreviewVideo() {
+    const compVid = this._composerPreviewVideo();
+    if (!compVid) return false;
+    const wasPlaying = compVid.paused === false && !compVid.ended;
+    try { compVid.pause?.(); } catch { /* ignore */ }
+    return wasPlaying;
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    this._applyVideoPlaybackRate(this._inlineVideoEl, next);
+    this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
+    return next;
+  }
+
   isInlinePlaying() {
-    return Boolean((this._playingBoxId || this._playingKey) && this._inlineVideoEl);
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return true;
+    const compVid = this._composerPreviewVideo();
+    return Boolean(compVid && compVid.paused === false && !compVid.ended);
   }
 
   hasAnyPlayableClip() {
@@ -10428,7 +10489,7 @@ export class ExpandedTimeline {
 
   toggleSelectedPlayback() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans) return false;
@@ -10441,10 +10502,12 @@ export class ExpandedTimeline {
         this._playBridge(brSpan, brEntry.card, brEntry.thumb);
         return true;
       }
-      const compVid = this._composerEl?.querySelector?.(`[data-bridge-preview-video="${before}"]`);
+      const compVid = this._composerPreviewVideo(before);
       if (compVid) {
-        if (compVid.paused) compVid.play?.()?.catch?.(() => {});
-        else compVid.pause?.();
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        } else compVid.pause?.();
         return true;
       }
       if (brSt?.video?.file) {
@@ -10474,7 +10537,7 @@ export class ExpandedTimeline {
 
   togglePlaybackAtPlayhead() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans?.items?.length) return false;
@@ -10507,6 +10570,52 @@ export class ExpandedTimeline {
     return true;
   }
 
+  startInlinePlayback() {
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return this._inlineVideoEl;
+    const openCompVid = this._composerPreviewVideo();
+    if (openCompVid && openCompVid.paused === false && !openCompVid.ended) return openCompVid;
+    if (!this._spans) return null;
+    if (this._selectedBridgeBefore) {
+      const before = this._selectedBridgeBefore;
+      const brEntry = this._bridgeNodes.get(before) ?? null;
+      const brSpan = this._spans.bridgeSpans?.[before] ?? brEntry?.descriptor ?? null;
+      const brSt = this.editor?.bridgeStatusOf?.(before) ?? null;
+      if (brSpan && brEntry && brSt?.video?.file) {
+        this._playBridge(brSpan, brEntry.card, brEntry.thumb);
+        return this._inlineVideoEl;
+      }
+      const compVid = this._composerPreviewVideo(before);
+      if (compVid) {
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        }
+        return compVid;
+      }
+    }
+    const idx = this._activeClipIndex();
+    if (idx != null) {
+      const box = this.editor?.state?.boxes?.[idx];
+      const spanItem = box ? this._spans.boxSpans[box.id] : null;
+      const entry = box ? this._videoNodes.get(box.id) : null;
+      if (box && spanItem && entry) {
+        const pickedLayerId = this.editor?.picked ?? null;
+        if (pickedLayerId && this.editor?.videoStatusOf?.(box, pickedLayerId)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
+          return this._inlineVideoEl;
+        }
+        if (this.editor?.statusOf?.(box)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb);
+          return this._inlineVideoEl;
+        }
+      }
+    }
+    if (this.togglePlaybackAtPlayhead()) {
+      return this._inlineVideoEl;
+    }
+    return null;
+  }
+
   _playBridge(spanItem, cardEl = null, thumbEl = null) {
     const editor = this.editor;
     if (!editor || !spanItem) return;
@@ -10528,6 +10637,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const vid = el('video');
@@ -10536,6 +10646,7 @@ export class ExpandedTimeline {
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
@@ -10586,6 +10697,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const renderedTotal = model.renderedFrames(editor.state, spanItem.index);
@@ -10601,6 +10713,7 @@ export class ExpandedTimeline {
       vid.loop = !isTrimmed;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
