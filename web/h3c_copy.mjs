@@ -328,3 +328,90 @@ export function formatUserError(error, fallback = 'Something went wrong. Please 
   cleaned = sanitizeUserCopy(cleaned);
   return cleaned || safeFallback;
 }
+
+export function parseRetryAfterMs(response, {maxMs = 5000} = {}) {
+  const raw = response?.headers?.get?.('Retry-After') ?? response?.headers?.get?.('retry-after');
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return undefined;
+  const sec = Number(trimmed);
+  if (!Number.isFinite(sec) || sec < 0) return undefined;
+  return Math.min(Math.round(sec * 1000), maxMs);
+}
+
+export async function readJsonResponseSafe(response, {parseJSON = JSON.parse} = {}) {
+  let rawText = '';
+  if (typeof response?.text === 'function') {
+    try {
+      rawText = await response.text();
+    } catch {
+      rawText = '';
+    }
+    if (rawText) {
+      try {
+        return {data: parseJSON(rawText), rawText};
+      } catch {
+        return {data: null, rawText};
+      }
+    }
+    return {data: null, rawText: ''};
+  }
+  if (typeof response?.json === 'function') {
+    try {
+      return {data: await response.json(), rawText: ''};
+    } catch {
+      return {data: null, rawText: ''};
+    }
+  }
+  return {data: null, rawText: ''};
+}
+
+export function buildHttpError(
+  response,
+  {data = null, rawText = '', fallback = 'Something went wrong. Please try again.'} = {},
+) {
+  const status = Number(response?.status) || 0;
+  const structuredMsg = data && typeof data === 'object' && typeof data.error === 'string'
+    ? data.error.trim()
+    : '';
+  // Never pass raw non-JSON server body text (e.g. HTML or aiohttp 500 plain-text dumps)
+  // straight through as user copy; fall back to plain-language HTTP status copy instead.
+  const message = structuredMsg
+    ? formatUserError({status, message: structuredMsg}, fallback)
+    : formatUserError({status, message: ''}, fallback);
+  const error = new Error(message);
+  error.status = status;
+  error.isNetworkError = false;
+  error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+    ? data.error_code
+    : null;
+  error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
+    ? data.retryable
+    : (status === 503 && error.error_code === 'storage_busy');
+  const retryAfterMs = parseRetryAfterMs(response);
+  if (retryAfterMs !== undefined) {
+    error.retryAfterMs = retryAfterMs;
+  }
+  return error;
+}
+
+export async function sendLibraryRequest(
+  fetchApi,
+  path,
+  body,
+  {
+    parseJSON = JSON.parse,
+    stringifyJSON = JSON.stringify,
+    fallback = 'The library request failed. Please try again.',
+  } = {},
+) {
+  const init = body === undefined
+    ? {method: 'GET'}
+    : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
+  const response = await fetchApi(path, init);
+  const {data, rawText} = await readJsonResponseSafe(response, {parseJSON});
+  if (!response?.ok || data?.ok === false) {
+    throw buildHttpError(response, {data, rawText, fallback});
+  }
+  return data ?? {ok: true};
+}
+

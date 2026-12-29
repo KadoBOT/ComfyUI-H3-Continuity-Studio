@@ -1,10 +1,46 @@
 """Small agent support routes on the existing ComfyUI security boundary."""
 import asyncio
+import logging
+import sqlite3
 
 from aiohttp import web
 
 from . import resources
+from .. import studio_db
 from ..timeline_api.contracts import APIError
+
+logger = logging.getLogger(__name__)
+
+
+def _storage_error_response(error: Exception, *, route: str = "") -> web.Response:
+    classified = (
+        error
+        if isinstance(error, studio_db.StudioStorageError)
+        else studio_db.classify_sqlite_error(error)
+    )
+    if classified.retryable:
+        logger.warning(
+            "Studio storage busy on %s (%s): %s",
+            route or "agent_route",
+            classified.code,
+            classified.detail or repr(error),
+        )
+    else:
+        logger.exception(
+            "Studio storage error on %s (%s): %s",
+            route or "agent_route",
+            classified.code,
+            classified.detail or repr(error),
+        )
+    headers = {}
+    if classified.retryable:
+        retry_after = classified.retry_after if classified.retry_after is not None else 1
+        headers["Retry-After"] = str(retry_after)
+    return web.json_response(
+        classified.to_payload(),
+        status=classified.status,
+        headers=headers or None,
+    )
 
 
 def register(instance):
@@ -13,6 +49,8 @@ def register(instance):
     async def listing(request):
         try:
             return web.json_response(await asyncio.to_thread(projects.list_projects, request.query.get('cursor'), int(request.query.get('limit', '50'))))
+        except (studio_db.StudioStorageError, sqlite3.Error) as error:
+            return _storage_error_response(error, route='agent_projects_list')
         except (ValueError, OSError) as error:
             return _error(error)
 
@@ -24,6 +62,8 @@ def register(instance):
                     if not isinstance(body, dict):
                         raise ValueError('Agent project body must be an object')
                     return web.json_response(await asyncio.to_thread(getattr(projects, action), **body))
+                except (studio_db.StudioStorageError, sqlite3.Error) as error:
+                    return _storage_error_response(error, route=f'agent_projects_{action}')
                 except (ValueError, OSError, KeyError, TypeError) as error:
                     return _error(error)
             return handler

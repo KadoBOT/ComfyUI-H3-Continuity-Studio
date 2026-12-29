@@ -86,6 +86,37 @@ class TransportTest(unittest.TestCase):
         self.assertNotIn('secret-token', str(raised.exception))
         self.assertNotIn('secret-token', repr(raised.exception.details))
 
+    def test_storage_error_code_is_preserved_when_detail_code_is_absent(self):
+        self.host.routes[('POST', '/comfy/h3c/agent/projects/save')] = (
+            503,
+            {
+                'ok': False,
+                'error': 'Studio storage is temporarily busy. Please try again in a moment.',
+                'error_code': 'storage_busy',
+                'retryable': True,
+            },
+            {'Retry-After': '1'},
+        )
+        with self.assertRaises(transport.StudioError) as raised:
+            self.client.json('/h3c/agent/projects/save', method='POST', body={})
+        self.assertEqual(raised.exception.code, 'storage_busy')
+        self.assertEqual(raised.exception.status, 503)
+        self.assertTrue(raised.exception.details.get('retryable'))
+        self.assertIn('temporarily busy', str(raised.exception))
+
+        # Nested detail.code still takes precedence over top-level error_code
+        self.host.routes[('POST', '/comfy/h3c/agent/projects/save')] = (
+            409,
+            {
+                'ok': False,
+                'error': {'code': 'revision_conflict', 'message': 'Stale revision'},
+                'error_code': 'storage_error',
+            },
+        )
+        with self.assertRaises(transport.StudioError) as raised:
+            self.client.json('/h3c/agent/projects/save', method='POST', body={})
+        self.assertEqual(raised.exception.code, 'revision_conflict')
+
     def test_preparation_errors_keep_paths_messages_and_top_level_details(self):
         errors = [dict(path='timeline.timed_text.audio_sha256', message='secret-token source mismatch')]
         self.host.routes[('POST', '/comfy/prepare')] = (400, dict(ok=False, errors=errors))
