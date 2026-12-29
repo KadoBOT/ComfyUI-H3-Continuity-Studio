@@ -21,14 +21,14 @@ import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
 import {historyShortcut} from './h3c_history.mjs?v=eddff104de8d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
+import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d6ffc85f3b29';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2326014bc295';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -262,8 +262,8 @@ const CSS = `
 .h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
-.h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
-.h3cx-page[data-page=assets] > .h3cx-page > details > summary{display:none}
+.h3cx-page[data-page=assets] .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
+.h3cx-page[data-page=assets] .h3cx-page > details > summary{display:none}
 .h3cx-focus .h3cr-preparation{border:0;padding:0}
 .h3cx-focus .h3cr-preparation>summary{display:none}
 .h3cx-focus .h3cr-body{padding-top:0}
@@ -716,7 +716,8 @@ const CSS = `
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
  .h3cx-bar .h3cx-library-nav { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
- .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
+ .h3cx-references-slots-btn { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
@@ -1994,33 +1995,34 @@ export class Studio {
     this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
     this.referencesBar = el('div', 'h3cx-references-bar');
     this.referencesTabs = el('div', 'h3cx-subtabs');
-    this.referencesTabs.setAttribute('role', 'tablist');
-    this.referencesTabs.setAttribute('aria-label', 'References sections');
     this.referencesTabButtons = {};
     this.referencesPanes = {};
     this.referencesTab = 'prepare';
+    const referencesTabEntries = [];
     for (const [name, label] of REFERENCES_TABS) {
       const tab = this.referencesTabButtons[name] = button(label, `Show ${label}`, () => this.setReferencesTab(name), 'h3cx-subtab');
-      tab.setAttribute('role', 'tab');
       tab.id = `h3cx-references-tab-${name}`;
-      tab.setAttribute('aria-controls', `h3cx-references-pane-${name}`);
-      tab.addEventListener('keydown', (event) => {
-        const names = REFERENCES_TABS.map(([key]) => key).filter((key) => !this.referencesTabButtons[key].hidden);
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        const index = names.indexOf(name);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length;
-        this.setReferencesTab(names[next]);
-        this.referencesTabButtons[names[next]].focus();
-      });
       const pane = this.referencesPanes[name] = el('div', 'h3cx-references-pane');
       pane.id = `h3cx-references-pane-${name}`;
-      pane.setAttribute('role', 'tabpanel');
-      pane.setAttribute('aria-labelledby', tab.id);
+      referencesTabEntries.push({key: name, tab, panel: pane});
       this.referencesTabs.append(tab);
     }
-    this.referencesSlotsBtn = button('Graph Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-references-slots-btn');
+    this.referencesTablist = bindTablist({
+      container: this.referencesTabs,
+      tabs: referencesTabEntries,
+      activeKey: this.referencesTab,
+      prefix: 'h3cx-references',
+      label: 'References sections',
+      onSelect: (name) => this.setReferencesTab(name),
+    });
+    this.referencesSlotsBtn = button(
+      'Graph Slots',
+      'Show or hide Slots sidebar',
+      () => (this.mobileMedia.matches
+        ? this.setMobilePage(this.mobilePage === 'references' ? (this.focusPage ? 'focus' : 'viewer') : 'references')
+        : this.setReferencesVisible(!this.referencesVisible)),
+      'h3cx-references-slots-btn',
+    );
     this.referencesSlotsBtn.setAttribute('aria-controls', 'h3cx-references');
     this.referencesBar.append(this.referencesTabs, this.referencesSlotsBtn);
     this.referencesPrepareEmpty = el('p', 'h3cx-note', 'Reference image preparation is unavailable on this host.');
@@ -3882,7 +3884,8 @@ export class Studio {
     const activeMedia = this._mediaOf(active);
     const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
-      libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
+      libraryPage:this.libraryPage, focusPage:this.focusPage, referencesTab:this.referencesTab,
+      inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
       inspectorVisible:this.inspectorVisible,
       mobilePage:this.mobilePage,
@@ -3919,10 +3922,16 @@ export class Studio {
       this.inspectorTarget = {kind:'text'};
     } else this.inspectorTarget = fallback;
     this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
-    let focus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) ? snapshot.page : null);
-    if(focus==='pictures'||focus==='refmods')focus='assets';
-    if (FOCUS.includes(focus)) this.openFocus(focus, {link, refreshCast: false});
-    else this.backToViewer();
+    const rawFocus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) || ['prepare', 'pictures', 'refmods'].includes(snapshot.page) ? snapshot.page : null);
+    const focusRefTab = ['prepare', 'pictures', 'refmods'].includes(rawFocus) ? rawFocus : null;
+    const focus = focusRefTab ? 'assets' : rawFocus;
+    if (FOCUS.includes(focus)) {
+      this.openFocus(focusRefTab ?? focus, {link, refreshCast: false});
+      if (focus === 'assets' && !focusRefTab) this.setReferencesTab(snapshot.referencesTab ?? 'prepare');
+    } else {
+      this.setReferencesTab(snapshot.referencesTab ?? 'prepare');
+      this.backToViewer();
+    }
     this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
     this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
@@ -4217,12 +4226,13 @@ export class Studio {
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
     this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
     if (this.referencesSlotsBtn) {
-      this.referencesSlotsBtn.setAttribute('aria-expanded', String(this.referencesVisible));
-      this.referencesSlotsBtn.setAttribute('aria-pressed', String(this.referencesVisible));
+      const slotsOpen = this.mobileMedia.matches ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
     }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : 'viewer');
   }
 
   setInspectorVisible(visible) {
@@ -4244,7 +4254,7 @@ export class Studio {
     else if (!next && wasVisible && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
   }
 
@@ -4267,7 +4277,7 @@ export class Studio {
     } else if (this.mobileMedia?.matches && page === 'viewer' && prevPage === 'clip') {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
     if (page === 'timeline' && this.mobileMedia?.matches) {
       this.trackWidth = 0;
@@ -4309,6 +4319,11 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
+    if (this.referencesSlotsBtn) {
+      const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
+    }
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 124)}px`);
     const editor = this.host?.editor;
     if (editor) {
@@ -4374,7 +4389,13 @@ export class Studio {
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
-      if (shouldRestoreFocus) restoreFocus(origin);
+      if (shouldRestoreFocus) {
+        const stopAt = this.root?.hidden ? this.root : null;
+        const fallback = this.mobileMedia?.matches
+          ? (this.mobileButtons?.viewer ?? this.root)
+          : (this.pageButtons?.viewer ?? this.libraryToggle ?? this.root);
+        if (!restoreFocus(origin, fallback, {stopAt})) restoreFocus(this.root, null, {stopAt});
+      }
     }
   }
 
@@ -6783,6 +6804,8 @@ export class Studio {
     this._restoreLinkIcons();
     this.restore(this.borrowed);
     this.borrowed = [];
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = false;
+    this.setReferencesTab('prepare');
     this.endLive();
     this.setScreen();
     const editor = this.host?.editor;
@@ -7853,14 +7876,21 @@ export class Studio {
     this.syncStoryTabs();
   }
 
+  destroy() {
+    this.close?.();
+    this.workspaceTabs?.destroy?.();
+    this.referencesTablist?.destroy?.();
+    this.announcer?.destroy?.();
+  }
+
   setReferencesTab(name) {
     if (!this.referencesTabButtons?.[name] || this.referencesTabButtons[name].hidden) name = 'prepare';
     this.referencesTab = name;
-    for (const [key, tab] of Object.entries(this.referencesTabButtons)) {
-      const selected = key === name;
-      tab.setAttribute('aria-selected', String(selected));
-      tab.tabIndex = selected ? 0 : -1;
-      this.referencesPanes[key].hidden = !selected;
+    this.referencesTablist?.sync(name);
+    if (this.referencesPanes) {
+      for (const [key, pane] of Object.entries(this.referencesPanes)) {
+        pane.hidden = key !== name;
+      }
     }
     if (name === 'prepare' && this.focusPage === 'assets') {
       const preparation = this.host?.editor?.cast?.preparation;
@@ -7873,7 +7903,7 @@ export class Studio {
     } else if (name === 'refmods' && this.host?.editor?.refmodsEl) {
       this.host.editor.refmodsEl.open = true;
     }
-    this.syncSocketSetupBanners();
+    this.syncSocketSetupBanners?.();
   }
 
   setStoryTab(name) {

@@ -51,6 +51,26 @@ function setupStudioDom() {
   };
   proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
   proto.scrollIntoView ??= () => {};
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    if (!node) return node;
+    node.remove?.();
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx >= 0) this.childNodes.splice(idx, 0, node);
+    else this.childNodes.push(node);
+    node.parentNode = this;
+    return node;
+  };
+  if (!('nextSibling' in proto)) {
+    Object.defineProperty(proto, 'nextSibling', {
+      configurable: true,
+      get() {
+        const siblings = this.parentNode?.childNodes;
+        if (!siblings) return null;
+        const idx = siblings.indexOf(this);
+        return idx >= 0 && idx + 1 < siblings.length ? siblings[idx + 1] : null;
+      },
+    });
+  }
   proto.setSelectionRange ??= () => {};
   proto.setRangeText ??= function setRangeText(text) { this.value = (this.value ?? '') + text; };
   const origClick = proto.click;
@@ -1033,5 +1053,162 @@ test('Studio renames left sidebar to Slots, unifies Prepare/Pictures/RefMods in 
   assert.equal(studio.focusPage, 'assets');
   assert.equal(studio.referencesTab, 'prepare');
   castPage.destroy();
+  studio.destroy();
 });
+
+test('Studio borrows and restores ReferencePreparationPanel with real TimelineEditor and preserves snapshot/restore hygiene', async () => {
+  setupStudioDom();
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  let stored = JSON.stringify({
+    prompt: '',
+    boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1}],
+  });
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; },
+    context: () => 39,
+    settings: () => ({width: 512, height: 512, context_frames: 39}),
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view?filename=${f?.filename ?? ''}`,
+    watch: () => ({running: false}),
+    runningBox: () => null,
+    title: () => 'Test',
+    titleOf: (id) => id,
+    changed() {},
+    story: () => null,
+    node: {id: 1, widgets: [], inputs: []},
+    hasVideo: () => true,
+    sequenceName: () => 'test',
+    referenceCatalog: async () => [],
+    referenceContext: () => 'fixture',
+    history: {endGroup() {}},
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  document.body.append(editor.root);
+
+  const prepRoot = editor.regions().referencePreparation;
+  assert.ok(prepRoot, 'TimelineEditor.regions() exposes referencePreparation');
+  assert.equal(prepRoot, editor.cast.preparation.root);
+  assert.equal(prepRoot.parentNode, editor.root, 'Before Studio.open(), referencePreparation lives in editor.root');
+  assert.equal(
+    editor.root.children.indexOf(prepRoot) < editor.root.children.indexOf(editor.pictures.root),
+    true,
+    'referencePreparation sits before pictures.root in editor.root',
+  );
+
+  const studio = new Studio();
+  studio.historyDialog.close ??= () => {};
+  studio.open(host);
+
+  assert.equal(prepRoot.parentNode, studio.referencesPanes.prepare, 'Studio.open() borrows referencePreparation into Prepare pane');
+  assert.equal(studio.referencesPrepareEmpty.hidden, true, 'Empty fallback note is hidden while referencePreparation is borrowed');
+
+  studio.openFocus('refmods');
+  const snap = studio.snapshot();
+  assert.equal(snap.focusPage, 'assets');
+  assert.equal(snap.referencesTab, 'refmods');
+
+  studio.close();
+  assert.equal(prepRoot.parentNode, editor.root, 'Studio.close() restores referencePreparation back to editor.root');
+  assert.equal(
+    editor.root.children.indexOf(prepRoot) < editor.root.children.indexOf(editor.pictures.root),
+    true,
+    'Studio.close() restores referencePreparation in its original DOM position before pictures.root',
+  );
+  assert.equal(studio.referencesPrepareEmpty.hidden, false, 'Empty fallback note is restored on giveBack()');
+  assert.equal(studio.referencesTab, 'prepare', 'referencesTab resets to prepare on giveBack()');
+
+  studio.open(host);
+  studio.restoreSnapshot({focusPage: 'prepare'});
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'prepare');
+
+  studio.restoreSnapshot({page: 'prepare'});
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'prepare');
+
+  studio.restoreSnapshot({focusPage: 'assets', referencesTab: 'pictures'});
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'pictures');
+
+  studio.destroy();
+  editor.destroy();
+});
+
+test('References CSS hides nested details chrome, bindTablist skips disabled tabs & cleans up, and mobile Slots / Manage References focus restore cleanly', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // 1. Descendant CSS selector strips <details>/<summary> chrome inside .h3cx-references-pane > .h3cx-page
+  const css = document.getElementById('h3cx-style')?.textContent ?? '';
+  assert.match(css, /\.h3cx-page\[data-page=assets\]\s+\.h3cx-page\s*>\s*details\s*\{[^}]*border:\s*0/);
+  assert.match(css, /\.h3cx-page\[data-page=assets\]\s+\.h3cx-page\s*>\s*details\s*>\s*summary\s*\{\s*display:\s*none\s*\}/);
+  assert.doesNotMatch(css, /\.h3cx-page\[data-page=assets\]\s*>\s*\.h3cx-page\s*>\s*details/);
+
+  // 2. Mobile media query hides .h3cx-references-slots-btn
+  assert.match(css, /@media\s+\(max-width:600px\),\s*\(max-width:1100px\)\s+and\s+\(max-height:500px\)\s*\{[\s\S]*?\.h3cx-references-slots-btn\s*\{\s*display:\s*none;\s*\}/);
+
+  // 3. bindTablist keyboard nav stops propagation and skips disabled tabs
+  studio.referencesTabButtons.pictures.disabled = true;
+  let stopped = false;
+  studio.referencesTabButtons.prepare.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    preventDefault() {},
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(stopped, true, 'bindTablist calls stopPropagation() on handled keys');
+  assert.equal(studio.referencesTab, 'refmods', 'bindTablist skips disabled Pictures tab');
+  studio.referencesTabButtons.pictures.disabled = false;
+
+  // 4. Mobile Graph Slots button state & libraryCloseBtn from mobile References
+  studio.referencesVisible = true;
+  studio.mobileMedia.matches = true;
+  studio.openFocus('assets');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.mobilePage, 'focus');
+  assert.equal(studio.referencesSlotsBtn.getAttribute('aria-pressed'), 'false', 'Graph Slots reflects mobilePage, not stale desktop referencesVisible');
+  assert.equal(studio.referencesSlotsBtn.getAttribute('aria-expanded'), 'false');
+
+  // First tap on Graph Slots under mobile opens Slots immediately (no dead first tap)
+  studio.referencesSlotsBtn.click();
+  assert.equal(studio.mobilePage, 'references');
+  assert.equal(studio.referencesSlotsBtn.getAttribute('aria-pressed'), 'true');
+
+  // Closing Slots via libraryCloseBtn returns cleanly to mobile focus page (References) instead of viewer
+  studio.libraryCloseBtn.click();
+  assert.equal(studio.mobilePage, 'focus');
+  assert.equal(studio.focusPage, 'assets');
+
+  // 5. Focus restoration when closing References after entering via Manage References with hidden Slots sidebar
+  studio.mobileMedia.matches = false;
+  studio.renderMobile();
+  studio.backToViewer({restoreFocus: false});
+  studio.setReferencesVisible(true);
+  studio.libraryManageRefsBtn.focus();
+  assert.equal(document.activeElement, studio.libraryManageRefsBtn);
+  studio.libraryManageRefsBtn.click();
+  assert.equal(studio.focusPage, 'assets');
+
+  // Hide the Slots sidebar before closing References so libraryManageRefsBtn has a hidden ancestor
+  studio.setReferencesVisible(false);
+  assert.equal(studio.library.hidden, true);
+  studio.backToViewer();
+  assert.notEqual(document.activeElement, studio.libraryManageRefsBtn, 'Must not restore focus to hidden Manage References button');
+  assert.equal(document.activeElement, studio.pageButtons.viewer, 'Falls back to visible Viewer tab button');
+
+  // 6. Teardown removes referencesTablist keydown listeners
+  studio.setReferencesTab('prepare');
+  studio.destroy();
+  studio.referencesTabButtons.prepare.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(studio.referencesTab, 'prepare', 'destroy() unbinds referencesTablist keyboard listeners');
+});
+
 
