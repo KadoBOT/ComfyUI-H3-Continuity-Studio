@@ -494,6 +494,14 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_other_suffix = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_master")
             self.assertNotEqual(fp_other_suffix, fp_run1)
 
+            # Changing vae_calibrator_strength changes the fingerprint.
+            fp_cal = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
+            self.assertNotEqual(fp_cal, fp_run1)
+            self.assertEqual(
+                H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.0),
+                fp_run1,
+            )
+
             # Updating a segment latent invalidates fingerprint.
             _touch_with_delta(os.path.join(folder, "seg_0001.safetensors"), b"latent-1-new")
             fp_seg_changed = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
@@ -504,11 +512,15 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_seg_added = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
             self.assertNotEqual(fp_seg_added, fp_seg_changed)
 
-            # Linked, reserved suffix, or missing sequence/manifest returns NaN.
+            # Linked, reserved suffix, non-finite/bool strength, or missing sequence/manifest returns NaN.
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs(None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", first_segment=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_full")))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=None)))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=True)))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("nan"))))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("inf"))))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("no_such_seq")))
 
     def test_still_conditioning_fingerprint_tracks_refmods_replacements_guides_and_pins(self):
