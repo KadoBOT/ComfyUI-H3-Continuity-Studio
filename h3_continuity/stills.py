@@ -1170,8 +1170,9 @@ def _pixel_references(body, parsed, index, frame, graph):
             continue  # Audio and motion cues do not belong to a single-frame image request.
         owner={'slot':slot,'kind':'image','roles':[slot]}
         ids = [box.id for box in parsed.boxes]
+        scope = story_bible.track_scope(parsed)
         for entity in (parsed.bible or {}).get('entities', []):
-            if slot in story_bible.pictures_at(entity, ids, index):
+            if slot in story_bible.pictures_at(entity, ids, index, scope=scope):
                 role = {'character': 'identity', 'place': 'location', 'prop': 'prop'}[entity['kind']]
                 owner['roles'].append(role + ': ' + entity['name'])
         original = reference_replacements.origin(slot, replacements).get('source', slot)
@@ -1303,8 +1304,9 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     if prompt == clip and place:
         entities.add(place)
     ids = [box.id for box in parsed.boxes]
+    scope = story_bible.track_scope(parsed)
     for entity in (parsed.bible or {}).get('entities', []):
-        if slots.intersection(story_bible.pictures_at(entity, ids, index)) or re.search(
+        if slots.intersection(story_bible.pictures_at(entity, ids, index, scope=scope)) or re.search(
                 r'(?<!\w)' + re.escape(entity['name']) + r'(?!\w)', text, re.I):
             entities.add(entity['id'])
     return text, entities

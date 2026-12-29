@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=00432df373ba';
+import * as tracks from './h3c_tracks.mjs?v=69a4869d103e';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=5c36965604c9';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=9130e14dff74';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=510496d385c8';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=767f832d1666';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=9130e14dff74';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=510496d385c8';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -2323,27 +2323,59 @@ function getCastAppearances(state, renderIndex) {
   if (!renderIndex.castAppearances) {
     const characterBoxes = new Map();
     const placeBoxes = new Map();
-    for (let i = 0; i < state.boxes.length; i++) {
-      const schedule = state.boxes[i].schedule;
-      if (!schedule) continue;
-      if (Array.isArray(schedule.entities)) {
-        for (const id of schedule.entities) {
-          let list = characterBoxes.get(id);
-          if (!list) {
-            list = [i];
-            characterBoxes.set(id, list);
-          } else if (list[list.length - 1] !== i) {
-            list.push(i);
+    const ti = renderIndex.trackIndex;
+    if (ti?.enabled) {
+      for (const [track, group] of ti.byTrack.entries()) {
+        for (const i of group) {
+          const schedule = state.boxes[i].schedule;
+          if (!schedule) continue;
+          if (Array.isArray(schedule.entities)) {
+            for (const id of schedule.entities) {
+              const key = `${track}\0${id}`;
+              let list = characterBoxes.get(key);
+              if (!list) {
+                list = [i];
+                characterBoxes.set(key, list);
+              } else if (list[list.length - 1] !== i) {
+                list.push(i);
+              }
+            }
+          }
+          if (schedule.place != null) {
+            const key = `${track}\0${schedule.place}`;
+            let list = placeBoxes.get(key);
+            if (!list) {
+              list = [i];
+              placeBoxes.set(key, list);
+            } else {
+              list.push(i);
+            }
           }
         }
       }
-      if (schedule.place != null) {
-        let list = placeBoxes.get(schedule.place);
-        if (!list) {
-          list = [i];
-          placeBoxes.set(schedule.place, list);
-        } else {
-          list.push(i);
+    } else {
+      for (let i = 0; i < state.boxes.length; i++) {
+        const schedule = state.boxes[i].schedule;
+        if (!schedule) continue;
+        if (Array.isArray(schedule.entities)) {
+          for (const id of schedule.entities) {
+            let list = characterBoxes.get(id);
+            if (!list) {
+              list = [i];
+              characterBoxes.set(id, list);
+            } else if (list[list.length - 1] !== i) {
+              list.push(i);
+            }
+          }
+        }
+        if (schedule.place != null) {
+          let list = placeBoxes.get(schedule.place);
+          if (!list) {
+            list = [i];
+            placeBoxes.set(schedule.place, list);
+          } else {
+            list.push(i);
+          }
         }
       }
     }
@@ -2882,8 +2914,22 @@ export function sceneHasPriorContinuation(state, index, trackIndex = null) {
 }
 
 // The entity's look at box `index`: 0 for its description, or k for looks[k-1], as story_bible.look_at.
-export function lookAt(entity, boxes, index, positionMap = null) {
-  const position = positionMap ?? new Map(boxes.map((box, i) => [box.id, i]));
+export function lookAt(entity, boxes, index, positionMap = null, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const position = positionMap ?? ti?.indexById ?? new Map(boxes.map((box, i) => [box.id, i]));
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    if (!target) return 0;
+    let chosen = 0, bestStart = -Infinity;
+    (entity.looks ?? []).forEach((look, k) => {
+      const at = position.get(look?.from);
+      if (at === undefined) return;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) return;
+      if (p.start <= target.start && p.start > bestStart) [chosen, bestStart] = [k + 1, p.start];
+    });
+    return chosen;
+  }
   let chosen = 0, start = -1;
   (entity.looks ?? []).forEach((look, k) => {
     const at = position.get(look?.from);
@@ -2895,29 +2941,34 @@ export function lookAt(entity, boxes, index, positionMap = null) {
 // Cast memory's windows, as h3_continuity/cast_memory.windows.
 function castSources(state, index, renderIndex = null, precomputedMentions = null) {
   const box = state.boxes[index];
-  const ti = renderIndex?.trackIndex ?? null;
+  const ti = renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
   const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
   const budget = Math.max(0, 3 - refmodVideos(state, index, renderIndex, foundMentions));
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return sceneSources(state, index, renderIndex).slice(0, budget);
+  if (!state.bible || !record(schedule)) return box.new_scene ? [] : sceneSources(state, index, renderIndex).slice(0, budget);
   const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
       .map((entity) => [entity.id, entity]));
   const mentionedImages = new Set(foundMentions.filter((ref) => ref.kind === 'image').map((ref) => ref.name));
+  const scheduled = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => byId.get(id));
   const found = [];
-  for (const id of Array.isArray(schedule.entities) ? schedule.entities : []) {
-    const entity = byId.get(id);
-    if (entity?.kind === 'character' && !shownAt(state, index, entity, position, mentionedImages))
-      found.push(castMoment(state, index, entity, position, characterBox, renderIndex));
+  for (const kind of ['character', 'prop']) {
+    for (const entity of scheduled) {
+      if (entity?.kind === kind && !shownAt(state, index, entity, position, mentionedImages, ti))
+        found.push(castMoment(state, index, entity, position, characterBox, renderIndex, ti));
+    }
   }
-  const place = schedule.place == null ? undefined : byId.get(schedule.place);
-  const previous = index ? state.boxes[index - 1].schedule : undefined;
-  const atPlace = !!place && record(previous) && previous.place === place.id;
-  if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex));
-  if (atPlace && box.cut) {
-    const before = state.boxes[index - 1];
-    found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
+  if (!box.new_scene) {
+    const place = schedule.place == null ? undefined : byId.get(schedule.place);
+    const beforeIndex = tracks.previousIndex(state, index, false, ti);
+    const previous = beforeIndex !== null ? state.boxes[beforeIndex].schedule : undefined;
+    const atPlace = !!place && record(previous) && previous.place === place.id;
+    if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex, ti));
+    if (atPlace && box.cut) {
+      const before = state.boxes[beforeIndex];
+      found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
+    }
   }
   const result = [];
   for (const window of found) {
@@ -2936,36 +2987,90 @@ function refmodVideos(state, index, renderIndex = null, precomputedMentions = nu
     .filter((ref) => ref.kind === 'image' && mods.get(ref.name)?.kind === 'video' && !plates[ref.name]).length;
 }
 
-function shownAt(state, index, entity, positionMap = null, mentionedImages = null) {
-  const look = lookAt(entity, state.boxes, index, positionMap);
+function shownAt(state, index, entity, positionMap = null, mentionedImages = null, trackIndex = null) {
+  const look = lookAt(entity, state.boxes, index, positionMap, trackIndex);
   const own = (look ? entity.looks[look - 1].pictures : entity.pictures) ?? [];
   const mentioned = mentionedImages ?? new Set(mentions(assemblePrompt(state, index)).filter((ref) => ref.kind === 'image').map((ref) => ref.name));
   return own.some((slot) => mentioned.has(slot));
 }
 
-function castMoment(state, index, entity, position, earlierBox, renderIndex = null) {
-  const look = lookAt(entity, state.boxes, index, position);
-  const start = look ? position.get(entity.looks[look - 1].from) : 0;
+function castMoment(state, index, entity, position, earlierBox, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  const look = lookAt(entity, state.boxes, index, position, ti);
+  const start = look ? position.get(entity.looks[look - 1].from) : null;
   let moment = null;
-  for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
-    const at = position.get(pin?.box);
-    if (at !== undefined && start <= at && at < index && Number.isInteger(pin.frame) && pin.frame >= 0
-        && pin.frame < state.boxes[at].frames && (!moment || at >= moment.at)) moment = {at, frame: pin.frame};
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    let bestStart = -Infinity;
+    for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
+      const at = position.get(pin?.box);
+      if (at === undefined || at === index) continue;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) continue;
+      if (p.start >= target.start || (lookStart != null && p.start < lookStart)) continue;
+      if (!Number.isInteger(pin.frame) || pin.frame < 0 || pin.frame >= state.boxes[at].frames) continue;
+      if (!moment || p.start >= bestStart) {
+        moment = {at, frame: pin.frame};
+        bestStart = p.start;
+      }
+    }
+  } else {
+    const minAt = start ?? 0;
+    for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
+      const at = position.get(pin?.box);
+      if (at !== undefined && minAt <= at && at < index && Number.isInteger(pin.frame) && pin.frame >= 0
+          && pin.frame < state.boxes[at].frames && (!moment || at >= moment.at)) moment = {at, frame: pin.frame};
+    }
   }
-  moment ??= earlierBox(state, index, entity, start, renderIndex);
+  moment ??= earlierBox(state, index, entity, start, renderIndex, ti);
   if (!moment) return null;
   const label = Object.entries(state.boxes[index].cast ?? {}).find(([, value]) => value === entity.id)?.[0] ?? entity.name;
   return {box: state.boxes[moment.at].id, frame: moment.frame, label: `showing ${label}`};
 }
 
-function characterBox(state, index, entity, start, renderIndex = null) {
+function characterBox(state, index, entity, start, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const targetStart = target.start;
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    if (renderIndex) {
+      const list = getCastAppearances(state, renderIndex).characterBoxes.get(`${target.track}\0${entity.id}`);
+      if (!list?.length) return null;
+      let lo = 0, hi = list.length;
+      if (lookStart != null) {
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (ti.placements[list[mid]].start < lookStart) lo = mid + 1;
+          else hi = mid;
+        }
+      }
+      if (lo < list.length && ti.placements[list[lo]].start < targetStart) {
+        const at = list[lo];
+        return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+      }
+      return null;
+    }
+    for (const at of tracks.trackIndices(state, index, ti)) {
+      if (at === index) continue;
+      const p = ti.placements[at];
+      if (p.start >= targetStart || (lookStart != null && p.start < lookStart)) continue;
+      const box = state.boxes[at];
+      if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
+        return {at, frame: Math.max(0, box.frames - 5)};
+      }
+    }
+    return null;
+  }
+  const minAt = start ?? 0;
   if (renderIndex) {
     const list = getCastAppearances(state, renderIndex).characterBoxes.get(entity.id);
     if (!list?.length) return null;
     let lo = 0, hi = list.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (list[mid] < start) lo = mid + 1;
+      if (list[mid] < minAt) lo = mid + 1;
       else hi = mid;
     }
     if (lo < list.length && list[lo] < index) {
@@ -2974,7 +3079,7 @@ function characterBox(state, index, entity, start, renderIndex = null) {
     }
     return null;
   }
-  for (let at = start; at < index; at++) {
+  for (let at = minAt; at < index; at++) {
     const box = state.boxes[at];
     if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
       return {at, frame: Math.max(0, box.frames - 5)};
@@ -2983,7 +3088,41 @@ function characterBox(state, index, entity, start, renderIndex = null) {
   return null;
 }
 
-function placeBox(state, index, entity, start, renderIndex = null) {
+function placeBox(state, index, entity, start, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const targetStart = target.start;
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    if (renderIndex) {
+      const list = getCastAppearances(state, renderIndex).placeBoxes.get(`${target.track}\0${entity.id}`);
+      if (!list?.length) return null;
+      let lo = 0, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (ti.placements[list[mid]].start < targetStart) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && (lookStart == null || ti.placements[list[lo - 1]].start >= lookStart)) {
+        const at = list[lo - 1];
+        return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+      }
+      return null;
+    }
+    const indices = tracks.trackIndices(state, index, ti);
+    for (let k = indices.length - 1; k >= 0; k--) {
+      const at = indices[k];
+      if (at === index) continue;
+      const p = ti.placements[at];
+      if (p.start >= targetStart || (lookStart != null && p.start < lookStart)) continue;
+      const box = state.boxes[at];
+      if (box.schedule?.place === entity.id) {
+        return {at, frame: Math.max(0, box.frames - 5)};
+      }
+    }
+    return null;
+  }
+  const minAt = start ?? 0;
   if (renderIndex) {
     const list = getCastAppearances(state, renderIndex).placeBoxes.get(entity.id);
     if (!list?.length) return null;
@@ -2993,13 +3132,13 @@ function placeBox(state, index, entity, start, renderIndex = null) {
       if (list[mid] < index) lo = mid + 1;
       else hi = mid;
     }
-    if (lo > 0 && list[lo - 1] >= start) {
+    if (lo > 0 && list[lo - 1] >= minAt) {
       const at = list[lo - 1];
       return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
     }
     return null;
   }
-  for (let at = index - 1; at >= start; at--) {
+  for (let at = index - 1; at >= minAt; at--) {
     if (state.boxes[at].schedule?.place === entity.id) return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
   }
   return null;

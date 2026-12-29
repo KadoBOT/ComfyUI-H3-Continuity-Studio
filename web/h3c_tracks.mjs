@@ -87,7 +87,7 @@ export function buildIndex(state, duration = length) {
       }
     }
   }
-  return {placements: list, placementById, startById, endById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
+  return {enabled: isTracks, placements: list, placementById, startById, endById, indexById, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex, prevById, nextById, durationFrames: maxEnd};
 }
 export function durationFrames(state, duration, trackIndex = null) {
   if (duration && typeof duration === 'object' && 'durationFrames' in duration) return duration.durationFrames;
