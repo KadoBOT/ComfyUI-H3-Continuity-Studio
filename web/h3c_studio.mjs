@@ -1,13 +1,13 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bb1194ace6cf';
-import {LibraryManager} from './h3c_library_manager.mjs?v=bd0643840380';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=102036620ab7';
+import {LibraryManager} from './h3c_library_manager.mjs?v=353ffa6a846b';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=9af11b7acc65';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=e71f13753a63';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -17,9 +17,9 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e7e53de1d63';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
-import {historyShortcut} from './h3c_history.mjs?v=784024925936';
+import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -27,9 +27,9 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b50df40fe11e';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=100ac6c8f526';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
-import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
 function findActiveNestedDialog(studio) {
@@ -1747,7 +1747,11 @@ export class Studio {
         else this.openFocus(name, {moveFocus: !meta?.viaKeyboard});
       },
     });
-    this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.referencesSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
+    this.castSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
+    this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
+    this.pages.assets.append(this.referencesSocketBanner, el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.pages.cast.append(this.castSocketBanner);
     this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
     this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
     decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
@@ -1785,7 +1789,7 @@ export class Studio {
     this.continuityEmpty = el('p', 'h3cx-note', 'Write the story to get the continuity sheet, suggested references and notes.');
     this.storyPanes.outline.append(this.outlineEmpty);
     this.storyPanes.continuity.append(this.continuityEmpty);
-    this.pages.story.append(this.storyEl, this.storyTabs, ...Object.values(this.storyPanes));
+    this.pages.story.append(this.storySocketBanner, this.storyEl, this.storyTabs, ...Object.values(this.storyPanes));
     this.setStoryTab('brief');
     this.inspector = el('section', 'h3cx-inspector');
     this.inspector.id = 'h3cx-inspector';
@@ -1853,8 +1857,9 @@ export class Studio {
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
     for (const note of ['Each Clip is one generated shot on the timeline.',
-      'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
+      formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
+    this.projectTextGeneratorBanner = this._createSocketSetupBanner('text_generator', 'projectGraphSettings');
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
     back.title = 'Close Studio to edit the node settings';
     this.pages.project.append(
@@ -1862,7 +1867,7 @@ export class Studio {
       section(null, this.projectChain),
       section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
       section(null, this.projectStill),
-      section('Graph settings', notes, back));
+      section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus);
@@ -6118,6 +6123,20 @@ export class Studio {
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    const backendRevealWrap = el('div', 'h3c-socket-callout-actions');
+    const backendRevealBtn = button(
+      OPTIONAL_SOCKET_COPY.text_generator.revealLabel,
+      OPTIONAL_SOCKET_COPY.text_generator.revealTooltip,
+      () => host.revealOptionalSocket?.('text_generator'),
+      'h3ct-primary h3c-socket-reveal-btn',
+    );
+    backendRevealWrap.append(backendRevealBtn);
+    const syncBackendReveal = () => {
+      const canReveal = typeof host.revealOptionalSocket === 'function' && !host.hasTextGenerator?.();
+      const wantsLocal = backendSelect.value !== 'http' || !urlInput.value.trim();
+      backendRevealWrap.hidden = !(canReveal && wantsLocal);
+    };
+    backendRevealWrap.hidden = true;
     const backendSelect = el('select');
     backendSelect.setAttribute('aria-label', 'AI backend');
     for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else API)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'OpenAI-compatible API endpoint']]) {
@@ -6209,9 +6228,10 @@ export class Studio {
       backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
         ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
         : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+      syncBackendReveal();
     };
 
-    urlInput.addEventListener('input', syncKeyStatus);
+    urlInput.addEventListener('input', () => { syncKeyStatus(); syncBackendReveal(); });
     chunkMediaModeSelect.addEventListener('change', () => {
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(null, chunkMediaModeSelect.value));
     });
@@ -6220,6 +6240,7 @@ export class Studio {
       backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
         ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
         : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+      syncBackendReveal();
     });
 
     const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
@@ -6251,7 +6272,7 @@ export class Studio {
         backendNote.textContent = 'AI settings saved.';
       } catch (err) { backendNote.textContent = err.message; }
     });
-    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
+    aiBody.append(backendNote, backendRevealWrap, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
 
     form.append(premiseSection, pacingSection, directionSection, aiBox);
@@ -6262,11 +6283,15 @@ export class Studio {
         project_id: host.projectStore?.projectId || undefined,
         timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
       }).then((res) => applyAiResponse(res))
-        .catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
+        .catch(() => {
+          backendNote.textContent = formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback');
+          syncBackendReveal();
+        });
     };
     this._storyAiControls = {
       backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingSelect,
       chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote,
+      backendRevealWrap, backendRevealBtn, syncBackendReveal,
       templateEl, visualStyleInput, existingModeSelect, autoCastInput,
       syncDurationUI, syncFormatPills, syncActionButtons,
       refreshIdeaImages: () => ideaListeners.forEach((fn) => fn()),
@@ -7865,12 +7890,76 @@ export class Studio {
     );
   }
 
+  _createSocketSetupBanner(socketName, context) {
+    const copy = OPTIONAL_SOCKET_COPY[socketName] ?? OPTIONAL_SOCKET_COPY.still_image;
+    const callout = el('div', 'h3c-socket-callout');
+    callout.dataset.socket = socketName;
+    callout.hidden = true;
+    const body = el('div', 'h3c-socket-callout-body');
+    const warn = el('span', 'h3c-socket-callout-icon', '⚠');
+    warn.setAttribute('aria-hidden', 'true');
+    const text = el('p', 'h3c-socket-callout-text', formatUnwiredSocketGuidance(socketName, context));
+    body.append(warn, text);
+    const actions = el('div', 'h3c-socket-callout-actions');
+    const revealBtn = button(
+      copy.revealLabel,
+      copy.revealTooltip,
+      () => this.host?.revealOptionalSocket?.(socketName),
+      'h3ct-primary h3c-socket-reveal-btn',
+    );
+    const showAllBtn = button(
+      OPTIONAL_SOCKET_COPY.showAllOptionalLabel,
+      OPTIONAL_SOCKET_COPY.showSocketsTooltip,
+      () => this.host?.revealOptionalSocket?.(socketName, {showAll: true}),
+      'h3c-socket-show-all-btn',
+    );
+    actions.append(revealBtn, showAllBtn);
+    callout.append(body, actions);
+    return callout;
+  }
+
+  syncSocketSetupBanners() {
+    const host = this.host;
+    const canReveal = typeof host?.revealOptionalSocket === 'function';
+    const aiReady = this._hasStarterAi();
+    const hasTextGen = Boolean(host?.hasTextGenerator?.());
+    const hasStillCheck = typeof host?.hasStillImageInput === 'function';
+    const stillWired = hasStillCheck ? Boolean(host.hasStillImageInput()) : true;
+
+    if (this.storySocketBanner) {
+      this.storySocketBanner.hidden = !(canReveal && !aiReady);
+    }
+    if (this.projectTextGeneratorBanner) {
+      this.projectTextGeneratorBanner.hidden = !(canReveal && !hasTextGen);
+    }
+    const prepRoot = host?.editor?.cast?.preparation?.root ?? null;
+    if (this._boundCastPrepRoot !== prepRoot) {
+      if (this._boundCastPrepRoot && this._onCastPrepToggle) {
+        this._boundCastPrepRoot.removeEventListener?.('toggle', this._onCastPrepToggle);
+      }
+      this._boundCastPrepRoot = prepRoot;
+      if (prepRoot) {
+        this._onCastPrepToggle ??= () => this.syncSocketSetupBanners();
+        prepRoot.addEventListener?.('toggle', this._onCastPrepToggle);
+      }
+    }
+    const refPrepOpen = Boolean(prepRoot?.open);
+    if (this.castSocketBanner) {
+      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !refPrepOpen);
+    }
+    if (this.referencesSocketBanner) {
+      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
+    }
+    this._storyAiControls?.syncBackendReveal?.();
+  }
+
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    this.syncSocketSetupBanners();
   }
 
   startWritingClip1() {

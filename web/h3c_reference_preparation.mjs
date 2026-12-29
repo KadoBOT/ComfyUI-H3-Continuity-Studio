@@ -5,6 +5,7 @@ import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
@@ -500,7 +501,7 @@ export class ReferencePreparationPanel {
   // Why Generate is off while no pixel generator has been confirmed: the generator's own error, not yet read, or none connected.
   generatorNote() {
     return this.controlsError?'The connected image generator could not be read: '+this.controlsError
-      :this.capability===false?'Connect a pixel image recipe to generate references.':'Reading the connected image generator…';
+      :this.capability===false?'Connect a pixel image recipe to generate references. still_image is hidden by default on the Timeline node — reveal it to connect an image workflow.':'Reading the connected image generator…';
   }
   render() {
     const focus=this.body.contains(document.activeElement)?document.activeElement:null,focusKey=focus?.dataset.focus;
@@ -566,9 +567,33 @@ export class ReferencePreparationPanel {
     }
     toolbar.append(generate,approveAll,autoApprove,settings,stop,addObject);
     const parts=[filters,toolbar];
-    if(this.capability===false||this.controlsError)parts.push(element('p','h3cr-note',this.generatorNote()+' You can still upload images.'));
+    const canReveal=typeof this.host?.revealOptionalSocket==='function';
+    if(this.capability===false||this.controlsError){
+      const callout=element('div','h3c-socket-callout');
+      const body=element('div','h3c-socket-callout-body');
+      const warn=element('span','h3c-socket-callout-icon','⚠');warn.setAttribute('aria-hidden','true');
+      body.append(warn,element('p','h3c-socket-callout-text h3cr-note',this.generatorNote()+' You can still upload images.'));
+      callout.append(body);
+      if(canReveal&&this.capability===false){
+        const actions=element('div','h3c-socket-callout-actions');
+        const revealBtn=action(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host.revealOptionalSocket('still_image'));
+        revealBtn.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+        revealBtn.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+        actions.append(revealBtn);
+        callout.append(actions);
+      }
+      parts.push(callout);
+    }
     const batch=this.host.referenceBatch?.();if(batch){const progress=element('progress');progress.max=batch.keys.length;progress.value=batch.completed;progress.setAttribute('aria-label','Reference preparation progress');parts.push(progress,element('p','h3cr-note',`Preparing ${batch.current??'references'}: ${batch.completed} of ${batch.keys.length}${batch.stop?' (stopping after this image)':''}`));}
-    if(this.message){const note=element('p','h3cr-note',this.message);note.setAttribute('role','status');parts.push(note);}
+    if(this.message){
+      const note=element('p','h3cr-note',this.message);note.setAttribute('role','status');parts.push(note);
+      if(canReveal&&missingSocketFromError(this.message)==='still_image'&&this.capability!==false){
+        const revealBtn=action(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host.revealOptionalSocket('still_image'));
+        revealBtn.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+        revealBtn.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+        parts.push(revealBtn);
+      }
+    }
     if(this.showObject)parts.push(this.objectForm());
     const workspace=element('div','h3cr-workspace');workspace.classList.toggle('h3cr-mobile-detail',this.mobileDetail);
     this._categoryTabs=bindTablist({
