@@ -244,7 +244,7 @@ test('box-bound audio lane rejects active audio RefMod replacement', () => {
 
   assert.throws(
     () => model.setReferenceReplacement(editor.state, 'audio4', {source: 'audio1'}, pools),
-    /RefMod/i,
+    /cached audio reference/i,
   );
 
   const dialog = new ReferenceReplacements(editor);
@@ -325,7 +325,7 @@ test('lockEligibility rejects locking an unlocked lane already replaced by an ac
 
   const eligibility = lockEligibility(state, state.audio_clips[0]);
   assert.equal(eligibility.ok, false);
-  assert.match(eligibility.conflicts.join(' '), /RefMod/i);
+  assert.match(eligibility.conflicts.join(' '), /cached audio reference/i);
 });
 
 test('deleting a replaced audio lane via Remove audio or removeTrack cleans up reference_replacements', () => {
@@ -400,7 +400,7 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
   }));
   assert.deepEqual(
     model.describeBox(audioRefmodState, 0, {...audioConflictMap, conflicts: new Set(['audio1'])}, 0).problems,
-    ['@audio1 has both an audio input and a RefMod.'],
+    ['@audio1 has both an audio input and a cached reference.'],
   );
 
   // 3. Visual RefMod colliding with wired image input vs Studio picture.
@@ -420,19 +420,19 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
     conflicts: new Set(['image1', 'image17']),
   };
   assert.deepEqual(model.describeBox(imgRefmodState, 0, imgConnected, 0).problems, [
-    '@image1 has both an image input and a RefMod.',
-    '@image17 has both a Studio picture and a RefMod.',
+    '@image1 has both an image input and a cached reference.',
+    '@image17 has both a Studio picture and a cached reference.',
   ]);
 
   // 4. TimelineEditor.connectedSets preserves specific conflict strings in a Map.
   const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
   const sets = TimelineEditor.prototype.connectedSets({
-    images: [{name: 'image1', conflict: '@image1 has both an image input and a RefMod.'}],
+    images: [{name: 'image1', conflict: '@image1 has both an image input and a cached reference.'}],
     audios: [{name: 'audio1', conflict: '@audio1 has both a connected audio input and an uploaded audio clip.'}],
     videos: [],
     video_audios: [],
   });
   assert.ok(sets.conflicts instanceof Map);
   assert.equal(sets.conflicts.get('audio1'), '@audio1 has both a connected audio input and an uploaded audio clip.');
-  assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a RefMod.');
+  assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a cached reference.');
 });

@@ -22,7 +22,7 @@ with sync_playwright() as p:
  # Navigation and toolbars keep names while rendering SVG controls.
  page.get_by_role('tab',name='References',exact=True).click()
  assert page.locator('.h3cx-focus').get_by_text('Pictures',exact=True).count()>0
- assert page.locator('.h3cx-focus').get_by_text('RefMods',exact=True).count()>0
+ assert page.locator('.h3cx-focus').get_by_text('Cached references',exact=True).count()>0
  page.evaluate("studio.setPage('refmods')")
  assert page.get_by_role('tab',name='References',exact=True).get_attribute('aria-selected')=='true'
  page.get_by_role('tab',name='References',exact=True).press('Home')

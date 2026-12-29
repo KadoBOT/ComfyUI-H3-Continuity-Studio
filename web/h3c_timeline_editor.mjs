@@ -1,44 +1,44 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
-import {TrackEditor} from './h3c_track_editor.mjs?v=7348ae4f4e60';
+import {TrackEditor} from './h3c_track_editor.mjs?v=da17a8c9cd12';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=d954c2c0e270';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=faade1383fdf';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=22a7cc5a735d';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=19e32be8862f';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=ba62b7b9d272';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=a2f534bea84c';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=af31a9c94363';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=2a27baf76f14';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=2c73e7095394';
-import * as videoLayers from './h3c_layers.mjs?v=2c73e7095394';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=daa829df6f72';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=2c73e7095394';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=c4081bb8b9bc';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=3faaea0d0aa4';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=ff561d7144b0';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=6058571d58b0';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=2c2434d443e2';
+import * as model from './h3c_timeline_model.mjs?v=84db4b021698';
+import * as videoLayers from './h3c_layers.mjs?v=84db4b021698';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=360137bf5d85';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=84db4b021698';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=653905cfcbbf';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=62d6f110c30f';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=364a9d1c982b';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=24c7af10bcfc';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=addf72a53b1a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=9d9d8af6de3c';
-import { CastPage } from './h3c_cast.mjs?v=0d5345a5ecc1';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=94dd5e8efce2';
+import { CastPage } from './h3c_cast.mjs?v=9f615cf335c4';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=f37d7b04bf3c';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=8c86b3003cf8';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=e73911b9096a';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=3693c8f95ef9';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4def6c75a53f';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=e454952c0d12';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=47e04593f8cd';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=63b54bef884d';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=f3489d0fb60e';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=138daad305c7';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e25fb6e88ae1';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=bff897818e36';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=695e46f7a195';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=051c121933cc';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=1d8c058703f3';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=a1191f867857';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c13ec206fcb0';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=7cf21c1a035b';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=32ac7f1096d1';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 
@@ -77,22 +77,25 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=3f481134f879';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
 import {
+  BRIDGE_COPY,
+  CACHED_REF_COPY,
   FLATTEN_COPY,
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
   PROMPT_MODE_LABELS,
+  describeBridgeMode,
   describeH3Mode,
   formatUserError,
-} from './h3c_copy.mjs?v=241e5d5ec826';
+} from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   BulkInspector,
   applyPasteAttributes,
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=e69e36a7f613';
+} from './h3c_bulk_inspector.mjs?v=23132c3dff64';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -185,11 +188,12 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
   if (step.kind === 'box') {
     const idx = state.boxes.findIndex((item) => item.id === step.id);
     if (idx < 0) {
-      throw batchStepError(`Clip ${step.number ?? step.id} (${step.id}) was removed before it could be rendered.`);
+      const clipLabel = step.number != null ? `Clip ${step.number}` : 'This clip';
+      throw batchStepError(`${clipLabel} was removed before it could be rendered.`);
     }
     const box = state.boxes[idx];
     if (!isBatchEligible(box)) {
-      throw batchStepError(`Clip ${step.number ?? idx + 1} (${step.id}) is no longer eligible for batch rendering.`);
+      throw batchStepError(`Clip ${step.number ?? idx + 1} is no longer eligible for batch rendering.`);
     }
     const hasEdits = model.hasRenderableClipEdits(state, idx);
     const editBackup = hasEdits ? structuredClone(box) : null;
@@ -224,20 +228,21 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
         commit?.();
       }
     };
-    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one box', changed, editBackup, restore};
+    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one clip', changed, editBackup, restore};
   }
   if (step.kind === 'layer') {
     const idx = state.boxes.findIndex((item) => item.id === step.box_id);
     if (idx < 0) {
-      throw batchStepError(`Clip ${step.box_number ?? step.box_id} (${step.box_id}) was removed before video ${step.label ?? step.id} could be rendered.`);
+      const clipLabel = step.box_number != null ? `Clip ${step.box_number}` : 'This clip';
+      throw batchStepError(`${clipLabel} was removed before video ${step.label ?? step.id} could be rendered.`);
     }
     const box = state.boxes[idx];
     if (!isBatchEligible(box)) {
-      throw batchStepError(`Clip ${step.box_number ?? idx + 1} (${step.box_id}) is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
+      throw batchStepError(`Clip ${step.box_number ?? idx + 1} is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
     }
     const layer = (box.layers ?? []).find((item) => item.id === step.id);
     if (!layer) {
-      throw batchStepError(`Video ${step.label ?? step.id} (${step.id}) was removed from Clip ${idx + 1} before it could be rendered.`);
+      throw batchStepError(`Video ${step.label ?? 'layer'} was removed from Clip ${idx + 1} before it could be rendered.`);
     }
     const seedMode = layer.seed_mode ?? box.seed_mode ?? 'fixed';
     const hadSeedProp = Object.hasOwn(layer, 'seed');
@@ -264,7 +269,8 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
   if (step.kind === 'bridge') {
     const bridge = model.keptBridges(state).find((item) => item.before === step.id && item.bypass !== true);
     if (!bridge) {
-      throw batchStepError(`Bridge before Clip ${step.number ?? step.id} (${step.id}) was removed or bypassed before it could be rendered.`);
+      const bridgeLabel = step.number != null ? `Bridge before Clip ${step.number}` : 'This bridge';
+      throw batchStepError(`${bridgeLabel} was removed or bypassed before it could be rendered.`);
     }
     return {boxNum: null, displayBox: null, bridgeId: step.id, layerId: null, label: 'one bridge', changed: false, editBackup: null, restore: () => {}};
   }
@@ -2561,7 +2567,7 @@ export class TimelineEditor {
   commit(renderPanel = true) {
     clearTimeout(this.typingTimer);
     this.typingTimer = null;
-    if (!this.writeState()) return;
+    if (!this.writeState()) return false;
     this.stale = true;
     this.followNote = this._switchReconcileNotice || '';
     this._switchReconcileNotice = '';
@@ -2575,6 +2581,7 @@ export class TimelineEditor {
     this.host.changed();
     if (this.expandedTimeline?.active) this._castChangedDirty = true;
     else this.cast.changed();
+    return true;
   }
 
   promptCarryMs() {
@@ -3200,13 +3207,29 @@ export class TimelineEditor {
 
   applyBulkMutation(mutator) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    this.flushTyping?.();
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
-    this.host.undoStep?.();
-    const changed = Boolean(mutator(indices));
+    const before = model.serialize(this.state);
+    try {
+      mutator(indices);
+    } catch {
+      this.state = model.parseState(before);
+      this.syncSelectedIds();
+      this.renderPanel();
+      return false;
+    }
+    const after = model.serialize(this.state);
+    const changed = after !== before;
     if (changed) {
-      this.commit();
+      this.host.undoStep?.();
+      if (this.commit() === false) {
+        this.state = model.parseState(before);
+        this.syncSelectedIds();
+        this.renderPanel();
+        return false;
+      }
       this.host.undoStep?.();
     } else {
       this.renderPanel();
@@ -5973,7 +5996,7 @@ export class TimelineEditor {
     const opened = root.open;
     const refs = this.state.refmods ?? [];
     const choices = this.host.refmodChoices?.() ?? [];
-    root.replaceChildren(el('summary', null, `RefMods${refs.length ? ` (${refs.length})` : ''}`));
+    root.replaceChildren(el('summary', null, CACHED_REF_COPY.sectionTitle(refs.length)));
     root.open = opened;
     const connected = this.host.connected();
     fillReferenceSwitches(this.referencesEl, this.referenceOptions(), this.state.disabled_refs ?? [],
@@ -5988,7 +6011,7 @@ export class TimelineEditor {
     const freeSlot = kind => availableSlots(kind).find(slot => !occupied.has(slot) && !refs.some(ref => ref.slot === slot));
     const changed = () => { this.commit(); this.renderRefmods(); };
     const actions = el('div', 'h3ct-row');
-    const add = button('+ RefMod', 'Assign a saved RefMod to an unused reference slot', () => {
+    const add = button(CACHED_REF_COPY.addButtonLabel, CACHED_REF_COPY.addButtonTooltip, () => {
       const choice = choices.find(item => freeSlot(item.kind));
       if (!choice) return;
       this.state.refmods ??= [];
@@ -5997,19 +6020,19 @@ export class TimelineEditor {
       changed();
     });
     add.disabled = !choices.some(item => freeSlot(item.kind));
-    decorateIcon(add, 'plus', 'Add RefMod', {text: true}).title = 'Assign a saved RefMod to an unused reference slot';
+    decorateIcon(add, 'plus', CACHED_REF_COPY.addButtonActionLabel, {text: true}).title = CACHED_REF_COPY.addButtonTooltip;
     const refresh = decorateIcon(button('', '', async () => {
       try { await this.host.refreshRefmods?.(); }
       catch (error) { this.refmodMessage.textContent = formatUserError(error, 'Could not load saved references.'); }
     }), 'history', 'Refresh library', {text: true});
-    refresh.title = 'Read saved RefMods and descriptions';
+    refresh.title = CACHED_REF_COPY.refreshTooltip;
     actions.append(add, refresh);
-    this.refmodMessage = el('p', 'h3ct-hint', 'Assign RefMods to unconnected slots. Story reads their saved descriptions automatically.');
+    this.refmodMessage = el('p', 'h3ct-hint', CACHED_REF_COPY.sectionHint);
     root.append(actions, this.refmodMessage);
     for (const ref of refs) {
       const card = el('div', 'h3ct-refmod');
       const row = el('div', 'h3ct-refmod-controls');
-      const slot = el('select', 'h3ct-select'); slot.setAttribute('aria-label', 'RefMod slot');
+      const slot = el('select', 'h3ct-select'); slot.setAttribute('aria-label', CACHED_REF_COPY.slotAriaLabel);
       for (const name of availableSlots(ref.kind)) {
         const item = option(name, `@${name}`);
         item.disabled = name !== ref.slot && (occupied.has(name) || refs.some(other => other.slot === name));
@@ -6017,7 +6040,7 @@ export class TimelineEditor {
       }
       slot.value = ref.slot;
       slot.addEventListener('change', () => { ref.slot = slot.value; changed(); });
-      const select = el('select', 'h3ct-select'); select.setAttribute('aria-label', `RefMod for @${ref.slot}`);
+      const select = el('select', 'h3ct-select'); select.setAttribute('aria-label', CACHED_REF_COPY.selectAriaLabel(ref.slot));
       const key = item => JSON.stringify([item.name, item.member ?? -1]);
       let choice = choices.find(item => key(item) === key(ref));
       for (const item of choices) select.append(option(key(item), `${item.name}${item.member >= 0 ? ` · ${item.title}` : ''} (${item.kind})`));
@@ -6040,7 +6063,7 @@ export class TimelineEditor {
         ref.strength = Number(strength.value); changed();
         markCommittedNumberInput(strength);
       });
-      row.append(slot, select, field('Strength', strength), button('Remove', `Remove RefMod @${ref.slot}`, () => {
+      row.append(slot, select, field('Strength', strength), button('Remove', CACHED_REF_COPY.removeTooltip(ref.slot), () => {
         this.state.refmods = refs.filter(item => item !== ref); changed();
       }));
       const description = el('textarea', 'h3ct-text'); description.rows = 2;
@@ -6050,7 +6073,7 @@ export class TimelineEditor {
       description.addEventListener('change', () => { ref.description = description.value; this.commit(false); });
       card.append(row, description);
       const source = [...connected.images, ...connected.audios].find(item => item.name === ref.slot && item.refmod);
-      this.thumbnail(card, source?.preview, `RefMod @${ref.slot}`);
+      this.thumbnail(card, source?.preview, CACHED_REF_COPY.thumbnailAlt(ref.slot));
       if (occupied.has(ref.slot)) card.append(el('p', 'h3ct-hint problem', `@${ref.slot} also has an input. Disconnect it or choose another slot.`));
       root.append(card);
     }
@@ -6279,11 +6302,11 @@ export class TimelineEditor {
       const what = mode === 'edit'
         ? `replaces ${bridge.left}f + ${bridge.right}f in place across the cut (0s duration change)`
         : mode === 'flf2va'
-          ? `inserts ${bridge.frames}f FLF2VA frames across the cut`
+          ? BRIDGE_COPY.flfInsertedSummary(bridge.frames)
           : mode === 'replace'
             ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
             : `${bridge.frames} frames, outside the Timeline's time`;
-      mark.title = `Bridge before clip ${index + 1} (${mode}${bypassed ? ' · bypassed' : ''}): ${what}\n${line.text}`;
+      mark.title = `Bridge before clip ${index + 1} (${describeBridgeMode(mode)}${bypassed ? ' · bypassed' : ''}): ${what}\n${line.text}`;
       mark.style.left = percent(cutFrame / span);
       mark.addEventListener('pointerdown', (event) => event.stopPropagation());
       mark.addEventListener('click', (event) => {
@@ -7331,15 +7354,16 @@ export class TimelineEditor {
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    const follower = tracks.followingIndex(this.state, index, (_, i) => model.visibleFrames(this.state, i));
+    const switchedContinue = follower !== null && Boolean(videoLayers.continueAfterStack(this.state, index, true));
     this.host.undoStep?.();
-    if (switchedContinue) this.state.boxes[index + 1].cut = true;
+    if (switchedContinue) this.state.boxes[follower].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
     this.host.undoStep?.();
     if (switchedContinue) {
-      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${follower + 1} to Cut`);
     }
   }
 
@@ -7874,7 +7898,7 @@ export class TimelineEditor {
     if (bridge) {
       if (bridge.bypass === true) stateText = 'Bypassed';
       else if (model.isEditBridge(bridge)) stateText = `${bridge.left + bridge.right}f replaced (0s)`;
-      else if (model.isFlf2vaBridge(bridge)) stateText = `${bridge.frames}f FLF2VA inserted`;
+      else if (model.isFlf2vaBridge(bridge)) stateText = BRIDGE_COPY.flfInsertedState(bridge.frames);
       else if (model.isReplacement(bridge)) stateText = 'Replacing around the cut';
       else stateText = `${bridge.frames} frames inserted`;
     }

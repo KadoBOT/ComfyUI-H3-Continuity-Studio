@@ -57,6 +57,6 @@ A new picture never takes a slot the Timeline still names. When a clip renders, 
 !!! note "Where files live"
     Uploaded pictures are stored in ComfyUI's `input/h3_pictures`; uploading the same file again reuses it. Exports keep file references rather than embedding the images, so moving a Timeline to another computer needs those files, just as it does for wired pictures.
 
-## RefMods
+## Cached references { #refmods }
 
-RefMods are references saved as encoded H3 conditioning rather than as pixels. They need the companion **ComfyUI-MiniMaxH3Mod** pack and take their own slots. A Timeline picture cannot occupy a RefMod's slot.
+**Cached references** (RefMods) are references saved as encoded H3 conditioning rather than as pixels. They need the companion **ComfyUI-MiniMaxH3Mod** pack and take their own slots. A Timeline picture cannot occupy a cached reference's slot.

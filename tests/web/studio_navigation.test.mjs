@@ -937,10 +937,10 @@ test('Studio renames left sidebar to Slots, unifies Prepare/Pictures/RefMods in 
   const mobileMoreWorkspaceLabels = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
   assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References']);
 
-  // 4. References sub-tab bar has Prepare, Pictures, RefMods with ARIA tablist/tabpanel semantics and keyboard nav
+  // 4. References sub-tab bar has Prepare, Pictures, Cached references with ARIA tablist/tabpanel semantics and keyboard nav
   assert.equal(studio.referencesTabs.getAttribute('role'), 'tablist');
   const tabKeys = ['prepare', 'pictures', 'refmods'];
-  const expectedLabels = ['Prepare', 'Pictures', 'RefMods'];
+  const expectedLabels = ['Prepare', 'Pictures', 'Cached references'];
   assert.deepEqual(
     tabKeys.map((k) => studio.referencesTabButtons[k].textContent),
     expectedLabels,
