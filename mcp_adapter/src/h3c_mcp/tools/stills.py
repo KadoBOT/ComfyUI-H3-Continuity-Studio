@@ -181,7 +181,7 @@ class StillsTools(ToolGroup):
         destructive=False,
         idempotent=True,
         open_world=False,
-        routes=('POST /h3c/stills/prepare', 'POST /prompt'),
+        routes=('POST /h3c/stills/prepare-batch', 'POST /h3c/stills/prepare', 'POST /prompt'),
     )
     def h3_stills_generate_batch(
         self,

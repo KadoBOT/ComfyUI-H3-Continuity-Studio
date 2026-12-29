@@ -683,239 +683,419 @@ def _explicit_continuity_off(body, parsed, index, target):
     return bool(saved and saved.get('still_continuity') == 'off')
 
 
+_UNSET = object()
+_BATCH_SHARED_KEYS = (
+    'name', 'timeline', 'settings', 'project_id', 'timeline_node',
+    'workflow', 'recipe', 'size', 'continuity',
+)
+_BATCH_FORBIDDEN_ITEM_KEYS = frozenset({
+    'name', 'timeline', 'workflow', 'settings', 'project_id', 'timeline_node',
+})
+_BATCH_OPTIONAL_OVERRIDE_KEYS = frozenset({
+    'continuity', 'size', 'recipe',
+})
+
+
+def _merge_batch_item(body, item):
+    forbidden = sorted(_BATCH_FORBIDDEN_ITEM_KEYS & item.keys())
+    if forbidden:
+        raise ValueError(
+            f"H3 batch still item cannot override shared key(s): {', '.join(forbidden)}"
+        )
+    merged = {k: body[k] for k in _BATCH_SHARED_KEYS if k in body}
+    for k, v in item.items():
+        if k in _BATCH_OPTIONAL_OVERRIDE_KEYS and v is None:
+            continue
+        merged[k] = v
+    return merged
+
+
+def _context_frames(body):
+    settings = body.get('settings')
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError('H3 still settings must be a JSON object')
+    raw = (settings or {}).get('context_frames')
+    if isinstance(raw, bool):
+        raise ValueError('H3 still context_frames must be an integer')
+    return int(raw or 39)
+
+
+def _prepare_one(
+    body, parsed, folder, name, *,
+    document=None, manifest=_UNSET, saved_takes=_UNSET, box_index_map=None,
+    ref_catalog_rows=None,
+):
+    index = (
+        box_index_map.get(body.get('box'))
+        if box_index_map is not None
+        else next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
+    )
+    if index is None:
+        raise ValueError('H3 still target box is missing')
+    target = body.get('target') or {'kind': 'first'}
+    if isinstance(target, dict) and target.get('kind') == 'last':
+        after = rules.continuing_follower(parsed, index)
+        if after is not None:
+            raise ValueError(
+                f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
+                f"generate Clip {after + 1}'s First frame instead."
+            )
+        if rules.is_loop_closing(parsed, index):
+            first_idx = rules.first_clip_index(parsed)
+            first_clip = (first_idx + 1) if first_idx is not None else 1
+            raise ValueError(
+                f"Clip {index + 1}'s Last frame is disabled by Loop to start (linked to Clip {first_clip}'s First frame); "
+                f"edit Clip {first_clip}'s First frame or disable Loop to start."
+            )
+    raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
+    if not raw_prompt.strip():
+        raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
+    context = _context_frames(body)
+    frame = _target_frame(parsed, index, target, context)
+    played, carried = rules.box_length(parsed, index, context)
+    duration_s = round(played / rules.FPS, 1)
+    doc = document if document is not None else json.loads(body['timeline'])
+    scope_body = dict(body, prompt=raw_prompt)
+    reference_text, entities = _frame_reference_scope(scope_body, parsed, index, frame, context, document=doc)
+    effective_input_prompt = raw_prompt
+    if (
+        isinstance(target, dict)
+        and target.get('kind') == 'last'
+        and is_video_fallback
+        and not _explicit_continuity_off(body, parsed, index, target)
+    ):
+        from . import still_continuity
+        projected = still_continuity.project_last_frame_prompt(
+            raw_prompt,
+            duration_s=duration_s,
+            ending_summary=parsed.boxes[index].ending_summary,
+            frame=frame,
+            played=played,
+            carried=carried,
+            prompt_spec=parsed.boxes[index].prompt_spec,
+        )
+        if projected:
+            effective_input_prompt = projected
+    body = dict(body, prompt=effective_input_prompt, _original_prompt=raw_prompt, _duration_s=duration_s)
+    from . import reference_assets
+    reference_assets.require_ready(doc, parsed.boxes[index].id, body, parsed=parsed, rows=ref_catalog_rows)
+    recipe = body.get('recipe')
+    if not isinstance(recipe, dict):
+        raise ValueError('H3 still recipe must be a JSON object')
+    if recipe.get('version') == 2 and recipe.get('adapter') == 'pixels':
+        return _prepare_pixels(
+            body, parsed, index, frame, name, reference_text, entities, folder=folder,
+            document=doc, manifest=manifest, saved_takes=saved_takes, ref_catalog_rows=ref_catalog_rows,
+        )
+    if isinstance(body.get('target'), dict) and body['target'].get('kind') == 'patch_frame':
+        raise ValueError('Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).')
+    graph = copy.deepcopy(body['workflow']['api'])
+    bindings = recipe['bindings']
+    output, condition = recipe['output'], bindings['conditioning']['node']
+    if recipe.get('version') not in (1, 2) or not _link(output) or condition not in graph:
+        raise ValueError('H3 still recipe output or conditioner is missing')
+    if graph[condition]['class_type'] != 'MiniMaxH3ReferenceToVideo' or bindings['conditioning'].get('output') != 0:
+        raise ValueError('H3 still recipe must bind native Ref2VA conditioning output 0')
+    if bindings['prompt'] != {'node': condition, 'input': 'prompt'}:
+        raise ValueError('H3 still recipe final prompt must bind the native conditioner prompt')
+    native = graph[condition]['inputs']
+    native['prompt'] = body['prompt']
+    if body.get('seed') is not None:
+        locator = bindings['seed']
+        if type(body['seed']) is not int or locator['node'] not in graph or locator['input'] not in graph[locator['node']]['inputs']:
+            raise ValueError('H3 still seed binding is invalid')
+        graph[locator['node']]['inputs'][locator['input']] = body['seed']
+    size = body.get('size')
+    if size is not None and (not isinstance(size, dict) or set(size) != {'width', 'height'}):
+        raise ValueError('H3 still size needs width and height')
+    for dimension in ('width', 'height'):
+        if size is not None:
+            value = timeline_prepare.setting(dimension, size[dimension])
+            for locator in bindings['size'][dimension]:
+                if locator['node'] not in graph or locator['input'] not in graph[locator['node']]['inputs']:
+                    raise ValueError(f'H3 still {dimension} binding is missing')
+                graph[locator['node']]['inputs'][locator['input']] = value
+    ports = [_port(locator, condition) for locator in bindings['references']]
+    if len(set(ports)) != len(ports):
+        raise ValueError('H3 still recipe has duplicate reference ports')
+    request_context = dict(name=name, timeline=body['timeline'], settings=body.get('settings') or {},
+                           box=body['box'], target=body.get('target') or {'kind': 'first'})
+    owners, tags = _references(body, parsed, index, frame, graph, native, ports, reference_text)
+    native['prompt'] = rules.rewrite(native['prompt'], tags) if tags else native['prompt']
+    plan = _continuity_plan(body, parsed, index, folder, manifest=manifest, saved_takes=saved_takes)
+    vl_summary = str(body.get('vl_summary') or '').strip() if plan.get('active') else ''
+    vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
+    stripped_conflicts = []
+    source = None
+    mode = None
+    guide_source = None
+    continuity_refs = []
+    continuity_skipped = []
+    primary_src = None
+    primary_label = None
+    if plan.get('active') and plan.get('sources'):
+        target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
+        has_prior_same_scene_video = (
+            target_kind == 'last'
+            and not plan.get('new_scene')
+            and any(
+                s.get('kind') == 'video_frame'
+                and s.get('box') != index
+                and s.get('scope', 'full') != 'subject_only'
+                for s in plan['sources']
+            )
+        )
+        for idx_src, src in enumerate(plan['sources']):
+            if has_prior_same_scene_video and (src.get('same_clip_opening') or (src.get('same_clip') and src.get('frame') == 0)):
+                continuity_skipped.append({
+                    'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                    'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                    'reason': 'omitted_same_clip_opening',
+                })
+                continue
+            if primary_src is not None:
+                continuity_skipped.append({
+                    'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                    'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                    'reason': 'single_source_backend',
+                })
+                continue
+            if src['kind'] == 'video_frame' and src.get('pin'):
+                cand_pin = copy.deepcopy(src['pin'])
+                cand_pin.setdefault('sequence', name)
+                try:
+                    resolved_pin = resolve_pin(request_context, cand_pin)
+                except ValueError:
+                    continuity_skipped.append({
+                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                        'reason': 'unreadable',
+                    })
+                    continue
+                source = cand_pin
+                mode = resolved_pin['conditioning']
+                primary_src = src
+            elif src['kind'] == 'guide' and isinstance(src.get('file'), dict):
+                try:
+                    guide_path = Path(file_path(src['file']))
+                    guide_sha = hashlib.sha256(guide_path.read_bytes()).hexdigest()
+                except (ValueError, OSError):
+                    continuity_skipped.append({
+                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
+                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
+                        'reason': 'unreadable',
+                    })
+                    continue
+                guide_source = {
+                    'box': src['box_id'],
+                    'frame': src['frame'],
+                    'target': copy.deepcopy(src.get('target') or {'kind': 'first'}),
+                    'file': copy.deepcopy(src['file']),
+                    'sha256': guide_sha,
+                }
+                mode = 'accepted_guide'
+                primary_src = src
+        if primary_src is not None:
+            if mode == 'original_latent':
+                existing_videos = {port for port in native if port.startswith('ref_videos.')}
+                existing_videos.update(owner['port'] for owner in owners if owner['kind'] == 'video')
+                video_number = len(existing_videos) + 1
+                primary_label = f'<Video {video_number}>'
+                primary_slot = f'ref_videos.ref_video_{video_number - 1}'
+            else:
+                existing_images = {port for port in native if port.startswith('ref_images.')}
+                existing_images.update(owner['port'] for owner in owners if owner['kind'] == 'image')
+                image_number = len(existing_images) + 1
+                primary_label = f'<Picture {image_number}>'
+                primary_slot = f'ref_images.ref_image_{image_number - 1}'
+            continuity_refs.append({
+                'label': primary_label,
+                'slot': primary_slot,
+                'box': primary_src.get('box'),
+                'box_id': primary_src.get('box_id'),
+                'clip': primary_src.get('clip'),
+                'frame': primary_src.get('frame'),
+                'kind': primary_src.get('kind'),
+            })
+    if primary_src is not None or vl_summary:
+        from . import still_continuity
+        target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
+        native['prompt'], stripped_conflicts = still_continuity.apply_prompt_continuity(
+            native['prompt'],
+            plan,
+            [(primary_label, primary_src)] if primary_src is not None else [],
+            target_kind=target_kind,
+            vl_summary=vl_summary,
+            conflicting_phrases=vl_conflicts,
+            duration_s=body.get('_duration_s'),
+        )
+    native['source_pin'] = json.dumps({'body': request_context, 'pin': source, 'references': owners,
+                                     'guide_source': guide_source})
+    graph[condition]['class_type'] = 'H3C_StillConditioning'
+    graph = _ancestry(graph, output)
+    if any(value == [condition, 1] for node in graph.values() for value in node.get('inputs', {}).values()):
+        raise ValueError('H3 still target must use its independent Fizgig latent')
+    if _scalar(graph, native.get('length')) != 5:
+        raise ValueError('H3 still conditioning must use native Ref2VA length 5')
+    digest = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
+    if 'h3c_still_output' in graph:
+        raise ValueError('H3 still recipe collides with the owned output')
+    graph['h3c_still_output'] = {'class_type': 'SaveImage', 'inputs': {'images': list(output),
+        'filename_prefix': 'h3_previews/still_' + str(uuid.uuid4())}}
+    provenance = {key: copy.deepcopy(body.get(key)) for key in ('request_id', 'box', 'target', 'prompt', 'seed', 'source', 'size')}
+    if isinstance(body.get('_original_prompt'), str):
+        provenance['prompt'] = body['_original_prompt']
+    provenance.update(recipe_sha256=digest, conditioning=mode, frame=frame, guide_source=guide_source,
+                      effective_prompt=native['prompt'],
+                      seed=_scalar(graph, graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),
+                      width=_scalar(graph, graph[bindings['size']['width'][-1]['node']]['inputs'][bindings['size']['width'][-1]['input']]),
+                      height=_scalar(graph, graph[bindings['size']['height'][-1]['node']]['inputs'][bindings['size']['height'][-1]['input']]),
+                      references=owners,
+                      continuity={
+                          'mode': plan.get('mode', 'off'),
+                          'applied': bool(continuity_refs or vl_summary),
+                          'refs': continuity_refs,
+                          'skipped': continuity_skipped,
+                          'vl_summary': vl_summary,
+                          'stripped_conflicts': stripped_conflicts,
+                          'superseded_sheets': [],
+                      })
+    return {'ok': True, 'prompt_id': str(uuid.uuid4()), 'prompt': graph,
+            'outputs': ['h3c_still_output'], 'provenance': provenance}
+
+
 def prepare(body):
     """Copy the current compiled recipe into one owned IMAGE output; do not submit or evaluate."""
     try:
         parsed, folder, name = _sequence(body)
-        index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
-        if index is None:
-            raise ValueError('H3 still target box is missing')
-        target = body.get('target') or {'kind': 'first'}
-        if isinstance(target, dict) and target.get('kind') == 'last':
-            after = rules.continuing_follower(parsed, index)
-            if after is not None:
-                raise ValueError(
-                    f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
-                    f"generate Clip {after + 1}'s First frame instead."
-                )
-            if rules.is_loop_closing(parsed, index):
-                first_idx = rules.first_clip_index(parsed)
-                first_clip = (first_idx + 1) if first_idx is not None else 1
-                raise ValueError(
-                    f"Clip {index + 1}'s Last frame is disabled by Loop to start (linked to Clip {first_clip}'s First frame); "
-                    f"edit Clip {first_clip}'s First frame or disable Loop to start."
-                )
-        raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
-        if not raw_prompt.strip():
-            raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
-        context = int((body.get('settings') or {}).get('context_frames') or 39)
-        frame = _target_frame(parsed, index, target, context)
-        played, carried = rules.box_length(parsed, index, context)
-        duration_s = round(played / rules.FPS, 1)
-        scope_body = dict(body, prompt=raw_prompt)
-        reference_text, entities = _frame_reference_scope(scope_body, parsed, index, frame, context)
-        effective_input_prompt = raw_prompt
-        if (
-            isinstance(target, dict)
-            and target.get('kind') == 'last'
-            and is_video_fallback
-            and not _explicit_continuity_off(body, parsed, index, target)
-        ):
-            from . import still_continuity
-            projected = still_continuity.project_last_frame_prompt(
-                raw_prompt,
-                duration_s=duration_s,
-                ending_summary=parsed.boxes[index].ending_summary,
-                frame=frame,
-                played=played,
-                carried=carried,
-                prompt_spec=parsed.boxes[index].prompt_spec,
-            )
-            if projected:
-                effective_input_prompt = projected
-        body = dict(body, prompt=effective_input_prompt, _original_prompt=raw_prompt, _duration_s=duration_s)
-        from . import reference_assets
-        reference_assets.require_ready(json.loads(body['timeline']), parsed.boxes[index].id, body)
-        recipe = body['recipe']
-        if recipe.get('version') == 2 and recipe.get('adapter') == 'pixels':
-            return _prepare_pixels(body, parsed, index, frame, name, reference_text, entities, folder=folder)
-        if isinstance(body.get('target'), dict) and body['target'].get('kind') == 'patch_frame':
-            raise ValueError('Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).')
-        graph = copy.deepcopy(body['workflow']['api'])
-        bindings = recipe['bindings']
-        output, condition = recipe['output'], bindings['conditioning']['node']
-        if recipe.get('version') not in (1, 2) or not _link(output) or condition not in graph:
-            raise ValueError('H3 still recipe output or conditioner is missing')
-        if graph[condition]['class_type'] != 'MiniMaxH3ReferenceToVideo' or bindings['conditioning'].get('output') != 0:
-            raise ValueError('H3 still recipe must bind native Ref2VA conditioning output 0')
-        if bindings['prompt'] != {'node': condition, 'input': 'prompt'}:
-            raise ValueError('H3 still recipe final prompt must bind the native conditioner prompt')
-        native = graph[condition]['inputs']
-        native['prompt'] = body['prompt']
-        if body.get('seed') is not None:
-            locator = bindings['seed']
-            if type(body['seed']) is not int or locator['node'] not in graph or locator['input'] not in graph[locator['node']]['inputs']:
-                raise ValueError('H3 still seed binding is invalid')
-            graph[locator['node']]['inputs'][locator['input']] = body['seed']
-        size = body.get('size')
-        if size is not None and (not isinstance(size, dict) or set(size) != {'width', 'height'}):
-            raise ValueError('H3 still size needs width and height')
-        for dimension in ('width', 'height'):
-            if size is not None:
-                value = timeline_prepare.setting(dimension, size[dimension])
-                for locator in bindings['size'][dimension]:
-                    if locator['node'] not in graph or locator['input'] not in graph[locator['node']]['inputs']:
-                        raise ValueError(f'H3 still {dimension} binding is missing')
-                    graph[locator['node']]['inputs'][locator['input']] = value
-        ports = [_port(locator, condition) for locator in bindings['references']]
-        if len(set(ports)) != len(ports):
-            raise ValueError('H3 still recipe has duplicate reference ports')
-        request_context = dict(name=name, timeline=body['timeline'], settings=body.get('settings') or {},
-                               box=body['box'], target=body.get('target') or {'kind': 'first'})
-        owners, tags = _references(body, parsed, index, frame, graph, native, ports, reference_text)
-        native['prompt'] = rules.rewrite(native['prompt'], tags) if tags else native['prompt']
-        plan = _continuity_plan(body, parsed, index, folder)
-        vl_summary = str(body.get('vl_summary') or '').strip() if plan.get('active') else ''
-        vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
-        stripped_conflicts = []
-        source = None
-        mode = None
-        guide_source = None
-        continuity_refs = []
-        continuity_skipped = []
-        primary_src = None
-        primary_label = None
-        if plan.get('active') and plan.get('sources'):
-            target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
-            has_prior_same_scene_video = (
-                target_kind == 'last'
-                and not plan.get('new_scene')
-                and any(
-                    s.get('kind') == 'video_frame'
-                    and s.get('box') != index
-                    and s.get('scope', 'full') != 'subject_only'
-                    for s in plan['sources']
-                )
-            )
-            for idx_src, src in enumerate(plan['sources']):
-                if has_prior_same_scene_video and (src.get('same_clip_opening') or (src.get('same_clip') and src.get('frame') == 0)):
-                    continuity_skipped.append({
-                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
-                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
-                        'reason': 'omitted_same_clip_opening',
-                    })
-                    continue
-                if primary_src is not None:
-                    continuity_skipped.append({
-                        'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
-                        'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
-                        'reason': 'single_source_backend',
-                    })
-                    continue
-                if src['kind'] == 'video_frame' and src.get('pin'):
-                    cand_pin = copy.deepcopy(src['pin'])
-                    cand_pin.setdefault('sequence', name)
-                    try:
-                        resolved_pin = resolve_pin(request_context, cand_pin)
-                    except ValueError:
-                        continuity_skipped.append({
-                            'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
-                            'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
-                            'reason': 'unreadable',
-                        })
-                        continue
-                    source = cand_pin
-                    mode = resolved_pin['conditioning']
-                    primary_src = src
-                elif src['kind'] == 'guide' and isinstance(src.get('file'), dict):
-                    try:
-                        guide_path = Path(file_path(src['file']))
-                        guide_sha = hashlib.sha256(guide_path.read_bytes()).hexdigest()
-                    except (ValueError, OSError):
-                        continuity_skipped.append({
-                            'box': src['box'], 'box_id': src['box_id'], 'clip': src['clip'],
-                            'frame': src['frame'], 'label': src['label'], 'kind': src['kind'],
-                            'reason': 'unreadable',
-                        })
-                        continue
-                    guide_source = {
-                        'box': src['box_id'],
-                        'frame': src['frame'],
-                        'target': copy.deepcopy(src.get('target') or {'kind': 'first'}),
-                        'file': copy.deepcopy(src['file']),
-                        'sha256': guide_sha,
-                    }
-                    mode = 'accepted_guide'
-                    primary_src = src
-            if primary_src is not None:
-                if mode == 'original_latent':
-                    existing_videos = {port for port in native if port.startswith('ref_videos.')}
-                    existing_videos.update(owner['port'] for owner in owners if owner['kind'] == 'video')
-                    video_number = len(existing_videos) + 1
-                    primary_label = f'<Video {video_number}>'
-                    primary_slot = f'ref_videos.ref_video_{video_number - 1}'
-                else:
-                    existing_images = {port for port in native if port.startswith('ref_images.')}
-                    existing_images.update(owner['port'] for owner in owners if owner['kind'] == 'image')
-                    image_number = len(existing_images) + 1
-                    primary_label = f'<Picture {image_number}>'
-                    primary_slot = f'ref_images.ref_image_{image_number - 1}'
-                continuity_refs.append({
-                    'label': primary_label,
-                    'slot': primary_slot,
-                    'box': primary_src.get('box'),
-                    'box_id': primary_src.get('box_id'),
-                    'clip': primary_src.get('clip'),
-                    'frame': primary_src.get('frame'),
-                    'kind': primary_src.get('kind'),
-                })
-        if primary_src is not None or vl_summary:
-            from . import still_continuity
-            target_kind = (body.get('target') or {'kind': 'first'}).get('kind', 'first')
-            native['prompt'], stripped_conflicts = still_continuity.apply_prompt_continuity(
-                native['prompt'],
-                plan,
-                [(primary_label, primary_src)] if primary_src is not None else [],
-                target_kind=target_kind,
-                vl_summary=vl_summary,
-                conflicting_phrases=vl_conflicts,
-                duration_s=body.get('_duration_s'),
-            )
-        native['source_pin'] = json.dumps({'body': request_context, 'pin': source, 'references': owners,
-                                         'guide_source': guide_source})
-        graph[condition]['class_type'] = 'H3C_StillConditioning'
-        graph = _ancestry(graph, output)
-        if any(value == [condition, 1] for node in graph.values() for value in node.get('inputs', {}).values()):
-            raise ValueError('H3 still target must use its independent Fizgig latent')
-        if _scalar(graph, native.get('length')) != 5:
-            raise ValueError('H3 still conditioning must use native Ref2VA length 5')
-        digest = hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest()
-        if 'h3c_still_output' in graph:
-            raise ValueError('H3 still recipe collides with the owned output')
-        graph['h3c_still_output'] = {'class_type': 'SaveImage', 'inputs': {'images': list(output),
-            'filename_prefix': 'h3_previews/still_' + str(uuid.uuid4())}}
-        provenance = {key: copy.deepcopy(body.get(key)) for key in ('request_id', 'box', 'target', 'prompt', 'seed', 'source', 'size')}
-        if isinstance(body.get('_original_prompt'), str):
-            provenance['prompt'] = body['_original_prompt']
-        provenance.update(recipe_sha256=digest, conditioning=mode, frame=frame, guide_source=guide_source,
-                          effective_prompt=native['prompt'],
-                          seed=_scalar(graph, graph[bindings['seed']['node']]['inputs'][bindings['seed']['input']]),
-                          width=_scalar(graph, graph[bindings['size']['width'][-1]['node']]['inputs'][bindings['size']['width'][-1]['input']]),
-                          height=_scalar(graph, graph[bindings['size']['height'][-1]['node']]['inputs'][bindings['size']['height'][-1]['input']]),
-                          references=owners,
-                          continuity={
-                              'mode': plan.get('mode', 'off'),
-                              'applied': bool(continuity_refs or vl_summary),
-                              'refs': continuity_refs,
-                              'skipped': continuity_skipped,
-                              'vl_summary': vl_summary,
-                              'stripped_conflicts': stripped_conflicts,
-                              'superseded_sheets': [],
-                          })
-        return {'ok': True, 'prompt_id': str(uuid.uuid4()), 'prompt': graph,
-                'outputs': ['h3c_still_output'], 'provenance': provenance}
+        return _prepare_one(body, parsed, folder, name)
     except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
         return {'ok': False, 'error': str(error)}
+
+
+def validate_batch_context(body):
+    """Validate shared and per-item batch inputs once before any VL calls or graph builds."""
+    try:
+        if not isinstance(body, dict):
+            raise ValueError('H3 batch still request must be a JSON object')
+        items = body.get('items')
+        if not isinstance(items, list):
+            raise ValueError('H3 batch still request requires an items list')
+        parsed, folder, name = _sequence(body)
+        workflow = body.get('workflow')
+        if not isinstance(workflow, dict) or not isinstance(workflow.get('api'), dict):
+            raise ValueError('H3 batch still request requires a workflow with an api graph')
+        top_recipe = body.get('recipe')
+        if top_recipe is not None and not isinstance(top_recipe, dict):
+            raise ValueError('H3 still recipe must be a JSON object')
+        context = _context_frames(body)
+        document = json.loads(body['timeline']) if body.get('timeline') else {}
+        box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
+        manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+        saved_takes = takes.saved_takes(folder) if folder and os.path.isdir(folder) else None
+        from . import reference_assets
+        ref_catalog_rows = reference_assets.catalog(document, body, parsed=parsed) if items else None
+    except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
+        return {'ok': False, 'error': str(error)}
+
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return {'ok': False, 'error': 'H3 batch still item must be a JSON object', 'item_index': idx}
+        try:
+            item_body = _merge_batch_item(body, item)
+            index = box_index_map.get(item_body.get('box'))
+            if index is None:
+                raise ValueError('H3 still target box is missing')
+            target = item_body.get('target') or {'kind': 'first'}
+            if isinstance(target, dict) and target.get('kind') == 'last':
+                after = rules.continuing_follower(parsed, index)
+                if after is not None:
+                    raise ValueError(
+                        f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
+                        f"generate Clip {after + 1}'s First frame instead."
+                    )
+                if rules.is_loop_closing(parsed, index):
+                    first_idx = rules.first_clip_index(parsed)
+                    first_clip = (first_idx + 1) if first_idx is not None else 1
+                    raise ValueError(
+                        f"Clip {index + 1}'s Last frame is disabled by Loop to start (linked to Clip {first_clip}'s First frame); "
+                        f"edit Clip {first_clip}'s First frame or disable Loop to start."
+                    )
+            raw_prompt, _ = _resolve_still_prompt(item_body, parsed, index, target)
+            if not raw_prompt.strip():
+                raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
+            _target_frame(parsed, index, target, context)
+            reference_assets.require_ready(document, parsed.boxes[index].id, item_body, parsed=parsed, rows=ref_catalog_rows)
+            recipe = item_body.get('recipe')
+            if not isinstance(recipe, dict):
+                raise ValueError('H3 still recipe must be a JSON object')
+            if item_body.get('seed') is not None and type(item_body['seed']) is not int:
+                raise ValueError('H3 still seed binding is invalid')
+            size = item_body.get('size')
+            if size is not None and (not isinstance(size, dict) or set(size) != {'width', 'height'}):
+                raise ValueError('H3 still size needs width and height')
+        except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
+            return {
+                'ok': False, 'error': str(error), 'item_index': idx,
+                'box': item.get('box'), 'target': item.get('target'),
+            }
+
+    return {
+        'ok': True,
+        'state': {
+            'parsed': parsed,
+            'folder': folder,
+            'name': name,
+            'document': document,
+            'box_index_map': box_index_map,
+            'manifest': manifest,
+            'saved_takes': saved_takes,
+            'ref_catalog_rows': ref_catalog_rows,
+        },
+    }
+
+
+def prepare_batch(body, *, state=None):
+    """Parse shared timeline/workflow/manifest once and prepare an ordered list of still graphs."""
+    if state is None:
+        validated = validate_batch_context(body)
+        if not validated['ok']:
+            return validated
+        state = validated['state']
+
+    items = body.get('items') or []
+    parsed = state['parsed']
+    folder = state['folder']
+    name = state['name']
+    document = state['document']
+    box_index_map = state['box_index_map']
+    manifest = state['manifest']
+    saved_takes = state['saved_takes']
+    ref_catalog_rows = state['ref_catalog_rows']
+
+    results = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return {'ok': False, 'error': 'H3 batch still item must be a JSON object', 'item_index': idx}
+        try:
+            item_body = _merge_batch_item(body, item)
+            res = _prepare_one(
+                item_body, parsed, folder, name,
+                document=document, manifest=manifest, saved_takes=saved_takes, box_index_map=box_index_map,
+                ref_catalog_rows=ref_catalog_rows,
+            )
+        except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
+            return {
+                'ok': False, 'error': str(error), 'item_index': idx,
+                'box': item.get('box'), 'target': item.get('target'),
+            }
+        if not res.get('ok'):
+            return {
+                'ok': False, 'error': res.get('error', 'H3 still preparation failed'), 'item_index': idx,
+                'box': item.get('box'), 'target': item.get('target'),
+            }
+        results.append(res)
+    return {'ok': True, 'items': results}
 
 
 def _timeline_inputs(body, graph, required):
@@ -1280,7 +1460,7 @@ def _recipe_references(body, reference_text):
     return refs
 
 
-def _frame_reference_scope(body, parsed, index, frame, context):
+def _frame_reference_scope(body, parsed, index, frame, context, *, document=None):
     from .still_prompt_preparation import _shots, _visual
 
     clip = parsed.boxes[index].prompt
@@ -1306,7 +1486,7 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     text = re.sub(r'<image([1-9]\d*)>', lambda m:'@image'+m[1], text, flags=re.I)
     if len(shots) == 1 and prompt == clip:
         return text, None  # A single-shot clip's Cast and schedule already describe this shot.
-    box = json.loads(body['timeline'])['boxes'][index]
+    box = (document if document is not None else json.loads(body['timeline']))['boxes'][index]
     slots = {slot for kind, slot in rules.mentions(text) if kind == 'image'}
     cast = box.get('cast') or {}
     entities = {cast[label] for label in labels if label in cast}
@@ -1322,19 +1502,24 @@ def _frame_reference_scope(body, parsed, index, frame, context):
     return text, entities
 
 
-def _continuity_plan(body, parsed, index, folder):
+def _continuity_plan(body, parsed, index, folder, *, manifest=_UNSET, saved_takes=_UNSET):
     from . import still_continuity
     target = body.get('target') or {'kind': 'first'}
     if isinstance(target, dict) and target.get('kind') == 'patch_frame':
         return {'active': False, 'mode': 'off', 'sources': [], 'missing': [], 'new_scene': False}
     context = int((body.get('settings') or {}).get('context_frames') or 39)
-    manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+    if manifest is _UNSET:
+        manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+    kwargs = {}
+    if saved_takes is not _UNSET:
+        kwargs['saved_takes'] = saved_takes
     return still_continuity.resolve(
         parsed, index, target, manifest=manifest, folder=folder,
         continuity=body.get('continuity') or 'auto',
         box_previews=parsed.boxes[index].previews,
         explicit_source=body.get('source'),
         context_frames=context,
+        **kwargs,
     )
 
 
@@ -1347,14 +1532,9 @@ def resolve_continuity_for_request(body):
     return _continuity_plan(body, parsed, index, folder), folder
 
 
-def resolve_continuity_context(body):
-    """Resolve `(plan, folder, previous_prompt, target_prompt)` for surgical VL continuity grounding."""
+def _resolve_continuity_context_one(body, parsed, folder, index, *, manifest=_UNSET, saved_takes=_UNSET):
     from . import still_continuity
-    parsed, folder, _ = _sequence(body)
-    index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
-    if index is None:
-        return None, folder, '', ''
-    plan = _continuity_plan(body, parsed, index, folder)
+    plan = _continuity_plan(body, parsed, index, folder, manifest=manifest, saved_takes=saved_takes)
     target = body.get('target') or {'kind': 'first'}
     if isinstance(target, dict) and target.get('kind') == 'last' and (
         rules.continuing_follower(parsed, index) is not None or rules.is_loop_closing(parsed, index)
@@ -1390,6 +1570,49 @@ def resolve_continuity_context(body):
             prev_prompt = parsed.boxes[src_box].prompt or ''
             break
     return plan, folder, prev_prompt, target_prompt
+
+
+def resolve_continuity_context(body):
+    """Resolve `(plan, folder, previous_prompt, target_prompt)` for surgical VL continuity grounding."""
+    parsed, folder, _ = _sequence(body)
+    index = next((i for i, box in enumerate(parsed.boxes) if box.id == body.get('box')), None)
+    if index is None:
+        return None, folder, '', ''
+    return _resolve_continuity_context_one(body, parsed, folder, index)
+
+
+def resolve_continuity_contexts_batch(body, *, state=None):
+    """Resolve VL continuity contexts for all eligible items in a batch using one shared timeline/manifest load."""
+    items = body.get('items')
+    if not isinstance(items, list):
+        return []
+    if state is not None:
+        parsed = state['parsed']
+        folder = state['folder']
+        box_index_map = state['box_index_map']
+        manifest = state['manifest']
+        saved_takes = state['saved_takes']
+    else:
+        parsed, folder, _ = _sequence(body)
+        box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
+        manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+        saved_takes = takes.saved_takes(folder) if folder and os.path.isdir(folder) else None
+    contexts = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        item_body = _merge_batch_item(body, item)
+        if item_body.get('continuity') == 'off' or item_body.get('vl_summary'):
+            continue
+        box_idx = box_index_map.get(item_body.get('box'))
+        if box_idx is None:
+            continue
+        plan, ctx_folder, prev_prompt, target_prompt = _resolve_continuity_context_one(
+            item_body, parsed, folder, box_idx, manifest=manifest, saved_takes=saved_takes,
+        )
+        if plan and plan.get('active') and plan.get('sources'):
+            contexts.append((idx, plan, ctx_folder, prev_prompt, target_prompt))
+    return contexts
 
 
 def _ref_role_kinds(ref):
@@ -1535,12 +1758,18 @@ def composite_patch_still(
     return buf.getvalue()
 
 
-def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entities=None, folder=None):
+def _prepare_pixels(
+    body, parsed, index, frame, name, reference_text=None, entities=None, folder=None, *,
+    document=None, manifest=_UNSET, saved_takes=_UNSET, ref_catalog_rows=None,
+):
     selection = dict(body, prompt=body['prompt'] if reference_text is None else reference_text)
     from . import reference_assets
-    document = json.loads(body['timeline'])
-    prepared = reference_assets.references(document, parsed.boxes[index].id, dict(body, frame=frame), entities=entities)
-    identity = reference_assets.identity_slots(document, parsed.boxes[index].id, entities=entities)
+    document = document if document is not None else json.loads(body['timeline'])
+    prepared = reference_assets.references(
+        document, parsed.boxes[index].id, dict(body, frame=frame),
+        entities=entities, parsed=parsed, rows=ref_catalog_rows,
+    )
+    identity = reference_assets.identity_slots(document, parsed.boxes[index].id, entities=entities, rows=ref_catalog_rows)
     selection['prompt'] += ' ' + ' '.join('@' + slot for slot in identity)
     refs = prepared + _pixel_references(selection, parsed, index, frame, body['workflow']['api'])
     for ref in refs:
@@ -1610,7 +1839,7 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
             folder = _contained(os.path.realpath(continuity.sequences_root()), store.validate_name(name))
         except ValueError:
             folder = None
-    plan = _continuity_plan(body, parsed, index, folder)
+    plan = _continuity_plan(body, parsed, index, folder, manifest=manifest, saved_takes=saved_takes)
     vl_summary = str(body.get('vl_summary') or '').strip() if plan.get('active') else ''
     vl_conflicts = list(body.get('vl_conflicting_phrases') or []) if plan.get('active') else []
     skipped = []
