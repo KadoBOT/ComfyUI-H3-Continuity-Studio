@@ -118,6 +118,7 @@ if "comfy_execution" not in sys.modules:
     _cx.__path__ = []
     _gu = types.ModuleType("comfy_execution.graph_utils")
     _gu.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+    _gu.is_link = lambda v: isinstance(v, list) and len(v) == 2
     _cx.graph_utils = _gu
     sys.modules["comfy_execution"] = _cx
     sys.modules["comfy_execution.graph_utils"] = _gu
@@ -711,6 +712,370 @@ console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: tr
             self.assertEqual(act["file"], exp["file"])
             for k in ("tx", "ty", "sx", "sy", "rot_deg"):
                 self.assertAlmostEqual(act[k], exp[k], places=6)
+
+    def test_rebase_spatial_mask_keyframes_trims_interpolation_and_edge_cases(self):
+        base_file = {"filename": "mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        override_file = {"filename": "mask_override.png", "subfolder": "h3_previews", "type": "output"}
+        alt_file = {"filename": "mask_alt.png", "subfolder": "h3_previews", "type": "output"}
+
+        # 1. Head trim with override file hold-forward and boundary interpolation
+        orig_mask = {
+            "file": base_file,
+            "feather_px": 8,
+            "invert": False,
+            "keyframes": [
+                {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                {"frame": 30, "tx": 20, "ty": -10, "sx": 1.4, "sy": 0.8, "rot_deg": 20},
+            ],
+        }
+        patch_head = {"id": "p_head", "spatial_mask": orig_mask}
+        patches.rebase_spatial_mask_keyframes(patch_head, keep_in=20, keep_out=40, shift=10)
+        # Original mask dict is not mutated in place
+        self.assertEqual([kf["frame"] for kf in orig_mask["keyframes"]], [10, 30])
+        kfs = patch_head["spatial_mask"]["keyframes"]
+        self.assertEqual([kf["frame"] for kf in kfs], [10, 20])
+        self.assertAlmostEqual(kfs[0]["tx"], 10.0)
+        self.assertAlmostEqual(kfs[0]["ty"], -5.0)
+        self.assertAlmostEqual(kfs[0]["sx"], 1.2)
+        self.assertAlmostEqual(kfs[0]["sy"], 0.9)
+        self.assertAlmostEqual(kfs[0]["rot_deg"], 10.0)
+        self.assertEqual(kfs[0]["file"], override_file)
+        self.assertNotIn("file", kfs[1])
+
+        # 2. Tail trim interpolates at keep_out - 1 without redundant override file when earlier kf exists
+        patch_tail = {"id": "p_tail", "spatial_mask": orig_mask}
+        patches.rebase_spatial_mask_keyframes(patch_tail, keep_in=10, keep_out=21, shift=0)
+        tail_kfs = patch_tail["spatial_mask"]["keyframes"]
+        self.assertEqual([kf["frame"] for kf in tail_kfs], [10, 20])
+        self.assertEqual(tail_kfs[0]["file"], override_file)
+        self.assertAlmostEqual(tail_kfs[1]["tx"], 10.0)
+        self.assertNotIn("file", tail_kfs[1])
+
+        # 3. Existing keyframe at keep_in inherits hold-forward override file only if it lacks its own file
+        patch_existing = {
+            "id": "p_existing",
+            "spatial_mask": {
+                "file": base_file,
+                "keyframes": [
+                    {"frame": 5, "tx": 0, "file": override_file},
+                    {"frame": 20, "tx": 10},
+                ],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_existing, keep_in=20, keep_out=30, shift=5)
+        self.assertEqual(patch_existing["spatial_mask"]["keyframes"][0]["frame"], 15)
+        self.assertEqual(patch_existing["spatial_mask"]["keyframes"][0]["file"], override_file)
+
+        patch_existing_own = {
+            "id": "p_existing_own",
+            "spatial_mask": {
+                "file": base_file,
+                "keyframes": [
+                    {"frame": 5, "tx": 0, "file": override_file},
+                    {"frame": 20, "tx": 10, "file": alt_file},
+                ],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_existing_own, keep_in=20, keep_out=30, shift=5)
+        self.assertEqual(patch_existing_own["spatial_mask"]["keyframes"][0]["file"], alt_file)
+
+        # 4. All keyframes after keep_out: synthesized tail boundary carries clamped override file
+        patch_all_after = {
+            "id": "p_after",
+            "spatial_mask": {
+                "file": base_file,
+                "keyframes": [{"frame": 35, "tx": 12, "file": override_file}],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_all_after, keep_in=10, keep_out=20, shift=10)
+        self.assertEqual(len(patch_all_after["spatial_mask"]["keyframes"]), 1)
+        self.assertEqual(patch_all_after["spatial_mask"]["keyframes"][0]["frame"], 9)
+        self.assertAlmostEqual(patch_all_after["spatial_mask"]["keyframes"][0]["tx"], 12.0)
+        self.assertEqual(patch_all_after["spatial_mask"]["keyframes"][0]["file"], override_file)
+
+        # 5. One-frame window (keep_out == keep_in + 1)
+        patch_one = {"id": "p_one", "spatial_mask": orig_mask}
+        patches.rebase_spatial_mask_keyframes(patch_one, keep_in=20, keep_out=21, shift=15)
+        one_kfs = patch_one["spatial_mask"]["keyframes"]
+        self.assertEqual(len(one_kfs), 1)
+        self.assertEqual(one_kfs[0]["frame"], 5)
+        self.assertAlmostEqual(one_kfs[0]["tx"], 10.0)
+        self.assertEqual(one_kfs[0]["file"], override_file)
+
+        # 6. Malformed spatial_mask (missing file, non-integer frames, duplicate frames)
+        patch_missing_file = {
+            "id": "p_no_file",
+            "spatial_mask": {
+                "feather_px": 4,
+                "keyframes": [
+                    {"frame": "bad"},
+                    {"frame": True},
+                    None,
+                    {"frame": 5, "tx": 1},
+                    {"frame": 15, "tx": 2},
+                    {"frame": 15, "tx": 99},
+                    {"frame": 40, "tx": 3},
+                ],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_missing_file, keep_in=10, keep_out=30, shift=10)
+        self.assertEqual(patch_missing_file["spatial_mask"]["keyframes"], [{"frame": 5, "tx": 2}])
+
+        patch_missing_file_empty = {
+            "id": "p_no_file_empty",
+            "spatial_mask": {
+                "feather_px": 4,
+                "keyframes": [{"frame": 5, "tx": 1}, {"frame": 40, "tx": 3}],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_missing_file_empty, keep_in=10, keep_out=30, shift=10)
+        self.assertNotIn("keyframes", patch_missing_file_empty["spatial_mask"])
+
+        patch_all_malformed = {
+            "id": "p_all_bad",
+            "spatial_mask": {
+                "file": base_file,
+                "keyframes": [{"frame": "nope"}, {"frame": 1.5}, {"frame": False}, "not-a-dict"],
+            },
+        }
+        patches.rebase_spatial_mask_keyframes(patch_all_malformed, keep_in=10, keep_out=30, shift=5)
+        self.assertNotIn("keyframes", patch_all_malformed["spatial_mask"])
+
+        # 7. Patches without spatial_mask or without keyframes remain untouched
+        patch_static = {"id": "p_static", "spatial_mask": {"file": base_file, "feather_px": 4}}
+        patches.rebase_spatial_mask_keyframes(patch_static, keep_in=10, keep_out=30, shift=5)
+        self.assertEqual(patch_static, {"id": "p_static", "spatial_mask": {"file": base_file, "feather_px": 4}})
+
+    def test_rebase_spatial_mask_keyframes_matches_js_model(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required for JS/Python parity test")
+
+        base_file = {"filename": "mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        override_file = {"filename": "mask_override.png", "subfolder": "h3_previews", "type": "output"}
+        scenarios = [
+            {
+                "name": "head_and_tail_trim",
+                "keep_in": 15,
+                "keep_out": 26,
+                "shift": 10,
+                "mask": {
+                    "file": base_file,
+                    "feather_px": 8,
+                    "invert": False,
+                    "keyframes": [
+                        {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                        {"frame": 20, "tx": 10, "ty": -5, "sx": 1.2, "sy": 0.9, "rot_deg": 10},
+                        {"frame": 30, "tx": 20, "ty": -10, "sx": 1.4, "sy": 0.8, "rot_deg": 20},
+                    ],
+                },
+            },
+            {
+                "name": "existing_start_inherits_override_file",
+                "keep_in": 20,
+                "keep_out": 35,
+                "shift": 12,
+                "mask": {
+                    "file": base_file,
+                    "keyframes": [
+                        {"frame": 5, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                        {"frame": 20, "tx": 12, "ty": 4, "sx": 1.1, "sy": 1.0, "rot_deg": 5},
+                    ],
+                },
+            },
+            {
+                "name": "all_after_with_override",
+                "keep_in": 10,
+                "keep_out": 20,
+                "shift": 10,
+                "mask": {
+                    "file": base_file,
+                    "keyframes": [
+                        {"frame": 35, "tx": 12, "ty": -3, "sx": 1.5, "sy": 0.75, "rot_deg": -15, "file": override_file},
+                    ],
+                },
+            },
+            {
+                "name": "one_frame_window",
+                "keep_in": 20,
+                "keep_out": 21,
+                "shift": 15,
+                "mask": {
+                    "file": base_file,
+                    "keyframes": [
+                        {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                        {"frame": 30, "tx": 20, "ty": -10, "sx": 1.4, "sy": 0.8, "rot_deg": 20},
+                    ],
+                },
+            },
+            {
+                "name": "missing_file_and_malformed_entries",
+                "keep_in": 10,
+                "keep_out": 30,
+                "shift": 10,
+                "mask": {
+                    "feather_px": 4,
+                    "keyframes": [
+                        {"frame": "bad"},
+                        {"frame": 5, "tx": 1},
+                        {"frame": 15, "tx": 2},
+                        {"frame": 15, "tx": 99},
+                        {"frame": 40, "tx": 3},
+                    ],
+                },
+            },
+            {
+                "name": "explicit_null_transforms_and_invalid_file",
+                "keep_in": 20,
+                "keep_out": 40,
+                "shift": 10,
+                "mask": {
+                    "file": base_file,
+                    "keyframes": [
+                        {"frame": 10, "tx": None, "sx": None, "file": "invalid"},
+                        {"frame": 30, "tx": 20, "ty": -10, "sx": 1.4, "sy": 0.8, "rot_deg": 20},
+                    ],
+                },
+            },
+        ]
+
+        repo_root = Path(__file__).resolve().parents[2]
+        js_script = (
+            "import { rebaseSpatialMaskKeyframes } from './web/h3c_timeline_model.mjs';\n"
+            f"const scenarios = {json.dumps(scenarios)};\n"
+            "const out = scenarios.map((sc) => {\n"
+            "  const patch = { id: sc.name, spatial_mask: structuredClone(sc.mask) };\n"
+            "  rebaseSpatialMaskKeyframes(patch, sc.keep_in, sc.keep_out, sc.shift);\n"
+            "  return patch.spatial_mask;\n"
+            "});\n"
+            "console.log(JSON.stringify(out));\n"
+        )
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", js_script],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        js_results = json.loads(proc.stdout)
+
+        for sc, js_mask in zip(scenarios, js_results):
+            with self.subTest(scenario=sc["name"]):
+                py_patch = {"id": sc["name"], "spatial_mask": sc["mask"]}
+                patches.rebase_spatial_mask_keyframes(py_patch, sc["keep_in"], sc["keep_out"], sc["shift"])
+                self.assertEqual(py_patch["spatial_mask"], js_mask)
+
+        # Direct resolve_spatial_mask_at_frame check on explicit None transforms and non-dict file
+        resolved_null = patches.resolve_spatial_mask_at_frame(
+            {"file": base_file, "keyframes": [{"frame": 10, "tx": None, "sx": None, "file": "invalid"}]},
+            10,
+        )
+        self.assertEqual(
+            resolved_null,
+            {"file": base_file, "tx": 0.0, "ty": 0.0, "sx": 1.0, "sy": 1.0, "rot_deg": 0.0},
+        )
+
+    def test_patch_raw_latent_eligible_shared_predicate(self):
+        base = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 34,
+            "out_frame": 90,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "spatial_mask": None,
+        }
+        self.assertTrue(stacks.patch_raw_latent_eligible(base, 51, 90))
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "kind": "keyframe_chunk"}, 51, 90))
+        # Non-null spatial_mask always disqualifies raw latent substitution
+        sm = {"file": {"filename": "m.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 4}
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "spatial_mask": sm}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "kind": "keyframe_chunk", "spatial_mask": sm}, 51, 90))
+        # Overlapping fades disqualify; non-overlapping fades remain eligible
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "fade_in": 17}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "fade_in": 18}, 51, 90))
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "out_frame": 100, "fade_out": 10}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "out_frame": 100, "fade_out": 11}, 51, 90))
+        # Incomplete span coverage disqualifies
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "in_frame": 52}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "out_frame": 89}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible(base, 90, 90))
+        # Disallowed kinds and audio_modes disqualify
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "kind": "audio_patch"}, 51, 90))
+        self.assertTrue(
+            stacks.patch_raw_latent_eligible(
+                base, 51, 90, allowed_audio_modes=("keep_original", "regenerate")
+            )
+        )
+        self.assertFalse(
+            stacks.patch_raw_latent_eligible(
+                {**base, "audio_mode": "ai_audio_only"},
+                51,
+                90,
+                allowed_audio_modes=("keep_original", "regenerate"),
+            )
+        )
+
+    def test_patch_digest_record_preserves_unmasked_keys_and_stamps_mask(self):
+        patch = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 34,
+            "out_frame": 90,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "gain_db": -1.5,
+            "source_take": "2026-11-30T01:00:00",
+            "spatial_mask": None,
+        }
+        entry = {"created": "2026-11-30T01:05:00"}
+
+        edge_rec = stacks.patch_digest_record(patch, entry)
+        self.assertNotIn("spatial_mask", edge_rec)
+        self.assertEqual(
+            edge_rec,
+            {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in_frame": 34,
+                "out_frame": 90,
+                "fade_in": 0,
+                "fade_out": 0,
+                "audio_mode": "keep_original",
+                "gain_db": -1.5,
+                "source_take": "2026-11-30T01:00:00",
+                "created": "2026-11-30T01:05:00",
+            },
+        )
+
+        tail_rec = stacks.patch_digest_record(patch, entry, bound_keys=("in", "out"), include_source_take=False)
+        self.assertNotIn("spatial_mask", tail_rec)
+        self.assertNotIn("source_take", tail_rec)
+        self.assertEqual(
+            tail_rec,
+            {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in": 34,
+                "out": 90,
+                "fade_in": 0,
+                "fade_out": 0,
+                "audio_mode": "keep_original",
+                "gain_db": -1.5,
+                "created": "2026-11-30T01:05:00",
+            },
+        )
+
+        mask_desc = stills.import_mask(_png_bytes(Image.new("L", (32, 32), 255)))
+        sm = {"file": mask_desc, "feather_px": 6, "dilation_px": 2, "invert": False}
+        masked_rec = stacks.patch_digest_record({**patch, "spatial_mask": sm}, entry)
+        self.assertIn("spatial_mask", masked_rec)
+        self.assertEqual(masked_rec["spatial_mask"], stacks._spatial_mask_stamp(sm))
 
 
 if __name__ == "__main__":
