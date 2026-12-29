@@ -527,6 +527,245 @@ class FrameExtractionTest(unittest.TestCase):
             self.assertLess(r, 80)
 
 
+class PinnedTakesAndTrimsTest(unittest.TestCase):
+    @staticmethod
+    def _write_safetensors_take(directory, entry):
+        from safetensors.torch import save_file
+        path = os.path.join(directory, entry["stem"] + ".safetensors")
+        save_file({"latent": torch.zeros((1,), dtype=torch.float32)}, path, metadata={"h3c": json.dumps(entry)})
+        return path
+
+    def test_pinned_source_take_resolves_archived_take_and_passes_resolve_pin(self):
+        from h3_continuity import stills, takes
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_pinned"
+            folder = os.path.join(root, seq_name)
+            take_rel = "takes/2026-12-01T10-00-00"
+            take_dir = os.path.join(folder, take_rel)
+            os.makedirs(take_dir, exist_ok=True)
+
+            # Archived earlier take (red)
+            archived_entry = _segment_entry(1, "b1", frames=22, created="2026-12-01T10:00:00", layout="lay_old")
+            self._write_safetensors_take(take_dir, archived_entry)
+            _save_png(os.path.join(take_dir, "seg_0001_last.png"), (220, 20, 20))
+            red_frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            red_frames[:, :, :, 0] = 1.0
+            media.write_segment_video(os.path.join(take_dir, "seg_0001.mp4"), red_frames, fps=24.0, crf=0)
+
+            # Active newer take in manifest (green)
+            newer_entry = _segment_entry(1, "b1", frames=22, created="2026-12-01T10:05:00", layout="lay_new")
+            self._write_safetensors_take(folder, newer_entry)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (20, 220, 20))
+            green_frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            green_frames[:, :, :, 1] = 1.0
+            media.write_segment_video(os.path.join(folder, "seg_0001.mp4"), green_frames, fps=24.0, crf=0)
+
+            manifest = {"name": seq_name, "segments": [newer_entry]}
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            doc = document([
+                box("b1", 22, "Clip 1.", cut=True, source_take="2026-12-01T10:00:00"),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            parsed = rules.parse(json.dumps(doc))
+
+            # 1. Resolves archived take from takes/ with directory-scoped paths and stamps
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            for src in (mid_src, close_src):
+                self.assertEqual(src["pin"]["created"], "2026-12-01T10:00:00")
+                self.assertEqual(src["video_path"], os.path.join(take_dir, "seg_0001.mp4"))
+                self.assertIsNotNone(src["pin"]["latent_stamp"])
+                self.assertIsNotNone(src["pin"]["pixel_stamp"])
+            self.assertEqual(close_src["file"], os.path.join(take_dir, "seg_0001_last.png"))
+            self.assertTrue(close_src["closing"])
+            self.assertTrue(close_src["pin"]["closing"])
+
+            # Pixel extraction reads archived take (red), not active newer take (green)
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            self.assertEqual(img.getpixel((8, 8)), (220, 20, 20))
+
+            # stills.resolve_pin accepts the archived take pin with original_latent conditioning
+            body = {"name": seq_name, "timeline": json.dumps(doc), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                resolved = stills.resolve_pin(body, close_src["pin"])
+            self.assertEqual(resolved["conditioning"], "original_latent")
+            self.assertEqual(os.path.realpath(resolved["folder"]), os.path.realpath(take_dir))
+            self.assertEqual(resolved["entry"]["created"], "2026-12-01T10:00:00")
+
+            # 2. Caller-provided saved_takes is reused without scanning takes/ again
+            preloaded = takes.saved_takes(folder)
+            with mock.patch.object(takes, "saved_takes", side_effect=AssertionError("should not rescan takes/")):
+                plan_cached = still_continuity.resolve(
+                    parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder, saved_takes=preloaded
+                )
+            self.assertEqual(plan_cached["sources"][1]["pin"]["created"], "2026-12-01T10:00:00")
+
+    def test_pinned_source_take_resolves_from_manifest_sections(self):
+        patch_entry = {
+            "patch": "p1",
+            "stem": "patch@p1",
+            "frames": 22,
+            "context_frames": 0,
+            "created": "2026-12-01T11:00:00",
+            "video": {"file": "patch@p1.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 22},
+            "timeline": {"box": "b1", "layout": "lay_p1"},
+        }
+        newer_seg = _segment_entry(1, "b1", frames=39, created="2026-12-01T12:00:00", layout="lay_seg")
+        manifest = {"name": "seq1", "segments": [newer_seg], "patches": [patch_entry]}
+        parsed = parse([
+            box("b1", 39, "Clip 1.", cut=True, source_take="2026-12-01T11:00:00"),
+            box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+        ])
+        plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertEqual(plan["missing"], [])
+        self.assertEqual(plan["sources"][-1]["pin"]["created"], "2026-12-01T11:00:00")
+        self.assertEqual(plan["sources"][-1]["frame"], 21)
+
+    def test_missing_pinned_source_take_reports_missing_without_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            newer_entry = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:05:00")
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (20, 220, 20))
+            manifest = {"name": "seq1", "segments": [newer_entry]}
+            parsed = parse([
+                box("b1", 39, "Clip 1.", cut=True, source_take="2026-12-01T09:00:00"),
+                box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["sources"], [])
+            self.assertEqual(len(plan["missing"]), 1)
+            self.assertEqual(plan["missing"][0]["box_id"], "b1")
+            self.assertEqual(plan["missing"][0]["reason"], "not_rendered")
+
+    def test_trim_out_suppresses_last_png_and_decodes_trimmed_closing_frame(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            # Frames 0..29 blue, frames 30..38 red; _last.png is red (untrimmed tail)
+            frames = torch.zeros((39, 16, 16, 3), dtype=torch.float32)
+            frames[:30, :, :, 2] = 1.0  # blue
+            frames[30:, :, :, 0] = 1.0  # red
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (220, 20, 20))
+
+            entry = _segment_entry(1, "b1", frames=39)
+            manifest = {"name": "seq1", "segments": [entry]}
+            parsed = parse([
+                box("b1", 39, "Clip 1.", cut=True, trim_out=30),
+                box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            self.assertEqual(mid_src["frame"], int(30 * 0.40))
+            self.assertFalse(mid_src["closing"])
+            self.assertEqual(close_src["frame"], 29)
+            self.assertFalse(close_src["closing"])
+            self.assertFalse(close_src["pin"]["closing"])
+            self.assertIsNone(close_src["file"])
+            self.assertEqual(close_src["video_path"], video_path)
+
+            # Frame extraction decodes blue frame 29 from mp4 instead of red _last.png
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            r, g, b = img.getpixel((8, 8))
+            self.assertGreater(b, 180)
+            self.assertLess(r, 80)
+
+            # stills._pixel_source_path also skips _last.png because pin["closing"] is False
+            pixel_path, is_last_png = stills._pixel_source_path(folder, entry, close_src["pin"])
+            self.assertFalse(is_last_png)
+            self.assertEqual(os.path.realpath(pixel_path), os.path.realpath(video_path))
+
+            # If .mp4 is absent when trim_out cuts the tail, _last.png alone must NOT be served
+            os.remove(video_path)
+            plan_no_mp4 = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertEqual(plan_no_mp4["sources"], [])
+            self.assertEqual(len(plan_no_mp4["missing"]), 1)
+            self.assertEqual(plan_no_mp4["missing"][0]["box_id"], "b1")
+
+    def test_trim_in_and_trim_out_clamp_mid_action_establishing_and_selected_frames(self):
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+
+        # 1. Both trim_in=10 and trim_out=30 (visible length 20 >= MID_ACTION_MIN_FRAMES=15)
+        parsed_mid = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=30),
+            box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+        ])
+        plan_mid = still_continuity.resolve(parsed_mid, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_mid["sources"]], [10 + int(20 * 0.40), 29])
+        self.assertFalse(plan_mid["sources"][0]["closing"])
+        self.assertFalse(plan_mid["sources"][1]["closing"])
+
+        # 2. Shortened below MID_ACTION_MIN_FRAMES (visible length 14 < 15) -> closing frame only
+        parsed_short = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=24),
+            box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+        ])
+        plan_short = still_continuity.resolve(parsed_short, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual(len(plan_short["sources"]), 1)
+        self.assertEqual(plan_short["sources"][0]["frame"], 23)
+        self.assertFalse(plan_short["sources"][0]["closing"])
+
+        # 3. trim_in only (tail untrimmed) -> closing stays True, establishing frame 0 clamps to trim_in
+        parsed_head = parse([
+            box("b1", 39, "Lobby wide.", cut=True, trim_in=10),
+            box("b2", 39, "Lobby mid.", cut=True, memory="scene"),
+            box("b3", 39, "Elevator.", cut=True, memory="scene"),
+        ])
+        plan_head = still_continuity.resolve(parsed_head, 2, {"kind": "first"}, manifest=manifest)
+        est = next(s for s in plan_head["sources"] if s["box_id"] == "b1")
+        self.assertEqual(est["frame"], 10)
+        plan_head_b2 = still_continuity.resolve(parsed_head, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_head_b2["sources"]], [10 + int(29 * 0.40), 38])
+        self.assertTrue(plan_head_b2["sources"][1]["closing"])
+
+        # 4. selected memory frames outside [trim_in, trim_end) clamp into visible window
+        parsed_sel = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=30),
+            box("b2", 39, "Clip 2.", cut=True, memory="selected",
+                memories=[{"box": "b1", "frame": 2, "label": "early detail"}]),
+        ])
+        plan_sel = still_continuity.resolve(parsed_sel, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_sel["sources"]], [29, 10])
+        self.assertFalse(plan_sel["sources"][0]["closing"])
+
+    def test_still_continuity_module_avoids_heavy_top_level_imports(self):
+        import ast
+        path = os.path.join(os.path.dirname(still_continuity.__file__), "still_continuity.py")
+        with open(path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=path)
+        forbidden = {"torch", "av", "comfy_api", "stacks"}
+        top_level_imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top_level_imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    top_level_imported.add(node.module.split(".")[0])
+                for alias in node.names:
+                    top_level_imported.add(alias.name.split(".")[0])
+        self.assertEqual(top_level_imported & forbidden, set())
+
+
 class PromptClauseAndApiSummaryTest(unittest.TestCase):
     def test_prompt_clause_variants(self):
         self.assertEqual(still_continuity.prompt_clause({"reason": "cut"}, []), "")
