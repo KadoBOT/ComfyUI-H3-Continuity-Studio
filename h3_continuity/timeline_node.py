@@ -14,7 +14,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos
-from . import disk_cache
+from . import continuity_resolution, disk_cache
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -3478,19 +3478,69 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
         _check_cancelled(cancelled)
+        count = len(parsed.boxes)
+        take_index = stacks.TakeIndex(folder, cancelled=cancelled)
+        waiting = stacks.waiting(folder, parsed, manifest, count)
+        if waiting:
+            return {"ok": False, "error": " ".join(waiting)}
+        layers_map = getattr(parsed, "layers", None) or {}
+        stacked_indices = set()
+        for i, box in enumerate(parsed.boxes):
+            if (
+                bool(layers_map.get(box.id))
+                or stacks._box_freeze(parsed, i) is not None
+                or stacks._box_source_take(parsed, i) is not None
+                or stacks._box_audio_source_take(parsed, i) is not None
+            ):
+                stacked_indices.add(i)
+                continue
+            if stacks._box_patches(parsed, i):
+                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
+                main_entry = resolved[1] if resolved is not None else None
+                if stacks._active_patches(folder, parsed, manifest, i, main_entry, take_index=take_index):
+                    stacked_indices.add(i)
+        if stacked_indices:
+            stack_parsed = copy.copy(parsed)
+            orig_ti = list(getattr(parsed, "trim_in", None) or ())
+            orig_to = list(getattr(parsed, "trim_out", None) or ())
+            stack_parsed.trim_in = [
+                orig_ti[i] if (i in stacked_indices and i < len(orig_ti)) else 0
+                for i in range(count)
+            ]
+            stack_parsed.trim_out = [
+                orig_to[i] if (i in stacked_indices and i < len(orig_to)) else None
+                for i in range(count)
+            ]
+            manifest, waiting = stacks.substitute(
+                folder,
+                stack_parsed,
+                manifest,
+                count,
+                FULL_VIDEO_CRF,
+                partial=False,
+                make=True,
+                take_index=take_index,
+            )
+            if waiting:
+                return {"ok": False, "error": " ".join(waiting)}
+            _check_cancelled(cancelled)
         soundtrack_clips = []
         for sc in soundtrack or ():
             sc_file = sc.get("file")
             if sc_file is not None:
                 sc_path = audio_tracks.file_path(sc_file)
-                soundtrack_clips.append({
+                sc_entry = {
                     "slot": sc.get("slot"),
                     "path": sc_path,
                     "start": sc.get("start", 0.0),
                     "source_start": sc.get("source_start", 0.0),
                     "duration": sc.get("duration"),
                     "role": "music",
-                })
+                }
+                for key in (*audio_tracks.MIX_KEYS, "through_bridges", "windows"):
+                    if key in sc:
+                        sc_entry[key] = sc[key]
+                soundtrack_clips.append(sc_entry)
         stems_list = None
         if body.get("include_stems") and fmt == "fcpxml":
             stem_body = {k: v for k, v in body.items() if k not in ("in_frame", "out_frame")}
@@ -3501,11 +3551,12 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             if not stem_res.get("ok"):
                 return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
             stems_list = stem_res.get("stems") or []
+        placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
         result = nle_interchange.export_interchange(
             folder,
             name,
             parsed,
-            manifest,
+            placed_manifest,
             fmt=fmt,
             output_fps=body.get("output_fps"),
             width=known.get("width"),
@@ -3829,6 +3880,16 @@ class H3C_Timeline(io.ComfyNode):
                     lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
+            if parsed.vae_calibrator_strength > 0.0:
+                cal_fp = disk_cache.bundled_weight_fingerprint(
+                    "vae_calibrator",
+                    continuity_resolution.vae_calibrator_path,
+                    continuity_resolution.vae_calibrator_filename,
+                    parsed.vae_calibrator_strength,
+                )
+                if disk_cache._is_nan(cal_fp):
+                    return float("nan")
+                value += (cal_fp,)
             if rules.is_loop_enabled(parsed):
                 fp_manifest = saved_manifest(folder, parsed)
                 loop_info = _resolve_loop_source(

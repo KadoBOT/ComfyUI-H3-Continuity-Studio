@@ -58,7 +58,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: none
 - **Routes**: `GET /h3c/loras`
-- **Behavior**: Lists installed LoRA filenames available under `models/loras` on the Studio host for per-clip `lora_overrides` and profile `settings.lora_overrides`.
+- **Behavior**: Lists installed LoRA filenames (`loras`, `entries`) available under `models/loras` on the Studio host for per-clip `lora_overrides` and profile `settings.lora_overrides`, plus `continuity_weights` describing bundled and external H3 continuity artifacts from `h3_continuity/weights/manifest.json` (`filename`, `kind`, `version`, `storage`, `compatible_nodes`, `available`, `size_bytes`, `sha256`, `sha256_verified`, and `external_status` for external weights).
 
 #### `h3_inspect_audio`
 - **Safety**: `RO`, `IDEM`

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import json
+import math
 import pickle
 import shutil
 import subprocess
@@ -637,6 +640,694 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(ds["bundle_count"], 3)
             self.assertEqual(set(ds["train_sequences"]) & set(ds["held_out_test_sequences"]), set())
 
+    def test_multi_project_corpus_export_preserves_sequences_splits_caps_and_metadata(self) -> None:
+        from h3_continuity.dataset_export import export_sequences_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sources = []
+            for seq_idx in range(4):
+                seq_name = f"seq_{seq_idx}"
+                seq_dir = tmp_path / "sequences" / seq_name
+                seq_dir.mkdir(parents=True)
+                t1 = f"2026-07-0{seq_idx + 1}T10:00:00Z"
+                t2 = f"2026-07-0{seq_idx + 1}T10:01:00Z"
+                torch.manual_seed(seq_idx + 100)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0002.safetensors"))
+                manifest = {
+                    "name": seq_name,
+                    "segments": [
+                        {
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "frames": 56,
+                            "context_frames": 0,
+                            "created": t1,
+                            "carried_from": None,
+                            "timeline": {"box": "box_1"},
+                        },
+                        {
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "frames": 56,
+                            "context_frames": 22,
+                            "created": t2,
+                            "carried_from": t1,
+                            "timeline": {"box": "box_2"},
+                        },
+                    ],
+                }
+                (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                timeline = {
+                    "boxes": [
+                        {
+                            "id": "box_1",
+                            "trim_in": 4,
+                            "trim_out": 52,
+                            "trim_start_frames": 2,
+                        },
+                        {
+                            "id": "box_2",
+                            "trim_in": 0,
+                            "trim_out": 56,
+                            "trim_start_frames": 0,
+                        },
+                    ]
+                }
+                sources.append(
+                    {
+                        "sequence_folder": str(seq_dir),
+                        "project_metadata": {
+                            "id": f"proj_{seq_idx}",
+                            "title": f"Project {seq_idx}",
+                            "sequence": seq_name,
+                            "revision": 1,
+                        },
+                        "timeline": timeline,
+                    }
+                )
+
+            corpus_dir = tmp_path / "exported_corpus"
+            export_res = export_sequences_dataset(
+                sources,
+                output_dir=str(corpus_dir),
+                allowed_root=str(tmp_path),
+                include_video=False,
+                include_overlap=False,
+                link_mode="copy",
+                test_fraction=0.25,
+                split_seed=42,
+            )
+            exported_splits = export_res["splits"]
+
+            # 1. Default load honors exported sequences, splits, zero overlap, and metadata
+            bundle = train_ds.build_dataset_bundle(corpus_dir)
+            meta = bundle["meta"]
+            loaded_seqs = sorted({c["seq"] for c in bundle["clips"]})
+            self.assertEqual(loaded_seqs, ["seq_0", "seq_1", "seq_2", "seq_3"])
+            self.assertEqual(meta["train_sequences"], sorted(exported_splits["train_sequences"]))
+            self.assertEqual(meta["held_out_test_sequences"], sorted(exported_splits["test_sequences"]))
+            self.assertEqual(meta["num_train_clips"], exported_splits["counts"]["train"])
+            self.assertEqual(meta["num_test_clips"], exported_splits["counts"]["test"])
+            self.assertEqual(set(meta["train_sequences"]) & set(meta["held_out_test_sequences"]), set())
+            self.assertEqual(meta["split_source"], "exported")
+            self.assertEqual(meta["num_continuation_pairs"], 4)
+
+            for clip in bundle["clips"]:
+                self.assertEqual(clip["kind"], "box")
+                self.assertIs(clip["latent_is_full_clip"], True)
+                self.assertIsInstance(clip["played"], int)
+                self.assertTrue(str(clip["project_id"]).startswith("proj_"))
+            box1_clips = [c for c in bundle["clips"] if c["index"] == 1]
+            self.assertEqual(len(box1_clips), 4)
+            for clip in box1_clips:
+                self.assertEqual(clip.get("trim_in"), 4)
+                self.assertEqual(clip.get("trim_out"), 52)
+                self.assertEqual(clip.get("trim_start_frames"), 2)
+
+            # 2. Extract to .pt and reload with weights_only=True + _load_dataset_splits
+            out_pt = tmp_path / "corpus.pt"
+            train_ds.extract_bundle(corpus_dir, out_pt)
+            reloaded_raw = torch.load(str(out_pt), map_location="cpu", weights_only=True)
+            self.assertEqual(reloaded_raw["meta"]["split_source"], "exported")
+            train_clips, test_clips, _, _, summary = train_mod._load_dataset_splits(out_pt)
+            self.assertEqual(len(train_clips), exported_splits["counts"]["train"])
+            self.assertEqual(len(test_clips), exported_splits["counts"]["test"])
+            self.assertEqual(summary["split_mode"], "sequence")
+            self.assertEqual(summary["split_source"], "exported")
+            self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+            # 3. Explicit held_out_sequences overrides exported splits
+            override_bundle = train_ds.build_dataset_bundle(corpus_dir, held_out_sequences=["seq_0"])
+            self.assertEqual(override_bundle["meta"]["held_out_test_sequences"], ["seq_0"])
+            self.assertEqual(override_bundle["meta"]["train_sequences"], ["seq_1", "seq_2", "seq_3"])
+            self.assertEqual(override_bundle["meta"]["split_source"], "held_out_sequences")
+
+            # 4. max_per_sequence=1 caps independently per sequence (4 clips total, 1 per sequence)
+            capped_bundle = train_ds.build_dataset_bundle(corpus_dir, max_per_sequence=1)
+            self.assertEqual(len(capped_bundle["clips"]), 4)
+            counts_by_seq: dict[str, int] = {}
+            for clip in capped_bundle["clips"]:
+                counts_by_seq[clip["seq"]] = counts_by_seq.get(clip["seq"], 0) + 1
+            self.assertEqual(counts_by_seq, {"seq_0": 1, "seq_1": 1, "seq_2": 1, "seq_3": 1})
+
+    def test_multi_project_corpus_isolates_lineage_across_identical_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "shared_ts_corpus"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True)
+
+            shared_t1 = "2026-08-01T10:00:00Z"
+            shared_t2 = "2026-08-01T10:01:00Z"
+            records_spec = [
+                ("alpha_1", "seq_alpha", "train", 1, shared_t1, None, 0),
+                ("alpha_2", "seq_alpha", "train", 2, shared_t2, shared_t1, 22),
+                ("beta_1", "seq_beta", "test", 1, shared_t1, None, 0),
+                ("beta_2", "seq_beta", "test", 2, shared_t2, shared_t1, 22),
+                # seq_gamma has NO parent with shared_t1, so it must NOT link to alpha_1 or beta_1
+                ("gamma_2", "seq_gamma", "train", 2, shared_t2, shared_t1, 22),
+            ]
+            manifest_lines = []
+            for idx, (sid, seq_name, split_label, seg_idx, created, carried_from, ctx_frames) in enumerate(
+                records_spec, start=1
+            ):
+                rel_latent = f"samples/{sid}.safetensors"
+                torch.manual_seed(idx + 500)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bundle_dir / rel_latent))
+                manifest_lines.append(
+                    json.dumps(
+                        {
+                            "sample_id": sid,
+                            "sequence": seq_name,
+                            "split": split_label,
+                            "project_id": f"proj_{seq_name}",
+                            "kind": "box",
+                            "latent_is_full_clip": True,
+                            "played": 56,
+                            "index": seg_idx,
+                            "stem": sid,
+                            "created": created,
+                            "carried_from": carried_from,
+                            "context_frames": ctx_frames,
+                            "frames": 56,
+                            "files": {"latent": rel_latent},
+                        },
+                        sort_keys=True,
+                    )
+                )
+
+            (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus (3 projects)", "sequence": None, "revision": None},
+                        "splits": {
+                            "sequence_splits": {"seq_alpha": "train", "seq_beta": "test", "seq_gamma": "train"}
+                        },
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            bundle = train_ds.build_dataset_bundle(bundle_dir)
+            pairs = bundle["continuation_pairs"]
+            self.assertEqual(len(pairs), 2)
+            by_seq = {p["seq"]: p for p in pairs}
+            self.assertEqual(set(by_seq.keys()), {"seq_alpha", "seq_beta"})
+            self.assertEqual(by_seq["seq_alpha"]["prev_sample_id"], "alpha_1")
+            self.assertEqual(by_seq["seq_alpha"]["curr_sample_id"], "alpha_2")
+            self.assertEqual(by_seq["seq_beta"]["prev_sample_id"], "beta_1")
+            self.assertEqual(by_seq["seq_beta"]["curr_sample_id"], "beta_2")
+
+    def test_corpus_loader_rejects_conflicting_splits_and_guards_clip_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Conflicting per-record splits within the same sequence must raise ValueError
+            conflict_dir = tmp_path / "conflict_bundle"
+            (conflict_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(conflict_dir / "samples/a.safetensors"))
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(conflict_dir / "samples/b.safetensors"))
+            (conflict_dir / "manifest.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"sample_id": "a", "sequence": "dup_seq", "split": "train", "files": {"latent": "samples/a.safetensors"}}),
+                        json.dumps({"sample_id": "b", "sequence": "dup_seq", "split": "test", "files": {"latent": "samples/b.safetensors"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (conflict_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus", "sequence": None, "revision": None},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(conflict_dir)
+
+            # 2. Multi-sequence dataset with zero test clips must raise ValueError instead of clip_fallback
+            all_train_pt = tmp_path / "all_train_multi_seq.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "seq_a", "split": "train", "video": torch.ones(1, 24, 5, 4, 4, dtype=torch.float16)},
+                        {"seq": "seq_b", "split": "train", "video": torch.zeros(1, 24, 5, 4, 4, dtype=torch.float16)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"num_clips": 2, "split_seed": 42, "split_source": "exported"},
+                },
+                str(all_train_pt),
+            )
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(all_train_pt)
+
+            # 3. Single-sequence dataset with zero test clips still enters clip_fallback
+            single_seq_pt = tmp_path / "single_seq.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "only_seq", "split": "train", "index": 1, "video": torch.ones(1, 24, 5, 4, 4, dtype=torch.float16)},
+                        {"seq": "only_seq", "split": "train", "index": 2, "video": torch.zeros(1, 24, 5, 4, 4, dtype=torch.float16)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"num_clips": 2, "split_seed": 42},
+                },
+                str(single_seq_pt),
+            )
+            tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(single_seq_pt)
+            self.assertEqual(len(tr_c), 1)
+            self.assertEqual(len(te_c), 1)
+            self.assertEqual(summary["split_mode"], "clip_fallback")
+            self.assertEqual(summary["split_source"], "bundle")
+
+            # 4. Legacy single-project bundle without per-record sequence/split falls back to title/dir name
+            legacy_root = tmp_path / "legacy_bundles"
+            for idx, proj_meta in enumerate(
+                [
+                    {"id": "p1", "title": "TitleFallback", "sequence": None},
+                    {"id": "p2", "title": None, "sequence": None},
+                ]
+            ):
+                bdir = legacy_root / f"dir_fallback_{idx}"
+                (bdir / "samples").mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / "samples/s1.safetensors"))
+                (bdir / "manifest.jsonl").write_text(
+                    json.dumps({"sample_id": "s1", "index": 1, "files": {"latent": "samples/s1.safetensors"}}) + "\n",
+                    encoding="utf-8",
+                )
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": proj_meta,
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            legacy_bundle = train_ds.build_dataset_bundle(legacy_root)
+            self.assertEqual(
+                sorted({c["seq"] for c in legacy_bundle["clips"]}),
+                ["TitleFallback", "dir_fallback_1"],
+            )
+            self.assertEqual(legacy_bundle["meta"]["split_source"], "assigned")
+            self.assertEqual(len(legacy_bundle["meta"]["train_sequences"]), 1)
+            self.assertEqual(len(legacy_bundle["meta"]["held_out_test_sequences"]), 1)
+
+            # 5. dataset.json vs manifest.jsonl split conflict raises ValueError even with held_out_sequences
+            meta_conflict_dir = tmp_path / "meta_conflict_bundle"
+            (meta_conflict_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(meta_conflict_dir / "samples/a.safetensors"))
+            (meta_conflict_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "a", "sequence": "seq_m", "split": "train", "files": {"latent": "samples/a.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (meta_conflict_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus", "sequence": None, "revision": None},
+                        "splits": {"sequence_splits": {"seq_m": "test"}},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(meta_conflict_dir)
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(meta_conflict_dir, held_out_sequences=["seq_m"])
+
+            # 6. Invalid split label raises ValueError
+            invalid_split_dir = tmp_path / "invalid_split_bundle"
+            (invalid_split_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(invalid_split_dir / "samples/a.safetensors"))
+            (invalid_split_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "a", "sequence": "seq_inv", "split": "val", "files": {"latent": "samples/a.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (invalid_split_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus", "sequence": None, "revision": None},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(invalid_split_dir)
+
+            # 7. .pt bundle with train/test sequence overlap is rejected by _load_dataset_splits
+            overlap_pt = tmp_path / "overlap.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "dup_seq", "split": "train", "video": torch.ones(1, 24, 5, 4, 4, dtype=torch.float16)},
+                        {"seq": "dup_seq", "split": "test", "video": torch.zeros(1, 24, 5, 4, 4, dtype=torch.float16)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"num_clips": 2, "split_seed": 42},
+                },
+                str(overlap_pt),
+            )
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(overlap_pt)
+
+    def test_mixed_and_multi_bundle_splits_and_cross_bundle_override(self) -> None:
+        from h3_continuity.dataset_export import export_sequences_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Two single-sequence bundles exported with export_sequences_dataset (each emits split="train")
+            # placed under a shared parent directory must receive a valid train/test split
+            multi_single_root = tmp_path / "multi_single_root"
+            for i in range(2):
+                seq_name = f"single_seq_{i}"
+                seq_dir = tmp_path / "src_single" / seq_name
+                seq_dir.mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                (seq_dir / "manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "name": seq_name,
+                            "segments": [
+                                {
+                                    "index": 1,
+                                    "stem": "seg_0001",
+                                    "frames": 56,
+                                    "context_frames": 0,
+                                    "created": f"2026-08-0{i + 1}T10:00:00Z",
+                                    "carried_from": None,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                export_sequences_dataset(
+                    [
+                        {
+                            "sequence_folder": str(seq_dir),
+                            "project_metadata": {"id": f"p_{i}", "title": f"P {i}", "sequence": seq_name, "revision": 1},
+                        }
+                    ],
+                    output_dir=str(multi_single_root / f"bundle_{i}"),
+                    allowed_root=str(tmp_path),
+                    include_video=False,
+                    include_overlap=False,
+                    link_mode="copy",
+                )
+
+            tr_clips, te_clips, _, _, summary = train_mod._load_dataset_splits(multi_single_root)
+            self.assertEqual(summary["split_source"], "assigned")
+            self.assertEqual(summary["split_mode"], "sequence")
+            self.assertEqual(len(tr_clips), 1)
+            self.assertEqual(len(te_clips), 1)
+            self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+            # 2. Mixed directory ("exported+assigned"): 1 multi-sequence bundle with all-"train" exported splits
+            # + 1 unassigned bundle (1 sequence) -> unassigned sequence gets "test" instead of 0 test clips
+            mixed_root = tmp_path / "mixed_root"
+            exp_dir = mixed_root / "exported_train_only"
+            (exp_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(exp_dir / "samples/a.safetensors"))
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(exp_dir / "samples/b.safetensors"))
+            (exp_dir / "manifest.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"sample_id": "a", "sequence": "exp_a", "split": "train", "files": {"latent": "samples/a.safetensors"}}),
+                        json.dumps({"sample_id": "b", "sequence": "exp_b", "split": "train", "files": {"latent": "samples/b.safetensors"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (exp_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Exported", "sequence": None, "revision": None},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            unassigned_dir = mixed_root / "unassigned_bundle"
+            (unassigned_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(unassigned_dir / "samples/c.safetensors"))
+            (unassigned_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "c", "sequence": "unassigned_c", "files": {"latent": "samples/c.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (unassigned_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "pc", "title": "Unassigned", "sequence": "unassigned_c", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            tr_mix, te_mix, _, _, mix_summary = train_mod._load_dataset_splits(mixed_root)
+            self.assertEqual(mix_summary["split_source"], "exported+assigned")
+            self.assertEqual(mix_summary["split_mode"], "sequence")
+            self.assertEqual(mix_summary["train_sequences"], ["exp_a", "exp_b"])
+            self.assertEqual(mix_summary["held_out_test_sequences"], ["unassigned_c"])
+            self.assertEqual(len(tr_mix), 2)
+            self.assertEqual(len(te_mix), 1)
+
+            # 3. Cross-bundle split conflict raises ValueError by default, but matching held_out_sequences overrides it
+            conflict_root = tmp_path / "cross_conflict_root"
+            for bname, seq_splits in (
+                ("bundle_a", [("shared_seq", "train"), ("only_a", "test")]),
+                ("bundle_b", [("shared_seq", "test"), ("only_b", "train")]),
+            ):
+                bdir = conflict_root / bname
+                (bdir / "samples").mkdir(parents=True)
+                lines = []
+                for seq_n, sp in seq_splits:
+                    sid = f"{bname}_{seq_n}"
+                    save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / f"samples/{sid}.safetensors"))
+                    lines.append(
+                        json.dumps(
+                            {
+                                "sample_id": sid,
+                                "sequence": seq_n,
+                                "split": sp,
+                                "files": {"latent": f"samples/{sid}.safetensors"},
+                            }
+                        )
+                    )
+                (bdir / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": bname, "sequence": None, "revision": None},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(conflict_root)
+
+            override_bundle = train_ds.build_dataset_bundle(conflict_root, held_out_sequences=["shared_seq"])
+            self.assertEqual(override_bundle["meta"]["split_source"], "held_out_sequences")
+            self.assertEqual(override_bundle["meta"]["held_out_test_sequences"], ["shared_seq"])
+            self.assertEqual(override_bundle["meta"]["train_sequences"], ["only_a", "only_b"])
+
+    def test_missing_latents_do_not_steal_test_slot_and_out_of_order_cap_preserves_lineage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Sequence with missing .safetensors or missing "video" tensor is pruned before/after load
+            # and cannot steal the sole "test" slot or leave ghost entries in split_assignments
+            all_seqs = ["seq_a", "seq_b", "seq_c"]
+            initial_splits = train_ds.assign_sequence_splits(all_seqs, test_fraction=0.25, seed=42)
+            sole_test_seq = [s for s, sp in initial_splits.items() if sp == "test"][0]
+            remaining_seqs = sorted(s for s in all_seqs if s != sole_test_seq)
+
+            for mode in ("missing_file", "missing_video_key"):
+                bdir = tmp_path / f"pruned_{mode}"
+                (bdir / "samples").mkdir(parents=True)
+                lines = []
+                for seq_n in all_seqs:
+                    rel = f"samples/{seq_n}.safetensors"
+                    if seq_n == sole_test_seq:
+                        if mode == "missing_video_key":
+                            save_file({"audio": torch.zeros(1, 4)}, str(bdir / rel))
+                    else:
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / rel))
+                    lines.append(
+                        json.dumps({"sample_id": seq_n, "sequence": seq_n, "files": {"latent": rel}})
+                    )
+                (bdir / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": mode, "sequence": None, "revision": None},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 1)
+                self.assertEqual(len(te_c), 1)
+                self.assertNotIn(sole_test_seq, summary["split_assignments"])
+                self.assertEqual(sorted(summary["split_assignments"].keys()), remaining_seqs)
+
+            # 2. Out-of-order manifest with max_per_sequence=2 sorts deterministically (active before take,
+            # index ascending) so parent and child clips are kept and Pass-2 links their continuation pair
+            ooo_dir = tmp_path / "out_of_order_bundle"
+            (ooo_dir / "samples").mkdir(parents=True)
+            t1 = "2026-09-01T10:00:00Z"
+            t2 = "2026-09-01T10:01:00Z"
+            t2_alt = "2026-09-01T10:02:00Z"
+            for sid in ("alt_take", "child_seg", "parent_seg"):
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(ooo_dir / f"samples/{sid}.safetensors"))
+            (ooo_dir / "manifest.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "sample_id": "alt_take",
+                                "sequence": "seq_ooo",
+                                "source": "take",
+                                "index": 1,
+                                "created": t2_alt,
+                                "carried_from": t1,
+                                "context_frames": 22,
+                                "files": {"latent": "samples/alt_take.safetensors"},
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "sample_id": "child_seg",
+                                "sequence": "seq_ooo",
+                                "source": "active",
+                                "index": 2,
+                                "created": t2,
+                                "carried_from": t1,
+                                "context_frames": 22,
+                                "files": {"latent": "samples/child_seg.safetensors"},
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "sample_id": "parent_seg",
+                                "sequence": "seq_ooo",
+                                "source": "active",
+                                "index": 1,
+                                "created": t1,
+                                "carried_from": None,
+                                "context_frames": 0,
+                                "files": {"latent": "samples/parent_seg.safetensors"},
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ooo_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "po", "title": "OOO", "sequence": "seq_ooo", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ooo_bundle = train_ds.build_dataset_bundle(ooo_dir, max_per_sequence=2)
+            self.assertEqual([c["sample_id"] for c in ooo_bundle["clips"]], ["parent_seg", "child_seg"])
+            self.assertEqual(len(ooo_bundle["continuation_pairs"]), 1)
+            self.assertEqual(ooo_bundle["continuation_pairs"][0]["prev_sample_id"], "parent_seg")
+            self.assertEqual(ooo_bundle["continuation_pairs"][0]["curr_sample_id"], "child_seg")
+
+            # 3. Whitespace-padded held_out_sequences on raw sequences matches cleanly
+            raw_root = tmp_path / "raw_sequences"
+            for i in range(3):
+                sdir = raw_root / f"raw_seq_{i}"
+                sdir.mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(sdir / "seg_0001.safetensors"))
+                (sdir / "manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "name": f"raw_seq_{i}",
+                            "segments": [
+                                {
+                                    "index": 1,
+                                    "stem": "seg_0001",
+                                    "frames": 56,
+                                    "context_frames": 0,
+                                    "created": f"2026-09-0{i + 1}T10:00:00Z",
+                                    "carried_from": None,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            raw_bundle = train_ds.build_dataset_bundle(raw_root, held_out_sequences=[" raw_seq_0 "])
+            self.assertEqual(raw_bundle["meta"]["split_source"], "held_out_sequences")
+            self.assertEqual(raw_bundle["meta"]["held_out_test_sequences"], ["raw_seq_0"])
+            self.assertEqual(raw_bundle["meta"]["train_sequences"], ["raw_seq_1", "raw_seq_2"])
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
@@ -939,6 +1630,628 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                     weights_dir=WEIGHTS_DIR,
                     external_dir=ext_dir,
                 )
+
+            # Metadata-only verification (external_dir=None) must not mark absent files as locally verified
+            rep_meta = train_pkg.verify_manifest(
+                mp_pub,
+                root=REPO_ROOT,
+                weights_dir=WEIGHTS_DIR,
+            )
+            self.assertTrue(rep_meta["ok"])
+            self.assertEqual(rep_meta["external_locally_verified"], [])
+            self.assertEqual(rep_meta["external_locally_verified_count"], 0)
+            self.assertEqual(rep_meta["external_metadata_only"], ["h3_antiburn_universal_v1.safetensors"])
+
+            # Missing published external file in external_dir must fail verification
+            empty_ext_dir = tmp_dir / "empty_ext"
+            empty_ext_dir.mkdir()
+            with self.assertRaises(FileNotFoundError) as ctx_missing:
+                train_pkg.verify_manifest(
+                    mp_pub,
+                    root=REPO_ROOT,
+                    weights_dir=WEIGHTS_DIR,
+                    external_dir=empty_ext_dir,
+                )
+            self.assertIn("missing from external_dir", str(ctx_missing.exception))
+
+            # Verify CLI path also fails specifically on the missing external file
+            cli_w_dir = tmp_dir / "cli_weights"
+            cli_w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (cli_w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+            cli_mp = cli_w_dir / "manifest.json"
+            cli_mp.write_text(mp_pub.read_text(encoding="utf-8"), encoding="utf-8")
+            stderr_buf = io.StringIO()
+            with mock.patch.object(sys, "stderr", stderr_buf):
+                rc_missing = training_cli.main(
+                    ["verify-manifest", "--manifest", str(cli_mp), "--external-dir", str(empty_ext_dir)]
+                )
+            self.assertEqual(rc_missing, 1)
+            self.assertIn("missing from external_dir", stderr_buf.getvalue())
+
+    def test_package_rejects_failed_or_mismatched_evaluation_reports(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            m_path.write_text(MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest_before = m_path.read_text(encoding="utf-8")
+
+            base_report = {
+                "recipe": recipe.name,
+                "kind": recipe.kind,
+                "sha256": artifact_sha,
+                "invariants_passed": True,
+                "passed": True,
+                "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+            }
+
+            bad_reports = [
+                ("passed_false", {**base_report, "passed": False}, False),
+                ("invariants_false", {**base_report, "invariants_passed": False}, False),
+                ("wrong_recipe", {**base_report, "recipe": "vae_roundtrip_calibrator"}, False),
+                ("wrong_sha256", {**base_report, "sha256": "0" * 64}, False),
+                (
+                    "omitted_passed_under_require_metrics",
+                    {
+                        "recipe": recipe.name,
+                        "sha256": artifact_sha,
+                        "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+                    },
+                    True,
+                ),
+            ]
+
+            for label, report_payload, req_metrics in bad_reports:
+                with self.subTest(case=label):
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            recipe,
+                            artifact,
+                            manifest_path=m_path,
+                            metrics=report_payload,
+                            root=REPO_ROOT,
+                            require_metrics=req_metrics,
+                        )
+                    report_file = tmp_dir / f"{label}.json"
+                    report_file.write_text(json.dumps(report_payload), encoding="utf-8")
+                    cli_args = [
+                        "package",
+                        "--config",
+                        str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                        "--artifact",
+                        str(artifact),
+                        "--metrics-json",
+                        str(report_file),
+                        "--manifest",
+                        str(m_path),
+                    ]
+                    if req_metrics:
+                        cli_args.append("--require-metrics")
+                    self.assertEqual(training_cli.main(cli_args), 1)
+                    self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
+
+            # Valid passing evaluation report succeeds
+            valid_report_file = tmp_dir / "valid_report.json"
+            valid_report_file.write_text(json.dumps(base_report), encoding="utf-8")
+            rc_ok = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(artifact),
+                    "--metrics-json",
+                    str(valid_report_file),
+                    "--manifest",
+                    str(m_path),
+                    "--require-metrics",
+                ]
+            )
+            self.assertEqual(rc_ok, 0)
+
+            # Backward compatibility: flat metrics dict still succeeds programmatically
+            flat_entry = train_pkg.package_artifact(
+                recipe,
+                artifact,
+                manifest_path=m_path,
+                metrics={"val_rf_velocity_mse_after": 6.95},
+                root=REPO_ROOT,
+                require_metrics=True,
+            )
+            self.assertEqual(flat_entry["metrics"], {"val_rf_velocity_mse_after": 6.95})
+
+    def test_package_external_status_cli_and_rejects_published_without_url(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            m_path.write_text(MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest_before = m_path.read_text(encoding="utf-8")
+
+            src_lora = tmp_dir / "antiburn.safetensors"
+            modules = {
+                (b, p): (torch.randn(recipe.model["lora_rank"], 16), torch.randn(16, recipe.model["lora_rank"]), 8.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+
+            # Python API rejects external_status="published" with missing/empty download_url
+            for bad_url in (None, "", "   "):
+                with self.assertRaises(ValueError):
+                    train_pkg.package_artifact(
+                        recipe,
+                        src_lora,
+                        manifest_path=m_path,
+                        metrics={"val_loss": 0.5},
+                        root=REPO_ROOT,
+                        external_status="published",
+                        download_url=bad_url,
+                    )
+
+            # CLI exposes --external-status and exits non-zero when published without --download-url
+            rc_bad = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                    "--artifact",
+                    str(src_lora),
+                    "--manifest",
+                    str(m_path),
+                    "--external-status",
+                    "published",
+                ]
+            )
+            self.assertEqual(rc_bad, 1)
+            self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
+
+            # CLI succeeds with --external-status published + --download-url
+            rc_pub = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                    "--artifact",
+                    str(src_lora),
+                    "--manifest",
+                    str(m_path),
+                    "--external-status",
+                    "published",
+                    "--download-url",
+                    "https://example.com/h3_antiburn_universal_v1.safetensors",
+                ]
+            )
+            self.assertEqual(rc_pub, 0)
+            saved = json.loads(m_path.read_text(encoding="utf-8"))
+            ext_entry = saved["artifacts"]["h3_antiburn_universal_v1.safetensors"]
+            self.assertEqual(ext_entry["external_status"], "published")
+            self.assertEqual(ext_entry["download_url"], "https://example.com/h3_antiburn_universal_v1.safetensors")
+
+            # CLI succeeds with --external-status unpublished
+            rc_unpub = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                    "--artifact",
+                    str(src_lora),
+                    "--manifest",
+                    str(m_path),
+                    "--external-status",
+                    "unpublished",
+                ]
+            )
+            self.assertEqual(rc_unpub, 0)
+            saved2 = json.loads(m_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved2["artifacts"]["h3_antiburn_universal_v1.safetensors"]["external_status"], "unpublished")
+
+    def test_verify_manifest_budget_clamping_and_untracked_safetensors(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+
+            base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            m_path = w_dir / "manifest.json"
+
+            # Tampered bundled_budget_bytes (> MAX_BUNDLED_BYTES or <= 0) must fail verify_manifest and package_artifact
+            for bad_budget in (train_cfg.MAX_BUNDLED_BYTES + 1, 0, -100, True):
+                tampered = json.loads(json.dumps(base_manifest))
+                tampered["bundled_budget_bytes"] = bad_budget
+                m_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+                with self.assertRaises(ValueError):
+                    train_pkg.package_artifact(
+                        recipe,
+                        w_dir / "h3_seam_continuity_lora_v1.safetensors",
+                        manifest_path=m_path,
+                        weights_dir=w_dir,
+                        metrics={"val_rf_velocity_mse_after": 7.0},
+                        root=REPO_ROOT,
+                    )
+
+            # Valid manifest passes before adding untracked file
+            m_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+            self.assertTrue(train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)["ok"])
+
+            # Untracked .safetensors file in weights_dir must fail verification
+            (w_dir / "stray_untracked.safetensors").write_bytes(b"rogue-weights")
+            with self.assertRaises(ValueError) as ctx:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("stray_untracked.safetensors", str(ctx.exception))
+
+    def test_repackaging_preserves_compatible_nodes_and_verify_detects_recipe_drift(self) -> None:
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            m_path = w_dir / "manifest.json"
+
+            cal_entry = train_pkg.package_artifact(
+                cal_recipe,
+                WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                manifest_path=m_path,
+                weights_dir=w_dir,
+                metrics={"stage_a1_psnr_db": 30.7},
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            self.assertEqual(
+                cal_entry["compatible_nodes"],
+                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline"],
+            )
+
+            lora_entry = train_pkg.package_artifact(
+                lora_recipe,
+                WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
+                manifest_path=m_path,
+                weights_dir=w_dir,
+                metrics={"val_rf_velocity_mse_after": 7.04},
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            self.assertEqual(
+                lora_entry["compatible_nodes"],
+                ["H3C_ContinuationModel", "H3C_ClipLoraRouter"],
+            )
+
+            # Verify drift detection across compatible_nodes, kind, storage, comfyui_loader, and base_checkpoints
+            base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            drift_cases = (
+                ("compatible_nodes", ["H3C_ContextAVDecode"]),
+                ("kind", "seam_adapter"),
+                ("storage", "external"),
+                ("comfyui_loader", "LoraLoaderModelOnly"),
+                ("base_checkpoints", {"vae": "Comfy-Org/MiniMax-H3:vae/other.safetensors"}),
+            )
+            for field_name, drifted_val in drift_cases:
+                with self.subTest(drifted_field=field_name):
+                    drifted = json.loads(json.dumps(base_manifest))
+                    drifted["artifacts"]["h3_vae_roundtrip_calibrator_v1.safetensors"][field_name] = drifted_val
+                    drift_manifest = tmp_dir / f"drift_{field_name}.json"
+                    drift_manifest.write_text(json.dumps(drifted, indent=2), encoding="utf-8")
+                    with self.assertRaises(ValueError) as ctx:
+                        train_pkg.verify_manifest(drift_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+                    self.assertIn(field_name, str(ctx.exception))
+
+            # Also verify recipe parity for version, filename, and dit_lora lora_spec
+            drifted_ver = json.loads(json.dumps(base_manifest))
+            drifted_ver["artifacts"]["h3_vae_roundtrip_calibrator_v1.safetensors"]["version"] = "v2"
+            ver_manifest = tmp_dir / "drift_version.json"
+            ver_manifest.write_text(json.dumps(drifted_ver, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_ver:
+                train_pkg.verify_manifest(ver_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("version", str(ctx_ver.exception))
+
+            drifted_lora = json.loads(json.dumps(base_manifest))
+            drifted_lora["artifacts"]["h3_seam_continuity_lora_v1.safetensors"]["lora_spec"]["rank"] = 16
+            lora_manifest = tmp_dir / "drift_lora_spec.json"
+            lora_manifest.write_text(json.dumps(drifted_lora, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_lora:
+                train_pkg.verify_manifest(lora_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("lora_spec", str(ctx_lora.exception))
+
+            drifted_fname = json.loads(json.dumps(base_manifest))
+            cal_copy = drifted_fname["artifacts"].pop("h3_vae_roundtrip_calibrator_v1.safetensors")
+            cal_copy["filename"] = "renamed_calibrator.safetensors"
+            drifted_fname["artifacts"]["renamed_calibrator.safetensors"] = cal_copy
+            fname_manifest = tmp_dir / "drift_filename.json"
+            fname_manifest.write_text(json.dumps(drifted_fname, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_fname:
+                train_pkg.verify_manifest(fname_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("filename", str(ctx_fname.exception))
+
+    def test_extract_metrics_and_package_fail_closed_edge_cases(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        base_report = {
+            "recipe": recipe.name,
+            "kind": recipe.kind,
+            "sha256": artifact_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            m_path.write_text(MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest_before = m_path.read_text(encoding="utf-8")
+
+            # 1. sequence_benchmark partial/malformed payloads fail closed
+            bad_seq_cases = [
+                ("seq_empty_dict", {**base_report, "sequence_benchmark": {}}),
+                ("seq_empty_gates", {**base_report, "sequence_benchmark": {"gates": {}}}),
+                ("seq_gates_none", {**base_report, "sequence_benchmark": {"gates": None}}),
+                ("seq_gates_false", {**base_report, "sequence_benchmark": {"gates": {"passed": False}}}),
+                ("seq_non_dict", {**base_report, "sequence_benchmark": "passed"}),
+                ("seq_none", {**base_report, "sequence_benchmark": None}),
+            ]
+            # 2. sha256 null, omitted, or non-string fails closed
+            bad_sha_cases = [
+                ("sha_null", {**base_report, "sha256": None}),
+                ("sha_omitted", {k: v for k, v in base_report.items() if k != "sha256"}),
+                ("sha_int", {**base_report, "sha256": 12345}),
+            ]
+            # 4. omitted passed or invariants_passed fails closed even with require_metrics=False
+            bad_gate_cases = [
+                ("omitted_passed", {k: v for k, v in base_report.items() if k != "passed"}),
+                ("omitted_invariants", {k: v for k, v in base_report.items() if k != "invariants_passed"}),
+            ]
+            # 5. malformed train.py results, hybrid dicts, and flat dicts with stray provenance keys
+            bad_envelope_cases = [
+                ("train_metrics_none_wrong_recipe", {"recipe": "wrong", "metrics": None}),
+                ("train_metrics_none_right_recipe", {"recipe": recipe.name, "metrics": None}),
+                ("train_wrong_recipe", {"recipe": "wrong", "metrics": {"val_loss": 0.1}}),
+                (
+                    "hybrid_passed_and_metrics",
+                    {
+                        "recipe": recipe.name,
+                        "sha256": artifact_sha,
+                        "passed": True,
+                        "invariants_passed": True,
+                        "metrics": {"val_loss": 0.1},
+                    },
+                ),
+                ("flat_stray_recipe", {"recipe": "wrong", "val_loss": 0.1}),
+                ("flat_stray_sha256", {"sha256": "0" * 64, "val_loss": 0.1}),
+            ]
+
+            for label, payload in bad_seq_cases + bad_sha_cases + bad_gate_cases + bad_envelope_cases:
+                with self.subTest(case=label):
+                    for req_metrics in (False, True):
+                        with self.assertRaises(ValueError):
+                            train_pkg.package_artifact(
+                                recipe,
+                                artifact,
+                                manifest_path=m_path,
+                                metrics=payload,
+                                root=REPO_ROOT,
+                                require_metrics=req_metrics,
+                            )
+                    self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
+
+            # Valid sequence_benchmark + uppercase sha256 passes
+            ok_seq_report = {
+                **base_report,
+                "sha256": artifact_sha.upper(),
+                "sequence_benchmark": {"gates": {"passed": True}},
+            }
+            entry_ok = train_pkg.package_artifact(
+                recipe,
+                artifact,
+                manifest_path=m_path,
+                metrics=ok_seq_report,
+                root=REPO_ROOT,
+                require_metrics=True,
+            )
+            self.assertEqual(entry_ok["metrics"], {"val_rf_velocity_mse_after": 7.04})
+
+            # Valid train.py results JSON passes
+            train_results = {"recipe": recipe.name, "metrics": {"val_rf_velocity_mse_after": 6.8}}
+            entry_train = train_pkg.package_artifact(
+                recipe,
+                artifact,
+                manifest_path=m_path,
+                metrics=train_results,
+                root=REPO_ROOT,
+                require_metrics=True,
+            )
+            self.assertEqual(entry_train["metrics"], {"val_rf_velocity_mse_after": 6.8})
+
+    def test_verify_and_package_path_traversal_case_manifest_and_external_dir(self) -> None:
+        base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+
+            m_path = w_dir / "manifest.json"
+            m_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # 8. Nonexistent --external-dir fails even when external entries are unpublished
+            missing_ext = tmp_dir / "does_not_exist"
+            with self.assertRaises(FileNotFoundError):
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir, external_dir=missing_ext)
+            self.assertEqual(
+                training_cli.main(["verify-manifest", "--manifest", str(m_path), "--external-dir", str(missing_ext)]),
+                1,
+            )
+
+            # 3a. Case-insensitive untracked .SAFETENSORS detection
+            upper_file = w_dir / "ROGUE_UPPER.SAFETENSORS"
+            upper_file.write_bytes(b"rogue")
+            with self.assertRaises(ValueError) as ctx_upper:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("ROGUE_UPPER.SAFETENSORS", str(ctx_upper.exception))
+            upper_file.unlink()
+
+            # 3d. Path traversal and stem-less filename in manifest filename and recipe_rel is rejected
+            for bad_fname in (
+                "../escape.safetensors",
+                "sub/nested.safetensors",
+                "bad\\name.safetensors",
+                "not_st.pt",
+                ".safetensors",
+            ):
+                with self.subTest(bad_fname=bad_fname):
+                    bad_m = json.loads(json.dumps(base_manifest))
+                    entry = bad_m["artifacts"].pop("h3_seam_transition_adapter_v1.safetensors")
+                    entry["filename"] = bad_fname
+                    bad_m["artifacts"][bad_fname] = entry
+                    bad_mp = tmp_dir / "bad_fname_manifest.json"
+                    bad_mp.write_text(json.dumps(bad_m, indent=2), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+
+            # Path traversal and stem-less recipe.artifact_filename during package_artifact
+            for bad_recipe_fname in ("../escape.safetensors", ".safetensors"):
+                with self.subTest(bad_recipe_fname=bad_recipe_fname):
+                    bad_recipe = dataclasses.replace(
+                        cal_recipe,
+                        artifact={**cal_recipe.artifact, "filename": bad_recipe_fname},
+                    )
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            bad_recipe,
+                            WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                            manifest_path=m_path,
+                            weights_dir=w_dir,
+                            metrics={"stage_a1_psnr_db": 30.7},
+                            copy_to_weights_dir=True,
+                            root=REPO_ROOT,
+                        )
+
+            # Path traversal / non-string / absolute / leading-slash recipe_rel
+            outside_recipe = tmp_dir / "outside_recipe.yaml"
+            outside_recipe.write_text((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+            for bad_recipe_rel in (
+                "../outside_recipe.yaml",
+                str(outside_recipe),
+                "/configs/training/seam_transition_adapter.yaml",
+                "configs\\training\\seam_transition_adapter.yaml",
+                123,
+            ):
+                with self.subTest(bad_recipe_rel=bad_recipe_rel):
+                    bad_m = json.loads(json.dumps(base_manifest))
+                    bad_m["artifacts"]["h3_seam_transition_adapter_v1.safetensors"]["recipe"] = bad_recipe_rel
+                    bad_mp = tmp_dir / "bad_recipe_rel_manifest.json"
+                    bad_mp.write_text(json.dumps(bad_m, indent=2), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+
+            # 7. Loose manifest_version coercion and malformed manifest roots/entries fail closed (including CLI)
+            malformed_manifests = [
+                ("ver_bool", {**base_manifest, "manifest_version": True}),
+                ("ver_str", {**base_manifest, "manifest_version": "1"}),
+                ("ver_float", {**base_manifest, "manifest_version": 1.9}),
+                ("root_list", []),
+                ("artifacts_list", {"manifest_version": 1, "bundled_budget_bytes": 5242880, "artifacts": []}),
+                ("entry_non_dict", {"manifest_version": 1, "bundled_budget_bytes": 5242880, "artifacts": {"a.safetensors": "bad"}}),
+            ]
+            for label, bad_payload in malformed_manifests:
+                with self.subTest(malformed=label):
+                    bad_mp = tmp_dir / f"malformed_{label}.json"
+                    bad_mp.write_text(json.dumps(bad_payload), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            cal_recipe,
+                            WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                            manifest_path=bad_mp,
+                            weights_dir=w_dir,
+                            metrics={"stage_a1_psnr_db": 30.7},
+                            root=REPO_ROOT,
+                        )
+                    self.assertEqual(training_cli.main(["verify-manifest", "--manifest", str(bad_mp)]), 1)
+
+    def test_verify_and_package_reject_symlinks_in_weights_dir(self) -> None:
+        base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        adapter_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+
+            m_path = w_dir / "manifest.json"
+            m_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # Dangling symlink inside weights_dir is rejected
+            dangling_link = w_dir / "dangling.safetensors"
+            try:
+                dangling_link.symlink_to(tmp_dir / "nonexistent_target.safetensors")
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(ValueError) as ctx_dangling:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("Symlink", str(ctx_dangling.exception))
+            dangling_link.unlink()
+
+            # Declared bundled entry that is a symlink is rejected by verify_manifest
+            outside_file = tmp_dir / "outside.safetensors"
+            outside_file.write_bytes((WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors").read_bytes())
+            adapter_fp = w_dir / "h3_seam_transition_adapter_v1.safetensors"
+            adapter_fp.unlink()
+            try:
+                adapter_fp.symlink_to(outside_file)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            with self.assertRaises(ValueError) as ctx_sym:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("symlink", str(ctx_sym.exception).lower())
+
+            # package_artifact(..., copy_to_weights_dir=True) refuses to overwrite a symlink destination
+            manifest_before = m_path.read_text(encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_pkg_sym:
+                train_pkg.package_artifact(
+                    adapter_recipe,
+                    WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    metrics={"max_carry_err": 0.0},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+            self.assertIn("symlink", str(ctx_pkg_sym.exception).lower())
+            self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
 
     def test_evaluate_cli_invariants_on_bundled_weights(self) -> None:
         cases = (
@@ -2403,6 +3716,221 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(recorded_metrics, report["manifest_metrics"])
             self.assertIn("benchmark_max_delta_e76", recorded_metrics)
 
+    def test_evaluate_cli_exposes_all_shared_benchmark_gate_flags(self) -> None:
+        from h3_continuity import benchmark_gates
+
+        help_text = train_eval.build_parser().format_help()
+        for flag, _dest, _help in benchmark_gates._CLI_GATE_FLAGS:
+            self.assertIn(flag, help_text)
+        for extra_flag in ("--gate", "--regression-gate", "--allow-missing-metrics"):
+            self.assertIn(extra_flag, help_text)
+
+    def test_evaluate_build_parser_and_cpu_main_succeed_when_pyav_blocked(self) -> None:
+        import contextlib
+        import io
+        from h3_continuity import benchmark_gates
+
+        cfg = str(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        art = str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors")
+
+        blocked = {
+            "av": None,
+            "h3_continuity.benchmark": None,
+            "h3_continuity.media": None,
+            "h3_continuity.check_frames": None,
+        }
+        with mock.patch.dict(sys.modules, blocked):
+            parser = train_eval.build_parser()
+            help_text = parser.format_help()
+            for flag, _dest, _help in benchmark_gates._CLI_GATE_FLAGS:
+                self.assertIn(flag, help_text)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = train_eval.main(["--config", cfg, "--artifact", art])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["passed"])
+
+    def test_evaluate_artifact_rejects_sequence_options_without_sequence_dir(self) -> None:
+        cfg = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        art = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        for kwargs in (
+            {"baseline_dir": Path("/tmp/nonexistent-baseline")},
+            {"thresholds": {"max_delta_e": 5.0}},
+            {"thresholds": {"max_delta_e": 0.0}},
+            {"regression_thresholds": {"max_delta_e": 0.5}},
+            {"allow_missing": True},
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {kwargs}"):
+                train_eval.evaluate_artifact(cfg, art, **kwargs)
+
+        # Empty thresholds / default allow_missing=False without sequence_dir remain valid.
+        ok_report = train_eval.evaluate_artifact(
+            cfg,
+            art,
+            thresholds={},
+            regression_thresholds={},
+            allow_missing=False,
+        )
+        self.assertTrue(ok_report["passed"])
+
+    def test_evaluate_cli_regression_delta_allow_missing_and_non_finite_validation(self) -> None:
+        import contextlib
+        import io
+
+        cfg = str(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        art = str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Baseline has large color jump; candidate has small color jump.
+            base_dir = _create_synthetic_sequence(
+                tmp_dir / "seq_base", "base_seq", [(120, 120, 120), (220, 60, 60)]
+            )
+            cand_dir = _create_synthetic_sequence(
+                tmp_dir / "seq_cand", "cand_seq", [(120, 120, 120), (150, 110, 110)]
+            )
+
+            # 1. Baseline-relative --regression-gate passes when candidate improves over baseline.
+            reg_pass_out = tmp_dir / "reg_pass.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_reg_pass = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--baseline", str(base_dir),
+                    "--every", "2",
+                    "--regression-gate", "max_delta_e=0.5",
+                    "--output", str(reg_pass_out),
+                ])
+            self.assertEqual(rc_reg_pass, 0)
+            reg_pass_report = json.loads(reg_pass_out.read_text(encoding="utf-8"))
+            self.assertTrue(reg_pass_report["passed"])
+            sb = reg_pass_report["sequence_benchmark"]
+            self.assertTrue(sb["gates"]["passed"])
+            self.assertEqual(sb["regression_thresholds"], {"max_delta_e": 0.5})
+
+            # 2. Baseline-relative --regression-gate fails when candidate regresses vs baseline.
+            reg_fail_out = tmp_dir / "reg_fail.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_reg_fail = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(base_dir), "--baseline", str(cand_dir),
+                    "--every", "2",
+                    "--regression-gate", "max_delta_e=0.5",
+                    "--output", str(reg_fail_out),
+                ])
+            self.assertEqual(rc_reg_fail, 1)
+            reg_fail_report = json.loads(reg_fail_out.read_text(encoding="utf-8"))
+            self.assertFalse(reg_fail_report["passed"])
+            self.assertFalse(reg_fail_report["sequence_benchmark"]["gates"]["passed"])
+
+            # 2b. Negative --regression-gate limit fails closed instead of flipping sign via abs().
+            reg_neg_out = tmp_dir / "reg_neg.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_reg_neg = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--baseline", str(base_dir),
+                    "--every", "2",
+                    "--regression-gate", "max_delta_e=-0.5",
+                    "--output", str(reg_neg_out),
+                ])
+            self.assertEqual(rc_reg_neg, 1)
+            reg_neg_report = json.loads(reg_neg_out.read_text(encoding="utf-8"))
+            self.assertFalse(reg_neg_report["passed"])
+            self.assertIn(">= 0", reg_neg_report["sequence_benchmark"]["gates"]["failures"][0])
+
+            # 3. Baseline-relative --gate max_delta:... fails closed without --baseline.
+            no_base_out = tmp_dir / "no_base.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_no_base = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir),
+                    "--every", "2",
+                    "--gate", "max_delta:mean_delta_e76=1.0",
+                    "--output", str(no_base_out),
+                ])
+            self.assertEqual(rc_no_base, 1)
+            no_base_report = json.loads(no_base_out.read_text(encoding="utf-8"))
+            self.assertFalse(no_base_report["passed"])
+            self.assertIn("baseline", no_base_report["sequence_benchmark"]["gates"]["failures"][0].lower())
+
+            # 4. Missing optional metric fails closed by default, skips with --allow-missing-metrics,
+            #    while misspelled gate key still fails closed with --allow-missing-metrics.
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_missing = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--every", "2",
+                    "--max-overlap-mad", "0.05",
+                ])
+            self.assertEqual(rc_missing, 1)
+
+            allow_out = tmp_dir / "allow_missing.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_allow = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--every", "2",
+                    "--max-overlap-mad", "0.05",
+                    "--allow-missing-metrics",
+                    "--output", str(allow_out),
+                ])
+            self.assertEqual(rc_allow, 0)
+            allow_report = json.loads(allow_out.read_text(encoding="utf-8"))
+            self.assertTrue(allow_report["passed"])
+            self.assertTrue(allow_report["sequence_benchmark"]["gates"]["checks"][0]["skipped"])
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_typo = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--every", "2",
+                    "--gate", "max_delta_ee=5.0",
+                    "--allow-missing-metrics",
+                ])
+            self.assertEqual(rc_typo, 1)
+
+            # 5. Reject gate flags and --baseline when --sequence is omitted.
+            for extra_args in (
+                ["--baseline", str(base_dir)],
+                ["--max-delta-e", "5.0"],
+                ["--max-chroma-step", "5.0"],
+                ["--gate", "max_delta:mean_delta_e76=1.0"],
+                ["--regression-gate", "max_delta_e=0.5"],
+                ["--allow-missing-metrics"],
+            ):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        training_cli.main(["evaluate", "--config", cfg, "--artifact", art, *extra_args])
+                self.assertEqual(ctx.exception.code, 2, f"Expected exit code 2 for {extra_args}")
+                self.assertIn("--sequence", err.getvalue())
+
+            # 6. Reject non-finite float values during CLI argument parsing.
+            for gate_argv in (["--max-delta-e", "inf"], ["--max-delta-e=-inf"], ["--max-delta-e", "nan"]):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        training_cli.main([
+                            "evaluate", "--config", cfg, "--artifact", art,
+                            "--sequence", str(cand_dir),
+                            *gate_argv,
+                        ])
+                self.assertEqual(ctx.exception.code, 2, f"Expected exit code 2 for {gate_argv}")
+                self.assertIn("finite", err.getvalue().lower())
+
+            # 7. Programmatic evaluate_artifact_sequence() with non-finite/bool/overflow limits
+            #    fails closed and produces strictly JSON-serializable output (allow_nan=False).
+            for bad_limit in (float("inf"), float("-inf"), float("nan"), True, 10**400):
+                seq_res = train_eval.evaluate_artifact_sequence(
+                    cand_dir,
+                    baseline_dir=base_dir,
+                    every=2,
+                    thresholds={"max_delta_e": bad_limit},
+                    regression_thresholds={"max_mean_delta_e": bad_limit},
+                )
+                self.assertFalse(seq_res["gates"]["passed"])
+                dumped = json.dumps(seq_res, allow_nan=False)
+                self.assertIn('"passed": false', dumped)
+
     def test_package_empty_metrics_warning_and_strict_mode(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
         with tempfile.TemporaryDirectory() as tmp:
@@ -2538,6 +4066,200 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(len(fb_pairs), 1)
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
+
+    def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
+        from safetensors import safe_open
+
+        from h3_continuity.learned_continuity import (
+            PHOTO_RIDGE_LAMBDA,
+            compute_ridge_pinv,
+            load_vae_roundtrip_calibrator,
+        )
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        custom_lambda = 0.25
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"projector_hidden_dim": 16, "calibrator_hidden_channels": 16, "ridge_lambda": custom_lambda},
+            training={
+                "stage_a1_steps": 2,
+                "stage_a1_max_train_clips": 2,
+                "stage_a2_round1_steps": 2,
+                "stage_a2_round2_steps": 2,
+                "stage_a2_max_rollout_clips": 2,
+                "stage_a2_closed_loop_clips": 2,
+                "candidate_strengths": [0.0, 0.5],
+            },
+            evaluation={"eval_hops": [1], "max_eval_clips": 2},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        mock_vae = _MockVideoVAE(drift_scale=0.95)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "ds_ridge.pt"
+            torch.manual_seed(91)
+            clips = [
+                {"seq": f"tr_{i}", "split": "train", "video": torch.randn(1, 24, 12, 4, 4)}
+                for i in range(4)
+            ] + [
+                {"seq": f"te_{i}", "split": "test", "video": torch.randn(1, 24, 12, 4, 4)}
+                for i in range(2)
+            ]
+            torch.save({"clips": clips, "continuation_pairs": [], "meta": {}}, str(ds_path))
+            out_dir = Path(tmp) / "out"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path, _ = train_mod.train_vae_calibrator(fast_recipe, plan, ds_path, out_dir)
+
+            with safe_open(str(out_path), framework="pt", device="cpu") as fh:
+                meta = fh.metadata() or {}
+            self.assertEqual(meta.get("ridge_lambda"), str(custom_lambda))
+
+            loaded_proj, _ = load_vae_roundtrip_calibrator(out_path, use_cache=False)
+            self.assertAlmostEqual(loaded_proj.ridge_lambda, custom_lambda, places=6)
+            expected_pinv = compute_ridge_pinv(loaded_proj.rgb_factors.detach(), ridge_lambda=custom_lambda)
+            default_pinv = compute_ridge_pinv(loaded_proj.rgb_factors.detach(), ridge_lambda=PHOTO_RIDGE_LAMBDA)
+            self.assertTrue(torch.allclose(loaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+            self.assertFalse(torch.allclose(loaded_proj.rgb_pinv, default_pinv, atol=1e-4))
+
+    def test_standalone_vae_encode_01_dynamic_token_drop_and_short_clip_evaluation(self) -> None:
+        from h3_continuity.learned_continuity import H3LatentRoundtripCalibrator, PhasePhotometricProjector
+        from tools.training import h3_standalone_models
+
+        class _StubStandaloneVAE(h3_standalone_models.StandaloneMiniMaxH3VideoVAE):
+            """Exercises the real decode_01 / encode_01 temporal chunking and token-drop logic on CPU."""
+
+            def __init__(self) -> None:
+                torch.nn.Module.__init__(self)
+                self.vae_ratio = 16
+                self.vae_ratio_t = 4
+                self.clip_length = 17
+                self.token_drop = 3
+                self.frame_pre_padding = (-self.clip_length) % self.vae_ratio_t
+                self.tokens_chunk_size = 5
+                self.token_overlap = (-self.token_drop) % self.tokens_chunk_size
+                self.frame_overlap = max(self.token_overlap * self.vae_ratio_t - self.frame_pre_padding, 0)
+                self.tiling = False
+                self.tile_size = 256
+                self.tile_overlap_min = 64
+                self.quant_conv = torch.nn.Conv3d(48, 48, 1)
+                self.register_buffer("latents_mean", torch.zeros(24, dtype=torch.float32))
+                self.register_buffer("latents_std", torch.ones(24, dtype=torch.float32))
+                self.register_buffer("pixel_mean", torch.full((1, 3, 1, 1, 1), 0.5, dtype=torch.float32))
+                self.register_buffer("pixel_std", torch.full((1, 3, 1, 1, 1), 0.5, dtype=torch.float32))
+
+            def _decode_pixels_tiled(self, z_chunk: torch.Tensor) -> torch.Tensor:
+                b, _, t_lat, h, w = z_chunk.shape
+                rgb = z_chunk[:, :3].repeat_interleave(self.vae_ratio_t, dim=2)
+                return rgb.repeat_interleave(self.vae_ratio, dim=3).repeat_interleave(self.vae_ratio, dim=4)
+
+            def _encode_moments_tiled(self, x_norm: torch.Tensor) -> torch.Tensor:
+                b, _, f_len, hp, wp = x_norm.shape
+                t_tok = 1 if f_len == 1 else (f_len - 1) // self.vae_ratio_t + 1
+                h, w = hp // self.vae_ratio, wp // self.vae_ratio
+                spatial = torch.nn.functional.avg_pool3d(
+                    x_norm,
+                    kernel_size=(1, self.vae_ratio, self.vae_ratio),
+                    stride=(1, self.vae_ratio, self.vae_ratio),
+                )
+                idx = torch.linspace(0, f_len - 1, steps=t_tok, device=x_norm.device).round().long()
+                sampled = spatial[:, :, idx]
+                mom = torch.zeros((b, 48, t_tok, h, w), dtype=x_norm.dtype, device=x_norm.device)
+                mom[:, :3] = sampled * 0.95
+                return mom
+
+        vae = _StubStandaloneVAE()
+        torch.manual_seed(77)
+        for z_len in (1, 2, 3, 4, 5, 6, 7, 10, 12):
+            z = torch.randn(1, 24, z_len, 2, 2, dtype=torch.float32) * 0.25
+            px = vae.decode_01(z)
+            expected_frames = vae._decode_output_frames(z_len)
+            self.assertEqual(px.shape[2], expected_frames, f"decode_01 frame mismatch for z_len={z_len}")
+            z_rt = vae.encode_01(px)
+            self.assertEqual(z_rt.shape[2], z_len, f"encode_01 token mismatch for z_len={z_len} ({expected_frames}f)")
+            px_rt = vae.decode_01(z_rt)
+            self.assertEqual(px_rt.shape[2], expected_frames, f"round-trip frame mismatch for z_len={z_len}")
+
+        # Non-grid and multi-clip direct encode_01 frame counts (including exact 51f = 3*17f multiple)
+        for total_frames in (2, 4, 6, 16, 21, 51, 56, 73):
+            px_in = torch.rand(1, 3, total_frames, 32, 32, dtype=torch.float32)
+            z_enc = vae.encode_01(px_in)
+            n_clips = math.ceil(total_frames / vae.clip_length)
+            expected_tokens = n_clips * vae.tokens_chunk_size - (n_clips * vae.clip_length - total_frames) // vae.vae_ratio_t
+            self.assertEqual(
+                z_enc.shape[2],
+                expected_tokens,
+                f"encode_01 token count mismatch for non-grid/multi-clip total_frames={total_frames}",
+            )
+
+        # Short non-grid clips (including 17f and 34f exact multiples) must evaluate cleanly
+        projector = PhasePhotometricProjector(hidden_dim=16)
+        calibrator = H3LatentRoundtripCalibrator(hidden_channels=16)
+        short_clips = [torch.randn(1, 24, t, 2, 2, dtype=torch.float32) * 0.25 for t in (3, 4, 5, 6, 8, 10)]
+        sweep = train_eval.select_calibrator_strength(
+            calibrator,
+            vae,
+            short_clips[:4],
+            candidate_strengths=(0.0, 0.5),
+            sweep_hops=(1, 2),
+            device="cpu",
+        )
+        self.assertIn("calibrated_strength", sweep)
+        metrics = train_eval.evaluate_vae_calibrator(
+            projector,
+            calibrator,
+            vae,
+            short_clips,
+            eval_hops=(1, 2),
+            max_eval_clips=6,
+            device="cpu",
+        )
+        self.assertIsNotNone(metrics["stage_a2_hop2_psnr_db"])
+
+        # Misbehaving custom VAE that returns mismatched frame counts must raise a descriptive ValueError
+        class _MismatchedVAE(_StubStandaloneVAE):
+            def encode_01(self, x01: torch.Tensor) -> torch.Tensor:
+                z_out = super().encode_01(x01)
+                return z_out[:, :, :-1] if z_out.shape[2] > 2 else z_out
+
+        bad_vae = _MismatchedVAE()
+        with self.assertRaises(ValueError) as ctx_sweep:
+            train_eval.select_calibrator_strength(
+                calibrator,
+                bad_vae,
+                [torch.randn(1, 24, 5, 2, 2, dtype=torch.float32)],
+                candidate_strengths=(0.5,),
+                sweep_hops=(1,),
+                device="cpu",
+            )
+        self.assertIn("frame count mismatch", str(ctx_sweep.exception))
+
+        with self.assertRaises(ValueError) as ctx_eval:
+            train_eval.evaluate_vae_calibrator(
+                projector,
+                calibrator,
+                bad_vae,
+                [torch.randn(1, 24, 5, 2, 2, dtype=torch.float32)],
+                eval_hops=(1,),
+                max_eval_clips=1,
+                device="cpu",
+            )
+        self.assertIn("frame count mismatch", str(ctx_eval.exception))
 
 
 if __name__ == "__main__":

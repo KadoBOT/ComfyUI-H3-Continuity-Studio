@@ -838,7 +838,17 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "store": types.SimpleNamespace(
                         load_manifest=lambda folder: _copy.deepcopy(manifest),
                         align=lambda m, ids: False,
+                        placed=lambda m, count: list(m.get("segments", []))[:count],
                     ),
+                    "stacks": types.SimpleNamespace(
+                        TakeIndex=lambda folder, cancelled=None: None,
+                        waiting=lambda *a, **kw: [],
+                        _box_freeze=lambda *a, **kw: None,
+                        _box_source_take=lambda *a, **kw: None,
+                        _box_audio_source_take=lambda *a, **kw: None,
+                        _box_patches=lambda *a, **kw: [],
+                    ),
+                    "FULL_VIDEO_CRF": 18,
                     "continuity": types.SimpleNamespace(sequence_read_lock=lambda folder: _FakeLock()),
                     "bridges": types.SimpleNamespace(
                         settings=lambda *a, **kw: {},
