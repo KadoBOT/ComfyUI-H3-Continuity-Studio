@@ -1041,12 +1041,14 @@ async def _generate_via_http(
     reply_format = response_format
     stream = True
 
-    already_has_turn = job is not None and getattr(job, "turn", None) is not None
+    turn = getattr(job, "turn", None) if job is not None else None
+    already_has_turn = turn is not None
     is_local = await asyncio.to_thread(story_vram.on_this_pc, base_url)
     comfy_client = None
     turn_id = None
     needs_turn = False
     entered_active = False
+    clear_gen = story_vram.resident_clear_generation()
 
     if is_local:
         comfy_client = comfy or story_vram.Comfy()
@@ -1080,18 +1082,22 @@ async def _generate_via_http(
                     entered_active = True
 
         if needs_turn:
-            await story_vram.take_turn(comfy_client, turn_id, report)
+            turn = await story_vram.take_turn(comfy_client, turn_id, report)
 
+        clear_gen = story_vram.resident_clear_generation()
         if not entered_active:
             story_vram.enter_active_local_ai()
+            entered_active = True
 
     reached = False
     try:
         while True:
+            if is_local and story_vram.is_turn_interrupted(turn):
+                raise story_vram.TurnInterruptedError()
             prev_reached = reached
             reached = True
             try:
-                reply = await llm.complete(
+                coro = llm.complete(
                     base_url,
                     model,
                     messages,
@@ -1101,9 +1107,15 @@ async def _generate_via_http(
                     thinking=thinking,
                     stream=stream,
                 )
+                if is_local:
+                    reply = await story_vram.run_with_turn(turn, coro)
+                else:
+                    reply = await coro
                 return llm.scrub(reply, key)
             except llm.ChatError as error:
                 reached = prev_reached or bool(error.reached)
+                if is_local and story_vram.is_turn_interrupted(turn):
+                    raise story_vram.TurnInterruptedError() from None
                 changed = False
                 if error.refuses_format and reply_format is not None:
                     reply_format = None
@@ -1119,11 +1131,15 @@ async def _generate_via_http(
                     changed = True
                 if not changed:
                     raise
+            except (ValueError, OSError):
+                reached = prev_reached
+                raise
     finally:
         if is_local:
             if reached:
-                story_vram.mark_resident(base_url, model, key)
-            story_vram.exit_active_local_ai()
+                story_vram.mark_resident_if_unreleased(base_url, model, key, clear_gen=clear_gen)
+            if entered_active:
+                story_vram.exit_active_local_ai()
             if needs_turn:
                 story_vram.end_turn(comfy_client, turn_id)
 
