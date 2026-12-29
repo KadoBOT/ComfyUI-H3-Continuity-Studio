@@ -20,6 +20,7 @@ import {
   validatePromptSpec,
   compilePromptSpec,
   rawToPromptSpec,
+  formatPromptSpecPath,
   lintPromptSpec,
   patchPromptSpec,
 } from '../../web/h3c_prompt_spec.mjs';
@@ -302,4 +303,37 @@ test('non_camera_field_camera_leak detects all non-camera fields, skips summary/
     lintPromptSpec(clean).filter((w) => w.code === 'non_camera_field_camera_leak'),
     [],
   );
+});
+
+test('formatPromptSpecPath maps schema paths to plain UI labels and lintPromptSpec messages omit jargon and dot-paths', () => {
+  const spec = createEmptyPromptSpec({ advanced: true });
+  spec.subject_definitions = [{ target: '<Subject 1>', description: 'Mara in a wool coat', sources: [] }];
+  spec.retention_analysis = [{ target: '<Subject 1>', shots: [1], scope: '', relationship: 'fully_preserved', detail: 'Keep coat' }];
+
+  assert.equal(formatPromptSpecPath('style', spec), 'Clip style');
+  assert.equal(formatPromptSpecPath('summary', spec), 'Summary');
+  assert.equal(formatPromptSpecPath('overall_soundscape', spec), 'Soundscape');
+  assert.equal(formatPromptSpecPath('non_diegetic_music', spec), 'Background music');
+  assert.equal(formatPromptSpecPath('subject_definitions[0].description', spec), 'Subjects & references · <Subject 1> description');
+  assert.equal(formatPromptSpecPath('retention_analysis[0].detail', spec), 'Reference retention · <Subject 1> details');
+  assert.equal(formatPromptSpecPath('shots[0].action_chain.primary_action', spec), 'Shot 1 · Main Action');
+  assert.equal(formatPromptSpecPath('shots[0].action_chain.additional_actions[0]', spec), 'Shot 1 · Action 2');
+  assert.equal(formatPromptSpecPath('shots[0].lighting.atmosphere', spec), 'Shot 1 · Atmosphere');
+  assert.equal(formatPromptSpecPath('shots[0].environment_feedback.effects[0].motion', spec), 'Shot 1 · Effect 1 motion');
+  assert.equal(formatPromptSpecPath('shots[0].dialogue[0].text', spec), 'Shot 1 · Dialogue 1 words');
+
+  spec.shots[0].action_chain.primary_action = '<Subject 2> steps forward in 35mm film grain as the camera dollies in';
+  const warnings = lintPromptSpec(spec);
+  const fx = warnings.find((w) => w.code === 'unsolicited_screen_fx');
+  const unbound = warnings.find((w) => w.code === 'unbound_subject_ref');
+  const leak = warnings.find((w) => w.code === 'non_camera_field_camera_leak');
+  assert.ok(fx && unbound && leak);
+  for (const w of [fx, unbound, leak]) {
+    assert.equal(w.shot, 1);
+    assert.equal(w.path, 'shots[0].action_chain.primary_action');
+    assert.match(w.message, /^Shot 1 · Main Action — /);
+    assert.doesNotMatch(w.message, /CFG=1|shots\[0\]\.|subject_definitions|camera_chain/);
+  }
+  assert.match(unbound.message, /Subjects & references/);
+  assert.match(leak.message, /\bCamera\b/);
 });
