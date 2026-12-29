@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=cc8a9617de97';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=14018a709069';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=e0ad1fc16873';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
@@ -17,7 +17,7 @@ import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGui
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=34d2faee4e10';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=2ef0e1e24fd7';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=387ccbf5adaf';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=81c19697f99c';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=2a30c03fbb00';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=22562f8dfacc';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import { CastPage } from './h3c_cast.mjs?v=fe2eb0f4e26d';
@@ -35,7 +35,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=2e9c3e5ad2d8';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=d73fe9f7dec7';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=f6f5db1dca73';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';

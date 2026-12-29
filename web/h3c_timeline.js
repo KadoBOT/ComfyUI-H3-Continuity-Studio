@@ -1,7 +1,7 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
+import { freshProject } from './h3c_new_project.mjs?v=bc7a1f0df913';
 import { app } from '../../scripts/app.js';
 import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=a1068383101c';
 import { api } from '../../scripts/api.js';
@@ -35,11 +35,11 @@ import {
 } from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=abd75ac792c2';
+import { studio } from './h3c_studio.mjs?v=5abf504ae5f3';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=70f1a6794a1a';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=87eebb1479e4';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=0fbb35a2bc6d';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=f0c84847cc71';
 import { pictureRefs } from './h3c_pictures.mjs?v=d355eb606224';
@@ -765,6 +765,10 @@ export class TimelineHost {
 
   _batchFetch() {
     return (url, init) => api.fetchApi(url, init);
+  }
+
+  promptPresetFetch(url, init) {
+    return api.fetchApi(url, init);
   }
 
   _resetBatchState() {
@@ -2038,13 +2042,14 @@ export class TimelineHost {
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
     const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
     const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
+    const starterTemplateId = (typeof options === 'object' && options ? String(options.starterTemplateId ?? '') : '').trim();
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
     check();
-    freshProject(this.widget.value, cleanTitle);
+    freshProject(this.widget.value, cleanTitle, {starterTemplateId});
     if (this.saved?.hasConflict) {
       this.saved?.syncConflictBanner?.();
       throw new Error('Resolve the saved draft conflict before creating a new project.');
@@ -2061,7 +2066,7 @@ export class TimelineHost {
       if (createFolder && cleanFolder && typeof this.libraryRequest === 'function') {
         await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
       }
-      const fresh = freshProject(this.widget.value, cleanTitle);
+      const fresh = freshProject(this.widget.value, cleanTitle, {starterTemplateId});
       recordStep();
       for (const [index, input] of (this.node?.inputs ?? []).entries()) {
         if (['name', 'timeline'].includes(input.widget?.name ?? input.name) && input.link != null) this.node.disconnectInput(index);
@@ -2095,7 +2100,7 @@ export class TimelineHost {
       this.openStudio('box', {link: false});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
-      if (cleanTitle) {
+      if (cleanTitle || starterTemplateId) {
         this.saved.changed();
         try { await this.saved.flush({ifDirty: true}); }
         catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
