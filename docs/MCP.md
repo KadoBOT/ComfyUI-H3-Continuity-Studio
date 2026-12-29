@@ -138,9 +138,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_library_search`
 - **Safety**: `RO`, `IDEM`
-- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips`, default `updated`), `direction` (`asc` | `desc`, default `desc`), `include_projects` (default `true`)
+- **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips` | `size`, default `updated`), `direction` (`asc` | `desc`, default `desc`), `include_projects` (default `true`), `compute_total` (default `false`)
 - **Routes**: `GET /h3c/library/projects`
-- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, and sort order. Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, view `counts`, and per-view `folders` counts without reading per-project manifests), then expand one folder with `folder="<name>"` and `include_projects=true`.
+- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, per-project sequence `disk_bytes`, deduplicated workspace `total_disk_bytes` (`null` while any workspace sequence is uncached), and sort order (including `sort="size"`). Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, `total_disk_bytes`, view `counts`, and per-view `folders` counts without reading per-project manifests), pass `compute_total=true` (optionally with `include_projects=false`) to warm the workspace disk-usage cache across all sequences and return a populated `total_disk_bytes`, then expand one folder with `folder="<name>"` and `include_projects=true`.
 
 #### `h3_library_update_meta`
 - **Safety**: `WRITE`, `IDEM`
@@ -308,9 +308,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_takes_delete`
 - **Safety**: `DESTRUCTIVE`
-- **Parameters**: `target` (native), `expected_revision`, `scope` (`take` | `other` | `unusable` | `current`), `dry_run` (default `true`), `take?`, `box?`, `bridge?`, `patch?`
+- **Parameters**: `target` (native), `expected_revision`, `scope` (`take` | `other` | `unusable` | `unused` | `current`), `dry_run` (default `true`), `take?`, `box?`, `bridge?`, `patch?`
 - **Routes**: `POST /h3c/timeline/takes/delete`
-- **Behavior**: Previews (`dry_run=true` default) or applies scoped deletion of saved takes (including `scope="current"` for atomic active-take deletion), automatically skipping any take referenced by saved checkpoints, split clips, freezes, or active comps.
+- **Behavior**: Previews (`dry_run=true` default) or applies scoped deletion of saved takes (including `scope="unused"` for sequence-wide pruning of archived takes across clips, bridges, layers, and patches, and `scope="current"` for atomic active-take deletion), automatically skipping active takes and any take referenced by saved checkpoints, split clips, freezes, or active comps.
 
 ### Story & Prompt AI tools
 
