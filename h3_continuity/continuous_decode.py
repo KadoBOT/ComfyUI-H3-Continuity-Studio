@@ -1312,7 +1312,7 @@ def export_continuous_latent(
             boundaries,
             export_kind="continuous_latent",
             entries_by_box=entries_by_box,
-            out_fps=FPS,
+            out_fps=timing.FPS,
         )
 
     scene_label = f"{len(scenes)} {'scene' if len(scenes) == 1 else 'scenes'}"
