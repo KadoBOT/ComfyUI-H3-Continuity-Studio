@@ -3,13 +3,13 @@
 import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0c9411b835d6';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=1d05f4480151';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=5daaf7526392';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a6c4b4230dd1';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=4de4871516bd';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=939390983770';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=32f2661ce7cd';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d151256237be';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1383,7 +1383,7 @@ const CSS = `
 .h3cet-prompt-slot { display: flex; flex: 0 0 auto; background: #12161e; border-bottom: 1px solid #262b38; }
 .h3cet-prompt-row { display: flex; flex: 1 1 auto; min-width: 0; }
 .h3cet-prompt-rail { justify-content: flex-start; padding-top: 7px; gap: 4px; }
-.h3cet-root .h3cet-prompt-mode { width: 58px; min-height: var(--h3c-target-min, 24px); appearance: none; -webkit-appearance: none; background: #0f1219 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%239aa3b4' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 4px center; border: 1px solid #303747; border-radius: 4px; color: #c4cde0; font-family: inherit; font-weight: 500; font-size: 9.5px; line-height: 1.25; padding: 2px 13px 2px 4px; cursor: pointer; box-sizing: border-box; }
+.h3cet-root .h3cet-prompt-mode { width: 58px; min-height: var(--h3c-target-min, 24px); appearance: none; -webkit-appearance: none; background: #0f1219 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%239aa3b4' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 4px center; border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; color: #c4cde0; font-family: inherit; font-weight: 500; font-size: 9.5px; line-height: 1.25; padding: 2px 13px 2px 4px; cursor: pointer; box-sizing: border-box; }
 .h3cet-prompt-track { flex: 1; position: relative; padding: 7px 10px 8px; display: flex; min-width: 0; }
 .h3cet-prompt-grid { display: flex; align-items: stretch; position: relative; width: 100%; }
 .h3cet-prompt-seam { width: 16px; min-width: 16px; flex-shrink: 0; display: flex; justify-content: center; }

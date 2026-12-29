@@ -1,13 +1,13 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ce020774815f';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a4f035bf9a4c';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a454bf4bdb04';
+import {LibraryManager} from './h3c_library_manager.mjs?v=4d5f9b08b5cc';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=748a8fc53e8c';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=db4c918b72bd';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -19,14 +19,14 @@ import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3
 import { ComparePlayer } from './h3c_compare_player.mjs?v=005de156faf4';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=9d748d83f2a0';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
+import {StageTransport} from './h3c_transport.mjs?v=d45415101069';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3b73ce4af0dc';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c7068307791d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
@@ -217,7 +217,7 @@ const CSS = `
 @media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
 .h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
-:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
+:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4;--h3c-border-control:#6b768c;--h3c-state-active-border:#5b84c9}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
   border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
@@ -234,7 +234,7 @@ const CSS = `
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a;border-color:var(--h3c-state-active-border,#5b84c9)}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
 .h3cx-studio .h3ci-button:disabled{opacity:.35}
@@ -266,7 +266,7 @@ const CSS = `
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
 .h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
-.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px}
 .h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}

@@ -55,7 +55,7 @@ const CSS = `
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .h3cx-studio .h3c-transport .h3c-tr-rate, .h3c-transport .h3c-tr-rate { min-height: 26px; padding: 2px 6px; border-radius: 4px;
-  background: #111318; border: 1px solid #2c313c; color: #e6ecf5;
+  background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
   font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:hover:not(:disabled), .h3c-transport .h3c-tr-rate:hover:not(:disabled) {
   border-color: #526078; background: #1a1e27; }

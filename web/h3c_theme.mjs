@@ -16,6 +16,8 @@ export const THEME_CSS = `
   /* Borders, radii & elevation */
   --h3c-border: #2c313c;
   --h3c-border-strong: #414754;
+  --h3c-border-control: #6b768c;
+  --h3c-state-active-border: #5b84c9;
   --h3c-dialog-radius: 12px;
   --h3c-control-radius: 6px;
   --h3c-dialog-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
@@ -220,7 +222,7 @@ export const THEME_CSS = `
   padding: 6px 10px;
   background: var(--h3c-surface-recessed);
   color: var(--h3c-text);
-  border: 1px solid var(--h3c-border-strong);
+  border: 1px solid var(--h3c-border-control, #6b768c);
   border-radius: var(--h3c-control-radius);
   font: 13px/1.3 system-ui, sans-serif;
   color-scheme: dark;
