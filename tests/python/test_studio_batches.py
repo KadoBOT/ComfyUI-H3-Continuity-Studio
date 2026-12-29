@@ -1887,6 +1887,110 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(studio_batches._tracks_following_index(saved, 0), 1)
         self.assertEqual(studio_batches._tracks_following_index(saved, 1), 2)
 
+    def test_prepare_batch_step_rebases_spatial_mask_keyframes_and_matches_js(self):
+        import shutil
+        import subprocess
+        from h3_continuity import patches
+
+        base_file = {"filename": "mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        override_file = {"filename": "mask_override.png", "subfolder": "h3_previews", "type": "output"}
+        orig_mask = {
+            "file": base_file,
+            "feather_px": 8,
+            "dilation_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                {"frame": 25, "tx": 15, "ty": -6, "sx": 1.2, "sy": 0.9, "rot_deg": 12},
+                {"frame": 50, "tx": 40, "ty": -16, "sx": 1.6, "sy": 0.7, "rot_deg": 32},
+            ],
+        }
+        tl = {
+            "version": 1,
+            "prompt": "global",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "clip 1",
+                    "seed": 42,
+                    "seed_mode": "fixed",
+                    "trim_in": 12,
+                    "trim_out": 47,
+                    "patches": [
+                        {
+                            "id": "p_masked",
+                            "kind": "ai_chunk",
+                            "in_frame": 10,
+                            "out_frame": 55,
+                            "prompt": "masked edit",
+                            "seed": 1,
+                            "spatial_mask": copy.deepcopy(orig_mask),
+                        },
+                        {
+                            "id": "p_plain",
+                            "kind": "ai_chunk",
+                            "in_frame": 15,
+                            "out_frame": 30,
+                            "prompt": "plain edit",
+                            "seed": 2,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+        )
+        rebased_box = prep["timeline"]["boxes"][0]
+        self.assertEqual(rebased_box["frames"], 35)
+        self.assertNotIn("trim_in", rebased_box)
+        self.assertNotIn("trim_out", rebased_box)
+
+        # Must pass Python parse_patches validation (no out-of-bounds spatial_mask keyframes)
+        parsed = patches.parse_patches(rebased_box, rendered_frames=rebased_box["frames"])
+        self.assertEqual(len(parsed), 2)
+        self.assertIsNone(parsed[1]["spatial_mask"])
+
+        rebased_patch = rebased_box["patches"][0]
+        self.assertEqual((rebased_patch["in_frame"], rebased_patch["out_frame"]), (0, 35))
+        rebased_sm = rebased_patch["spatial_mask"]
+        self.assertEqual([kf["frame"] for kf in rebased_sm["keyframes"]], [0, 13, 34])
+
+        # Visual alignment: every frame f in [0, 35) resolves identically to orig_mask at f + 12
+        for f in range(0, 35):
+            exp = patches.resolve_spatial_mask_at_frame(orig_mask, f + 12)
+            act = patches.resolve_spatial_mask_at_frame(rebased_sm, f)
+            self.assertEqual(act["file"], exp["file"])
+            for k in ("tx", "ty", "sx", "sy", "rot_deg"):
+                self.assertAlmostEqual(act[k], exp[k], places=6)
+
+        # Parity with web/h3c_timeline_model.mjs commitClipEditsForRender
+        node = shutil.which("node")
+        if node:
+            repo_root = Path(__file__).resolve().parents[2]
+            js_script = (
+                "import { commitClipEditsForRender } from './web/h3c_timeline_model.mjs';\n"
+                f"const state = {json.dumps(tl)};\n"
+                "commitClipEditsForRender(state, 0, 39);\n"
+                "console.log(JSON.stringify(state.boxes[0]));\n"
+            )
+            proc = subprocess.run(
+                [node, "--input-type=module", "-e", js_script],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            js_box = json.loads(proc.stdout)
+            self.assertEqual(rebased_box["frames"], js_box["frames"])
+            self.assertEqual(rebased_patch["in_frame"], js_box["patches"][0]["in_frame"])
+            self.assertEqual(rebased_patch["out_frame"], js_box["patches"][0]["out_frame"])
+            self.assertEqual(rebased_patch["spatial_mask"], js_box["patches"][0]["spatial_mask"])
+
     def test_merge_step_mutation_box_starts_handles_deleted_and_rightward_moved_boxes(self):
         from h3_continuity import tracks as track_rules
 
