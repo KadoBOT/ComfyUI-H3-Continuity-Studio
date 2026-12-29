@@ -11,7 +11,8 @@ import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_bat
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0194171aef99';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, renderedFrames, serialize, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0194171aef99';
+import { addPictures } from './h3c_pictures.mjs?v=7c3cfd121447';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
@@ -21,12 +22,12 @@ import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
+import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5da1f4cb9df';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
@@ -47,7 +48,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=3a33352fdbae';
+} from './h3c_shortcuts.mjs?v=7a1df042d699';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1866,6 +1867,46 @@ export class Studio {
       onClick: (detail) => this.createKeyframePatchFromRange(detail),
       isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
     });
+    this._grabFrameBusy = false;
+    this._grabFrameToken = 0;
+    this._grabFrameMenuBinding = null;
+    this._onGrabFrameMenuOutside = null;
+    this._onGrabFrameMenuDismiss = null;
+    this.grabFrameMenu = el('div', 'h3c-tr-menu');
+    this.grabFrameMenu.hidden = true;
+    this.grabFrameDownloadItem = button(
+      'Download PNG',
+      'Download the current frame as a PNG file',
+      () => {
+        this.closeGrabFrameMenu();
+        this.grabCurrentFrame({ mode: 'download' });
+      },
+      'h3c-tr-menu-item',
+    );
+    this.grabFrameSaveItem = button(
+      'Save to Stills',
+      'Save the current frame to Pictures / Stills (@image17+)',
+      () => {
+        if (this.grabFrameSaveItem?.disabled) return;
+        this.closeGrabFrameMenu();
+        this.grabCurrentFrame({ mode: 'stills' });
+      },
+      'h3c-tr-menu-item',
+    );
+    this.grabFrameMenu.append(this.grabFrameDownloadItem, this.grabFrameSaveItem);
+    this.grabFrameButton = this.transport.registerAction({
+      id: 'grab-frame',
+      label: 'Grab frame',
+      icon: 'camera',
+      title: 'Grab current frame as PNG or save to Stills',
+      className: 'h3c-tr-grab-frame',
+      menu: this.grabFrameMenu,
+      menuHost: this.root,
+      onClick: () => this.toggleGrabFrameMenu(),
+      isEnabled: () => this._canGrabFrame(),
+      getTitle: () => this._grabFrameTooltip(),
+    });
+    this._syncGrabFrameMenuItems();
     this.hint = el('p', 'h3cx-hint', CORE_HINT);
     this.pinNote = el('p', 'h3cx-hint h3cx-pin-note');
     this.pinNote.setAttribute('aria-live', 'polite');
@@ -2289,7 +2330,11 @@ export class Studio {
 
   applyTimelineMinimized() {
     if (!this.track || !this.root) return;
+    const wasEffective = this.root.classList.contains('h3cx-timeline-hidden');
     const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
+    if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+      this.closeGrabFrameMenu({ restoreFocus: false });
+    }
     this.root.classList.toggle('h3cx-timeline-hidden', effective);
     this.track.hidden = effective;
     if (this.splitTrack) this.splitTrack.hidden = effective;
@@ -2335,6 +2380,9 @@ export class Studio {
     try {
       const wasEffective = this.root.classList.contains('h3cx-timeline-expanded');
       const effective = !forceCompact && Boolean(this.layout?.expanded && !this.focusPage && !this.mobileMedia?.matches);
+      if (effective !== wasEffective && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+        this.closeGrabFrameMenu({ restoreFocus: false });
+      }
       if (!effective && this._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this._wheelZoomRaf);
         this._wheelZoomRaf = 0;
@@ -3324,6 +3372,7 @@ export class Studio {
     this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideErrorNotice();
+    this.hideStatusToast();
     this.hideActivity();
     this._resetLivePip?.();
     this.setScreen();
@@ -3335,6 +3384,9 @@ export class Studio {
     this.moving = false;
     this.pinMenu.hidden = true;
     this.pinButton?.setAttribute?.('aria-expanded', 'false');
+    this.closeGrabFrameMenu?.({ restoreFocus: false });
+    this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
+    this._grabFrameBusy = false;
     this._userToggledBackend = null;
     this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
     this._storyAiControls?.reload?.();
@@ -3876,6 +3928,7 @@ export class Studio {
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
+    this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
     }
@@ -4142,7 +4195,12 @@ export class Studio {
   setMobilePage(page) {
     if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
     const prevPage = this.mobilePage;
-    if (page !== this.mobilePage) this.focusedField = null;
+    if (page !== this.mobilePage) {
+      this.focusedField = null;
+      if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+        this.closeGrabFrameMenu({ restoreFocus: false });
+      }
+    }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
     }
@@ -6671,6 +6729,9 @@ export class Studio {
     this.host = null;
     this.emptyImportMismatch = null;
     this.closeExportMenu?.();
+    this.closeGrabFrameMenu?.();
+    this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
+    this._grabFrameBusy = false;
     this.closeExportDialog?.();
     this.closeExportConfirmDialog?.(false);
     this._continuousExportNotice = null;
@@ -7851,6 +7912,8 @@ export class Studio {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
       } else if (!this.exportMenu?.hidden) {
         this.closeExportMenu({restoreFocus: true});
+      } else if (!this.grabFrameMenu?.hidden) {
+        this.closeGrabFrameMenu({restoreFocus: true});
       } else if (!this.pinMenu?.hidden) {
         this.pinMenu.hidden = true;
         this.pinButton?.setAttribute?.('aria-expanded', 'false');
@@ -7978,6 +8041,12 @@ export class Studio {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(-1);
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'grabFrame', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.grabCurrentFrame({ mode: 'download' });
           return;
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
@@ -8602,6 +8671,528 @@ export class Studio {
     return target;
   }
 
+  _setPinNote(message) {
+    const editor = this.host?.editor;
+    const boxId = editor?.state?.boxes?.[editor.selected]?.id ?? null;
+    this.pinNoteBox = message ? boxId : null;
+    if (this.pinNote) {
+      setText(this.pinNote, message || '');
+      this.pinNote.hidden = !message;
+    }
+  }
+
+  _announceGrabStatus(message, { error = false, autoHideMs = 5000 } = {}) {
+    const text = String(message || '');
+    this._setPinNote(text);
+    if (!text) return;
+    if (typeof this.showStatusToast === 'function') {
+      this.showStatusToast(text, { error, autoHideMs: error ? 0 : autoHideMs });
+    } else if (typeof this.showActivity === 'function') {
+      this.showActivity({ text, error, autoHideMs: error ? 0 : autoHideMs });
+    } else {
+      this.announcer?.announce?.(text, { politeness: error ? 'assertive' : 'polite' });
+    }
+  }
+
+  _grabFrameShortcutLabel() {
+    const mode = this.shortcutMode?.() ?? 'single';
+    const item = STUDIO_SHORTCUTS.flatMap((group) => group.items).find((entry) => entry.action === 'grabFrame')
+      ?? { keys: ['Shift', 'G'], characterKey: true, action: 'grabFrame' };
+    const formatted = formatShortcutItemKeys(item, mode);
+    return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+  }
+
+  _syncGrabFrameMenuItems() {
+    if (this.grabFrameDownloadItem) {
+      const shortcut = this._grabFrameShortcutLabel();
+      this.grabFrameDownloadItem.title = shortcut
+        ? `Download the current frame as a PNG file (${shortcut})`
+        : 'Download the current frame as a PNG file';
+    }
+    const isReadOnly = Boolean(this.host?.editor?.readOnly?.length);
+    if (this.grabFrameSaveItem) {
+      this.grabFrameSaveItem.disabled = isReadOnly;
+      this.grabFrameSaveItem.title = isReadOnly
+        ? 'Saving to Stills is disabled on read-only timelines'
+        : 'Save the current frame to Pictures / Stills (@image17+)';
+    }
+  }
+
+  _positionGrabFrameMenu() {
+    const menu = this.grabFrameMenu;
+    const trigger = this.grabFrameButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const rect = trigger.getBoundingClientRect?.();
+    if (!rect) return;
+    const vw = Number(globalThis.window?.innerWidth) || Number(document?.documentElement?.clientWidth) || 0;
+    const vh = Number(globalThis.window?.innerHeight) || Number(document?.documentElement?.clientHeight) || 0;
+    const menuRect = menu.getBoundingClientRect?.();
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 170);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 68);
+    const gap = 4;
+    const pad = 8;
+    let left = rect.right - menuW;
+    if (vw > 0) {
+      left = Math.max(pad, Math.min(left, vw - menuW - pad));
+    } else {
+      left = Math.max(pad, left);
+    }
+    let top = rect.bottom + gap;
+    let placement = 'bottom';
+    if (vh > 0 && top + menuH > vh - pad) {
+      const above = rect.top - gap - menuH;
+      if (above >= pad || above > (vh - rect.bottom - gap - menuH)) {
+        top = Math.max(pad, above);
+        placement = 'top';
+      } else {
+        top = Math.max(pad, vh - menuH - pad);
+      }
+    } else {
+      top = Math.max(pad, top);
+    }
+    menu.style.position = 'fixed';
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+    if (menu.dataset) menu.dataset.placement = placement;
+  }
+
+  openGrabFrameMenu() {
+    if (!this.grabFrameMenu || !this.grabFrameButton || this.grabFrameButton.disabled) return;
+    this._syncGrabFrameMenuItems();
+    this._grabFrameMenuBinding?.destroy?.({ restoreFocus: false });
+    this._grabFrameMenuBinding = null;
+    this.grabFrameMenu.hidden = false;
+    this._positionGrabFrameMenu();
+    this._grabFrameMenuBinding = bindMenuPopover({
+      menu: this.grabFrameMenu,
+      trigger: this.grabFrameButton,
+      items: [this.grabFrameDownloadItem, this.grabFrameSaveItem],
+      itemRole: 'menuitem',
+      label: 'Grab frame options',
+      onClose: ({ restoreFocus } = {}) => this.closeGrabFrameMenu({ restoreFocus }),
+    });
+    if (!this._onGrabFrameMenuOutside) {
+      this._onGrabFrameMenuOutside = (event) => {
+        const target = event?.target;
+        if (target === this.grabFrameButton || this.grabFrameButton?.contains?.(target)
+          || target === this.grabFrameMenu || this.grabFrameMenu?.contains?.(target)) return;
+        this.closeGrabFrameMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onGrabFrameMenuOutside, true);
+    }
+    if (!this._onGrabFrameMenuDismiss) {
+      this._onGrabFrameMenuDismiss = () => this.closeGrabFrameMenu({ restoreFocus: false });
+      this.transport?.root?.addEventListener?.('scroll', this._onGrabFrameMenuDismiss, { passive: true });
+      this.track?.addEventListener?.('scroll', this._onGrabFrameMenuDismiss, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onGrabFrameMenuDismiss);
+    }
+  }
+
+  closeGrabFrameMenu({ restoreFocus = false } = {}) {
+    if (this._onGrabFrameMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onGrabFrameMenuOutside, true);
+      this._onGrabFrameMenuOutside = null;
+    }
+    if (this._onGrabFrameMenuDismiss) {
+      this.transport?.root?.removeEventListener?.('scroll', this._onGrabFrameMenuDismiss);
+      this.track?.removeEventListener?.('scroll', this._onGrabFrameMenuDismiss);
+      globalThis.window?.removeEventListener?.('resize', this._onGrabFrameMenuDismiss);
+      this._onGrabFrameMenuDismiss = null;
+    }
+    const hadBinding = Boolean(this._grabFrameMenuBinding);
+    if (this._grabFrameMenuBinding) {
+      this._grabFrameMenuBinding.destroy({ restoreFocus });
+      this._grabFrameMenuBinding = null;
+    }
+    if (this.grabFrameMenu) this.grabFrameMenu.hidden = true;
+    this.grabFrameButton?.setAttribute?.('aria-expanded', 'false');
+    if (!hadBinding && restoreFocus) this.grabFrameButton?.focus?.();
+  }
+
+  toggleGrabFrameMenu() {
+    if (this.grabFrameMenu?.hidden) this.openGrabFrameMenu();
+    else this.closeGrabFrameMenu({ restoreFocus: true });
+  }
+
+  _isVideoReadyForCapture(video) {
+    if (!video) return false;
+    const ready = Number(video.readyState);
+    const width = Number(video.videoWidth);
+    const height = Number(video.videoHeight);
+    return ready >= 2 && width > 0 && height > 0;
+  }
+
+  _isSequenceOnGap() {
+    if (!this._isSequenceMounted()) return false;
+    const player = this.sequencePlayer;
+    if (!player) return false;
+    if (player._gapOverlay && !player._gapOverlay.hidden) return true;
+    const seg = player.playlist?.segments?.[player._activeIndex];
+    if (seg?.kind === 'gap') return true;
+    return false;
+  }
+
+  _activeCaptureVideo() {
+    if (this.isTimelineExpanded?.()) return null;
+    if (this._isSequenceMounted()) {
+      if (this._isSequenceOnGap()) return null;
+      const video = this.sequencePlayer?._activeSlot?.() ?? null;
+      return this._isVideoReadyForCapture(video) ? video : null;
+    }
+    if (this._isCompareMounted()) {
+      const videoB = this.comparePlayer?.videoB ?? null;
+      if (this._isVideoReadyForCapture(videoB)) return videoB;
+      const videoA = this.comparePlayer?.videoA ?? null;
+      if (this._isVideoReadyForCapture(videoA)) return videoA;
+      return null;
+    }
+    const video = this.activeVideo();
+    return this._isVideoReadyForCapture(video) ? video : null;
+  }
+
+  _isBakedFullVideoOnBridge(editor, activeVideo, globalFrame, span, duration) {
+    const state = editor?.state;
+    const boxes = state?.boxes;
+    if (!boxes?.length) return false;
+    const hasStatusSource = typeof editor.bridgeStatusOf === 'function' || Array.isArray(editor.status?.bridges);
+    const bridgeStatusOf = (boxId) => editor.bridgeStatusOf?.(boxId)
+      ?? (Array.isArray(editor.status?.bridges)
+        ? editor.status.bridges.find((entry) => entry && entry.box === boxId) ?? null
+        : null);
+    const isBridgeActive = (br) => {
+      if (!br || !br.before || br.bypass === true) return false;
+      if (!hasStatusSource) return true;
+      const st = bridgeStatusOf(br.before);
+      const hasVideo = Boolean(st?.video?.file || st?.video?.filename || st?.video);
+      return Boolean(st && st.status === 'done' && st.edge_stale !== true && hasVideo);
+    };
+
+    if (activeVideo) {
+      let clock = Array.isArray(editor.videoClock) && editor.videoClock.length ? editor.videoClock : null;
+      if (!clock && state.bridges?.length) {
+        const activeBridges = state.bridges.filter(isBridgeActive);
+        const effectiveState = activeBridges.length === state.bridges.length
+          ? state
+          : { ...state, bridges: activeBridges };
+        clock = videoClock(effectiveState, duration);
+      }
+      if (Array.isArray(clock) && clock.length) {
+        const videoFrame = Math.max(0, (Number(activeVideo.currentTime) || 0) * FPS);
+        let matched = false;
+        for (const [videoStart, frames, , moves] of clock) {
+          if (videoFrame < videoStart + frames) {
+            matched = true;
+            if (!moves) return true;
+            break;
+          }
+        }
+        if (!matched) {
+          const lastRow = clock[clock.length - 1];
+          if (lastRow && !lastRow[3]) return true;
+        }
+      }
+    }
+
+    const bridges = Array.isArray(state.bridges) ? state.bridges : [];
+    if (!bridges.length) return false;
+    const effectiveGlobal = (span && globalFrame === span.end && span.end > span.start)
+      ? span.end - 1
+      : globalFrame;
+    for (const br of bridges) {
+      if (!br || br.mode !== 'edit' || !isBridgeActive(br)) continue;
+      const targetIdx = boxes.findIndex((b) => b.id === br.before);
+      if (targetIdx < 0) continue;
+      const prevIdx = tracks.previousIndex(state, targetIdx, true);
+      if (prevIdx == null) continue;
+      const brStatus = bridgeStatusOf(br.before);
+      const left = Math.max(0, Math.round(Number(br.left ?? brStatus?.left) || 0));
+      const right = Math.max(0, Math.round(Number(br.right ?? brStatus?.right) || 0));
+      if (left + right <= 0) continue;
+      const seamFrame = tracks.startFrame(state, br.before, duration);
+      if (effectiveGlobal >= seamFrame - left && effectiveGlobal < seamFrame + right) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  _resolveClipGrabTarget() {
+    const expanded = Boolean(this.isTimelineExpanded?.());
+    const view = this.view ?? 'take';
+    const editor = this.host?.editor;
+    const boxes = editor?.state?.boxes;
+    if (!boxes?.length) return null;
+    const seqMounted = !expanded && this._isSequenceMounted();
+    const activeVideo = (expanded || seqMounted) ? null : this.activeVideo();
+    if (!expanded) {
+      if (this._isCompareMounted()) return null;
+      if (view !== 'full' && view !== 'take') return null;
+      if (view === 'full' && this._isSequenceOnGap()) return null;
+      if (activeVideo?.dataset?.view && !['full', 'take'].includes(activeVideo.dataset.view)) {
+        return null;
+      }
+      if (activeVideo?.dataset?.stacked === '1') return null;
+      if (view === 'take' && editor.pickedLayer?.()) return null;
+    }
+    const globalFrame = this.currentPlayheadFrame();
+    if (!Number.isFinite(globalFrame)) return null;
+    const duration = (item, i) => visibleFrames(editor.state, i);
+    const visible = tracks.visibleSpans(editor.state, duration);
+    if (!visible.length) return null;
+    let span = visible.find((s) => s.start <= globalFrame && globalFrame < s.end) ?? null;
+    if (!span && globalFrame > 0) {
+      const last = visible.at(-1);
+      if (last && globalFrame === last.end) span = last;
+    }
+    if (!span?.id) return null;
+    if (!expanded) {
+      if (seqMounted) {
+        const seg = this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex];
+        if (!seg || seg.kind !== 'box' || seg.boxId !== span.id) return null;
+      } else if (view === 'full' && this._isBakedFullVideoOnBridge(editor, activeVideo, globalFrame, span, duration)) {
+        return null;
+      }
+      if (view === 'take') {
+        const displayedBoxId = activeVideo?.dataset?.box || boxes[editor.selected]?.id || null;
+        if (displayedBoxId && span.id !== displayedBoxId) return null;
+      }
+    }
+    const boxIndex = boxes.findIndex((b) => b.id === span.id);
+    if (boxIndex < 0 || !editor.isClipRendered?.(boxIndex)) return null;
+    const box = boxes[boxIndex];
+    if (box.freeze || editor.statusOf?.(box)?.stack?.file) return null;
+    const clipStart = tracks.startFrame(editor.state, box.id, duration);
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const played = Math.max(1, renderedFrames(editor.state, boxIndex));
+    const trimOut = Number.isInteger(box.trim_out) && box.trim_out > 0
+      ? Math.min(played, box.trim_out)
+      : played;
+    const maxLocal = Math.max(0, trimOut - 1);
+    const minLocal = Math.min(trimIn, maxLocal);
+    const rawLocal = trimIn + Math.round(globalFrame - clipStart);
+    const frame = Math.max(minLocal, Math.min(maxLocal, rawLocal));
+    return { boxIndex, box, frame, clipNum: boxIndex + 1 };
+  }
+
+  _canGrabFrame() {
+    if (this._grabFrameBusy) return false;
+    return Boolean(this._resolveClipGrabTarget() || this._activeCaptureVideo());
+  }
+
+  _grabFrameTooltip() {
+    if (this._grabFrameBusy) return 'Grabbing frame…';
+    if (this._canGrabFrame()) {
+      const shortcut = this._grabFrameShortcutLabel();
+      return shortcut
+        ? `Grab current frame as PNG or save to Stills (${shortcut} to download PNG)`
+        : 'Grab current frame as PNG or save to Stills';
+    }
+    return 'Grab frame unavailable: move playhead onto a rendered clip or load a video first';
+  }
+
+  _saveGrabbedFrameToPictures(editor, file, title) {
+    if (!editor?.state || !file?.filename) {
+      throw new Error('Could not save grabbed frame to Stills.');
+    }
+    const [slot] = addPictures(editor.state, [{ file }]);
+    const picture = editor.state.pictures?.find((item) => item.slot === slot);
+    if (picture && title) picture.title = title;
+    editor.commit?.();
+    editor.host?.undoStep?.();
+    editor.renderRefmods?.();
+    return slot;
+  }
+
+  async _extractClipFrame(editor, boxId, frame) {
+    const payload = {
+      name: editor.host?.sequenceName?.() ?? '',
+      timeline: serialize(editor.state),
+      box: boxId,
+      frame,
+    };
+    let res;
+    if (typeof editor.host?.extractPatchFrame === 'function') {
+      res = await editor.host.extractPatchFrame(payload);
+    } else if (typeof globalThis.fetch === 'function') {
+      const resp = await globalThis.fetch('/h3c/patches/extract-frame', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      res = await resp.json();
+    } else {
+      throw new Error('Frame extraction endpoint is unavailable.');
+    }
+    if (!res?.ok || !res.file?.filename) {
+      throw new Error(res?.error || `Could not extract frame f${frame}.`);
+    }
+    return res;
+  }
+
+  _downloadFileUrl(url, filename) {
+    const anchor = el('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body?.append?.(anchor);
+    anchor.click?.();
+    anchor.remove?.();
+  }
+
+  _defaultViewUrl(file) {
+    if (!file?.filename) return '';
+    const q = new URLSearchParams({
+      filename: file.filename,
+      type: file.type || 'output',
+      subfolder: file.subfolder || '',
+    });
+    return `/view?${q.toString()}`;
+  }
+
+  async _captureVideoFramePng(video) {
+    const width = Math.max(1, Math.round(Number(video.videoWidth) || Number(video.width) || 0));
+    const height = Math.max(1, Math.round(Number(video.videoHeight) || Number(video.height) || 0));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx) throw new Error('Canvas 2D context is unavailable.');
+    ctx.drawImage(video, 0, 0, width, height);
+    if (typeof canvas.toBlob === 'function') {
+      const blob = await new Promise((resolve, reject) => {
+        try {
+          canvas.toBlob((result) => {
+            if (result) resolve(result);
+            else reject(new Error('Could not encode video frame as PNG.'));
+          }, 'image/png');
+        } catch (err) {
+          reject(err);
+        }
+      });
+      return { blob, dataUrl: null };
+    }
+    if (typeof canvas.toDataURL === 'function') {
+      const dataUrl = canvas.toDataURL('image/png');
+      return { blob: null, dataUrl };
+    }
+    throw new Error('Canvas PNG export is unavailable.');
+  }
+
+  async grabCurrentFrame({ mode = 'download' } = {}) {
+    if (this._grabFrameBusy) return null;
+    const host = this.host;
+    if (!host || this.root?.hidden) return null;
+    const editor = host.editor;
+    if (mode === 'stills' && editor?.readOnly?.length) {
+      this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+      return null;
+    }
+    const clipTarget = this._resolveClipGrabTarget();
+    const videoEl = clipTarget ? null : this._activeCaptureVideo();
+    if (!clipTarget && !videoEl) {
+      this._announceGrabStatus('No rendered clip or loaded video frame available to grab.', { error: true });
+      return null;
+    }
+    const token = (this._grabFrameToken = (this._grabFrameToken ?? 0) + 1);
+    const isStale = () => this._grabFrameToken !== token || this.host !== host || Boolean(this.root?.hidden);
+    this._grabFrameBusy = true;
+    this.syncTransport?.();
+    this._announceGrabStatus(mode === 'stills' ? 'Saving frame to Stills…' : 'Grabbing frame…', { autoHideMs: 0 });
+    try {
+      if (clipTarget) {
+        const extracted = await this._extractClipFrame(editor, clipTarget.box.id, clipTarget.frame);
+        if (isStale()) return null;
+        if (mode === 'stills') {
+          if (editor?.readOnly?.length) {
+            this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+            return null;
+          }
+          const slot = this._saveGrabbedFrameToPictures(editor, extracted.file, `Clip ${clipTarget.clipNum} · f${clipTarget.frame}`);
+          this._announceGrabStatus(`Saved Clip ${clipTarget.clipNum} frame f${clipTarget.frame} to Stills (@${slot}).`);
+          return { ...extracted.file, slot };
+        }
+        const url = host.viewUrl?.(extracted.file)
+          ?? editor.host?.viewUrl?.(extracted.file)
+          ?? this._defaultViewUrl(extracted.file);
+        this._downloadFileUrl(url, `clip_${clipTarget.clipNum}_f${clipTarget.frame}.png`);
+        this._announceGrabStatus(`Downloaded Clip ${clipTarget.clipNum} frame f${clipTarget.frame} as PNG.`);
+        return extracted.file;
+      }
+
+      const frameNum = Math.max(0, this.currentPlayheadFrame());
+      const filename = `frame_f${frameNum}.png`;
+      const { blob, dataUrl } = await this._captureVideoFramePng(videoEl);
+      if (isStale()) return null;
+      if (mode === 'stills') {
+        if (editor?.readOnly?.length) {
+          this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+          return null;
+        }
+        const uploadFn = typeof editor?.host?.uploadPicture === 'function'
+          ? (file) => editor.host.uploadPicture(file)
+          : typeof host.uploadPicture === 'function'
+            ? (file) => host.uploadPicture(file)
+            : typeof editor?.host?.importGuide === 'function'
+              ? (file) => editor.host.importGuide(file)
+              : typeof host.importGuide === 'function'
+                ? (file) => host.importGuide(file)
+                : null;
+        if (!uploadFn) {
+          throw new Error('Saving to Stills is unavailable.');
+        }
+        let uploadBlob = blob;
+        if (!uploadBlob && dataUrl && typeof globalThis.fetch === 'function') {
+          uploadBlob = await (await globalThis.fetch(dataUrl)).blob();
+          if (isStale()) return null;
+        }
+        if (!uploadBlob) throw new Error('Could not encode video frame for Stills import.');
+        const fileObj = typeof File === 'function'
+          ? new File([uploadBlob], filename, { type: 'image/png' })
+          : uploadBlob;
+        const uploaded = await uploadFn(fileObj);
+        if (isStale()) return null;
+        if (editor?.readOnly?.length) {
+          this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+          return null;
+        }
+        const savedFile = uploaded?.file ?? uploaded;
+        const slot = this._saveGrabbedFrameToPictures(editor, savedFile, `Frame f${frameNum}`);
+        this._announceGrabStatus(`Saved frame f${frameNum} to Stills (@${slot}).`);
+        return { ...savedFile, slot };
+      }
+
+      if (blob && typeof URL?.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          this._downloadFileUrl(objectUrl, filename);
+        } finally {
+          const revokeTimer = setTimeout(() => URL.revokeObjectURL?.(objectUrl), 1000);
+          revokeTimer?.unref?.();
+        }
+      } else if (dataUrl) {
+        this._downloadFileUrl(dataUrl, filename);
+      } else {
+        throw new Error('Could not create PNG download URL.');
+      }
+      this._announceGrabStatus(`Downloaded frame f${frameNum} as PNG.`);
+      return { filename, source: 'canvas' };
+    } catch (error) {
+      if (isStale()) return null;
+      const msg = error?.name === 'SecurityError'
+        ? 'Cannot capture video frame due to cross-origin (CORS) restrictions.'
+        : (error?.message ?? String(error));
+      this._announceGrabStatus(msg, { error: true });
+      return null;
+    } finally {
+      if (this._grabFrameToken === token) {
+        this._grabFrameBusy = false;
+        if (!isStale()) this.syncTransport?.();
+      }
+    }
+  }
+
   syncTransport() {
     if (!this.transport) return;
     const editor = this.host?.editor;
@@ -8636,6 +9227,10 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    this._syncGrabFrameMenuItems();
+    if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+      this.closeGrabFrameMenu();
+    }
     if (!playing) {
       this.transport.updateAudioLevel?.(null);
     }
@@ -10035,6 +10630,10 @@ export class Studio {
         else prev.release?.();
       }
       this.sequencePlayer = player;
+      const syncReady = () => this.syncTransport?.();
+      for (const slot of player._slots ?? []) {
+        for (const type of ['loadeddata', 'canplay', 'emptied']) slot?.addEventListener?.(type, syncReady);
+      }
       this.setScreen(player.root);
     }
     this.syncVideoLoop(player);
@@ -10093,6 +10692,10 @@ export class Studio {
         onWipeChange: (wipe) => { this._compareWipe = wipe; },
       });
       this.comparePlayer = player;
+      const syncReady = () => this.syncTransport?.();
+      for (const media of [player.videoA, player.videoB]) {
+        for (const type of ['loadeddata', 'canplay', 'emptied']) media?.addEventListener?.(type, syncReady);
+      }
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
@@ -10162,6 +10765,8 @@ export class Studio {
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
+    const syncReady = () => this.syncTransport?.();
+    for (const type of ['loadeddata', 'canplay', 'emptied']) video.addEventListener(type, syncReady);
     video.addEventListener('pause', () => {
       const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
       if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
