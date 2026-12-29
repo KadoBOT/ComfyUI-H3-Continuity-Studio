@@ -5,7 +5,7 @@ import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=767f832d1666';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import {freeAudioSlot} from './h3c_voices.mjs?v=91f458aa5d19';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=cf039971c218';
@@ -69,10 +69,10 @@ function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOutSec) {
       refs.gainBar.style.top = `${yPct.toFixed(2)}%`;
     }
     if (refs.fadeInHandle?.style) {
-      refs.fadeInHandle.style.left = `calc(${inPct.toFixed(2)}% - ${inPct > 0 ? 6 : 0}px)`;
+      refs.fadeInHandle.style.left = `calc(${inPct.toFixed(2)}% - ${inPct > 0 ? 12 : 0}px)`;
     }
     if (refs.fadeOutHandle?.style) {
-      refs.fadeOutHandle.style.right = `calc(${outPct.toFixed(2)}% - ${outPct > 0 ? 6 : 0}px)`;
+      refs.fadeOutHandle.style.right = `calc(${outPct.toFixed(2)}% - ${outPct > 0 ? 12 : 0}px)`;
     }
   }
 }
@@ -701,6 +701,7 @@ export class AudioLanes {
       attachAccessibleSlider(gainBar, {
         handleKey: `audio-gain-${slot}`,
         label: `Audio @${slot} gain`,
+        orientation: 'vertical',
         hintKind: 'audioGain',
         isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
         getMin: () => model.AUDIO_GAIN_MIN_DB,

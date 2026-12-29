@@ -74,3 +74,35 @@ test('Timeline handles and markers keep 24px outer hit boxes without clip-path o
   assert.match(tl, /\.h3ct-tile-relink\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.doesNotMatch(tl, /\.h3ct-tile-relink\s*\{[^}]*!important/i);
 });
+
+test('Audio lane controls meet 24px target tokens and preserve muted/dimmed label contrast without whole-clip opacity', () => {
+  const tl = readWeb('h3c_timeline_editor.mjs');
+
+  assert.match(tl, /\.h3ct-audio-lane-controls\s*\{[^}]*gap:\s*var\(--h3c-target-gap,\s*4px\)/i);
+  const laneBtnRule = /\.h3ct-audio-lane-btn\s*\{[^}]*\}/.exec(tl)?.[0] ?? '';
+  assert.match(laneBtnRule, /width:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(laneBtnRule, /height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(laneBtnRule, /min-width:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(laneBtnRule, /min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+
+  const gainBarRule = /\.h3ct-audio-gain-bar\s*\{[^}]*\}/.exec(tl)?.[0] ?? '';
+  assert.match(gainBarRule, /height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(gainBarRule, /left:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/i);
+  assert.match(gainBarRule, /right:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/i);
+
+  const fadeHandleRule = /\.h3ct-audio-fade-handle\s*\{[^}]*\}/.exec(tl)?.[0] ?? '';
+  assert.match(fadeHandleRule, /width:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(fadeHandleRule, /height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(fadeHandleRule, /background:\s*transparent/i);
+
+  // Muted, dimmed, and disabled clips must not apply whole-clip opacity that degrades label contrast
+  const mutedClipRule = /\.h3ct-audio-lane\.is-muted\s+\.h3ct-audio-clip[^{]*\{[^}]*\}/.exec(tl)?.[0] ?? '';
+  assert.ok(mutedClipRule, 'muted/dimmed clip rule exists');
+  assert.doesNotMatch(mutedClipRule, /opacity:/i);
+  assert.match(mutedClipRule, /background:\s*#1f272b/i);
+  assert.match(mutedClipRule, /border-color:\s*#53656c/i);
+  assert.match(mutedClipRule, /border-style:\s*dashed/i);
+  assert.doesNotMatch(tl, /\.h3ct-audio-clip\.disabled\s*\{[^}]*opacity:/i);
+  assert.match(tl, /\.h3ct-audio-lane\.is-muted\s+\.h3ct-audio-label[^{]*\{[^}]*color:\s*#d7e2e6/i);
+});
+

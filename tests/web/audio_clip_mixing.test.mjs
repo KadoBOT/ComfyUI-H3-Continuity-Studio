@@ -175,13 +175,18 @@ test('AudioLanes volume bar and fade handles support keyboard nudging and synchr
   const fadeOutHandle = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-out' && n.dataset.audioSlot === 'audio4');
   assert.ok(gainBar && fadeInHandle && fadeOutHandle);
   assert.equal(gainBar.getAttribute('role'), 'slider');
+  assert.equal(gainBar.getAttribute('aria-orientation'), 'vertical');
   assert.equal(fadeInHandle.getAttribute('role'), 'slider');
+  assert.equal(fadeInHandle.getAttribute('aria-orientation'), 'horizontal');
   assert.equal(fadeOutHandle.getAttribute('role'), 'slider');
+  assert.equal(fadeOutHandle.getAttribute('aria-orientation'), 'horizontal');
 
   // ArrowDown lowers gain by 1 dB, Shift+ArrowDown lowers by 6 dB
   gainBar.dispatchEvent({type: 'keydown', key: 'ArrowDown', shiftKey: true, preventDefault() {}, stopPropagation() {}});
   assert.equal(clip.gain_db, -6);
   assert.equal(editor.commits, 1);
+  const gainBarAfter = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+  assert.equal(gainBarAfter.getAttribute('aria-orientation'), 'vertical');
 
   // Synchronized inspector reflects -6 dB
   const gainInput = all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Gain (dB)');
@@ -191,6 +196,8 @@ test('AudioLanes volume bar and fade handles support keyboard nudging and synchr
   const fadeInLive = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-in' && n.dataset.audioSlot === 'audio4');
   fadeInLive.dispatchEvent({type: 'keydown', key: 'ArrowRight', shiftKey: true, preventDefault() {}, stopPropagation() {}});
   assert.equal(clip.fade_in_sec, 1);
+  const fadeInAfter = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-in' && n.dataset.audioSlot === 'audio4');
+  assert.equal(fadeInAfter.style.left, 'calc(12.50% - 12px)');
   const fadeInInput = all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Fade in (s)');
   assert.equal(Number(fadeInInput.value), 1);
 
@@ -200,6 +207,8 @@ test('AudioLanes volume bar and fade handles support keyboard nudging and synchr
   fadeOutInput.dispatchEvent({type: 'change'});
   assert.equal(clip.fade_out_sec, 7);
   assert.equal(Number(fadeOutInput.value), 7);
+  const fadeOutAfter = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-out' && n.dataset.audioSlot === 'audio4');
+  assert.equal(fadeOutAfter.style.right, 'calc(87.50% - 12px)');
 });
 
 test('AudioLanes pointer drag on volume bar and fade handles updates overlay live and commits single undo step', () => {
