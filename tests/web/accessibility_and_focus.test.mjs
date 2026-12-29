@@ -143,7 +143,7 @@ test('Studio track clamp uses viewport-scaled clamp and overlay/mobile drawer tr
   document.body.append(studio.root);
 
   const css = document.getElementById('h3cx-style')?.textContent ?? '';
-  assert.match(css, /\.h3cx-track\s*\{[^}]*clamp\(168px,\s*var\(--h3cx-track-h,\s*min\(28vh,\s*220px\)\),\s*60vh\)/);
+  assert.match(css, /\.h3cx-track\s*\{[^}]*clamp\(168px,\s*var\(--h3cx-track-h,\s*min\(30vh,\s*252px\)\),\s*60vh\)/);
   assert.equal(studio.paneLimits('track').min, 168);
 
   // Focus overlay handoff and restore
