@@ -1839,6 +1839,7 @@ export class ExpandedTimeline {
     this._composerDraggedPos = null;
 
     // Inline card video playback state
+    this.playbackRate = 1;
     this._playingBoxId = null;
     this._playingKey = null;
     this._playingLayerId = null;
@@ -8642,6 +8643,9 @@ export class ExpandedTimeline {
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
+      const rate = this._effectivePlaybackRate();
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
       body.append(vid);
@@ -9933,6 +9937,29 @@ export class ExpandedTimeline {
 
   // ==================== INLINE PLAYBACK & TRANSPORT ====================
 
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    if (this._inlineVideoEl) {
+      this._inlineVideoEl.defaultPlaybackRate = next;
+      this._inlineVideoEl.playbackRate = next;
+    }
+    const compVid = this._composerEl?.querySelector?.('[data-bridge-preview-video]');
+    if (compVid) {
+      compVid.defaultPlaybackRate = next;
+      compVid.playbackRate = next;
+    }
+    return next;
+  }
+
   isInlinePlaying() {
     return Boolean((this._playingBoxId || this._playingKey) && this._inlineVideoEl);
   }
@@ -9996,8 +10023,12 @@ export class ExpandedTimeline {
       }
       const compVid = this._composerEl?.querySelector?.(`[data-bridge-preview-video="${before}"]`);
       if (compVid) {
-        if (compVid.paused) compVid.play?.()?.catch?.(() => {});
-        else compVid.pause?.();
+        if (compVid.paused) {
+          const rate = this._effectivePlaybackRate();
+          compVid.defaultPlaybackRate = rate;
+          compVid.playbackRate = rate;
+          compVid.play?.()?.catch?.(() => {});
+        } else compVid.pause?.();
         return true;
       }
       if (brSt?.video?.file) {
@@ -10060,6 +10091,42 @@ export class ExpandedTimeline {
     return true;
   }
 
+  startInlinePlayback() {
+    if (this.isInlinePlaying()) return this._inlineVideoEl;
+    if (!this._spans) return null;
+    if (this._selectedBridgeBefore) {
+      const before = this._selectedBridgeBefore;
+      const brEntry = this._bridgeNodes.get(before) ?? null;
+      const brSpan = this._spans.bridgeSpans?.[before] ?? brEntry?.descriptor ?? null;
+      const brSt = this.editor?.bridgeStatusOf?.(before) ?? null;
+      if (brSpan && brEntry && brSt?.video?.file) {
+        this._playBridge(brSpan, brEntry.card, brEntry.thumb);
+        return this._inlineVideoEl;
+      }
+    }
+    const idx = this._activeClipIndex();
+    if (idx != null) {
+      const box = this.editor?.state?.boxes?.[idx];
+      const spanItem = box ? this._spans.boxSpans[box.id] : null;
+      const entry = box ? this._videoNodes.get(box.id) : null;
+      if (box && spanItem && entry) {
+        const pickedLayerId = this.editor?.picked ?? null;
+        if (pickedLayerId && this.editor?.videoStatusOf?.(box, pickedLayerId)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
+          return this._inlineVideoEl;
+        }
+        if (this.editor?.statusOf?.(box)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb);
+          return this._inlineVideoEl;
+        }
+      }
+    }
+    if (this.togglePlaybackAtPlayhead()) {
+      return this._inlineVideoEl;
+    }
+    return null;
+  }
+
   _playBridge(spanItem, cardEl = null, thumbEl = null) {
     const editor = this.editor;
     if (!editor || !spanItem) return;
@@ -10089,6 +10156,9 @@ export class ExpandedTimeline {
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
+      const rate = this._effectivePlaybackRate();
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
@@ -10154,6 +10224,9 @@ export class ExpandedTimeline {
       vid.loop = !isTrimmed;
       vid.playsInline = true;
       vid.preload = 'auto';
+      const rate = this._effectivePlaybackRate();
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';

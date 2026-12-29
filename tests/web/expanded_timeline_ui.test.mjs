@@ -2332,3 +2332,205 @@ test('ExpandedTimeline._scrubStart caches rulerTrack bounds, coalesces pointermo
   }
 });
 
+test('ExpandedTimeline propagates playbackRate on open, live updates, inline clip/bridge/composer videos, and trimmed loop boundaries', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  // Provide rendered videos for clip c1 (trimmed) and bridge before c3
+  editor.state.boxes[0].trim_in = 12;
+  editor.state.boxes[0].trim_out = 60;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  editor.bridgeStatusOf = (before) => (before === 'c3'
+    ? { video: { file: { filename: 'bridge_c3.mp4', type: 'output' } } }
+    : null);
+  studio.host = host;
+  studio.borrow();
+
+  try {
+    // 1. Set 2x in compact mode, then open Expanded Timeline -> rate syncs into expandedTimeline
+    assert.equal(studio.setPlaybackRate(2), 2);
+    studio.setTimelineExpanded(true);
+    const et = editor.expandedTimeline;
+    assert.equal(et.playbackRate, 2, 'applyTimelineExpanded syncs Studio playbackRate into ExpandedTimeline');
+
+    // Clamp checks on ExpandedTimeline.setPlaybackRate
+    assert.equal(et.setPlaybackRate(0.1), 0.25);
+    assert.equal(et.setPlaybackRate(10), 4);
+    assert.equal(et.setPlaybackRate(null), 1);
+    assert.equal(et.setPlaybackRate(''), 1);
+    assert.equal(et.setPlaybackRate(NaN), 1);
+    assert.equal(studio.setPlaybackRate(2), 2);
+
+    // 2. Starting inline clip playback applies defaultPlaybackRate and playbackRate = 2
+    editor.select(0);
+    assert.equal(et.toggleSelectedPlayback(), true);
+    const clipVid = et._inlineVideoEl;
+    assert.ok(clipVid, 'inline clip video should be mounted');
+    assert.equal(clipVid.defaultPlaybackRate, 2);
+    assert.equal(clipVid.playbackRate, 2);
+
+    // 3. Live rate change via Studio.setPlaybackRate updates active inline video immediately
+    studio.setPlaybackRate(0.5);
+    assert.equal(et.playbackRate, 0.5);
+    assert.equal(clipVid.defaultPlaybackRate, 0.5);
+    assert.equal(clipVid.playbackRate, 0.5);
+    assert.equal(studio.transport.rateSelect.value, '0.5');
+
+    // 4. Trimmed clip loop boundaries stay respected at rates > 1x
+    studio.setPlaybackRate(2);
+    assert.equal(clipVid.playbackRate, 2);
+    clipVid.currentTime = 60 / model.FPS; // at trim_out
+    clipVid.dispatchEvent({ type: 'timeupdate', target: clipVid });
+    assert.equal(clipVid.currentTime, 12 / model.FPS, 'trimmed clip loops back to trim_in at 2x');
+    assert.equal(clipVid.playbackRate, 2, 'playbackRate remains 2 after trim loop');
+
+    et.stopInlinePlayback();
+    assert.equal(et.isInlinePlaying(), false);
+
+    // 5. Inline bridge playback applies active rate and updates live
+    const brSpan = et._spans?.bridgeSpans?.c3;
+    const brEntry = et._bridgeNodes.get('c3');
+    assert.ok(brSpan && brEntry, 'bridge c3 span and node should exist');
+    et._playBridge(brSpan, brEntry.card, brEntry.thumb);
+    const bridgeVid = et._inlineVideoEl;
+    assert.ok(bridgeVid, 'inline bridge video should be mounted');
+    assert.equal(bridgeVid.defaultPlaybackRate, 2);
+    assert.equal(bridgeVid.playbackRate, 2);
+    studio.setPlaybackRate(1.5);
+    assert.equal(bridgeVid.defaultPlaybackRate, 1.5);
+    assert.equal(bridgeVid.playbackRate, 1.5);
+    et.stopInlinePlayback();
+
+    // 6. Composer bridge preview video applies active rate on creation and live updates
+    et.openBridgeComposer('c3', brSpan.boxIndex, brEntry.card);
+    const compVid = et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]');
+    assert.ok(compVid, 'composer bridge preview video should be created');
+    assert.equal(compVid.defaultPlaybackRate, 1.5);
+    assert.equal(compVid.playbackRate, 1.5);
+    studio.setPlaybackRate(0.75);
+    assert.equal(compVid.defaultPlaybackRate, 0.75);
+    assert.equal(compVid.playbackRate, 0.75);
+    et.closeComposer();
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
+test('Studio.shuttle handles J/K/L directly in Expanded Timeline without collapsing, updates badges, and resets on rate change or stop', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  try {
+    studio.setPlaybackRate(1.5);
+    assert.equal(studio.isTimelineExpanded(), true);
+
+    // 1. Forward shuttle (L): starts inline playback and cycles 1x -> 2x -> 4x without collapsing
+    studio.shuttle(1);
+    assert.equal(studio.isTimelineExpanded(), true, 'L must not collapse Expanded Timeline');
+    assert.equal(et.isInlinePlaying(), true, 'L starts inline playback when idle');
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(et._inlineVideoEl.playbackRate, 1);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+
+    studio.shuttle(1);
+    assert.equal(studio.isTimelineExpanded(), true);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(et._inlineVideoEl.playbackRate, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
+
+    studio.shuttle(1);
+    assert.equal(studio.isTimelineExpanded(), true);
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(et._inlineVideoEl.playbackRate, 4);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '4×');
+
+    // 2. Selecting a fixed playback speed while at 4x shuttle clears shuttle badge and updates inline rate
+    studio.setPlaybackRate(0.5);
+    assert.equal(studio.isTimelineExpanded(), true);
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(et._inlineVideoEl.playbackRate, 0.5);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.rateSelect.value, '0.5');
+
+    // Ramp back to 2x shuttle, then stop inline playback directly -> shuttleSpeed resets and badges clear
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    et.stopInlinePlayback();
+    assert.equal(et.isInlinePlaying(), false);
+    assert.equal(studio.shuttleSpeed, 0, 'stopping inline playback resets shuttleSpeed');
+    assert.equal(et.playbackRate, 0.5, 'base playback rate is preserved');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+
+    // 3. Reverse shuttle (J): pauses inline playback and steps playhead backward at -1x -> -2x -> -4x
+    studio.shuttle(1);
+    assert.equal(et.isInlinePlaying(), true);
+    editor.setPlayhead(10);
+
+    studio.shuttle(-1);
+    assert.equal(studio.isTimelineExpanded(), true, 'J must not collapse Expanded Timeline');
+    assert.equal(et.isInlinePlaying(), false, 'J stops inline video playback');
+    assert.equal(studio.shuttleSpeed, -1);
+    assert.equal(editor.playheadFrame, 9);
+    assert.equal(studio.transport.revSpeedEl.hidden, false);
+    assert.equal(studio.transport.revSpeedEl.textContent, '1×');
+
+    studio.shuttle(-1);
+    assert.equal(studio.shuttleSpeed, -2);
+    assert.equal(editor.playheadFrame, 8);
+    assert.equal(studio.transport.revSpeedEl.textContent, '2×');
+
+    studio.shuttle(-1);
+    assert.equal(studio.shuttleSpeed, -4);
+    assert.equal(editor.playheadFrame, 7);
+    assert.equal(studio.transport.revSpeedEl.textContent, '4×');
+
+    // 4. Stop shuttle (K): stops reverse shuttle, clears badges, preserves user's chosen rateSelect
+    studio.shuttle(0);
+    assert.equal(studio.isTimelineExpanded(), true, 'K must not collapse Expanded Timeline');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio._reverseTimer, null);
+    assert.equal(studio.transport.revSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.rateSelect.value, '0.5');
+
+    // 5. Reverse shuttle stops cleanly when reaching frame 0
+    editor.setPlayhead(1);
+    studio.shuttle(-1);
+    assert.equal(editor.playheadFrame, 0);
+    assert.equal(studio.shuttleSpeed, 0, 'reverse shuttle resets shuttleSpeed at frame 0');
+    assert.equal(studio._reverseTimer, null);
+    assert.equal(studio.transport.revSpeedEl.hidden, true);
+
+    // 6. Unrendered clips: L does not collapse, J still steps playhead backward while staying expanded
+    editor.statusOf = () => null;
+    editor.bridgeStatusOf = () => null;
+    studio.shuttle(1);
+    assert.equal(studio.isTimelineExpanded(), true, 'L with no playable video must stay expanded');
+    assert.equal(studio.shuttleSpeed, 0);
+
+    editor.setPlayhead(5);
+    studio.shuttle(-1);
+    assert.equal(studio.isTimelineExpanded(), true, 'J with no playable video must stay expanded');
+    assert.equal(editor.playheadFrame, 4, 'J still steps playhead backward when clips exist');
+    assert.equal(studio.shuttleSpeed, -1);
+    studio.shuttle(0);
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
+
