@@ -1044,11 +1044,165 @@ class TestAudioSourceTake(unittest.TestCase):
         d_before_alt1_touched = bridges.edge_digest(self.folder, _tl(ast_a=alt1_t), 0, seg_a, "before", manifest)
         self.assertNotEqual(d_before_alt1_touched, d_before_alt1)
 
-    def test_track_output_fingerprint_invalidates_on_audio_source_take_and_stack_rebuild(self):
+    def test_resolve_patch_audio_window_partial_coverage_native_latents(self):
+        # 1. Partial-origin native take with audio_origin > 0 and audio_ctx > 0 when clip_start_frame < audio_origin
+        audio_ctx = 12
+        audio_origin = 20
+        audio_played = 44  # total 56 frames in safetensors
+        ramped_origin = _make_ramped_audio_latent(audio_ctx + audio_played, offset=7.0)
+        origin_entry = _write_segment(
+            self.folder, "seg_origin", coded(audio_played, 0, SIZE), 0.3,
+            created="2026-12-01T18:30:01", index=10, box_id="orig_p",
+            context_frames=audio_ctx, played=audio_played,
+            audio_latent=ramped_origin,
+            extra={"patch_origin_frame": audio_origin},
+        )
+        clip_start = 10
+        req_frames = 40  # [10, 50): overlaps [20, 50) -> 30 frames from src_start_l=12
+        expected_ticks = timing.ticks_for_frames(req_frames)
+        ref = torch.zeros((1, 32, 2, expected_ticks), dtype=torch.float32)
+        resolved = timeline_node._resolve_patch_audio_window(
+            self.folder, origin_entry, clip_start, req_frames,
+            expected_ticks=expected_ticks, audio_vae=None, ref_tensor=ref, patch_id="p_origin",
+        )
+        pad_ticks = round((audio_origin - clip_start) * timing.AUDIO_TICKS_PER_SECOND / timing.FPS)
+        src_t0 = round(audio_ctx * timing.AUDIO_TICKS_PER_SECOND / timing.FPS)
+        copy_ticks = min(timing.ticks_for_frames(50 - audio_origin), expected_ticks - pad_ticks)
+        self.assertEqual(tuple(resolved.shape), (1, 32, 2, expected_ticks))
+        self.assertEqual(float(resolved[..., :pad_ticks].abs().max()), 0.0)
+        self.assertTrue(torch.allclose(
+            resolved[..., pad_ticks:pad_ticks + copy_ticks],
+            ramped_origin[:1, ..., src_t0:src_t0 + copy_ticks],
+        ))
+
+        # 2. Short-tail native take shorter than clip_start_frame + frames (audio_vae=None -> zero VAE calls)
+        short_frames = 22
+        ramped_short = _make_ramped_audio_latent(short_frames, offset=19.0)
+        short_entry = _write_segment(
+            self.folder, "seg_short_tail", coded(short_frames, 1, SIZE), 0.35,
+            created="2026-12-01T18:30:02", index=11, box_id="short_p",
+            context_frames=0, played=short_frames,
+            audio_latent=ramped_short,
+        )
+        req_long = 56
+        expected_long_ticks = timing.ticks_for_frames(req_long)
+        ref_long = torch.zeros((1, 32, 2, expected_long_ticks), dtype=torch.float32)
+        resolved_short = timeline_node._resolve_patch_audio_window(
+            self.folder, short_entry, 0, req_long,
+            expected_ticks=expected_long_ticks, audio_vae=None, ref_tensor=ref_long, patch_id="p_short",
+        )
+        avail_ticks = int(ramped_short.shape[-1])
+        self.assertEqual(tuple(resolved_short.shape), (1, 32, 2, expected_long_ticks))
+        self.assertTrue(torch.allclose(resolved_short[..., :avail_ticks], ramped_short[:1]))
+        self.assertEqual(float(resolved_short[..., avail_ticks:].abs().max()), 0.0)
+
+        # 3. Dynamic (ref.shape[1], ref.shape[2]) preserved when fallback returns zeros
+        custom_ref = torch.zeros((1, 16, 4, 20), dtype=torch.float32)
+        zeros_out = timeline_node._resolve_patch_audio_window(
+            self.folder, None, 0, 12,
+            expected_ticks=20, audio_vae=None, ref_tensor=custom_ref, patch_id="p_none",
+        )
+        self.assertEqual(tuple(zeros_out.shape), (1, 16, 4, 20))
+
+    def test_latentless_base_with_context_frames_and_native_audio_override(self):
+        played = 90  # allows prefix + suffix pins in ai_chunk and full-clip in audio_patch
+        base_ctx = 39
+        base_created = "2026-12-01T18:40:01"
+        audio_created = "2026-12-01T18:40:02"
+
+        # Imported segment carrying context_frames=39 (mp4 + waveform-only .safetensors, no video/audio latents)
+        base_entry = _write_imported_segment(
+            self.folder, "seg_latentless", coded(played, 0, SIZE), 0.90,
+            created=base_created, index=1, box_id="a",
+        )
+        base_entry["context_frames"] = base_ctx
+        self.assertFalse(store.has_segment_latents(self.folder, base_entry))
+        self.assertTrue(store.has_segment_media(self.folder, base_entry))
+
+        override_audio = _make_ramped_audio_latent(played, offset=22.0)
+        audio_entry = _write_segment(
+            self.folder, "seg_native_aud", coded(played, 1, SIZE), 0.25,
+            created=audio_created, index=2, box_id="aud", context_frames=0, played=played,
+            audio_latent=override_audio,
+        )
+        manifest = {"version": 1, "name": "seq", "segments": [base_entry, audio_entry], "patches": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        fake_core = FakeCoreNodes()
+        fake_vae = _FakeVideoVAE()
+        clip = RecordingClip()
+        known = {"width": SIZE, "height": SIZE, "context_frames": 22, "carry_audio": True}
+
+        # 1. _render_audio_patch: audio_vae NOT called for base audio, and alignment uses eff_base_ctx=0
+        ap_spec = {
+            "id": "ap_ll",
+            "kind": "audio_patch",
+            "in_frame": 20,
+            "out_frame": 40,
+            "audio_mode": "ai_audio_only",
+            "prompt": "Soft wind.",
+            "seed": 11,
+        }
+        doc_ap = document(
+            [box("a", played, "Latentless A.", cut=False, exact=True, audio_source_take=audio_created, patches=[ap_spec])],
+            requires=[patches.FEATURE],
+        )
+        tl_ap = rules.parse(json.dumps(doc_ap))
+        fake_avae = _FakeAudioVAE()
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out_ap = timeline_node.H3C_Timeline._render_audio_patch(
+                0, ap_spec, tl_ap, name="seq", folder=self.folder, manifest=manifest,
+                by_index={1: base_entry, 2: audio_entry}, is_done=lambda i, e: True,
+                known=known, ref_image_size=SIZE, complete=True, media=lambda p, idx: ({}, {}),
+                clip=clip, vae=fake_vae, audio_vae=fake_avae, negative=[], defer_full_video=True,
+            )
+        self.assertEqual(fake_avae.encode_calls, 0)
+        _, sa_ap = out_ap.args[2]["samples"].tensors
+        in_tick = int(out_ap.args[3].timeline["in_tick"])
+        out_tick = int(out_ap.args[3].timeline["out_tick"])
+        # Aligned at clip-local frame 0 (NOT shifted by -39!)
+        self.assertTrue(torch.allclose(sa_ap[..., :in_tick], override_audio[:1, ..., :in_tick]))
+        self.assertTrue(torch.allclose(sa_ap[..., out_tick:override_audio.shape[-1]], override_audio[:1, ..., out_tick:]))
+
+        # 2. _render_ai_chunk_patch: prefix_a & suffix_a aligned with eff_base_ctx=0
+        cp_spec = {
+            "id": "cp_ll",
+            "kind": "ai_chunk",
+            "in_frame": 30,
+            "out_frame": 50,
+            "exit_mode": "keep_ending",
+            "audio_mode": "regenerate",
+            "ref_mode": "no_video_ref",
+            "prompt": "Lantern glows.",
+            "seed": 12,
+        }
+        doc_cp = document(
+            [box("a", played, "Latentless A.", cut=False, exact=True, audio_source_take=audio_created, patches=[cp_spec])],
+            requires=[patches.FEATURE],
+        )
+        tl_cp = rules.parse(json.dumps(doc_cp))
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out_cp = timeline_node.H3C_Timeline._render_ai_chunk_patch(
+                0, cp_spec, tl_cp, name="seq", folder=self.folder, manifest=manifest,
+                by_index={1: base_entry, 2: audio_entry}, is_done=lambda i, e: True,
+                known=known, ref_image_size=SIZE, complete=True, media=lambda p, idx: ({}, {}),
+                clip=clip, vae=fake_vae, audio_vae=None, negative=[], defer_full_video=True,
+            )
+        seg_cp = out_cp.args[3]
+        pw = seg_cp.patch_meta["patch_window"]
+        prefix_frames = pw["edit_start_l"] - pw["output_start_l"]
+        suffix_frames = pw["output_end_l"] - pw["edit_end_l"]
+        expected_prefix = timeline_node._slice_audio_ticks(override_audio, pw["output_start_l"], prefix_frames)
+        expected_suffix = timeline_node._slice_audio_ticks(override_audio, pw["edit_end_l"], suffix_frames)
+        self.assertTrue(torch.allclose(seg_cp.carried_audio, expected_prefix))
+        self.assertTrue(torch.allclose(seg_cp.ending_audio, expected_suffix))
+
+    def test_track_output_fingerprint_and_ensure_with_audio_source_take(self):
         frames = 56
         base_t = "2026-12-01T19:00:01"
         alt1_t = "2026-12-01T19:00:02"
         alt2_t = "2026-12-01T19:00:03"
+        arch_t = "2026-12-01T19:00:04"
 
         seg_a = _write_segment(
             self.folder, "seg_0001", coded(frames, 0, SIZE), 0.85,
@@ -1062,6 +1216,16 @@ class TestAudioSourceTake(unittest.TestCase):
             self.folder, "seg_alt2", coded(frames, 2, SIZE), 0.45,
             created=alt2_t, index=3, box_id="alt2", context_frames=0,
         )
+        # Archived take in takes/ (not present in manifest['segments'])
+        arch_dir = os.path.join(self.folder, "takes", "20261201_190004")
+        os.makedirs(arch_dir, exist_ok=True)
+        arch_entry = _write_segment(
+            arch_dir, "seg_arch", coded(frames, 1, SIZE), 0.55,
+            created=arch_t, index=1, box_id="a", context_frames=0,
+        )
+        with open(os.path.join(arch_dir, "manifest.json"), "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "name": "seq", "segments": [arch_entry]}, fh)
+
         manifest = {"version": 1, "name": "seq", "segments": [seg_a, alt1, alt2], "patches": [], "takes": []}
         store.write_manifest(self.folder, manifest)
 
@@ -1079,29 +1243,56 @@ class TestAudioSourceTake(unittest.TestCase):
         tl_plain = _mt_tl(None)
         tl_alt1 = _mt_tl(alt1_t)
         tl_alt2 = _mt_tl(alt2_t)
+        tl_arch = _mt_tl(arch_t)
 
-        fp_plain = track_output.fingerprint(self.folder, tl_plain, manifest, "full")
-        fp_alt1_pre_stack = track_output.fingerprint(self.folder, tl_alt1, manifest, "full")
-        fp_alt2 = track_output.fingerprint(self.folder, tl_alt2, manifest, "full")
+        fp_plain = track_output.fingerprint(self.folder, tl_plain, manifest, "full", crf=18)
+        fp_alt1_pre_stack = track_output.fingerprint(self.folder, tl_alt1, manifest, "full", crf=18)
+        fp_alt2 = track_output.fingerprint(self.folder, tl_alt2, manifest, "full", crf=18)
         self.assertNotEqual(fp_alt1_pre_stack, fp_plain)
         self.assertNotEqual(fp_alt2, fp_alt1_pre_stack)
 
-        # Building stack@a on disk changes the fingerprint
-        stack_entry = stacks.ensure_clip_stack(self.folder, tl_alt1, manifest, 0)
-        self.assertIsNotNone(stack_entry)
-        fp_alt1_with_stack = track_output.fingerprint(self.folder, tl_alt1, manifest, "full")
-        self.assertNotEqual(fp_alt1_with_stack, fp_alt1_pre_stack)
+        # Updating an archived audio_source_take backing file on disk invalidates fingerprint()
+        fp_arch_before = track_output.fingerprint(self.folder, tl_arch, manifest, "full", crf=18)
+        arch_lat = os.path.join(arch_dir, arch_entry["stem"] + ".safetensors")
+        st_arch = os.stat(arch_lat)
+        os.utime(arch_lat, ns=(st_arch.st_atime_ns, st_arch.st_mtime_ns + 5_000_000))
+        fp_arch_after = track_output.fingerprint(self.folder, tl_arch, manifest, "full", crf=18)
+        self.assertNotEqual(fp_arch_after, fp_arch_before)
 
-        # Rebuilding / updating stack@a on disk invalidates the fingerprint
-        stack_mp4 = os.path.join(self.folder, stack_entry["video"]["file"])
-        st = os.stat(stack_mp4)
-        os.utime(stack_mp4, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
-        fp_alt1_rebuilt = track_output.fingerprint(self.folder, tl_alt1, manifest, "full")
-        self.assertNotEqual(fp_alt1_rebuilt, fp_alt1_with_stack)
-
-        # Clearing audio_source_take changes fingerprint back to plain
-        fp_cleared = track_output.fingerprint(self.folder, _mt_tl(None), manifest, "full")
+        # Clearing audio_source_take returns fingerprint to plain
+        fp_cleared = track_output.fingerprint(self.folder, _mt_tl(None), manifest, "full", crf=18)
         self.assertEqual(fp_cleared, fp_plain)
+
+        def _wait_ensure(tl_obj):
+            with mock.patch("h3_continuity.nodes._notify"):
+                rec, building, err = track_output.ensure(self.folder, "seq", tl_obj, store.load_manifest(self.folder), crf=18, mode="full")
+                self.assertEqual(err, "")
+                if building:
+                    job_key = (os.path.normcase(self.folder), "full", "master")
+                    with track_output._LOCK:
+                        th = (track_output._JOBS.get(job_key) or {}).get("thread")
+                    if th is not None:
+                        th.join(timeout=30)
+                        self.assertFalse(th.is_alive())
+            latest = store.load_manifest(self.folder)
+            return latest.get("track_full")
+
+        # Regression 1: track_output.ensure() when stack@a does NOT exist yet retains output on first run
+        self.assertIsNone(stacks.saved(self.folder, "a"))
+        rec1 = _wait_ensure(tl_alt1)
+        self.assertIsNotNone(rec1, "track_output.ensure() must retain output when stack@a is created during build")
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, rec1["file"])))
+        self.assertEqual(rec1["sources"], fp_alt1_pre_stack)
+        # Fingerprint remains invariant after stack@a is built on disk
+        self.assertEqual(track_output.fingerprint(self.folder, tl_alt1, store.load_manifest(self.folder), "full", crf=18), fp_alt1_pre_stack)
+
+        # Regression 2: track_output.ensure() when stack@a is stale (built for alt1, now switching to alt2) retains output on first run
+        self.assertIsNotNone(stacks.saved(self.folder, "a"))
+        rec2 = _wait_ensure(tl_alt2)
+        self.assertIsNotNone(rec2, "track_output.ensure() must retain output when stale stack@a is rebuilt during build")
+        self.assertTrue(os.path.isfile(os.path.join(self.folder, rec2["file"])))
+        self.assertEqual(rec2["sources"], fp_alt2)
+        self.assertNotEqual(rec2["file"], rec1["file"])
 
 
 if __name__ == "__main__":

@@ -1430,47 +1430,69 @@ def _resolve_patch_audio_window(
     ref_tensor,
     patch_id: str,
 ):
-    """Resolve `(1, C, 2, expected_ticks)` audio latents for clip-local `[clip_start_frame, clip_start_frame + frames)`
-    from `audio_entry`. Preserves zero-VAE-reencode slicing whenever saved `.safetensors` latents cover the window
-    (including across differing `context_frames`), falling back to `audio_vae` encoding for imported or latent-less takes."""
+    """Resolve `(1, C, S, expected_ticks)` audio latents for clip-local `[clip_start_frame, clip_start_frame + frames)`
+    from `audio_entry`. Preserves zero-VAE-reencode slicing whenever saved `.safetensors` latents exist (including
+    partial head/tail coverage, non-zero `audio_origin`, and differing `context_frames`), falling back to `audio_vae`
+    encoding for imported or latent-less takes."""
     import torch
-    sliced = _slice_audio_from_entry(audio_dir, audio_entry, clip_start_frame, frames)
-    if sliced is not None:
-        return _fit_audio_latent_ticks(sliced, expected_ticks).to(device=ref_tensor.device, dtype=ref_tensor.dtype)
+
+    ref_c = int(ref_tensor.shape[1])
+    ref_s = int(ref_tensor.shape[2])
+    clip_start = int(clip_start_frame)
+    clip_end = clip_start + int(frames)
 
     audio_ctx = int((audio_entry or {}).get("context_frames") or 0)
     audio_origin = 0 if (audio_entry or {}).get("latent_is_full_clip") else stacks._patch_origin_frame(audio_entry or {})
-    avail_start = max(int(clip_start_frame), audio_origin - audio_ctx)
-    clip_end = int(clip_start_frame) + int(frames)
+    entry_min_clip = audio_origin if audio_origin > 0 else -audio_ctx
+    avail_start = max(clip_start, entry_min_clip)
+
+    if audio_entry is not None and store.has_segment_latents(audio_dir, audio_entry):
+        _, audio_lat = store.load_segment_latents(audio_dir, audio_entry)
+        out_c = int(audio_lat.shape[1])
+        out_s = int(audio_lat.shape[2])
+        total_src_ticks = int(audio_lat.shape[-1])
+        if avail_start >= clip_end or total_src_ticks <= 0:
+            return torch.zeros((1, out_c, out_s, expected_ticks), dtype=ref_tensor.dtype, device=ref_tensor.device)
+        cover_frames = clip_end - avail_start
+        pad_ticks = (
+            max(0, round((avail_start - clip_start) * timing.AUDIO_TICKS_PER_SECOND / timing.FPS))
+            if avail_start > clip_start
+            else 0
+        )
+        src_start_l = audio_ctx + (avail_start - audio_origin)
+        src_t0 = max(0, round(src_start_l * timing.AUDIO_TICKS_PER_SECOND / timing.FPS))
+        want_ticks = timing.ticks_for_frames(cover_frames)
+        src_t1 = min(total_src_ticks, src_t0 + want_ticks)
+        copy_ticks = min(max(0, src_t1 - src_t0), max(0, expected_ticks - pad_ticks))
+        if pad_ticks == 0 and copy_ticks == expected_ticks:
+            return audio_lat[:1, ..., src_t0:src_t0 + expected_ticks].to(
+                device=ref_tensor.device, dtype=ref_tensor.dtype
+            )
+        out = torch.zeros(
+            (1, out_c, out_s, expected_ticks),
+            dtype=ref_tensor.dtype,
+            device=ref_tensor.device,
+        )
+        if copy_ticks > 0:
+            out[..., pad_ticks:pad_ticks + copy_ticks] = audio_lat[:1, ..., src_t0:src_t0 + copy_ticks].to(
+                device=ref_tensor.device, dtype=ref_tensor.dtype
+            )
+        return out
+
     if avail_start >= clip_end:
-        return torch.zeros((1, 32, 2, expected_ticks), dtype=ref_tensor.dtype, device=ref_tensor.device)
+        return torch.zeros((1, ref_c, ref_s, expected_ticks), dtype=ref_tensor.dtype, device=ref_tensor.device)
 
     cover_frames = clip_end - avail_start
     pad_ticks = (
-        max(0, round((avail_start - int(clip_start_frame)) * timing.AUDIO_TICKS_PER_SECOND / timing.FPS))
-        if avail_start > int(clip_start_frame)
+        max(0, round((avail_start - clip_start) * timing.AUDIO_TICKS_PER_SECOND / timing.FPS))
+        if avail_start > clip_start
         else 0
     )
-
-    if avail_start > int(clip_start_frame):
-        sub_sliced = _slice_audio_from_entry(audio_dir, audio_entry, avail_start, cover_frames)
-        if sub_sliced is not None:
-            out = torch.zeros(
-                (1, sub_sliced.shape[1], sub_sliced.shape[2], expected_ticks),
-                dtype=ref_tensor.dtype,
-                device=ref_tensor.device,
-            )
-            end_tick = min(expected_ticks, pad_ticks + int(sub_sliced.shape[-1]))
-            if end_tick > pad_ticks:
-                out[..., pad_ticks:end_tick] = sub_sliced[..., :end_tick - pad_ticks].to(
-                    device=ref_tensor.device, dtype=ref_tensor.dtype
-                )
-            return out
 
     audio_sr = (audio_entry or {}).get("audio_sample_rate")
     wave = store.load_waveform(audio_dir, audio_entry) if (audio_entry is not None and audio_sr) else None
     if wave is None or not audio_sr:
-        return torch.zeros((1, 32, 2, expected_ticks), dtype=ref_tensor.dtype, device=ref_tensor.device)
+        return torch.zeros((1, ref_c, ref_s, expected_ticks), dtype=ref_tensor.dtype, device=ref_tensor.device)
 
     if audio_vae is None:
         raise ValueError(
@@ -4678,6 +4700,7 @@ class H3C_Timeline(io.ComfyNode):
 
         # Build exact zero-VAE-reencode prefix/suffix pins with strictly binary masks (0.0 frozen, 1.0 active;
         # NEVER fractional < 1.0 per Arm B2 GPU spike proof).
+        eff_base_ctx = 0 if base_is_imported else base_ctx
         carried_video = carried_audio = None
         carried_ticks = 0
         prefix_frames = 0
@@ -4690,7 +4713,7 @@ class H3C_Timeline(io.ComfyNode):
                 prefix_a = _resolve_patch_audio_window(
                     audio_dir,
                     audio_entry,
-                    window.output_start_l - base_ctx,
+                    window.output_start_l - eff_base_ctx,
                     prefix_frames,
                     expected_ticks=int(prefix_a.shape[-1]),
                     audio_vae=audio_vae,
@@ -4720,7 +4743,7 @@ class H3C_Timeline(io.ComfyNode):
                 suffix_a = _resolve_patch_audio_window(
                     audio_dir,
                     audio_entry,
-                    window.edit_end_l - base_ctx,
+                    window.edit_end_l - eff_base_ctx,
                     suffix_frames,
                     expected_ticks=int(suffix_a.shape[-1]),
                     audio_vae=audio_vae,
@@ -5002,6 +5025,7 @@ class H3C_Timeline(io.ComfyNode):
         base_ctx = int(base_entry.get("context_frames") or 0)
         base_take = base_entry.get("created")
         base_is_imported = _is_imported_entry(base_entry) or not store.has_segment_latents(base_dir, base_entry)
+        eff_base_ctx = 0 if base_is_imported else base_ctx
         if base_is_imported:
             if not store.has_segment_media(base_dir, base_entry):
                 raise ValueError(
@@ -5018,6 +5042,7 @@ class H3C_Timeline(io.ComfyNode):
                 in_frame=patch["in_frame"],
                 out_frame=patch["out_frame"],
                 max_frames=parsed.max_frames,
+                carry_audio=(not has_audio_override),
             )
         else:
             if not store.has_segment_latents(base_dir, base_entry):
@@ -5062,7 +5087,7 @@ class H3C_Timeline(io.ComfyNode):
             run_audio = _resolve_patch_audio_window(
                 audio_dir,
                 audio_entry,
-                win.output_start_l - base_ctx,
+                win.output_start_l - eff_base_ctx,
                 win.run_frames,
                 expected_ticks=int(run_audio.shape[-1]),
                 audio_vae=audio_vae,

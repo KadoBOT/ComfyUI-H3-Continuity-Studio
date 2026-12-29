@@ -644,18 +644,20 @@ def _is_edited_side(folder, timeline, manifest, index, base_entry):
     return False
 
 
-def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_WINDOW):
+def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_WINDOW, take_index=None):
     """Digest of clip `index`'s bridge-facing edge (`side` is `"before"` or `"after"`): backing take identity,
     visible frame span, freeze/source_take, layers, and any active patches touching the edge."""
     if side not in ("before", "after"):
         raise ValueError(f"bridge edge_digest side must be 'before' or 'after', got {side!r}")
     from . import layers as layers_mod, stacks
+    if take_index is None and folder:
+        take_index = stacks.TakeIndex(folder)
     has_pinned = (
         stacks._box_source_take(timeline, index) is not None
         or stacks._box_freeze(timeline, index) is not None
     )
     if has_pinned or entry is None:
-        resolved = stacks._resolve_base_entry(folder, timeline, manifest, index)
+        resolved = stacks._resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
     else:
         resolved = (folder, entry)
     base_dir, base_entry = resolved if resolved is not None else (folder, None)
@@ -680,7 +682,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
             st = os.stat(vpath)
             base_video_stamp = [base_entry["video"]["file"], st.st_size, st.st_mtime_ns]
     active = (
-        stacks._active_patches(folder, timeline, manifest, index, base_entry)
+        stacks._active_patches(folder, timeline, manifest, index, base_entry, take_index=take_index)
         if (manifest is not None and base_entry is not None)
         else []
     )
@@ -730,6 +732,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
             manifest,
             index,
             base_pair=(base_dir, base_entry) if base_entry is not None else None,
+            take_index=take_index,
         )
         audio_dir, audio_entry = audio_pair if audio_pair is not None else (folder, None)
         audio_lat_stamp = None
