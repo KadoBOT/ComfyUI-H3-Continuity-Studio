@@ -230,6 +230,7 @@ test('the picker edits the picked video', () => {
 
 test("the First picker writes the picked video's first frame", () => {
   const editor = panel(withClips(), [{name: 'image3', kind: 'image', title: 'Kitchen'}]);
+  editor.setTab('box');
   buttonNamed(picker(editor), '1b').click();
   assert.equal(editor.firstField.hidden, false, 'a video of the clip always starts fresh');
   findAll(editor.firstPicker, (node) => node.dataset?.value === 'image3')[0].click();
@@ -250,6 +251,7 @@ test('Generate on a picked video asks for that video', async () => {
 
 test('the switch controls write the switch', () => {
   const editor = panel();
+  editor.setTab('box');
   const settings = editor.videoSettings;
   assert.match(settings.textContent, /Multiple videos/);
   assert.match(settings.textContent, /1b/);
@@ -281,6 +283,7 @@ test('a line across a swap warns while the sound follows the screen', () => {
   doc.dialogue = {cues: [{id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 2, text: 'Hello there.',
     speaker: 'Mara', portrayal: 'on_screen'}]};
   const editor = panel(doc);
+  editor.setTab('box');
   const warning = 'A line crosses the swap at frame 27 while the sound follows the screen, so the voice switches '
     + 'mid-line. Choose one video’s sound for this clip.';
   assert.deepEqual(editor.describe(0).warnings, [warning]);
