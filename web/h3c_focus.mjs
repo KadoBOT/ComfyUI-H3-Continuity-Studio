@@ -10,9 +10,18 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
-function isElementVisibleForFocus(node) {
-  if (!node || node.nodeType !== 1 || node.hidden || node.disabled) return false;
-  if (typeof node.closest === 'function') {
+function isElementVisibleForFocus(node, { stopAt = null } = {}) {
+  if (!node || (node.nodeType != null && node.nodeType !== 1) || node.hidden || node.disabled) return false;
+  for (let cur = node.parentNode; cur && cur !== stopAt; cur = cur.parentNode) {
+    if (cur.hidden) return false;
+    const tag = String(cur.tagName || '').toUpperCase();
+    if (tag === 'DETAILS' && !cur.open && cur.getAttribute?.('open') == null) {
+      if (!(String(node.tagName || '').toUpperCase() === 'SUMMARY' && node.parentNode === cur)) {
+        return false;
+      }
+    }
+  }
+  if (!stopAt && typeof node.closest === 'function') {
     if (node.closest('[hidden]')) return false;
     const closedDetails = node.closest('details:not([open])');
     if (closedDetails && !(String(node.tagName || '').toUpperCase() === 'SUMMARY' && node.parentNode === closedDetails)) {
@@ -24,8 +33,12 @@ function isElementVisibleForFocus(node) {
     if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
   }
   if (typeof node.getClientRects === 'function') {
-    const rects = node.getClientRects();
-    if (rects && rects.length === 0) return false;
+    try {
+      const rects = node.getClientRects();
+      if (rects && rects.length === 0) return false;
+    } catch {
+      // Ignore incomplete test DOM stubs where getClientRects delegates to an unbound getBoundingClientRect.
+    }
   }
   return true;
 }
@@ -62,11 +75,11 @@ export function captureFocusOrigin(preferred = null) {
   return null;
 }
 
-export function restoreFocus(target, fallback = null) {
+export function restoreFocus(target, fallback = null, { stopAt = null } = {}) {
   for (const candidate of [target, fallback]) {
     if (!candidate || typeof candidate !== 'object') continue;
     if (candidate.isConnected === false) continue;
-    if (candidate.hidden || candidate.disabled) continue;
+    if (!isElementVisibleForFocus(candidate, { stopAt })) continue;
     if (safeFocus(candidate)) return true;
   }
   return false;
