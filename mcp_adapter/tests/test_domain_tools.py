@@ -210,10 +210,16 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_corpus_bodies[0]['test_fraction'], 0.3)
         self.assertEqual(captured_corpus_bodies[0]['split_seed'], 7)
 
-        folder_ds = self.tools.h3_export_dataset(folder='Curated', min_rating=3)
+        folder_ds = self.tools.h3_export_dataset(folder='Curated', min_rating=3, dry_run=True)
         self.assertTrue(folder_ds['ok'])
         self.assertEqual(captured_corpus_bodies[1]['folder'], 'Curated')
         self.assertEqual(captured_corpus_bodies[1]['min_rating'], 3)
+        self.assertTrue(captured_corpus_bodies[1]['dry_run'])
+        self.assertFalse(captured_corpus_bodies[0]['dry_run'])
+        self.assertFalse(captured_dataset_body['dry_run'])
+
+        self.tools.h3_export_dataset('p1', dry_run=True)
+        self.assertTrue(captured_dataset_body['dry_run'])
 
         self.route('POST', '/h3c/projects/import', {'project': {'id': 'p3', 'title': 'Imp'}})
         imported = self.tools.h3_project_import_json(exported['archive_json'])

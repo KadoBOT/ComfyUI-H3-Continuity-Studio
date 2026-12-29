@@ -204,12 +204,13 @@ class ProjectTools(ToolGroup):
         include_overlap: bool = True,
         link_mode: Literal['hardlink', 'copy'] = 'hardlink',
         overwrite: bool = False,
+        dry_run: bool = False,
         project_ids: list[str] | None = None,
         folder: str | None = None,
         test_fraction: Annotated[float, Field(ge=0.0, le=0.5)] = 0.25,
         split_seed: int = 42,
     ) -> dict[str, Any]:
-        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`)."""
+        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."""
         provided = sum(
             1 for flag in (project_id is not None, project_ids is not None, folder is not None) if flag
         )
@@ -228,6 +229,7 @@ class ProjectTools(ToolGroup):
             'include_overlap': include_overlap,
             'link_mode': link_mode,
             'overwrite': overwrite,
+            'dry_run': dry_run,
         }
         if output_dir is not None:
             body['output_dir'] = output_dir
