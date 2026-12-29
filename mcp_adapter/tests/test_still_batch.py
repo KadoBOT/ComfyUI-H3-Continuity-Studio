@@ -360,6 +360,310 @@ class StillBatchTest(unittest.TestCase):
         self.assertTrue(_is_last_frame_disabled(self.context['timeline'], 2))
         self.assertFalse(_is_last_frame_disabled(self.context['timeline'], 0))
 
+    def _prepare_batch(self, request):
+        body = json.loads(request['body'])
+        self.prepared_bodies.append(body)
+        results = []
+        for item in body['items']:
+            self.prompt_counter += 1
+            pid = f'00000000-0000-4000-8000-{self.prompt_counter:012d}'
+            results.append(dict(
+                ok=True,
+                prompt_id=pid,
+                prompt={'h3c_still_output': {'class_type': 'SaveImage', 'inputs': {'filename_prefix': f'h3_previews/still_{pid}'}}},
+                outputs=['h3c_still_output'],
+                provenance=dict(box=item['box'], target=item.get('target'), prompt=item.get('prompt'), request_id=item.get('request_id')),
+            ))
+        return 200, dict(ok=True, items=results)
+
+    def _make_40_still_timeline(self):
+        boxes = [
+            dict(id=f'c{i + 1:02d}', frames=73, cut=True, prompt=f'Clip {i + 1} action.')
+            for i in range(20)
+        ]
+        line = dict(version=1, boxes=boxes)
+        self.context['timeline'] = line
+        self.context['workflow']['api'] = {'2': dict(class_type='H3C_Timeline', inputs=dict(name='seq1', timeline=json.dumps(line)))}
+        self.context['native_status'] = {'boxes': [dict(id=b['id'], status='pending') for b in boxes], 'bridges': []}
+        return boxes
+
+    def test_40_still_batch_uses_chunked_prepare_batch_and_falls_back_on_404_405(self):
+        import os
+        from unittest import mock
+
+        self._make_40_still_timeline()
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = self._prepare_batch
+
+        res = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40', scope='missing', dry_run=False,
+        )
+
+        self.assertEqual(res['total'], 40)
+        self.assertEqual(res['submitted_count'], 40)
+        self.assertEqual(len(res['jobs']), 40)
+        # 40 stills chunked at 20 items/request -> 2 prepare-batch calls, 0 single prepare calls.
+        batch_posts = self._posts('/h3c/stills/prepare-batch')
+        self.assertEqual(len(batch_posts), 2)
+        self.assertEqual([len(json.loads(req['body'])['items']) for req in batch_posts], [20, 20])
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 0)
+        self.assertEqual(len(self._posts('/prompt')), 40)
+        # No global batch WAL files created; each item has its own durable per-key receipt.
+        self.assertEqual(list(self.jobs.store.root.glob('batch_*.wal.json')), [])
+        for job_entry in res['jobs']:
+            stored = self.jobs.store.load(job_entry['job']['request_key'])
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored['state'], 'accepted')
+
+        # Verify strict chronological /prompt submission order (c01:first, c01:last, ..., c20:last).
+        expected_order = [(f'c{i + 1:02d}', kind) for i in range(20) for kind in ('first', 'last')]
+        submitted_order = [
+            (json.loads(req['body'])['extra_data']['h3c_still']['provenance']['box'],
+             json.loads(req['body'])['extra_data']['h3c_still']['provenance']['target']['kind'])
+            for req in self._posts('/prompt')
+        ]
+        self.assertEqual(submitted_order, expected_order)
+
+        # Verify shared recipe sent once at top-level per chunk, not repeated per item.
+        for req in batch_posts:
+            batch_req = json.loads(req['body'])
+            self.assertEqual(batch_req['recipe'], self.recipe)
+            self.assertTrue(all('recipe' not in item for item in batch_req['items']))
+
+        # Idempotent retry sends zero prepare/prompt requests and zero fsyncs.
+        with mock.patch('os.fsync', wraps=os.fsync) as retry_fsync:
+            retry = self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-40', scope='missing', dry_run=False,
+            )
+        self.assertEqual(retry_fsync.call_count, 0)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 2)
+        self.assertEqual(len(self._posts('/prompt')), 40)
+        self.assertEqual([j['job']['id'] for j in retry['jobs']], [j['job']['id'] for j in res['jobs']])
+
+        # VL-active workflow uses smaller chunk size (8 items/chunk -> 5 chunks for 40 stills).
+        self.context['workflow']['api']['story1'] = {
+            'class_type': 'H3C_Story',
+            'inputs': {'base_url': 'http://localhost:1234/v1', 'vision_model': 'qwen2.5-vl'},
+        }
+        self.host.requests.clear()
+        res_vl = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-vl', scope='missing', dry_run=False,
+        )
+        self.assertEqual(res_vl['submitted_count'], 40)
+        vl_posts = self._posts('/h3c/stills/prepare-batch')
+        self.assertEqual([len(json.loads(req['body'])['items']) for req in vl_posts], [8, 8, 8, 8, 8])
+        self.context['workflow']['api'].pop('story1')
+
+        # Host-reported has_continuity_vision=True (e.g. local Qwen3.5 VL with no H3C_Story node) uses 8-item chunks
+        # when continuity is enabled, and 20-item chunks when continuity='off'.
+        self.context['has_continuity_vision'] = True
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-local-vl', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-local-vl-off',
+            scope='missing', continuity='off', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [20, 20],
+        )
+        self.context.pop('has_continuity_vision')
+
+        # Legacy host (no has_continuity_vision flag): multimodal primary model + base_url, wired inputs,
+        # and timelines with prior rendered clips/guides all drop to 8-item chunks.
+        self.context['workflow']['api']['story_mm'] = {
+            'class_type': 'H3C_Story',
+            'inputs': {'base_url': 'http://localhost:1234/v1', 'model': 'qwen3.5-vl', 'pictures': True},
+        }
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-mm', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['workflow']['api']['story_mm']['inputs'] = {
+            'base_url': ['90', 0], 'vision_model': ['91', 0],
+        }
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-wired', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['workflow']['api'].pop('story_mm')
+
+        # Legacy host with no H3C_Story node but prior rendered clip still uses 8-item chunks.
+        self.context['native_status']['boxes'][0]['status'] = 'done'
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-prior', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['native_status']['boxes'][0]['status'] = 'pending'
+
+        # Fallback on HTTP 404 (older host without /h3c/stills/prepare-batch).
+        self.host.routes.pop(('POST', '/h3c/stills/prepare-batch'))
+        self.host.requests.clear()
+        fb404 = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-fb404', scope='missing',
+            box_ids=['c01', 'c02'], dry_run=False,
+        )
+        self.assertEqual(fb404['submitted_count'], 4)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 4)
+        self.assertEqual(len(self._posts('/prompt')), 4)
+
+        # Fallback on HTTP 405 as well.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (405, {'error': 'Method Not Allowed'})
+        self.host.requests.clear()
+        fb405 = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-fb405', scope='missing',
+            box_ids=['c03'], dry_run=False,
+        )
+        self.assertEqual(fb405['submitted_count'], 2)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 2)
+        self.assertEqual(len(self._posts('/prompt')), 2)
+
+    def test_mid_batch_claim_failure_does_not_strand_unsubmitted_items_and_disjoint_request_key_reuse_preserves_receipts(self):
+        from contextlib import contextmanager
+
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = self._prepare_batch
+
+        # Simulate receipt_busy on the 2nd item during Phase 2 claim().
+        orig_claim = self.jobs.store.claim
+        claim_calls = 0
+
+        @contextmanager
+        def fail_second_claim(key, req_hash):
+            nonlocal claim_calls
+            claim_calls += 1
+            if claim_calls == 2:
+                raise StudioError('Request receipt is busy in another process.', code='receipt_busy')
+            with orig_claim(key, req_hash) as rec:
+                yield rec
+
+        self.jobs.store.claim = fail_second_claim
+        try:
+            with self.assertRaises(StudioError) as err:
+                self.jobs.start_still_batch(
+                    self.target, self.revision, self.recipe, 'batch-mid-fail', scope='missing', dry_run=False,
+                )
+            self.assertEqual(err.exception.code, 'receipt_busy')
+        finally:
+            self.jobs.store.claim = orig_claim
+
+        # Item 0 was submitted and accepted; unattempted items 1..4 must NOT exist on disk as 'submitting'.
+        self.assertEqual(len(self._posts('/prompt')), 1)
+        self.assertEqual(self.jobs.store.load('batch-mid-fail#b1:first')['state'], 'accepted')
+        for unattempted in (
+            'batch-mid-fail#b1:shot:2',
+            'batch-mid-fail#b2:first',
+            'batch-mid-fail#b2:last',
+            'batch-mid-fail#b3:last',
+        ):
+            self.assertIsNone(self.jobs.store.load(unattempted))
+
+        # Idempotent retry returns item 0's retained handle and cleanly prepares + submits items 1..4.
+        self.host.requests.clear()
+        retried = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-mid-fail', scope='missing', dry_run=False,
+        )
+        self.assertEqual(retried['submitted_count'], 5)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(json.loads(self._posts('/h3c/stills/prepare-batch')[0]['body'])['items']), 4)
+        self.assertEqual(len(self._posts('/prompt')), 4)
+        self.assertTrue(all(j['state'] == 'accepted' for j in retried['jobs']))
+
+        # Reusing the same request_key across disjoint subsets preserves both subsets' receipts cleanly.
+        self.host.requests.clear()
+        sub1 = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'shared-key', scope='missing', box_ids=['b1'], dry_run=False,
+        )
+        sub2 = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'shared-key', scope='missing', box_ids=['b2'], dry_run=False,
+        )
+        for job_entry in sub1['jobs'] + sub2['jobs']:
+            stored = self.jobs.store.load(job_entry['job']['request_key'])
+            self.assertIsNotNone(stored)
+            self.assertEqual(stored['id'], job_entry['job']['id'])
+            self.assertEqual(stored['state'], 'accepted')
+
+    def test_prepare_batch_malformed_item_raises_invalid_response_before_queuing_prompts(self):
+        # Malformed prepared entry (missing 'outputs' and 'provenance') must fail with invalid_response
+        # before any /prompt job is submitted.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (
+            200, {'ok': True, 'items': [
+                {'prompt_id': 'pid-1', 'prompt': {'1': {}}, 'outputs': ['out'], 'provenance': {}},
+                {'prompt_id': 'pid-2', 'prompt': {'1': {}}},  # missing outputs & provenance
+            ]},
+        )
+        with self.assertRaises(StudioError) as ctx:
+            self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-malformed', scope='missing',
+                box_ids=['b1'], dry_run=False,
+            )
+        self.assertEqual(ctx.exception.code, 'invalid_response')
+        self.assertEqual(self._posts('/prompt'), [])
+
+        # Non-dict entry in prepared_list also raises invalid_response and queues zero prompts.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (
+            200, {'ok': True, 'items': ['not-a-dict', None]},
+        )
+        with self.assertRaises(StudioError) as ctx2:
+            self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-malformed-2', scope='missing',
+                box_ids=['b1'], dry_run=False,
+            )
+        self.assertEqual(ctx2.exception.code, 'invalid_response')
+        self.assertEqual(self._posts('/prompt'), [])
+
+    def test_prepare_batch_validation_error_submits_zero_prompts_and_prompt_failure_marks_reconciliation(self):
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (
+            400, {'ok': False, 'error': 'Reference @image1 is not connected', 'item_index': 1},
+        )
+        with self.assertRaises(StudioError):
+            self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-fail-val', scope='missing', dry_run=False,
+            )
+        self.assertEqual(self._posts('/h3c/stills/prepare'), [])
+        self.assertEqual(self._posts('/prompt'), [])
+
+        # Restore working prepare-batch, fail /prompt on item 2 -> needs_reconciliation retained on disk.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = self._prepare_batch
+        prompt_calls = 0
+
+        def fail_second_prompt(request):
+            nonlocal prompt_calls
+            prompt_calls += 1
+            if prompt_calls == 2:
+                return 500, {'error': 'queue error'}
+            return self._accept_prompt(request)
+
+        self.host.routes[('POST', '/prompt')] = fail_second_prompt
+        res = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-recon', scope='missing',
+            box_ids=['b1'], dry_run=False,
+        )
+        self.assertEqual(res['submitted_count'], 2)
+        self.assertEqual(res['jobs'][0]['state'], 'accepted')
+        self.assertEqual(res['jobs'][1]['state'], 'needs_reconciliation')
+        stored = self.jobs.store.load(res['jobs'][1]['job']['request_key'])
+        self.assertEqual(stored['state'], 'needs_reconciliation')
+
 
 if __name__ == '__main__':
     unittest.main()
