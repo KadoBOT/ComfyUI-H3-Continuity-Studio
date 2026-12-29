@@ -34,6 +34,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
+from . import continuity_resolution
+
 WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 MANIFEST_FILENAME = "manifest.json"
 VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
@@ -916,11 +918,7 @@ _CACHED_SEAM_LORA_KEY: tuple[str, int | None, int | None, int | None, int | None
 
 def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None, int | None, int | None]:
     """Build a cache key from resolved path and stat metadata, falling back for virtual/mocked paths."""
-    try:
-        st = os.stat(path)
-        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
-    except OSError:
-        return (str(path), None, None, None, None)
+    return continuity_resolution.file_stat_key(path)
 
 
 def clear_weight_caches() -> None:
@@ -1000,7 +998,7 @@ def load_vae_roundtrip_calibrator(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
@@ -1114,7 +1112,7 @@ def load_seam_transition_adapter(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
@@ -1178,7 +1176,7 @@ def load_seam_continuity_lora_tensors(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
