@@ -60,6 +60,9 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     timeline.exact[index] = exact_flag
 
 
+MAX_GPU_FLATTEN_FRAMES = rules.LONG_MAX_FRAMES
+
+
 def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
     """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
     if not 0 <= index < len(timeline.boxes):
@@ -70,6 +73,12 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) ->
         raise ValueError(f"H3 Timeline: {eligibility.reason}")
     visible = max(1, rules.visible_frames(timeline, index))
     grid_frames = _grid_frames_for(visible)
+    if grid_frames > MAX_GPU_FLATTEN_FRAMES:
+        raise ValueError(
+            f"H3 Timeline: clip {index + 1} is {visible} visible frames ({grid_frames} grid frames), "
+            f"exceeding the GPU Flatten maximum of {MAX_GPU_FLATTEN_FRAMES} frames. "
+            "Trim or split the clip before flattening."
+        )
     return {
         "box": box.id,
         "index": index + 1,

@@ -5292,12 +5292,9 @@ class H3C_Timeline(io.ComfyNode):
         """GPU Flatten (Tier 2): encode clip `index`'s composited `stack@<clip_id>.mp4` + waveform through Video VAE
         and Audio VAE into real H3 latents with all-zero noise_mask and lazy video/audio skip flags."""
         import copy
-        from fractions import Fraction
-        import av
-        import numpy as np
         import torch
         import comfy.nested_tensor
-        from . import color as color_mod, flatten as flatten_mod, media as media_mod
+        from . import chunked_encode, flatten as flatten_mod
 
         box = parsed.boxes[index]
         plan = flatten_mod.build_gpu_flatten_plan(folder, parsed, manifest, index)
@@ -5306,42 +5303,20 @@ class H3C_Timeline(io.ComfyNode):
             raise ValueError(f"H3 Timeline: clip {index + 1} has no composited video to flatten")
 
         video_path = os.path.join(folder, stack_entry["video"]["file"])
-        _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
         visible = plan["visible_frames"]
         grid_frames = plan["grid_frames"]
-        src_count = media_mod._source_frames(video_path, 0, None)
-        picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
-        if not picks:
-            raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames to flatten")
-        picks = (picks + picks[-1:] * visible)[:visible]
-
-        decoded = []
-        position, last_rgb = 0, None
-        with av.open(video_path) as container:
-            for number, frame in enumerate(container.decode(video=0)):
-                if position >= len(picks):
-                    break
-                if number < picks[position]:
-                    continue
-                last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
-                while position < len(picks) and picks[position] == number:
-                    decoded.append(last_rgb)
-                    position += 1
-        while position < len(picks) and last_rgb is not None:
-            decoded.append(last_rgb)
-            position += 1
-        frames_t = torch.from_numpy(np.stack(decoded, axis=0)).float()
-        padded = media_mod.fit_frame_count(frames_t, grid_frames)
-        video_latent = vae.encode(padded)
-        if video_latent.ndim == 4:
-            video_latent = video_latent.unsqueeze(0)
-        video_latent = video_latent[:1]
-        expected_tokens = timing.tokens_for_frames(grid_frames)
-        if video_latent.ndim != 5 or video_latent.shape[1] != 24 or video_latent.shape[2] != expected_tokens:
-            raise ValueError(
-                f"H3 Timeline: VAE encoded flattened clip as {tuple(video_latent.shape)}, "
-                f"expected (1, 24, {expected_tokens}, H/16, W/16)"
-            )
+        video_latent, _ = chunked_encode.encode_video_file(
+            video_path,
+            start_frame=0,
+            frame_count=visible,
+            grid_frames=grid_frames,
+            width=width,
+            height=height,
+            vae=vae,
+            return_frames=False,
+            check_cancel=check_interrupted,
+            error_context="flattened clip",
+        )
 
         expected_ticks = timing.ticks_for_frames(grid_frames)
         stack_sr = stack_entry.get("audio_sample_rate")
@@ -5350,27 +5325,19 @@ class H3C_Timeline(io.ComfyNode):
             if plan["needs_audio_vae"]:
                 if audio_vae is None:
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
-                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave = stack_wave.float().cpu()
                 if int(stack_entry.get("context_frames") or 0) > 0:
                     s_ctx = int(stack_entry["context_frames"])
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(visible, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
-                if int(stack_sr) != vae_sr:
-                    import comfy.audio
-                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
-                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-                want_samples = timing.sample_at_frame(grid_frames, vae_sr)
-                if wave.shape[1] < want_samples:
-                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-                elif wave.shape[1] > want_samples:
-                    wave = wave[:, :want_samples]
-                audio_latent = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-                if audio_latent.shape[-1] < expected_ticks:
-                    audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
-                elif audio_latent.shape[-1] > expected_ticks:
-                    audio_latent = audio_latent[..., :expected_ticks]
+                audio_latent = chunked_encode.encode_audio_chunked(
+                    audio_vae,
+                    wave,
+                    int(stack_sr),
+                    grid_frames,
+                    check_cancel=check_interrupted,
+                )
             else:
                 audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index)
                 if audio_pair is not None and store.has_segment_latents(*audio_pair):
