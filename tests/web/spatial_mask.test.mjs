@@ -1750,6 +1750,7 @@ test('Studio live Stage mask preview renders interpolated transforms, switches h
     const editor = {
       state,
       status: {},
+      statusOf: () => ({}),
       readOnly: [],
       selected: 0,
       get playheadFrame() { return playheadFrame; },
@@ -1769,6 +1770,7 @@ test('Studio live Stage mask preview renders interpolated transforms, switches h
     const studio = new Studio();
     studio.root.hidden = false;
     studio.host = { editor, viewUrl: editor.host.viewUrl, timelineSize: editor.host.timelineSize };
+    studio.refreshPlayer = () => {};
     studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
     studio.view = 'take';
     studio.patchInspector.show('b1', 'p1');
