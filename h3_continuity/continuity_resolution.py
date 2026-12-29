@@ -86,6 +86,11 @@ PROTECTION_PASSTHROUGH_ALLOWLIST: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"].items()
     if role == "passthrough_active"
 )
+PROTECTION_ONLY_INPUTS: frozenset[str] = frozenset(
+    name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"].items()
+    if role == "protection_only"
+)
+PROTECTION_ACTIVE_LINK_INPUTS: frozenset[str] = frozenset({"model", "latent"})
 CONTEXT_WINDOWS_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContextWindows"].items()
     if role in ("passthrough_active", "window_setting")
@@ -643,6 +648,16 @@ def resolve_timeline_clip_loras(
 def filter_protection_passthrough_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     """Keep only allowlisted active passthrough inputs on H3C_ContinuityProtection."""
     return {key: value for key, value in inputs.items() if key in PROTECTION_PASSTHROUGH_ALLOWLIST}
+
+
+def filter_protection_active_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Keep upstream model/latent links on active H3C_ContinuityProtection once settings are hashed."""
+    known = CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"]
+    return {
+        key: value
+        for key, value in inputs.items()
+        if key in PROTECTION_ACTIVE_LINK_INPUTS or key not in known
+    }
 
 
 def _resolve_context_window_number(

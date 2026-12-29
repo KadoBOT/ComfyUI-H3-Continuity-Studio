@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=4442a683ee0d';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2ef2ff03450b';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -574,6 +574,7 @@ export class TakesPanel {
     this.asked = null;
     this.list = null;
     this.loadingBox = null;
+    this._listAbortShielded = false;
     this.shownBox = null;
     this.patchTarget = null;
     this.shownPatch = null;
@@ -613,13 +614,13 @@ export class TakesPanel {
       return;
     }
     const active = editor.activeTab === 'takes' || editor.activeTab === 'box';
-    if (!active && this.listAbort) {
+    if (!active && this.listAbort && !this._listAbortShielded) {
       this.listAbort.abort();
       this.listAbort = null;
       this.asked = null;
     }
     const status = editor.stale ? null : editor.status;
-    if (active && status?.ok === true && !status.unavailable) {
+    if (active && !this._listAbortShielded && status?.ok === true && !status.unavailable) {
       const key = this.statusKey(box.id, status);
       if (this.asked?.box !== box.id || this.asked?.key !== key) {
         this.ask(box.id, status, key);
@@ -634,7 +635,7 @@ export class TakesPanel {
     const editor = this.editor;
     this.patchTarget = boxId && patchId ? {boxId, patchId} : null;
     if (typeof editor.host.takes !== 'function' || !this.patchTarget) {
-      if (this.listAbort) {
+      if (this.listAbort && !this._listAbortShielded) {
         this.listAbort.abort();
         this.listAbort = null;
         this.asked = null;
@@ -643,7 +644,7 @@ export class TakesPanel {
       return;
     }
     const status = editor.stale ? null : editor.status;
-    if (status?.ok === true && !status.unavailable) {
+    if (!this._listAbortShielded && status?.ok === true && !status.unavailable) {
       const key = this.statusKey(boxId, status);
       if (this.asked?.box !== boxId || this.asked?.patch !== patchId || this.asked?.key !== key) {
         this.askPatch(boxId, patchId, status, key);
@@ -652,9 +653,10 @@ export class TakesPanel {
     this.showPatch();
   }
 
-  async ask(boxId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+  async ask(boxId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null, {shield = false} = {}) {
     this.listAbort?.abort();
     const controller = this.listAbort = new AbortController();
+    this._listAbortShielded = Boolean(shield);
     const ticket = ++this.ticket;
     this.asked = {status, box: boxId, key};
     this.loadingBox = boxId;
@@ -663,7 +665,10 @@ export class TakesPanel {
     try {
       found = await this.editor.host.takes('list', {box: boxId}, {signal: controller.signal});
     } finally {
-      if (this.listAbort === controller) this.listAbort = null;
+      if (this.listAbort === controller) {
+        this.listAbort = null;
+        this._listAbortShielded = false;
+      }
       if (ticket === this.ticket) {
         this.loadingBox = null;
         this.editor.syncTakesEmpty?.();
@@ -675,9 +680,10 @@ export class TakesPanel {
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles:true}));
   }
 
-  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null, {shield = false} = {}) {
     this.listAbort?.abort();
     const controller = this.listAbort = new AbortController();
+    this._listAbortShielded = Boolean(shield);
     const ticket = ++this.ticket;
     this.asked = {status, box: boxId, patch: patchId, key};
     this.loadingBox = `${boxId}:${patchId}`;
@@ -685,7 +691,10 @@ export class TakesPanel {
     try {
       found = await this.editor.host.takes('list', {box: boxId, patch: patchId}, {signal: controller.signal});
     } finally {
-      if (this.listAbort === controller) this.listAbort = null;
+      if (this.listAbort === controller) {
+        this.listAbort = null;
+        this._listAbortShielded = false;
+      }
       if (ticket === this.ticket) this.loadingBox = null;
     }
     if (ticket !== this.ticket || controller.signal.aborted || found?.aborted) return;

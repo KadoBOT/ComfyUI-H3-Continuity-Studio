@@ -47,6 +47,12 @@ class _FakeRouteTable:
             return fn
         return _dec
 
+    def put(self, path):
+        def _dec(fn):
+            self.registered.append(("PUT", path, fn))
+            return fn
+        return _dec
+
     def delete(self, path):
         def _dec(fn):
             self.registered.append(("DELETE", path, fn))
