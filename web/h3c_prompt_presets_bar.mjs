@@ -113,6 +113,7 @@ export class PromptPresetsBar {
     this._opener = null;
     this._outsideHandler = null;
     this._escapeHandler = null;
+    this._escapeTarget = null;
     this._scopeTablist = null;
     this.els = this._build();
     this.root = this.els.root;
@@ -287,8 +288,7 @@ export class PromptPresetsBar {
   }
 
   _bindDocumentListeners() {
-    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-    if (!this._outsideHandler) {
+    if (!this._outsideHandler && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       this._outsideHandler = (event) => {
         if (!this._open) return;
         if (typeof this.root.contains === 'function' && this.root.contains(event?.target)) return;
@@ -296,24 +296,31 @@ export class PromptPresetsBar {
       };
       document.addEventListener('pointerdown', this._outsideHandler, true);
     }
-    if (!this._escapeHandler) {
+    const keyTarget = typeof globalThis.window?.addEventListener === 'function'
+      ? globalThis.window
+      : (typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : null);
+    if (!this._escapeHandler && keyTarget) {
       this._escapeHandler = (event) => {
         if (!this._open || event?.key !== 'Escape') return;
         event.preventDefault?.();
         event.stopPropagation?.();
         this.close({restoreFocus: true});
       };
-      document.addEventListener('keydown', this._escapeHandler, true);
+      this._escapeTarget = keyTarget;
+      keyTarget.addEventListener('keydown', this._escapeHandler, true);
     }
   }
 
   _unbindDocumentListeners() {
-    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      if (this._outsideHandler) document.removeEventListener('pointerdown', this._outsideHandler, true);
-      if (this._escapeHandler) document.removeEventListener('keydown', this._escapeHandler, true);
+    if (this._outsideHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('pointerdown', this._outsideHandler, true);
+    }
+    if (this._escapeHandler && typeof this._escapeTarget?.removeEventListener === 'function') {
+      this._escapeTarget.removeEventListener('keydown', this._escapeHandler, true);
     }
     this._outsideHandler = null;
     this._escapeHandler = null;
+    this._escapeTarget = null;
   }
 
   _focusOpener(opener = this._opener) {
@@ -596,12 +603,16 @@ export class PromptPresetsBar {
       const sameSession = this._videoId === videoId && this._saveSession === saveSession;
       if (sameSession) {
         if (saved) this._lastPresetTitle = saved.title;
-        if (this._open && this._mode === 'save') {
+        const switchedToBrowse = this._open && this._mode === 'save';
+        if (switchedToBrowse) {
           this._mode = 'browse';
           this._scope = 'all';
         }
         this._error = '';
         this._renderPopover();
+        if (switchedToBrowse && this._open) {
+          this.els.searchInput?.focus?.();
+        }
       } else if (this._open && this._mode === 'browse') {
         this._renderPopover();
       }

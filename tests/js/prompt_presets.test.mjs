@@ -13,7 +13,6 @@ import {
 } from '../../web/h3c_prompt_presets.mjs';
 import {PromptPresetsBar} from '../../web/h3c_prompt_presets_bar.mjs';
 import {compilePromptSpec, createEmptyPromptSpec, lintPromptSpec} from '../../web/h3c_prompt_spec.mjs';
-import {PromptFormPanel} from '../../web/h3c_prompt_form.mjs';
 import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
 
 function installEditorDom() {
@@ -1096,4 +1095,97 @@ test('PromptPresetsBar closes popover when promptDraftsReady() blocks Apply and 
   assert.equal(bar._open, false);
 
   bar.destroy();
+});
+
+test('PromptPresetsBar restores focus to searchInput after save and uses window-capture Escape ahead of document listeners', async () => {
+  installDom();
+  const winCaptureKeydown = new Set();
+  const docCaptureKeydown = new Set();
+  const origWindow = globalThis.window;
+  const origDocAdd = globalThis.document.addEventListener;
+  const origDocRemove = globalThis.document.removeEventListener;
+
+  globalThis.window = {
+    addEventListener: (type, fn, capture) => {
+      if (type === 'keydown' && capture === true) winCaptureKeydown.add(fn);
+    },
+    removeEventListener: (type, fn, capture) => {
+      if (type === 'keydown' && capture === true) winCaptureKeydown.delete(fn);
+    },
+  };
+  globalThis.document.addEventListener = (type, fn, capture) => {
+    if (type === 'keydown' && capture === true) docCaptureKeydown.add(fn);
+  };
+  globalThis.document.removeEventListener = (type, fn, capture) => {
+    if (type === 'keydown' && capture === true) docCaptureKeydown.delete(fn);
+  };
+
+  try {
+    // Simulate Studio registering an earlier document-capture Escape listener
+    let studioClosed = 0;
+    const studioDocEscape = (event) => {
+      if (event.key === 'Escape') studioClosed++;
+    };
+    globalThis.document.addEventListener('keydown', studioDocEscape, true);
+
+    const db = [];
+    const spec = makeStructuredSpec();
+    const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+    const editor = {
+      readOnly: [],
+      rawPrompt: false,
+      video: () => clip,
+      tags: () => [],
+      pickedInfo: () => ({tags: []}),
+      host: {promptPresetFetch: makePresetFetch(db), undoStep: () => {}},
+      applyPromptSpec: (nextSpec) => { clip.prompt_spec = nextSpec; return true; },
+    };
+
+    const bar = new PromptPresetsBar(editor);
+    bar.render();
+    let searchFocused = 0;
+    let saveBtnFocused = 0;
+    bar.els.searchInput.focus = () => { searchFocused++; };
+    bar.els.saveBtn.focus = () => { saveBtnFocused++; };
+
+    bar.open('save');
+    assert.equal(winCaptureKeydown.size, 1, 'Escape listener should attach to window in capture phase');
+    assert.equal(docCaptureKeydown.size, 1, 'document capture should only hold the pre-existing Studio listener');
+    assert.equal(searchFocused, 0);
+
+    bar.els.titleInput.value = 'Post Save Look';
+    const saved = await bar.savePreset();
+    assert.equal(saved, true);
+    assert.equal(bar._open, true);
+    assert.equal(bar._mode, 'browse');
+    assert.equal(searchFocused, 1, 'savePreset transitioning to browse should move focus to searchInput');
+
+    // Simulate browser capture dispatch: window capture runs before document capture,
+    // and stopPropagation() prevents Studio's document listener from closing the modal.
+    let stopped = false;
+    let prevented = false;
+    const escEvent = {
+      key: 'Escape',
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    };
+    for (const fn of [...winCaptureKeydown]) fn(escEvent);
+    if (!stopped) {
+      for (const fn of [...docCaptureKeydown]) fn(escEvent);
+    }
+
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(bar._open, false, 'window-capture Escape should close the presets popover');
+    assert.equal(studioClosed, 0, 'Studio document-capture listener must not fire after presets popover handles Escape');
+    assert.equal(saveBtnFocused, 1, 'Escape should restore focus to the opener');
+    assert.equal(winCaptureKeydown.size, 0, 'window-capture Escape listener should be detached on close');
+
+    bar.destroy();
+  } finally {
+    if (origWindow === undefined) delete globalThis.window;
+    else globalThis.window = origWindow;
+    globalThis.document.addEventListener = origDocAdd;
+    globalThis.document.removeEventListener = origDocRemove;
+  }
 });
