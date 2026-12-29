@@ -84,6 +84,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
     items: Object.freeze([
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'F']), description: 'Search timeline clips & markers / open Edit Index' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
       Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
     ]),
