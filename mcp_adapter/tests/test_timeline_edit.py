@@ -1672,3 +1672,39 @@ class TimelineEditTest(unittest.TestCase):
         saved = json.loads(res['document_json'])['timeline']
         self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m_cut', 45)])
 
+    def test_timeline_edit_ripple_false_defers_bounds_clamping_across_batch(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 40, 'exact': True, 'seed': 1, 'prompt': 'Shot 1'},
+                {'id': 'b2', 'frames': 60, 'exact': True, 'seed': 2, 'prompt': 'Shot 2'},
+            ],
+            'markers': [
+                {'id': 'm_early', 'frame': 10, 'label': 'Early'},
+                {'id': 'm_late', 'frame': 85, 'label': 'Late'},
+                {'id': 'm_oob', 'frame': 120, 'label': 'Past final end'},
+            ],
+        }
+        # Delete b2 (temporarily shortening timeline to 40f), then insert replacement b3 (70f -> final 110f).
+        # With ripple_markers=False, m_late (85) must NOT be prematurely clamped to 39 after delete_box;
+        # only m_oob (120) should clamp to final max frame 109.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='delete_box', box_id='b2'),
+                TimelineOperation(
+                    op='upsert_box',
+                    box_id='b3',
+                    box={'frames': 70, 'exact': True, 'seed': 3, 'prompt': 'Replacement'},
+                ),
+            ],
+            ripple_markers=False,
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual(
+            [(m['id'], m['frame']) for m in saved['markers']],
+            [('m_early', 10), ('m_late', 85), ('m_oob', 109)],
+        )
+
+

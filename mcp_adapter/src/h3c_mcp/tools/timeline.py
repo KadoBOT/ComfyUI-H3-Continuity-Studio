@@ -1480,6 +1480,7 @@ def apply_timeline_operations(
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    clip_op_ran = False
     patch_touched_box_ids: set[str] = set()
     box_mask_compile_targets: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
 
@@ -1588,7 +1589,7 @@ def apply_timeline_operations(
             applied.append(f"set_loop:{box['id']}={'on' if item.loop else 'off'}")
 
         elif op == 'upsert_box':
-            before_markers = _snapshot_clip_placements(tl) if isinstance(tl.get('markers'), list) and tl['markers'] else None
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             payload = copy.deepcopy(item.box or {})
             box_id = item.box_id or payload.get('id')
             if not isinstance(box_id, str) or not box_id.strip():
@@ -1691,14 +1692,15 @@ def apply_timeline_operations(
                 _ensure_requires(tl, 'clip-edits-1')
             _sync_structured_prompts_requires(tl)
             _sync_clip_loras_requires(tl)
+            clip_op_ran = True
             if before_markers is not None:
-                _reconcile_markers(tl, before_markers, ripple=ripple_markers)
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
             if not item.box_id:
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
-            before_markers = _snapshot_clip_placements(tl) if isinstance(tl.get('markers'), list) and tl['markers'] else None
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, _ = _find_box(tl, item.box_id)
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
@@ -1739,14 +1741,15 @@ def apply_timeline_operations(
             _sync_structured_prompts_requires(tl)
             _sync_cut_transitions_requires(tl)
             _sync_clip_loras_requires(tl)
+            clip_op_ran = True
             if before_markers is not None:
-                _reconcile_markers(tl, before_markers, ripple=ripple_markers)
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
             if not item.box_id:
                 raise StudioError('trim_box requires box_id.', code='invalid_arguments')
-            before_markers = _snapshot_clip_placements(tl) if isinstance(tl.get('markers'), list) and tl['markers'] else None
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, box = _find_box(tl, item.box_id)
             candidate = copy.deepcopy(box)
             if item.trim_in is not None:
@@ -1764,8 +1767,9 @@ def apply_timeline_operations(
             box.update(candidate)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
+            clip_op_ran = True
             if before_markers is not None:
-                _reconcile_markers(tl, before_markers, ripple=ripple_markers)
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'trim_box:{item.box_id}')
 
         elif op == 'split_box':
@@ -1773,7 +1777,7 @@ def apply_timeline_operations(
                 raise StudioError('split_box requires box_id, new_box_id, and positive clip-local frame.', code='invalid_arguments')
             if any(isinstance(b, dict) and b.get('id') == item.new_box_id for b in tl['boxes']):
                 raise StudioError(f'Box id {item.new_box_id!r} already exists.', code='invalid_arguments')
-            before_markers = _snapshot_clip_placements(tl) if isinstance(tl.get('markers'), list) and tl['markers'] else None
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, left = _find_box(tl, item.box_id)
             was_loop_closing = bool(left.get('loop_to_start') is True) and idx == _last_clip_index(tl)
             old_trim_in = int(left.get('trim_in') or 0)
@@ -1805,12 +1809,13 @@ def apply_timeline_operations(
             tl['boxes'].insert(idx + 1, right)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
+            clip_op_ran = True
             if before_markers is not None:
                 old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right) + item.frame)
                 _reconcile_markers(
                     tl,
                     before_markers,
-                    ripple=ripple_markers,
+                    ripple=True,
                     split_ranges={
                         item.box_id: [
                             {'id': item.box_id, 'media_in': old_trim_in, 'media_out': split_at},
@@ -1823,7 +1828,7 @@ def apply_timeline_operations(
         elif op == 'freeze_frame':
             if not item.box_id:
                 raise StudioError('freeze_frame requires box_id.', code='invalid_arguments')
-            before_markers = _snapshot_clip_placements(tl) if isinstance(tl.get('markers'), list) and tl['markers'] else None
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, box = _find_box(tl, item.box_id)
             candidate = copy.deepcopy(box)
             if item.freeze is None:
@@ -1837,8 +1842,9 @@ def apply_timeline_operations(
             if item.freeze is not None:
                 _ensure_requires(tl, 'clip-edits-1')
             _cleanup_loop_flags(tl)
+            clip_op_ran = True
             if before_markers is not None:
-                _reconcile_markers(tl, before_markers, ripple=ripple_markers)
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'freeze_frame:{item.box_id}')
 
         elif op == 'add_patch':
@@ -2754,6 +2760,9 @@ def apply_timeline_operations(
                 limit=compile_limit,
             )
             patch['spatial_mask'] = compiled
+
+    if not ripple_markers and clip_op_ran and isinstance(tl.get('markers'), list) and tl['markers']:
+        _reconcile_markers(tl, None, ripple=False)
 
     return applied
 

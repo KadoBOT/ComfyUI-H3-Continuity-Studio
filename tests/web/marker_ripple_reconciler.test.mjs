@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=8929b332a32a';
+import * as model from '../../web/h3c_timeline_model.mjs?v=ad5eeaa78f4b';
 import * as tracks from '../../web/h3c_tracks.mjs?v=2beaad31d4e1';
-import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=a40aefcdcb2e';
-import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=020b11e09d6c';
-import { Studio } from '../../web/h3c_studio.mjs?v=7a77becf5986';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=fa352042d199';
-import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=5006a4a9361b';
-import { applyPasteAttributes } from '../../web/h3c_bulk_inspector.mjs?v=23be0f64cb2f';
-import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=b3dce3a227af';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=46c51980fdbe';
+import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs?v=c1f2e18c81e6';
+import { Studio } from '../../web/h3c_studio.mjs?v=301e8afaae6d';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=c3ee415db6bd';
+import { importVideoBatch } from '../../web/h3c_video_import.mjs?v=171251ec8247';
+import { applyPasteAttributes, applyBulkFrames, applyBulkExact } from '../../web/h3c_bulk_inspector.mjs?v=5e98d1d9c2ae';
+import { buildMarkerIndexEntries } from '../../web/h3c_timeline_index.mjs?v=de585723403d';
 import { StillPromptPreparation } from '../../web/h3c_still_prompt_preparation.mjs?v=385aad750561';
 
 function setupDom() {
@@ -705,7 +705,7 @@ test('commitClipEditsForRender, splitBox, Studio insert-after, and importVideoBa
   const timing = splitBox(splitState, 0, 2, 39);
   const b2Start = tracks.startFrame(splitState, 'b2', (_, i) => model.visibleFrames(splitState, i));
   assert.equal(splitState.markers.find((m) => m.id === 'm_left').frame, 10);
-  assert.equal(splitState.markers.find((m) => m.id === 'm_right').frame, timing.left + (55 - (timing.cut + (timing.carry ? 1 : 0))));
+  assert.equal(splitState.markers.find((m) => m.id === 'm_right').frame, timing.left + (55 - Math.round(timing.cut)));
   assert.equal(splitState.markers.find((m) => m.id === 'm_down').frame, b2Start + 12);
 
   // 3. Studio._insertOutlineClipAfter (single-track) shifts downstream markers
@@ -823,3 +823,140 @@ test('buildMarkerIndexEntries clamps legacy OOB markers and StillPromptPreparati
   assert.equal(editor.rippleMarkers, false);
   assert.equal(model.getMarkerRipple(editor.state), false);
 });
+
+test('splitBox rounds fractional shot timestamps and does not shift continuing-clip markers by -1', () => {
+  setupDom();
+
+  // 1. Fractional shot timestamp: At 00:01.200 -> 1.2 * 24 = 28.8 -> boundary rounds to 29
+  const fracState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Fractional split test',
+    boxes: [
+      {
+        id: 'b1',
+        frames: 73,
+        prompt: '[Shot 1] Wide alley.\n[Shot 2] At 00:01.200, Close-up on hand.',
+        cut: true,
+        seed: 1,
+        first: '',
+        last: '',
+      },
+      { id: 'b2', frames: 34, prompt: 'Next', cut: false, seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_left', frame: 10, label: 'Shot 1', color: '#f0b84a' },
+      { id: 'm_right', frame: 55, label: 'Shot 2', color: '#6ea8fe' },
+      { id: 'm_down', frame: 85, label: 'Clip 2 (offset 12)', color: '#7cd4a7' },
+    ],
+  }));
+  const fracTiming = splitBox(fracState, 0, 2, 39);
+  assert.ok(!Number.isInteger(fracTiming.cut), `expected fractional timing.cut, got ${fracTiming.cut}`);
+  const expectedFracBoundary = Math.round(fracTiming.cut);
+  assert.equal(expectedFracBoundary, 29);
+  for (const m of fracState.markers) {
+    assert.ok(Number.isInteger(m.frame), `marker ${m.id} frame must be an integer, got ${m.frame}`);
+  }
+  const fracB2Start = tracks.startFrame(fracState, 'b2', (_, i) => model.visibleFrames(fracState, i));
+  assert.equal(fracState.markers.find((m) => m.id === 'm_left').frame, 10);
+  assert.equal(fracState.markers.find((m) => m.id === 'm_right').frame, fracTiming.left + (55 - expectedFracBoundary));
+  assert.equal(fracState.markers.find((m) => m.id === 'm_down').frame, fracB2Start + 12);
+
+  // 2. Continuing-clip split (carry > 0): boundary uses Math.round(timing.cut) without +1 preview offset
+  const contState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Continuing split test',
+    boxes: [
+      { id: 'b0', frames: 39, prompt: 'Lead-in', cut: true, seed: 1, first: '', last: '' },
+      {
+        id: 'b1',
+        frames: 68,
+        prompt: '[Shot 1] Wide alley.\n[Shot 2] At 00:03.000, Close-up on hand.',
+        cut: false,
+        seed: 2,
+        first: '',
+        last: '',
+      },
+      { id: 'b2', frames: 34, prompt: 'Next', cut: false, seed: 3, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm_lead', frame: 10, label: 'Lead-in', color: '#f0b84a' },
+      { id: 'm_left', frame: 39 + 10, label: 'Shot 1 in continuing b1', color: '#f0b84a' },
+      { id: 'm_right', frame: 39 + 55, label: 'Shot 2 in continuing b1', color: '#6ea8fe' },
+      { id: 'm_down', frame: 39 + 68 + 12, label: 'Clip 2 (offset 12)', color: '#7cd4a7' },
+    ],
+  }));
+  const contTiming = splitBox(contState, 1, 2, 39);
+  assert.ok(contTiming.carry > 0, `expected continuing clip carry > 0, got ${contTiming.carry}`);
+  const contBoundary = Math.round(contTiming.cut);
+  const contRightStart = 39 + contTiming.left;
+  const contB2Start = tracks.startFrame(contState, 'b2', (_, i) => model.visibleFrames(contState, i));
+  for (const m of contState.markers) {
+    assert.ok(Number.isInteger(m.frame), `marker ${m.id} frame must be an integer, got ${m.frame}`);
+  }
+  assert.equal(contState.markers.find((m) => m.id === 'm_lead').frame, 10);
+  assert.equal(contState.markers.find((m) => m.id === 'm_left').frame, 39 + 10);
+  assert.equal(
+    contState.markers.find((m) => m.id === 'm_right').frame,
+    contRightStart + (55 - contBoundary),
+    'continuing-clip right-half marker must not shift -1 frame early',
+  );
+  assert.equal(contState.markers.find((m) => m.id === 'm_down').frame, contB2Start + 12);
+});
+
+test('applyBulkFrames and applyBulkExact reconcile markers when baking trimmed clip to same box.frames / exact', () => {
+  setupDom();
+
+  // 1. applyBulkFrames: b1 has frames=39, trim_in=10 (visible=29). Setting frames=39 bakes trim_in
+  //    and expands visible duration from 29 -> 39 (+10), shifting b2 marker by +10.
+  const bulkFramesState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Bulk frames bake test',
+    boxes: [
+      { id: 'b1', frames: 39, trim_in: 10, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', frames: 34, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm1', frame: 8, label: 'On trimmed b1 (local 8)', color: '#f0b84a' },
+      { id: 'm2', frame: 29 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
+    ],
+  }));
+  assert.equal(model.visibleFrames(bulkFramesState, 0), 29);
+  const framesRes = applyBulkFrames(bulkFramesState, [0], 39, 39);
+  assert.equal(framesRes.changed, true);
+  assert.equal(bulkFramesState.boxes[0].trim_in, undefined);
+  assert.equal(model.visibleFrames(bulkFramesState, 0), 39);
+  assert.deepEqual(
+    bulkFramesState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 8],
+      ['m2', 39 + 10],
+    ],
+  );
+
+  // 2. applyBulkExact: b1 has frames=39, exact=true, trim_in=10 (visible=29). Setting exact=true bakes trim_in
+  //    and reconciles markers even though exact flag was already true.
+  const bulkExactState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Bulk exact bake test',
+    boxes: [
+      { id: 'b1', frames: 39, exact: true, trim_in: 10, prompt: 'Shot 1', cut: true, seed: 1, first: '', last: '' },
+      { id: 'b2', frames: 34, prompt: 'Shot 2', cut: true, seed: 2, first: '', last: '' },
+    ],
+    markers: [
+      { id: 'm1', frame: 8, label: 'On trimmed b1 (local 8)', color: '#f0b84a' },
+      { id: 'm2', frame: 29 + 10, label: 'On b2 (local 10)', color: '#6ea8fe' },
+    ],
+  }));
+  const exactRes = applyBulkExact(bulkExactState, [0], true, 39);
+  assert.equal(exactRes.changed, true);
+  assert.equal(bulkExactState.boxes[0].trim_in, undefined);
+  const b2StartAfterExact = tracks.startFrame(bulkExactState, 'b2', (_, i) => model.visibleFrames(bulkExactState, i));
+  assert.deepEqual(
+    bulkExactState.markers.map((m) => [m.id, m.frame]),
+    [
+      ['m1', 8],
+      ['m2', b2StartAfterExact + 10],
+    ],
+  );
+});
+

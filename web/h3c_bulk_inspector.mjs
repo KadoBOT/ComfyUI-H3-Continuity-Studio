@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8929b332a32a';
-import * as videoLayers from './h3c_layers.mjs?v=8929b332a32a';
+import * as model from './h3c_timeline_model.mjs?v=ad5eeaa78f4b';
+import * as videoLayers from './h3c_layers.mjs?v=ad5eeaa78f4b';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
@@ -285,12 +285,16 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
         skippedImported += 1;
         continue;
       }
-      if (model.hasRenderableClipEdits(state, idx) && state.boxes[idx].id) {
+      const hadEdits = model.hasRenderableClipEdits(state, idx);
+      if (hadEdits && state.boxes[idx].id) {
         bakedTrimIds.add(state.boxes[idx].id);
       }
       const prev = state.boxes[idx].frames;
+      const prevVisible = model.visibleFrames(state, idx);
       model.setFrames(state, idx, num, context);
-      if (state.boxes[idx].frames !== prev) changed = true;
+      if (state.boxes[idx].frames !== prev || model.visibleFrames(state, idx) !== prevVisible || hadEdits) {
+        changed = true;
+      }
     }
     if (changed) finalizeMultiTrackIfNeeded(state, context);
   });
@@ -315,13 +319,22 @@ export function applyBulkExact(state, indices, exact, context) {
         skippedImported += 1;
         continue;
       }
-      if (model.hasRenderableClipEdits(state, idx) && state.boxes[idx].id) {
+      const hadEdits = model.hasRenderableClipEdits(state, idx);
+      if (hadEdits && state.boxes[idx].id) {
         bakedTrimIds.add(state.boxes[idx].id);
       }
       const prev = Boolean(state.boxes[idx].exact);
       const prevFrames = state.boxes[idx].frames;
+      const prevVisible = model.visibleFrames(state, idx);
       model.setExact(state, idx, flag, context);
-      if (Boolean(state.boxes[idx].exact) !== prev || state.boxes[idx].frames !== prevFrames) changed = true;
+      if (
+        Boolean(state.boxes[idx].exact) !== prev
+        || state.boxes[idx].frames !== prevFrames
+        || model.visibleFrames(state, idx) !== prevVisible
+        || hadEdits
+      ) {
+        changed = true;
+      }
     }
     if (changed) finalizeMultiTrackIfNeeded(state, context);
   });

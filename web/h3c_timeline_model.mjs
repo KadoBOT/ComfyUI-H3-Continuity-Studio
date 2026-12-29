@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8929b332a32a';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=ad5eeaa78f4b';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8929b332a32a';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=ad5eeaa78f4b';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 export const FPS = 24;
@@ -5513,7 +5513,7 @@ export function reconcileMarkers(state, beforeSnapshot, options = {}) {
     const f = Number.isFinite(Number(marker.frame)) ? Math.max(0, Math.round(Number(marker.frame))) : 0;
     const oldP = ownerAt(f);
     if (!oldP) {
-      marker.frame = Math.max(0, Math.min(maxFrame, f));
+      marker.frame = Math.max(0, Math.min(maxFrame, Math.round(f)));
       nextMarkers.push(marker);
       continue;
     }
@@ -5530,7 +5530,7 @@ export function reconcileMarkers(state, beforeSnapshot, options = {}) {
         const clampedOffset = childP.visible > 0
           ? Math.max(0, Math.min(childP.visible - 1, localMedia - seg.mediaIn))
           : 0;
-        marker.frame = Math.max(0, Math.min(maxFrame, childP.start + clampedOffset));
+        marker.frame = Math.max(0, Math.min(maxFrame, Math.round(childP.start + clampedOffset)));
         nextMarkers.push(marker);
       }
       continue;
@@ -5566,7 +5566,7 @@ export function reconcileMarkers(state, beforeSnapshot, options = {}) {
             const clampedOffset = childP.visible > 0
               ? Math.max(0, Math.min(childP.visible - 1, fallbackMedia - seg.mediaIn))
               : 0;
-            marker.frame = Math.max(0, Math.min(maxFrame, childP.start + clampedOffset));
+            marker.frame = Math.max(0, Math.min(maxFrame, Math.round(childP.start + clampedOffset)));
             nextMarkers.push(marker);
           }
           continue;
@@ -5587,7 +5587,7 @@ export function reconcileMarkers(state, beforeSnapshot, options = {}) {
     const clampedOffset = newP.visible > 0
       ? Math.max(0, Math.min(newP.visible - 1, targetOffset))
       : 0;
-    marker.frame = Math.max(0, Math.min(maxFrame, newP.start + clampedOffset));
+    marker.frame = Math.max(0, Math.min(maxFrame, Math.round(newP.start + clampedOffset)));
     nextMarkers.push(marker);
   }
 

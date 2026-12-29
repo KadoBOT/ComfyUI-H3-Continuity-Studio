@@ -1,5 +1,5 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=8929b332a32a';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=ad5eeaa78f4b';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {splitWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
@@ -401,7 +401,7 @@ export function splitBox(state, index, shotNumber, context) {
   }
   clearNonLastLoop(state);
   if (beforeMarkers) {
-    const boundary = timing.cut + (timing.carry ? 1 : 0);
+    const boundary = Math.round(timing.cut);
     const totalOrig = Math.max(boundary + 1, Number(original.frames) || 0);
     const segs = timing.left
       ? [
