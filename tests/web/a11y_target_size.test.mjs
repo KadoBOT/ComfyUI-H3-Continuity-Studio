@@ -75,6 +75,21 @@ test('Timeline handles and markers keep 24px outer hit boxes without clip-path o
   assert.doesNotMatch(tl, /\.h3ct-tile-relink\s*\{[^}]*!important/i);
 });
 
+test('Shared theme checkboxes and Paste Attributes link buttons enforce 24px targets with forced-colors fallback', () => {
+  const theme = readWeb('h3c_theme.mjs');
+  const cbSelector = /:is\(\.h3ct-root,\s*\.h3ct-bulk-panel,\s*\.h3cx-studio,\s*\.h3cx-export-dialog,\s*\.h3cb-paste-dialog,\s*\.h3csm\)\s+input\[type="checkbox"\]/;
+  assert.match(theme, new RegExp(`${cbSelector.source}(?:,[^{]*)?\\s*\\{[^}]*min-width:\\s*var\\(--h3c-target-min,\\s*24px\\)[^}]*min-height:\\s*var\\(--h3c-target-min,\\s*24px\\)`, 'i'));
+  assert.match(theme, new RegExp(`${cbSelector.source}:checked::before(?:,[^{]*)?\\s*\\{`, 'i'));
+  assert.match(theme, new RegExp(`${cbSelector.source}:indeterminate::before(?:,[^{]*)?\\s*\\{`, 'i'));
+  assert.match(theme, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*appearance:\s*auto;[\s\S]*::before(?:,[^{]*)?\s*\{[^}]*content:\s*none;/i);
+
+  const sceneMap = readWeb('h3c_scene_map_editor.mjs');
+  assert.match(sceneMap, /ensureThemeStyle\(\)/);
+
+  const bulk = readWeb('h3c_bulk_inspector.mjs');
+  assert.match(bulk, /\.h3cb-paste-link\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+});
+
 test('Shared 24px target utility classes in h3c_theme.mjs are applied to secondary Studio surfaces', () => {
   const theme = readWeb('h3c_theme.mjs');
   assert.match(theme, /\.h3c-target-24\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);

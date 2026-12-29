@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
+import * as videoLayers from './h3c_layers.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
@@ -79,7 +79,6 @@ const CSS = `
 .h3ct-bulk-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
 }
-.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
 .h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
 .h3ct-bulk-hint[hidden] { display: none !important; }
 .h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
@@ -88,58 +87,38 @@ const CSS = `
   font-size: 12px; color: #f0c47a;
 }
 
-.h3cb-paste-dialog:not([open]) { display: none; }
 .h3cb-paste-dialog[open] {
-  position: fixed; inset: 0; margin: auto; padding: 0;
-  width: min(480px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  width: min(480px, calc(100vw - 32px));
   max-height: min(560px, 84dvh);
-  display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
-  font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
   z-index: 1620;
 }
-.h3cb-paste-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
-.h3cb-paste-dialog * { box-sizing: border-box; }
-.h3cb-paste-dialog [hidden] { display: none !important; }
 .h3cb-paste-head {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 14px 16px 12px; border-bottom: 1px solid #2c313c;
+  align-items: flex-start;
 }
-.h3cb-paste-title { margin: 0; font-size: 16px; font-weight: 600; color: #dfe3ea; }
-.h3cb-paste-subtitle { margin: 3px 0 0; font-size: 12px; color: #aab1bd; }
-.h3cb-paste-close {
-  flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
-  border: 1px solid transparent; border-radius: 5px;
-  background: transparent; color: #aab1bd; font-size: 18px; line-height: 1; cursor: pointer;
-}
-.h3cb-paste-close:hover { background: #252a33; color: #dfe3ea; }
 .h3cb-paste-selbar {
   display: flex; align-items: center; gap: 10px;
-  padding: 8px 16px; border-bottom: 1px solid #2c313c; background: #1a1c22; font-size: 12px;
+  padding: 8px 18px; border-bottom: 1px solid var(--h3c-border); background: var(--h3c-surface-low); font-size: 12px;
 }
 .h3cb-paste-link {
-  padding: 0; border: 0; background: transparent; color: #8fbcff;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--h3c-focus-color);
   font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
 }
 .h3cb-paste-link:hover { text-decoration: underline; }
+.h3cb-paste-link:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cb-paste-body {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 6px; padding: 12px 16px;
+  gap: 6px; padding: 12px 18px;
 }
 .h3cb-paste-item {
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
-  border: 1px solid #2c313c; border-radius: 6px; background: #15171c; cursor: pointer;
+  border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius); background: var(--h3c-bg); cursor: pointer;
 }
-.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-paste-item input[type="checkbox"] { margin: 0; }
 .h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: #dfe3ea; }
-.h3cb-paste-item-preview { font-size: 12px; color: #aab1bd; }
-.h3cb-paste-foot {
-  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  padding: 12px 16px; border-top: 1px solid #2c313c; background: #1d2027;
-}
+.h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: var(--h3c-text); }
+.h3cb-paste-item-preview { font-size: 12px; color: var(--h3b-muted); }
+.h3cb-paste-dialog .h3c-btn-primary { border-color: var(--h3b-accent-line); }
 `;
 
 function el(tag, className, text) {
@@ -516,25 +495,25 @@ export function openPasteAttributesDialog({
   opener = null,
 } = {}) {
   ensureStyle();
-  if (!clipboard) return Promise.resolve({ action: 'cancel', groups: [] });
+  if (!clipboard || !mount) return Promise.resolve({ action: 'cancel', groups: [] });
 
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3cb-paste-title-${++pasteDialogSeq}`;
-  const dialog = el('dialog', 'h3cb-paste-dialog');
+  const dialog = el('dialog', 'h3c-dialog h3cb-paste-dialog');
   dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('aria-labelledby', titleId);
   dialog.setAttribute('closedby', 'any');
 
-  const head = el('div', 'h3cb-paste-head');
+  const head = el('div', 'h3c-dialog-head h3cb-paste-head');
   const titleWrap = el('div');
-  const titleEl = el('h1', 'h3cb-paste-title', 'Paste Attributes');
+  const titleEl = el('h1', 'h3c-dialog-title h3cb-paste-title', 'Paste Attributes');
   titleEl.id = titleId;
   const clipLabel = targetCount === 1 ? '1 selected clip' : `${targetCount} selected clips`;
   const sourceLabel = clipboard.sourceNumber ? `Clip ${clipboard.sourceNumber}` : 'copied clip';
-  const subtitleEl = el('p', 'h3cb-paste-subtitle',
+  const subtitleEl = el('p', 'h3c-dialog-subtitle h3cb-paste-subtitle',
     `Choose which attributes from ${sourceLabel} to paste onto ${clipLabel}. Prompts, beats, and frame uploads are never overwritten.`);
   titleWrap.append(titleEl, subtitleEl);
-  const closeBtn = el('button', 'h3cb-paste-close', '×');
+  const closeBtn = el('button', 'h3c-dialog-close h3cb-paste-close', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close');
   head.append(titleWrap, closeBtn);
@@ -549,10 +528,12 @@ export function openPasteAttributesDialog({
   selectNoneBtn.type = 'button';
   selBar.append(selectAllBtn, selectNoneBtn);
 
-  const body = el('div', 'h3cb-paste-body');
-  const foot = el('div', 'h3cb-paste-foot');
-  const cancelBtn = btn('Cancel', '', null);
-  const pasteBtn = btn('Paste Attributes', '', null, 'h3ct-primary');
+  const body = el('div', 'h3c-dialog-body h3cb-paste-body');
+  const foot = el('div', 'h3c-dialog-foot h3cb-paste-foot');
+  const cancelBtn = el('button', 'h3c-btn', 'Cancel');
+  cancelBtn.type = 'button';
+  const pasteBtn = el('button', 'h3c-btn h3c-btn-primary h3ct-primary', 'Paste Attributes');
+  pasteBtn.type = 'button';
   pasteBtn.setAttribute('autofocus', '');
   foot.append(cancelBtn, pasteBtn);
 
@@ -641,8 +622,8 @@ export function openPasteAttributesDialog({
     });
     dialog.addEventListener('close', () => finish({ action: 'cancel', groups: [] }));
 
-    mount?.append(dialog);
-    if (typeof dialog.showModal === 'function') dialog.showModal();
+    mount.append(dialog);
+    if (dialog.isConnected !== false && typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
     focusManager.activate({ initialFocus: pasteBtn, previousFocus: restoreFocus });
   });
@@ -706,7 +687,7 @@ export class BulkInspector {
     this.framesInput.type = 'number';
     this.framesInput.min = '1';
     this.framesInput.step = '1';
-    this.framesInput.setAttribute('aria-label', 'Bulk frame length');
+    this.framesInput.setAttribute('aria-label', 'Frames (bulk)');
     this.framesInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       if (this.framesInput.value.trim() === '') return;
@@ -965,7 +946,9 @@ export class BulkInspector {
         scInput: el('input', 'h3ct-lora-strength'),
         removeBtn: null,
       };
+      const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
+      item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
       item.toggle.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -973,6 +956,7 @@ export class BulkInspector {
         next[item.index].enabled = item.toggle.checked;
         this._applyLoras(next);
       });
+      item.select.setAttribute('aria-label', `Shared LoRA ${rowNum} model`);
       item.select.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -1131,8 +1115,13 @@ export class BulkInspector {
       for (let i = 0; i < common.length; i += 1) {
         const entry = common[i];
         const item = this._acquireLoraRow(i);
+        const rowNum = i + 1;
+        const toggleLabel = `Enable shared LoRA ${rowNum}`;
+        const selectLabel = `Shared LoRA ${rowNum} model`;
         item.list = common;
         item.index = i;
+        if (item.toggle.getAttribute('aria-label') !== toggleLabel) item.toggle.setAttribute('aria-label', toggleLabel);
+        if (item.select.getAttribute('aria-label') !== selectLabel) item.select.setAttribute('aria-label', selectLabel);
         item.toggle.checked = entry.enabled !== false;
         item.toggle.disabled = blocked || noLoraEligible;
         item.select.disabled = blocked || noLoraEligible;

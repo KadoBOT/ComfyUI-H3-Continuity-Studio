@@ -147,8 +147,22 @@ def _load_dataset_splits(
     train_pairs = [dict(p) for p in cont_pairs if p.get("split", "train") == "train"]
     test_pairs = [dict(p) for p in cont_pairs if p.get("split") == "test"]
 
+    train_seq_set = {str(c["seq"]) for c in train_clips if c.get("seq")}
+    test_seq_set = {str(c["seq"]) for c in test_clips if c.get("seq")}
+    overlap = sorted(train_seq_set & test_seq_set)
+    if overlap:
+        raise ValueError(
+            f"Dataset {dataset_path} has sequence overlap between train and test splits: {overlap}."
+        )
+
+    unique_sequences = sorted(train_seq_set | test_seq_set)
     split_mode = "sequence"
     if not test_clips and len(train_clips) >= 2:
+        if len(unique_sequences) > 1:
+            raise ValueError(
+                f"Dataset {dataset_path} contains {len(unique_sequences)} unique sequences "
+                f"({unique_sequences}) but zero test clips; refusing clip_fallback to prevent sequence leakage."
+            )
         split_mode = "clip_fallback"
         split_at = max(1, int(len(train_clips) * 0.75))
         test_clips = train_clips[split_at:]
@@ -182,6 +196,7 @@ def _load_dataset_splits(
         "split_assignments": dict(meta.get("split_assignments") or {}),
         "split_seed": int(meta.get("split_seed", ds_cfg.get("split_seed", 42))),
         "split_mode": split_mode,
+        "split_source": str(meta.get("split_source") or "bundle"),
     }
     return train_clips, test_clips, train_pairs, test_pairs, dataset_summary
 

@@ -1,13 +1,13 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=46136584559a';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0194171aef99';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=4442a683ee0d';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=2ef2ff03450b';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=55989c89deeb';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -91,7 +91,7 @@ const CSS=`
 .h3ct-track-clip:hover{border-color:#749e93;background:#2c463f}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip:hover{border-color:#ad995e;background:#53482b}
-.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
+.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}.h3ct-track-clip.h3ct-dimmed{opacity:.28;filter:saturate(.45)}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
@@ -571,7 +571,11 @@ export class TrackEditor {
   }):null;
   item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
   item.dataset.loop=!isLoopClosing?'':loopInfo?.stale?'stale':(loopInfo&&!loopInfo.ready)?'warn':'on';
+  const matchSet=this.editor.timelineIndex?.getMatchSet?.()??null;
+  const isDimmed=Boolean(matchSet&&!matchSet.has(box.id));
+  item.dataset.filterMatch=!matchSet?'':(isDimmed?'0':'1');
   if(status)item.classList.add(status.status);
+  item.classList.toggle('h3ct-dimmed',isDimmed);
   item.classList.toggle('imported',isImported);
   item.classList.toggle('loop-closing',isLoopClosing);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);

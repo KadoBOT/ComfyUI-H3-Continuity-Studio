@@ -2772,6 +2772,1429 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
   }
 });
 
+test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS event.code & non-QWERTY guard), playback scrubbers, and shouldNativeSpacePassThrough', async () => {
+  const {
+    SHORTCUTS_PREFS_KEY,
+    SHORTCUT_MODE_OPTIONS,
+    loadShortcutPrefs,
+    saveShortcutPrefs,
+    matchesCharacterShortcut,
+    isPlaybackScrubber,
+    shouldNativeSpacePassThrough,
+    formatShortcutItemKeys,
+    shortcutsDialogNote,
+  } = await import('../../web/h3c_shortcuts.mjs');
+
+  // 1) Persistence under h3cx-shortcuts-prefs with safe fallback on malformed/missing/throwing storage
+  const map = new Map();
+  const fakeStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+  };
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  saveShortcutPrefs({ mode: 'modifier' }, fakeStorage);
+  assert.equal(map.get(SHORTCUTS_PREFS_KEY), JSON.stringify({ mode: 'modifier' }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'modifier' });
+  map.set(SHORTCUTS_PREFS_KEY, '{broken-json');
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  map.set(SHORTCUTS_PREFS_KEY, JSON.stringify({ mode: 'unknown-mode' }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  const throwingStorage = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('denied'); },
+  };
+  assert.deepEqual(loadShortcutPrefs(throwingStorage), { mode: 'single' });
+  assert.deepEqual(saveShortcutPrefs({ mode: 'off' }, throwingStorage), { mode: 'off' });
+
+  // Throwing globalThis.localStorage getter (strict privacy mode / sandboxed iframe SecurityError)
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('Access is denied for this document.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    assert.deepEqual(loadShortcutPrefs(), { mode: 'single' }, 'loadShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+    assert.deepEqual(saveShortcutPrefs({ mode: 'off' }), { mode: 'off' }, 'saveShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) matchesCharacterShortcut across single, modifier (macOS event.code + non-QWERTY safety), and off
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'single'), true);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'single'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'S', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'), true);
+  // macOS Option+Shift+S emits composed symbol 'Í' in event.key, matched via event.code === 'KeyS'
+  assert.equal(matchesCharacterShortcut({ key: 'Í', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'), true);
+  // macOS Option+Shift+/ emits '¿' in event.key, matched via event.code === 'Slash'
+  assert.equal(matchesCharacterShortcut({ key: '¿', code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'), true);
+  // Dead key still uses event.code fallback
+  assert.equal(matchesCharacterShortcut({ key: 'Dead', code: 'KeyI', altKey: true, shiftKey: true }, 'markIn', 'modifier'), true);
+  // Non-QWERTY layouts (Dvorak/Colemak/AZERTY): ASCII event.key must NOT fall back to physical event.code
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyO', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+R (code KeyO) must not misfire markOut',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Colemak Alt+Shift+R (code KeyS) must not misfire split',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    true,
+    'Dvorak Alt+Shift+O (code KeyS) matches markOut by event.key',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+O (code KeyS) must not misfire split',
+  );
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', repeat: true }, 'split', 'single'), false);
+  // Tightened printable ASCII punctuation guard: '-', '_', '!', ';' on QWERTZ/AZERTY must not fall back to event.code
+  for (const ch of ['-', '_', '!', ';']) {
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code Slash) must not misfire help in modifier mode`,
+    );
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code KeyS) must not misfire split in modifier mode`,
+    );
+  }
+  // WCAG 2.1.4 Shift+M (prevMarker): active only in 'single' mode, suppressed in 'modifier' and 'off', and never misfires on AZERTY '?'
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), true);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'prevMarker', 'single'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'm', 'single'), true, 'lookup by key "m" still resolves marker, not prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker in off mode');
+
+  // 3) formatShortcutItemKeys adapts character items per mode while keeping non-character items intact
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'modifier'), {
+    keys: ['Alt', 'Shift', 'S'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'single'), {
+    keys: ['Shift', 'M'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'modifier'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Space'] }, 'off'), {
+    keys: ['Space'],
+    altKeys: null,
+    disabled: false,
+  });
+  const offOption = SHORTCUT_MODE_OPTIONS.find((opt) => opt.id === 'off');
+  assert.match(offOption.description, /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode option mentions both Alt+X and Alt+M');
+  assert.match(shortcutsDialogNote('off'), /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode dialog note mentions both Alt+X and Alt+M');
+
+  // 4) shouldNativeSpacePassThrough covers all <button> elements and interactive ARIA roles,
+  // while preserving Space-to-play on timeline clip focus targets and playback scrubbers
+  const btnOutsideDialog = document.createElement('button');
+  assert.equal(shouldNativeSpacePassThrough(btnOutsideDialog), true, 'toolbar <button> passes Space through');
+  for (const role of ['button', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'checkbox', 'radio', 'switch', 'link']) {
+    const widget = document.createElement('div');
+    widget.setAttribute('role', role);
+    assert.equal(shouldNativeSpacePassThrough(widget), true, `role="${role}" passes Space through`);
+  }
+  const trackClip = document.createElement('div');
+  trackClip.className = 'h3ct-track-clip';
+  trackClip.setAttribute('role', 'button');
+  assert.equal(shouldNativeSpacePassThrough(trackClip), false, 'TrackEditor clip <div> keeps Space-to-play');
+  const legacyClip = document.createElement('div');
+  legacyClip.className = 'h3ct-box';
+  assert.equal(shouldNativeSpacePassThrough(legacyClip), false, 'legacy .h3ct-box <div> keeps Space-to-play');
+  const compactSelectBtn = document.createElement('button');
+  compactSelectBtn.type = 'button';
+  compactSelectBtn.className = 'h3ct-box-select';
+  assert.equal(shouldNativeSpacePassThrough(compactSelectBtn), false, 'Compact Timeline .h3ct-box-select <button> keeps Space-to-play');
+  const expandedSelectBtn = document.createElement('button');
+  expandedSelectBtn.type = 'button';
+  expandedSelectBtn.className = 'h3cet-clip-select';
+  assert.equal(shouldNativeSpacePassThrough(expandedSelectBtn), false, 'Expanded Timeline .h3cet-clip-select <button> keeps Space-to-play');
+  const plainDiv = document.createElement('div');
+  assert.equal(shouldNativeSpacePassThrough(plainDiv), false, 'plain container <div> keeps Space-to-play');
+
+  // 5) Targeted playback-scrubber support: ONLY playback scrubbers are exempted, non-scrubber range sliders stay protected
+  const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+  const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+  const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubber.setAttribute('data-playback-scrubber', '');
+  const dataScrubberFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberFalse.setAttribute('data-playback-scrubber', 'false');
+  const dataScrubberDatasetFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberDatasetFalse.dataset.playbackScrubber = 'FALSE';
+  const splitSlider = Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' });
+  const textWithClass = Object.assign(document.createElement('input'), { type: 'text', className: 'h3csp-scrubber' });
+
+  for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+    assert.equal(isPlaybackScrubber(scrubber), true, `${scrubber.className || 'data-playback-scrubber'} is recognized as playback scrubber`);
+    assert.equal(shouldNativeSpacePassThrough(scrubber), false, `${scrubber.className || 'data-playback-scrubber'} allows Space-to-play`);
+  }
+  assert.equal(isPlaybackScrubber(dataScrubberFalse), false, 'data-playback-scrubber="false" must opt out');
+  assert.equal(shouldNativeSpacePassThrough(dataScrubberFalse), true, 'data-playback-scrubber="false" keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(dataScrubberDatasetFalse), false, 'dataset.playbackScrubber="FALSE" must opt out');
+  assert.equal(isPlaybackScrubber(splitSlider), false, 'non-scrubber range slider is NOT a playback scrubber');
+  assert.equal(shouldNativeSpacePassThrough(splitSlider), true, 'non-scrubber range slider keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(textWithClass), false, 'non-range input is never a playback scrubber');
+});
+
+test('WCAG 2.1.4 & 2.1.1: shortcut mode toggle (Off / Require Alt+Shift) gates all 8 character keys, persists, announces, updates badges/labels, and Space activates toolbar buttons', async () => {
+  const prevLocalStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: true, prompt: 'First clip.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'Second clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' } } },
+      ],
+    },
+  });
+
+  try {
+    // 1) Radio group exists at top of shortcutsDialog with 3 modes wired via wireRadioGroup
+    const radioGroup = studio._shortcutsModeGroup;
+    assert.ok(radioGroup, 'shortcutsDialog renders character shortcut mode radiogroup');
+    assert.equal(radioGroup.getAttribute('role'), 'radiogroup');
+    const radios = findAll(radioGroup, (n) => n.getAttribute?.('role') === 'radio');
+    assert.equal(radios.length, 3);
+    const radioByMode = Object.fromEntries(radios.map((r) => [r.dataset.shortcutMode, r]));
+    assert.equal(radioByMode.single.getAttribute('aria-checked'), 'true');
+    assert.equal(radioByMode.modifier.getAttribute('aria-checked'), 'false');
+    assert.equal(radioByMode.off.getAttribute('aria-checked'), 'false');
+
+    // 2) Switch to 'Off' via radio click -> persists, announces, updates button label & <kbd> badges
+    studio.openShortcutsDialog();
+    radioByMode.off.click();
+    assert.equal(studio.shortcutMode(), 'off');
+    assert.equal(radioByMode.off.getAttribute('aria-checked'), 'true');
+    assert.equal(JSON.parse(localStorage.getItem('h3cx-shortcuts-prefs')).mode, 'off');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (character shortcuts off)');
+    assert.match(studio.announcer.politeEl.textContent, /off/i, 'announces Off mode via live announcer');
+
+    // In 'Off' mode, '?' must NOT close shortcutsDialog, while Esc still closes it
+    const qInOff = makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true, code: 'Slash' });
+    studio.key(qInOff);
+    assert.equal(studio.shortcutsDialog.open, true, '? must not close dialog when mode is Off');
+    studio.key(makeKeyEvent('Escape', studio.shortcutsDialog));
+    assert.equal(studio.shortcutsDialog.open, false, 'Esc still closes shortcutsDialog when mode is Off');
+
+    // In 'Off' mode, all 8 single-character shortcuts (?, J, K, L, I, O, S, M) are ignored
+    const video = studio.activeVideo();
+    video.paused = true;
+    video.currentTime = 2.0; // frame 48 inside clip 'a'
+    studio.syncPlayhead(48);
+    const initialBoxCount = editor.state.boxes.length;
+    const initialMarkerCount = (editor.state.markers ?? []).length;
+
+    for (const [k, code, extra] of [
+      ['?', 'Slash', { shiftKey: true }],
+      ['j', 'KeyJ', {}],
+      ['k', 'KeyK', {}],
+      ['l', 'KeyL', {}],
+      ['i', 'KeyI', {}],
+      ['o', 'KeyO', {}],
+      ['s', 'KeyS', {}],
+      ['m', 'KeyM', {}],
+    ]) {
+      const ev = makeKeyEvent(k, studio.root, { code, ...extra });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `plain '${k}' must not fire in Off mode`);
+    }
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(editor.rangeIn, null);
+    assert.equal(editor.rangeOut, null);
+    assert.equal(editor.state.boxes.length, initialBoxCount, 'S must not split clip in Off mode');
+    assert.equal((editor.state.markers ?? []).length, initialMarkerCount, 'M must not add marker in Off mode');
+
+    // Non-character shortcuts (ArrowRight, ArrowLeft, Alt+X, Ctrl/Cmd+Z, Ctrl/Cmd+K, Delete, Space, Esc) stay active in Off mode
+    const beforeFrame = Math.round(video.currentTime * 24);
+    const arrowEv = makeKeyEvent('ArrowRight', studio.root);
+    studio.key(arrowEv);
+    assert.equal(arrowEv.defaultPrevented, true, 'ArrowRight stays active in Off mode');
+    assert.equal(Math.round(video.currentTime * 24), beforeFrame + 1);
+    const arrowLeftEv = makeKeyEvent('ArrowLeft', studio.root);
+    studio.key(arrowLeftEv);
+    assert.equal(arrowLeftEv.defaultPrevented, true, 'ArrowLeft stays active in Off mode');
+    assert.equal(Math.round(video.currentTime * 24), beforeFrame);
+
+    editor.setRangeIn(10);
+    editor.setRangeOut(40);
+    const altXEv = makeKeyEvent('x', studio.root, { altKey: true, code: 'KeyX' });
+    studio.key(altXEv);
+    assert.equal(altXEv.defaultPrevented, true, 'Alt+X stays active in Off mode');
+    assert.equal(editor.rangeIn, null);
+
+    let libraryOpened = false;
+    const origOpenLibrary = studio.openLibrary.bind(studio);
+    studio.openLibrary = () => { libraryOpened = true; };
+    const ctrlKEv = makeKeyEvent('k', studio.root, { ctrlKey: true, code: 'KeyK' });
+    studio.key(ctrlKEv);
+    assert.equal(ctrlKEv.defaultPrevented, true, 'Ctrl+K stays active in Off mode');
+    assert.equal(libraryOpened, true);
+    studio.openLibrary = origOpenLibrary;
+
+    let undoCalled = false;
+    const origUndo = studio.host.undo;
+    studio.host.undo = () => { undoCalled = true; };
+    const ctrlZEv = makeKeyEvent('z', studio.root, { ctrlKey: true, code: 'KeyZ' });
+    studio.key(ctrlZEv);
+    assert.equal(ctrlZEv.defaultPrevented, true, 'Ctrl+Z stays active in Off mode');
+    assert.equal(undoCalled, true);
+    studio.host.undo = origUndo;
+
+    // Space on studio.root still toggles playback in Off mode
+    video.paused = true;
+    document.activeElement = studio.root;
+    const rootSpace = makeKeyEvent(' ', studio.root);
+    studio.key(rootSpace);
+    assert.equal(rootSpace.defaultPrevented, true, 'Space on studio.root still toggles playback in Off mode');
+    assert.equal(video.paused, false);
+    studio.togglePlayback();
+    assert.equal(video.paused, true);
+
+    // 3) Persistence across page reload (fresh Studio instance reads h3cx-shortcuts-prefs)
+    const { studio: reloadedStudio, editor: reloadedEditor } = await makeStudioHarness(doc);
+    try {
+      assert.equal(reloadedStudio.shortcutMode(), 'off', 'fresh Studio restores persisted Off mode');
+      assert.equal(reloadedStudio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (character shortcuts off)');
+    } finally {
+      reloadedStudio.giveBack();
+      reloadedEditor.destroy();
+    }
+
+    // 4) Switch to 'Require Alt+Shift' -> updates <kbd> badges, button label, and announces
+    studio.openShortcutsDialog();
+    radioByMode.modifier.click();
+    assert.equal(studio.shortcutMode(), 'modifier');
+    assert.equal(radioByMode.modifier.getAttribute('aria-checked'), 'true');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (Alt+Shift+?)');
+    assert.match(studio.announcer.politeEl.textContent, /Alt\+Shift/i, 'announces Require Alt+Shift via live announcer');
+
+    const modifierRows = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'));
+    const splitRow = modifierRows.find((r) => /Split clip/i.test(r.textContent));
+    assert.ok(splitRow, 'Split clip row exists in dialog');
+    const splitKbds = findAll(splitRow, (n) => n.tagName === 'KBD').map((n) => n.textContent);
+    assert.deepEqual(splitKbds, ['Alt', 'Shift', 'S'], 'character shortcut badge updates to Alt + Shift + S');
+
+    // Plain '?' does NOT close dialog in modifier mode, while Alt+Shift+? (even with macOS '¿' + Slash) closes it
+    studio.key(makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, true, 'plain ? must not close dialog in modifier mode');
+    studio.key(makeKeyEvent('¿', studio.shortcutsDialog, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, false, 'Alt+Shift+? (macOS event.code Slash) closes dialog in modifier mode');
+
+    // Plain single keys do NOT fire in modifier mode
+    for (const [k, code] of [['j', 'KeyJ'], ['k', 'KeyK'], ['l', 'KeyL'], ['i', 'KeyI'], ['o', 'KeyO'], ['s', 'KeyS'], ['m', 'KeyM']]) {
+      const ev = makeKeyEvent(k, studio.root, { code });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `plain '${k}' blocked in modifier mode`);
+    }
+
+    // Alt+Shift+<key> fires all 8 actions (testing macOS composed key + event.code fallback too)
+    // '?' via Alt+Shift+Slash opens & closes dialog
+    studio.key(makeKeyEvent('¿', studio.root, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, true, 'Alt+Shift+? opens shortcutsDialog');
+    studio.key(makeKeyEvent('¿', studio.shortcutsDialog, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, false);
+
+    // L / J / K shuttle via Alt+Shift + event.code
+    studio.key(makeKeyEvent('Ò', studio.root, { altKey: true, shiftKey: true, code: 'KeyL' }));
+    assert.equal(studio.shuttleSpeed, 1, 'Alt+Shift+L starts forward shuttle');
+    studio.key(makeKeyEvent('', studio.root, { altKey: true, shiftKey: true, code: 'KeyK' }));
+    assert.equal(studio.shuttleSpeed, 0, 'Alt+Shift+K stops shuttle');
+    studio.key(makeKeyEvent('Ô', studio.root, { altKey: true, shiftKey: true, code: 'KeyJ' }));
+    assert.equal(studio.shuttleSpeed, -1, 'Alt+Shift+J starts reverse shuttle');
+    studio.key(makeKeyEvent('k', studio.root, { altKey: true, shiftKey: true, code: 'KeyK' }));
+    assert.equal(studio.shuttleSpeed, 0);
+
+    // I / O range marking via Alt+Shift
+    const inFrame = studio.currentPlayheadFrame();
+    studio.key(makeKeyEvent('ˆ', studio.root, { altKey: true, shiftKey: true, code: 'KeyI' }));
+    assert.equal(editor.rangeIn, inFrame, 'Alt+Shift+I marks In point');
+    studio.stepFrames(17);
+    const outFrame = studio.currentPlayheadFrame();
+    studio.key(makeKeyEvent('Ø', studio.root, { altKey: true, shiftKey: true, code: 'KeyO' }));
+    assert.equal(editor.rangeOut, outFrame, 'Alt+Shift+O marks Out point');
+
+    // M adds marker via Alt+Shift+KeyM
+    studio.key(makeKeyEvent('Â', studio.root, { altKey: true, shiftKey: true, code: 'KeyM' }));
+    assert.equal((editor.state.markers ?? []).length, initialMarkerCount + 1, 'Alt+Shift+M adds marker');
+
+    // S splits clip via Alt+Shift+KeyS
+    const countBeforeSplit = editor.state.boxes.length;
+    studio.key(makeKeyEvent('Í', studio.root, { altKey: true, shiftKey: true, code: 'KeyS' }));
+    assert.equal(editor.state.boxes.length, countBeforeSplit + 1, 'Alt+Shift+S splits clip');
+
+    // 5) WCAG 2.1.1 Space pass-through on toolbar buttons (projectButton, inspectorToggle, etc.)
+    video.paused = true;
+    for (const btn of [studio.projectButton, studio.inspectorToggle, studio.shortcutsButton]) {
+      document.activeElement = btn;
+      const spaceEv = makeKeyEvent(' ', btn);
+      studio.key(spaceEv);
+      assert.equal(spaceEv.defaultPrevented, false, `Space must pass through on focused ${btn.className || btn.textContent}`);
+      assert.equal(video.paused, true, 'Space on focused toolbar <button> must NOT call togglePlayback()');
+    }
+
+    // 6) Mode radiogroup uses aria-labelledby pointing to h3cx-shortcuts-mode-label
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-labelledby'), 'h3cx-shortcuts-mode-label');
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-label'), null);
+  } finally {
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Studio shortcut edge cases: throwing localStorage getter, Compact Timeline .h3ct-box-select Space-to-play, and playback scrubber vs non-scrubber range sliders', async () => {
+  // 1) new Studio() must not crash when globalThis.localStorage getter throws SecurityError
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('The operation is insecure.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    const { studio: restrictedStudio, editor: restrictedEditor } = await makeStudioHarness({
+      version: 1,
+      boxes: [{ id: 'a', frames: 48, exact: true, cut: true, prompt: 'Clip.', seed: 1 }],
+    });
+    try {
+      assert.equal(restrictedStudio.shortcutMode(), 'single');
+      assert.equal(restrictedStudio.setShortcutMode('off'), 'off');
+    } finally {
+      restrictedStudio.giveBack();
+      restrictedEditor.destroy();
+    }
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) Compact Timeline real focusable .h3ct-box-select <button> keeps Space-to-play,
+  //    and playback scrubbers allow Space + J/K/L while blocking Delete/S/I/O/M/?
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: true, prompt: 'First clip.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'Second clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' } } },
+      ],
+    },
+  });
+
+  try {
+    studio.setShortcutMode('single', { announce: false });
+    editor.renderTrack();
+    const compactSelectBtn = findAll(editor.trackEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-box-select'))[0];
+    assert.ok(compactSelectBtn, 'Compact Timeline renders real focusable <button class="h3ct-box-select">');
+
+    const video = studio.activeVideo();
+    video.paused = true;
+    video.currentTime = 2.0;
+    studio.syncPlayhead(48);
+
+    // Space on focused .h3ct-box-select toggles playback
+    document.activeElement = compactSelectBtn;
+    const clipSpace = makeKeyEvent(' ', compactSelectBtn);
+    studio.key(clipSpace);
+    assert.equal(clipSpace.defaultPrevented, true, 'Space on focused .h3ct-box-select prevents default');
+    assert.equal(video.paused, false, 'Space on focused .h3ct-box-select starts playback');
+    studio.togglePlayback();
+    assert.equal(video.paused, true);
+
+    // Playback scrubbers (.h3csp-scrubber, .h3ccmp-scrubber, [data-playback-scrubber]) allow Space and J/K/L
+    const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+    const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+    const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+    dataScrubber.setAttribute('data-playback-scrubber', '');
+
+    for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+      video.paused = true;
+      document.activeElement = scrubber;
+
+      // Space toggles playback
+      const sp = makeKeyEvent(' ', scrubber);
+      studio.key(sp);
+      assert.equal(sp.defaultPrevented, true, `Space works on ${scrubber.className || 'data-playback-scrubber'}`);
+      assert.equal(video.paused, false);
+      studio.togglePlayback();
+
+      // L / K / J shuttle work on playback scrubber
+      const lEv = makeKeyEvent('l', scrubber, { code: 'KeyL' });
+      studio.key(lEv);
+      assert.equal(lEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 1);
+      const kEv = makeKeyEvent('k', scrubber, { code: 'KeyK' });
+      studio.key(kEv);
+      assert.equal(kEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 0);
+      const jEv = makeKeyEvent('j', scrubber, { code: 'KeyJ' });
+      studio.key(jEv);
+      assert.equal(jEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, -1);
+      studio.shuttle(0);
+
+      // Delete, Backspace, S, I, O, M, ? remain strictly blocked on playback scrubber
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [['Delete', 'Delete'], ['Backspace', 'Backspace'], ['s', 'KeyS'], ['i', 'KeyI'], ['o', 'KeyO'], ['m', 'KeyM'], ['?', 'Slash']]) {
+        const blockedEv = makeKeyEvent(k, scrubber, { code });
+        studio.key(blockedEv);
+        assert.equal(blockedEv.defaultPrevented, false, `'${k}' must stay blocked on playback scrubber`);
+      }
+      assert.equal(editor.state.boxes.length, boxCountBefore, 'Delete/S on scrubber must not delete or split clips');
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // In 'off' mode, J/K/L on playback scrubber are blocked while Space still works
+    studio.setShortcutMode('off', { announce: false });
+    document.activeElement = seqScrubber;
+    const jInOff = makeKeyEvent('j', seqScrubber, { code: 'KeyJ' });
+    studio.key(jInOff);
+    assert.equal(jInOff.defaultPrevented, false, 'J on scrubber respects Off mode');
+    assert.equal(studio.shuttleSpeed, 0);
+    video.paused = true;
+    const spInOff = makeKeyEvent(' ', seqScrubber);
+    studio.key(spInOff);
+    assert.equal(spInOff.defaultPrevented, true, 'Space on scrubber still works in Off mode');
+    assert.equal(video.paused, false);
+    studio.togglePlayback();
+
+    // Non-scrubber range sliders (e.g. BridgePanel.splitSlider, PatchInspector duck-gain, VisualMemoryDiagrams pinned-frame)
+    // remain strictly protected from Space, J/K/L, and Delete/Backspace
+    studio.setShortcutMode('single', { announce: false });
+    const nonScrubberSliders = [
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cp-duck-gain' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cv-pin-frame' }),
+    ];
+    for (const slider of nonScrubberSliders) {
+      video.paused = true;
+      document.activeElement = slider;
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [[' ', 'Space'], ['j', 'KeyJ'], ['k', 'KeyK'], ['l', 'KeyL'], ['Delete', 'Delete'], ['Backspace', 'Backspace']]) {
+        const ev = makeKeyEvent(k, slider, { code });
+        studio.key(ev);
+        assert.equal(ev.defaultPrevented, false, `'${k}' must stay blocked on non-scrubber range slider ${slider.className}`);
+      }
+      assert.equal(video.paused, true, `Space must not toggle playback on ${slider.className}`);
+      assert.equal(studio.shuttleSpeed, 0, `J/K/L must not shuttle on ${slider.className}`);
+      assert.equal(editor.state.boxes.length, boxCountBefore, `Delete/Backspace must not delete clip on ${slider.className}`);
+    }
+
+    // 3) Disabled shortcut row CSS does not use whole-row opacity:.65 (WCAG 1.4.3 contrast >= 4.5:1 on "Off" badge)
+    const studioSrc = readWeb('h3c_studio.mjs');
+    assert.doesNotMatch(studioSrc, /\.h3cx-shortcuts-row\.is-disabled\s*\{\s*opacity\s*:/, 'disabled shortcut rows must not dim the whole row with opacity');
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Grab Frame transport action: enables without In/Out range, supports accessible menu navigation, saves to state.pictures with readOnly guard, handles all view/player modes, deferred blob revoke, ready events, host-switch cancellation, and Expanded Timeline notices', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 73, trim_in: 10, trim_out: 60, cut: true, prompt: 'Rendered clip.', seed: 1 },
+      { id: 'b', frames: 56, cut: true, prompt: 'Unrendered clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 50, 0, 1]],
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 73, fps: 24 } },
+        { id: 'b', status: 'missing' },
+      ],
+    },
+  });
+
+  const origCreateElement = document.createElement.bind(document);
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  const origSetTimeout = globalThis.setTimeout;
+
+  try {
+    const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+    const shiftGEntry = STUDIO_SHORTCUTS.flatMap((g) => g.items).find(
+      (item) => item.keys.join('+') === 'Shift+G',
+    );
+    assert.ok(shiftGEntry, 'STUDIO_SHORTCUTS must document Shift+G');
+
+    const tr = studio.transport;
+    const grabBtn = studio.grabFrameButton;
+    assert.ok(grabBtn, 'Studio must register grab-frame button on StageTransport');
+    assert.equal(grabBtn.dataset.actionId, 'grab-frame');
+    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'menu');
+    assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(studio.root.contains(studio.grabFrameMenu), true, '.h3c-tr-menu must mount inside Studio.root');
+    assert.equal(tr.root.contains(studio.grabFrameMenu), false, '.h3c-tr-menu must mount outside .h3c-transport to avoid overflow clipping');
+
+    // 1) Enabled without any In/Out range when playhead is on rendered clip 'a'
+    editor.clearRange();
+    editor.playheadFrame = 15; // clip 'a' starts at 0, trim_in = 10 -> local frame = 25
+    studio.syncTransport();
+    const audioBtn = tr.extraActions.get('audio-patch')?.button;
+    const fixBtn = tr.extraActions.get('fix-still-frame')?.button;
+    assert.equal(audioBtn.disabled, true, 'audio-patch stays disabled without range');
+    assert.equal(fixBtn.disabled, true, 'fix-still-frame stays disabled without range');
+    assert.equal(grabBtn.disabled, false, 'grab-frame must be enabled without In/Out range on rendered clip');
+    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode shows Shift+G in grab button tooltip');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode shows Shift+G in Download PNG tooltip');
+
+    // 2) Accessible popover menu keyboard navigation, fixed viewport positioning, flip-up, and scroll/resize/minimize dismissal
+    const origTriggerRect = grabBtn.getBoundingClientRect;
+    const origMenuRect = studio.grabFrameMenu.getBoundingClientRect;
+    const origInnerW = globalThis.window?.innerWidth;
+    const origInnerH = globalThis.window?.innerHeight;
+    if (globalThis.window) {
+      globalThis.window.innerWidth = 800;
+      globalThis.window.innerHeight = 600;
+    }
+    grabBtn.getBoundingClientRect = () => ({ top: 200, bottom: 232, left: 680, right: 780, width: 100, height: 32 });
+    studio.grabFrameMenu.getBoundingClientRect = () => ({ top: 0, bottom: 72, left: 0, right: 170, width: 170, height: 72 });
+    try {
+      grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+      assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
+      assert.equal(studio.grabFrameMenu.style.position, 'fixed', 'portaled menu uses fixed positioning');
+      assert.equal(studio.grabFrameMenu.style.top, '236px', 'menu positions 4px below trigger by default');
+      assert.equal(studio.grabFrameMenu.style.left, '610px', 'menu right-aligns to trigger within viewport');
+      assert.equal(studio.grabFrameMenu.dataset.placement, 'bottom');
+
+      // Flip above trigger when near bottom viewport edge (e.g. short-landscape)
+      grabBtn.getBoundingClientRect = () => ({ top: 550, bottom: 582, left: 680, right: 780, width: 100, height: 32 });
+      studio._positionGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.dataset.placement, 'top', 'menu flips above trigger near bottom edge');
+      assert.equal(studio.grabFrameMenu.style.top, '474px', 'flipped menu positions above trigger');
+
+      // Pointerdown inside grabFrameMenu or grabFrameButton keeps menu open; outside closes it
+      assert.equal(typeof studio._onGrabFrameMenuOutside, 'function', 'openGrabFrameMenu registers outside pointerdown handler');
+      studio._onGrabFrameMenuOutside({ target: studio.grabFrameSaveItem });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'pointerdown inside portaled menu must not close it');
+      studio._onGrabFrameMenuOutside({ target: grabBtn });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'pointerdown on trigger must not prematurely close via outside handler');
+      studio._onGrabFrameMenuOutside({ target: studio.root });
+      assert.equal(studio.grabFrameMenu.hidden, true, 'pointerdown outside trigger and menu closes menu');
+
+      // Transport scroll and timeline dock (.h3cx-track) vertical scroll dismiss open menu
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false);
+      tr.root.dispatchEvent({ type: 'scroll' });
+      assert.equal(studio.grabFrameMenu.hidden, true, '.h3c-transport scroll dismisses open menu');
+
+      const trackScrollListeners = new Set();
+      const origTrackAdd = studio.track.addEventListener.bind(studio.track);
+      const origTrackRemove = studio.track.removeEventListener.bind(studio.track);
+      studio.track.addEventListener = (type, fn, opts) => {
+        if (type === 'scroll') trackScrollListeners.add(fn);
+        return origTrackAdd(type, fn, opts);
+      };
+      studio.track.removeEventListener = (type, fn, opts) => {
+        if (type === 'scroll') trackScrollListeners.delete(fn);
+        return origTrackRemove(type, fn, opts);
+      };
+      try {
+        studio.openGrabFrameMenu();
+        assert.equal(studio.grabFrameMenu.hidden, false);
+        assert.equal(trackScrollListeners.size, 1, 'openGrabFrameMenu attaches passive scroll listener on .h3cx-track');
+        studio.track.dispatchEvent({ type: 'scroll' });
+        assert.equal(studio.grabFrameMenu.hidden, true, '.h3cx-track vertical scroll dismisses open menu');
+        assert.equal(trackScrollListeners.size, 0, 'closeGrabFrameMenu cleans up .h3cx-track scroll listener');
+      } finally {
+        studio.track.addEventListener = origTrackAdd;
+        studio.track.removeEventListener = origTrackRemove;
+      }
+
+      // Window resize dismisses open menu and removes listener on close
+      const origWinAdd = globalThis.window?.addEventListener;
+      const origWinRemove = globalThis.window?.removeEventListener;
+      const winResizeListeners = new Set();
+      if (globalThis.window) {
+        globalThis.window.addEventListener = (type, fn) => { if (type === 'resize') winResizeListeners.add(fn); };
+        globalThis.window.removeEventListener = (type, fn) => { if (type === 'resize') winResizeListeners.delete(fn); };
+      }
+      try {
+        studio.openGrabFrameMenu();
+        assert.equal(studio.grabFrameMenu.hidden, false);
+        assert.equal(winResizeListeners.size, 1, 'openGrabFrameMenu attaches window resize listener');
+        for (const fn of [...winResizeListeners]) fn({ type: 'resize' });
+        assert.equal(studio.grabFrameMenu.hidden, true, 'window resize dismisses open menu');
+        assert.equal(winResizeListeners.size, 0, 'closeGrabFrameMenu cleans up window resize listener');
+      } finally {
+        if (globalThis.window) {
+          globalThis.window.addEventListener = origWinAdd;
+          globalThis.window.removeEventListener = origWinRemove;
+        }
+      }
+
+      // No-op studio.refresh() / applyTimelineMinimized() keeps open menu open; real minimize/expand/mobile-page transitions dismiss it
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false);
+      studio.applyTimelineMinimized();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op applyTimelineMinimized keeps open menu open');
+      studio.refresh();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'routine no-op studio.refresh() keeps open Grab Frame menu open');
+
+      studio.layout.minimized = true;
+      studio.applyTimelineMinimized();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'actual minimize transition dismisses open menu');
+      studio.layout.minimized = false;
+      studio.applyTimelineMinimized();
+
+      // Direct applyTimelineExpanded() transition dismisses open menu (while no-op keeps it open)
+      studio.openGrabFrameMenu();
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op applyTimelineExpanded keeps open menu open');
+      studio.layout.expanded = true;
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'direct applyTimelineExpanded entering expanded mode dismisses open menu');
+      studio.openGrabFrameMenu();
+      studio.layout.expanded = false;
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'direct applyTimelineExpanded exiting expanded mode dismisses open menu');
+
+      // Mobile page change dismisses open menu (while no-op same page keeps it open)
+      const prevMobilePage = studio.mobilePage;
+      studio.openGrabFrameMenu();
+      studio.setMobilePage(prevMobilePage);
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op setMobilePage keeps open menu open');
+      studio.setMobilePage(prevMobilePage === 'clip' ? 'viewer' : 'clip');
+      assert.equal(studio.grabFrameMenu.hidden, true, 'setMobilePage change dismisses open menu');
+      studio.setMobilePage(prevMobilePage);
+    } finally {
+      grabBtn.getBoundingClientRect = origTriggerRect;
+      studio.grabFrameMenu.getBoundingClientRect = origMenuRect;
+      if (globalThis.window) {
+        if (origInnerW !== undefined) globalThis.window.innerWidth = origInnerW;
+        if (origInnerH !== undefined) globalThis.window.innerHeight = origInnerH;
+      }
+    }
+
+    grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
+    assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+    assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(studio.grabFrameMenu.getAttribute('role'), 'menu');
+    assert.equal(studio.grabFrameDownloadItem.getAttribute('role'), 'menuitem');
+    assert.equal(studio.grabFrameSaveItem.getAttribute('role'), 'menuitem');
+    assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'opening menu focuses first item');
+
+    studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowDown', studio.grabFrameDownloadItem, { bubbles: false }));
+    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'ArrowDown moves focus to Save to Stills');
+    studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowUp', studio.grabFrameSaveItem, { bubbles: false }));
+    assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'ArrowUp wraps/moves focus back to Download PNG');
+    studio.grabFrameMenu.dispatchEvent(makeKeyEvent('End', studio.grabFrameDownloadItem, { bubbles: false }));
+    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'End focuses last menu item');
+    studio.grabFrameMenu.dispatchEvent(makeKeyEvent('Home', studio.grabFrameSaveItem, { bubbles: false }));
+    assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'Home focuses first menu item');
+
+    const escEvent = makeKeyEvent('Escape', studio.grabFrameDownloadItem, { bubbles: false });
+    studio.grabFrameMenu.dispatchEvent(escEvent);
+    assert.equal(escEvent.stopped, true, 'Escape on menu stops propagation');
+    assert.equal(studio.grabFrameMenu.hidden, true, 'Escape closes menu');
+    assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(document.activeElement, grabBtn, 'Escape restores focus to trigger button');
+
+    // Re-open and verify Studio.key Escape also closes the menu without closing Studio
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false);
+    studio.key(makeKeyEvent('Escape', studio.root));
+    assert.equal(studio.grabFrameMenu.hidden, true, 'Studio.key Escape closes open Grab frame menu');
+    assert.equal(document.activeElement, grabBtn, 'Studio.key Escape restores focus to trigger button');
+
+    // 3) Track anchor downloads, announcements, commits, undoSteps, and mock host helpers
+    const downloads = [];
+    const extractedPayloads = [];
+    const uploadedPictures = [];
+    const revokedUrls = [];
+    const scheduledRevokes = [];
+    const announcements = [];
+    let undoSteps = 0;
+    let commitCount = 0;
+    let nextExtractDeferred = null;
+
+    const origCommit = editor.commit.bind(editor);
+    editor.commit = (...args) => {
+      commitCount += 1;
+      return origCommit(...args);
+    };
+    editor.host.undoStep = () => { undoSteps += 1; };
+
+    const origAnnounce = studio.announcer?.announce?.bind(studio.announcer);
+    if (studio.announcer) {
+      studio.announcer.announce = (text, opts) => {
+        announcements.push({ text, opts });
+        return origAnnounce?.(text, opts);
+      };
+    }
+
+    editor.host.extractPatchFrame = async (payload) => {
+      extractedPayloads.push(payload);
+      if (nextExtractDeferred) {
+        const p = nextExtractDeferred;
+        nextExtractDeferred = null;
+        return p;
+      }
+      return {
+        ok: true,
+        file: { filename: `grab_${payload.box}_f${payload.frame}.png`, subfolder: 'h3_previews', type: 'output' },
+        frame: payload.frame,
+        width: 1280,
+        height: 720,
+      };
+    };
+    editor.host.uploadPicture = async (file) => {
+      uploadedPictures.push(file);
+      return { file: { filename: 'uploaded_canvas.png', subfolder: 'h3_pictures', type: 'input' } };
+    };
+
+    const canvasCalls = [];
+    let canvasSecurityError = false;
+    document.createElement = (tag) => {
+      const node = origCreateElement(tag);
+      if (tag === 'a') {
+        node.click = () => downloads.push({ href: node.href, download: node.download });
+      } else if (tag === 'canvas') {
+        node.getContext = (kind) => {
+          if (kind !== '2d') return null;
+          return {
+            drawImage: (...args) => canvasCalls.push(args),
+          };
+        };
+        node.toBlob = (cb) => {
+          if (canvasSecurityError) {
+            const err = new Error('Tainted canvases may not be exported.');
+            err.name = 'SecurityError';
+            throw err;
+          }
+          cb(new Blob(['png-bytes'], { type: 'image/png' }));
+        };
+      }
+      return node;
+    };
+    URL.createObjectURL = () => 'blob:grab-frame-test';
+    URL.revokeObjectURL = (url) => { revokedUrls.push(url); };
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 1000) {
+        scheduledRevokes.push({ fn, ms });
+        return { unref() {} };
+      }
+      return origSetTimeout(fn, ms, ...args);
+    };
+
+    // Download PNG via extractPatchFrame with trim_in (playhead=15, trim_in=10 => frame=25)
+    // Verify _announceGrabStatus routes to statusToast and preserves active showActivity() banner
+    editor.setPlayhead(15);
+    studio.seekTimeline(15);
+    studio.showActivity({ text: 'Still Batch running (2/5)…', onStop: () => {} });
+    const dlFile = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(dlFile.filename, 'grab_a_f25.png');
+    assert.equal(extractedPayloads.length, 1);
+    assert.equal(extractedPayloads[0].box, 'a');
+    assert.equal(extractedPayloads[0].frame, 25);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0].download, 'clip_1_f25.png');
+    assert.match(downloads[0].href, /grab_a_f25\.png/);
+    assert.match(studio.pinNote.textContent, /Downloaded Clip 1 frame f25/);
+    assert.match(studio.statusToastText.textContent, /Downloaded Clip 1 frame f25/, 'confirmation surfaces in visible Studio statusToast for Expanded Timeline');
+    assert.equal(studio.writerMessage.textContent, 'Still Batch running (2/5)…', 'grab status toast must not overwrite active showActivity banner');
+    studio.showActivity({});
+    assert.ok(announcements.some((a) => /Downloaded Clip 1 frame f25/.test(a.text) && a.opts?.politeness === 'polite'), 'confirmation announced via live announcer');
+
+    // Clamp clip-local frame to [0, played - 1] when playhead is at end of trimmed clip
+    const savedClipB = editor.state.boxes.pop();
+    editor.state.boxes[0].trim_in = 70;
+    editor.state.boxes[0].trim_out = 73;
+    editor.playheadFrame = 3; // 70 + 3 = 73 -> clamps to played - 1 = 72
+    const clampedFile = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(clampedFile.filename, 'grab_a_f72.png');
+    assert.equal(extractedPayloads.at(-1).frame, 72, 'clip-local frame must clamp to [0, played - 1]');
+    editor.state.boxes.push(savedClipB);
+    editor.state.boxes[0].trim_in = 10;
+    editor.state.boxes[0].trim_out = 60;
+    editor.playheadFrame = 15;
+
+    // 4) Save to Stills saves directly into serialized state.pictures with commit + undo, without duplicate upload
+    const commitsBefore = commitCount;
+    const undoBefore = undoSteps;
+    const savedFile = await studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(savedFile.filename, 'grab_a_f25.png');
+    assert.equal(savedFile.slot, 'image17');
+    assert.equal(uploadedPictures.length, 0, 'Save to Stills for extracted clip frame must not re-upload');
+    assert.equal(editor.state.pictures.length, 1);
+    assert.equal(editor.state.pictures[0].slot, 'image17');
+    assert.equal(editor.state.pictures[0].file.filename, 'grab_a_f25.png');
+    assert.equal(editor.state.pictures[0].title, 'Clip 1 · f25');
+    assert.equal(commitCount, commitsBefore + 1, 'Save to Stills must commit timeline state');
+    assert.equal(undoSteps, undoBefore + 1, 'Save to Stills must record an undo step');
+    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
+
+    // Read-only timeline disables Save to Stills while keeping Download PNG enabled
+    editor.state.requires = ['future-feature-x'];
+    studio.syncTransport();
+    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Stills disabled on read-only timeline');
+    assert.equal(studio.grabFrameDownloadItem.disabled, false, 'Download PNG stays enabled on read-only timeline');
+    const roSaved = await studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(roSaved, null, 'Save to Stills rejected on read-only timeline');
+    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Stills must not mutate state.pictures');
+    const roDl = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(roDl.filename, 'grab_a_f25.png', 'Download PNG still works on read-only timeline');
+    delete editor.state.requires;
+    studio.syncTransport();
+    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Stills re-enables when editable');
+
+    // 5) Busy flag guards concurrent grabs
+    let resolveDeferred;
+    nextExtractDeferred = new Promise((resolve) => { resolveDeferred = resolve; });
+    const inFlight = studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(studio._grabFrameBusy, true);
+    assert.equal(grabBtn.disabled, true, 'button disables while grab is in flight');
+    const second = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(second, null, 'concurrent grab must be ignored while busy');
+    resolveDeferred({ ok: true, file: { filename: 'grab_a_f25.png', subfolder: 'h3_previews', type: 'output' } });
+    await inFlight;
+    assert.equal(studio._grabFrameBusy, false);
+    assert.equal(grabBtn.disabled, false);
+
+    // 6) Unrendered clip + ready events (loadeddata / canplay / emptied) + deferred URL.revokeObjectURL
+    studio.showVideo('/view?filename=preview.mp4', { view: 'full', box: 'a' });
+    editor.playheadFrame = 60; // inside unrendered clip 'b' (50..106)
+    const video = studio.activeVideo();
+    assert.ok(video);
+    video.readyState = 0;
+    video.videoWidth = 0;
+    video.videoHeight = 0;
+    studio.syncTransport();
+    assert.equal(grabBtn.disabled, true, 'disabled on unrendered clip when video is not ready');
+    assert.match(grabBtn.title, /unavailable/i, 'disabled button exposes clear tooltip');
+
+    // Video finishes loading first frame -> loadeddata event automatically re-enables Grab frame
+    video.readyState = 2;
+    video.videoWidth = 640;
+    video.videoHeight = 360;
+    video.dispatchEvent({ type: 'loadeddata' });
+    assert.equal(grabBtn.disabled, false, 'loadeddata re-enables grab-frame without manual scrub');
+
+    // emptied disables it again; canplay re-enables it
+    video.readyState = 0;
+    video.dispatchEvent({ type: 'emptied' });
+    assert.equal(grabBtn.disabled, true, 'emptied disables grab-frame');
+    video.readyState = 3;
+    video.dispatchEvent({ type: 'canplay' });
+    assert.equal(grabBtn.disabled, false, 'canplay re-enables grab-frame');
+
+    const prevExtractCount = extractedPayloads.length;
+    const revokesBefore = revokedUrls.length;
+    const scheduledBefore = scheduledRevokes.length;
+    const canvasDl = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(canvasDl.source, 'canvas');
+    assert.equal(extractedPayloads.length, prevExtractCount, 'canvas fallback must not call extractPatchFrame');
+    assert.equal(canvasCalls.length, 1);
+    assert.equal(downloads.at(-1).download, 'frame_f60.png');
+    assert.equal(downloads.at(-1).href, 'blob:grab-frame-test');
+    assert.equal(revokedUrls.length, revokesBefore, 'URL.revokeObjectURL must NOT be called synchronously after anchor.click()');
+    assert.equal(scheduledRevokes.length, scheduledBefore + 1, 'URL.revokeObjectURL must be deferred via setTimeout(..., 1000)');
+    scheduledRevokes.at(-1).fn();
+    assert.equal(revokedUrls.at(-1), 'blob:grab-frame-test', 'deferred timer revokes object URL');
+
+    // Canvas Save to Stills uploads via uploadPicture and saves into state.pictures
+    const canvasSaved = await studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(canvasSaved.filename, 'uploaded_canvas.png');
+    assert.equal(canvasSaved.slot, 'image18');
+    assert.equal(uploadedPictures.length, 1, 'canvas Save to Stills uploads via uploadPicture');
+    assert.equal(editor.state.pictures.length, 2);
+    assert.equal(editor.state.pictures[1].slot, 'image18');
+    assert.equal(editor.state.pictures[1].title, 'Frame f60');
+
+    // 7) View / layer / box / SequencePlayer gap / ComparePlayer videoA fallback rules
+    editor.playheadFrame = 15; // playhead is on rendered clip 'a'
+    for (const nonBaseView of ['chosen', 'candidate', 'bridge', 'compare']) {
+      studio.view = nonBaseView;
+      const before = extractedPayloads.length;
+      const res = await studio.grabCurrentFrame({ mode: 'download' });
+      assert.equal(res.source, 'canvas', `${nonBaseView} view must use canvas capture, not extractPatchFrame`);
+      assert.equal(extractedPayloads.length, before, `${nonBaseView} view must not call extractPatchFrame`);
+    }
+
+    // Non-base video layer in take view uses canvas capture
+    studio.view = 'take';
+    const origPickedLayer = editor.pickedLayer;
+    editor.pickedLayer = () => ({ id: 'layer-1' });
+    const beforeLayer = extractedPayloads.length;
+    const layerRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(layerRes.source, 'canvas', 'non-base video layer must use canvas capture');
+    assert.equal(extractedPayloads.length, beforeLayer);
+    editor.pickedLayer = origPickedLayer;
+
+    // Mismatched take view (displayed box 'b' while playhead is on clip 'a') uses canvas capture
+    video.dataset.view = 'take';
+    video.dataset.box = 'b';
+    const beforeMismatch = extractedPayloads.length;
+    const mismatchRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(mismatchRes.source, 'canvas', 'mismatched take box must use canvas capture');
+    assert.equal(extractedPayloads.length, beforeMismatch);
+    video.dataset.box = 'a';
+
+    // SequencePlayer on a gap segment returns null from _activeCaptureVideo and _resolveClipGrabTarget
+    const origIsSeq = studio._isSequenceMounted.bind(studio);
+    const origSeqPlayer = studio.sequencePlayer;
+    studio.view = 'full';
+    studio._isSequenceMounted = () => true;
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: false },
+      playlist: { segments: [{ kind: 'gap' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._activeCaptureVideo(), null, 'SequencePlayer on gap must not expose capture video');
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on gap must not resolve clip target');
+    studio.syncTransport();
+    assert.equal(grabBtn.disabled, true, 'Grab frame disabled on SequencePlayer gap');
+
+    // SequencePlayer with hidden gap overlay still detects gap via playlist.segments
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'gap' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._isSequenceOnGap(), true, 'SequencePlayer gap detected via playlist.segments');
+    assert.equal(studio._activeCaptureVideo(), null, 'SequencePlayer on playlist gap must not expose capture video');
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on playlist gap must not resolve clip target');
+
+    // SequencePlayer with uninitialized _activeIndex (-1) falls back instead of extracting base clip
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'box', boxId: 'a' }] },
+      _activeIndex: -1,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer with _activeIndex: -1 must not resolve clip target');
+
+    // SequencePlayer on a join bridge segment falls back to canvas capture instead of extracting base clip
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'bridge', boxId: 'a' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on bridge segment must not resolve base clip target');
+    assert.equal(studio._activeCaptureVideo(), video, 'SequencePlayer on bridge segment exposes active video for canvas capture');
+    const beforeBridgeExtract = extractedPayloads.length;
+    const bridgeSeqRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(bridgeSeqRes.source, 'canvas', 'SequencePlayer bridge segment grabs via canvas');
+    assert.equal(extractedPayloads.length, beforeBridgeExtract, 'SequencePlayer bridge segment must not call extractPatchFrame');
+
+    // SequencePlayer on mismatched box segment falls back to canvas capture; matching box segment resolves clip target
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'box', boxId: 'b' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on mismatched boxId must not resolve base clip target');
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'box', boxId: 'a' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'a', 'SequencePlayer on matching box segment resolves clip target');
+    studio._isSequenceMounted = origIsSeq;
+    studio.sequencePlayer = origSeqPlayer;
+
+    // Freeze-frame clips (box.freeze) fall back to canvas capture instead of calling extractPatchFrame
+    editor.state.boxes[0].freeze = { source_take: 'clip_001.mp4', frame: 5 };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'freeze-frame clip must not resolve to extractPatchFrame');
+    const beforeFreezeExtract = extractedPayloads.length;
+    const freezeRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(freezeRes.source, 'canvas', 'freeze-frame clip falls back to canvas capture');
+    assert.equal(extractedPayloads.length, beforeFreezeExtract, 'freeze-frame clip must not call extractPatchFrame');
+    delete editor.state.boxes[0].freeze;
+
+    // Composited/stacked previews fall back to canvas capture instead of extracting uncomposited base take
+    video.dataset.stacked = '1';
+    assert.equal(studio._resolveClipGrabTarget(), null, 'activeVideo with dataset.stacked="1" must fall back to canvas');
+    video.dataset.stacked = '';
+    const origStatusOf = editor.statusOf;
+    editor.statusOf = (box) => (box?.id === 'a' ? { stack: { file: { filename: 'stacked_a.mp4' } } } : null);
+    assert.equal(studio._resolveClipGrabTarget(), null, 'clip with statusOf(box).stack.file must fall back to canvas');
+    editor.statusOf = origStatusOf;
+
+    // Prototype host.uploadPicture fallback preserves `this` binding in strict ESM
+    const origEditorUpload = editor.host.uploadPicture;
+    const origEditorImport = editor.host.importGuide;
+    const targetHost = studio.host;
+    const origHostProto = Object.getPrototypeOf(targetHost);
+    let boundThis = null;
+    class BoundHostProto {
+      async uploadPicture(file) {
+        boundThis = this;
+        return { filename: `bound_${file.name || 'frame.png'}`, subfolder: 'h3_guides', type: 'input' };
+      }
+    }
+    delete editor.host.uploadPicture;
+    delete editor.host.importGuide;
+    Object.setPrototypeOf(targetHost, BoundHostProto.prototype);
+    try {
+      editor.playheadFrame = 60;
+      const boundRes = await studio.grabCurrentFrame({ mode: 'stills' });
+      assert.equal(boundThis, targetHost, 'host.uploadPicture prototype fallback must preserve `this` binding');
+      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Stills');
+    } finally {
+      Object.setPrototypeOf(targetHost, origHostProto);
+      editor.host.uploadPicture = origEditorUpload;
+      editor.host.importGuide = origEditorImport;
+      editor.playheadFrame = 15;
+    }
+
+    // ComparePlayer falls back to videoA when videoB readyState < 2
+    const origIsCmp = studio._isCompareMounted.bind(studio);
+    const origCmpPlayer = studio.comparePlayer;
+    const fakeVideoA = { readyState: 4, videoWidth: 640, videoHeight: 360 };
+    const fakeVideoB = { readyState: 1, videoWidth: 640, videoHeight: 360 };
+    studio.view = 'compare';
+    studio._isCompareMounted = () => true;
+    studio.comparePlayer = { videoA: fakeVideoA, videoB: fakeVideoB };
+    assert.equal(studio._activeCaptureVideo(), fakeVideoA, 'ComparePlayer falls back to videoA when videoB is not ready');
+    studio._isCompareMounted = origIsCmp;
+    studio.comparePlayer = origCmpPlayer;
+    studio.view = 'full';
+
+    // Canvas CORS SecurityError surfaces clear message via assertive announcer and resets busy flag
+    canvasSecurityError = true;
+    editor.playheadFrame = 60;
+    const corsRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(corsRes, null);
+    assert.equal(studio._grabFrameBusy, false, 'busy flag must not stay stuck after CORS error');
+    assert.match(studio.statusToastText.textContent, /CORS/i);
+    assert.ok(announcements.some((a) => /CORS/i.test(a.text) && a.opts?.politeness === 'assertive'), 'CORS error announced assertively');
+    canvasSecurityError = false;
+
+    // 8) In-flight async grab bails cleanly when Studio closes / switches host
+    editor.playheadFrame = 15;
+    let resolveStale;
+    nextExtractDeferred = new Promise((resolve) => { resolveStale = resolve; });
+    const picsBeforeStale = editor.state.pictures.length;
+    const dlBeforeStale = downloads.length;
+    const staleGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(studio._grabFrameBusy, true);
+    const savedHost = studio.host;
+    studio.root.hidden = true;
+    studio.host = null;
+    resolveStale({ ok: true, file: { filename: 'stale.png', subfolder: 'h3_previews', type: 'output' } });
+    const staleResult = await staleGrab;
+    assert.equal(staleResult, null, 'in-flight grab must bail cleanly when host changes or Studio hides');
+    assert.equal(editor.state.pictures.length, picsBeforeStale, 'stale grab must not mutate state.pictures');
+    assert.equal(downloads.length, dlBeforeStale, 'stale grab must not trigger downloads');
+    assert.equal(studio._grabFrameBusy, false, 'busy flag resets cleanly on stale bail');
+    studio.host = savedHost;
+    studio.root.hidden = false;
+    studio.syncTransport();
+
+    // 8b) onProjectSwitched on the same host cancels in-flight grab, closes grabFrameMenu, and clears statusToast
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false);
+    let resolveSwitch;
+    nextExtractDeferred = new Promise((resolve) => { resolveSwitch = resolve; });
+    const picsBeforeSwitch = editor.state.pictures.length;
+    const switchGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(studio._grabFrameBusy, true);
+    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Stills shows persistent statusToast');
+    assert.match(studio.statusToastText.textContent, /Saving frame to Stills/);
+    studio.onProjectSwitched();
+    assert.equal(studio.grabFrameMenu.hidden, true, 'onProjectSwitched must close grabFrameMenu');
+    assert.equal(studio._grabFrameBusy, false, 'onProjectSwitched resets busy flag');
+    assert.equal(studio.statusToast.hidden, true, 'onProjectSwitched must hide in-flight statusToast');
+    assert.equal(studio.statusToastText.textContent, '', 'onProjectSwitched clears statusToast text');
+    resolveSwitch({ ok: true, file: { filename: 'switched.png', subfolder: 'h3_previews', type: 'output' } });
+    const switchResult = await switchGrab;
+    assert.equal(switchResult, null, 'in-flight grab must bail cleanly when onProjectSwitched fires on same host');
+    assert.equal(editor.state.pictures.length, picsBeforeSwitch, 'cancelled grab after project switch must not mutate new project state.pictures');
+    assert.equal(studio.statusToast.hidden, true, 'cancelled grab resolution must not re-show statusToast');
+
+    // 8c) Re-checking editor.readOnly after await prevents writing to state.pictures if timeline becomes read-only mid-grab
+    let resolveRo;
+    nextExtractDeferred = new Promise((resolve) => { resolveRo = resolve; });
+    const picsBeforeRo = editor.state.pictures.length;
+    const roGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    Object.defineProperty(editor, 'readOnly', { value: ['future-feature'], configurable: true });
+    resolveRo({ ok: true, file: { filename: 'became_ro.png', subfolder: 'h3_previews', type: 'output' } });
+    const roResult = await roGrab;
+    assert.equal(roResult, null, 'grab must abort save when timeline becomes read-only mid-grab');
+    assert.equal(editor.state.pictures.length, picsBeforeRo, 'mid-grab read-only transition must not mutate state.pictures');
+    delete editor.readOnly;
+
+    // 9) Shift+G keyboard shortcut triggers Download PNG, respecting input-focus and modal guards
+    editor.playheadFrame = 15;
+    const beforeShortcutExtracts = extractedPayloads.length;
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G triggers Download PNG');
+
+    // Blocked in text input
+    const input = document.createElement('input');
+    studio.key(makeKeyEvent('G', input, { shiftKey: true }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when input is focused');
+
+    // Blocked when modal is open
+    studio.openShortcutsDialog();
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when shortcuts modal is open');
+    studio.closeShortcutsDialog();
+
+    // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both) and updates tooltips
+    studio.setShortcutMode('modifier', { announce: false });
+    assert.match(grabBtn.title, /\(Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates grab button tooltip to Alt+Shift+G');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Alt\+Shift\+G\)$/, 'modifier shortcutMode updates Download PNG tooltip to Alt+Shift+G');
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked in modifier shortcutMode');
+    studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
+
+    studio.setShortcutMode('off', { announce: false });
+    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Stills', 'off shortcutMode omits shortcut hint from grab button tooltip');
+    assert.equal(studio.grabFrameDownloadItem.title, 'Download the current frame as a PNG file', 'off shortcutMode omits shortcut hint from Download PNG tooltip');
+    studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
+    studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
+    await new Promise((r) => origSetTimeout(r, 0));
+    assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
+    studio.setShortcutMode('single', { announce: false });
+    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
+
+    // 10) Frame-targeting fixes: Expanded Timeline stale hidden Viewer <video>, trimmed final clip end, and baked full_video bridges
+    {
+      const savedView = studio.view;
+      const savedBoxes = editor.state.boxes;
+      const savedBridges = editor.state.bridges;
+      const savedVideoClock = editor.videoClock;
+      const savedStatus = editor.status;
+      const savedIsClipRendered = editor.isClipRendered;
+      const savedBridgeStatusOf = editor.bridgeStatusOf;
+      const savedVideoBox = video.dataset.box;
+      const savedVideoView = video.dataset.view;
+      const savedVideoTime = video.currentTime;
+      const savedPlayhead = editor.playheadFrame;
+      try {
+        // 10a) Expanded Timeline: hidden Viewer <video> is never captured, scrubbing to unrendered clip disables Grab Frame,
+        // and scrubbing to another rendered clip extracts that clip even if hidden Viewer was on a different clip/view.
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true },
+        ];
+        editor.state.bridges = [];
+        editor.videoClock = null;
+        studio.view = 'take';
+        studio.showVideo('/view?filename=take_a.mp4', { view: 'take', box: 'a' });
+        const expVideo = studio.activeVideo();
+        expVideo.readyState = 4;
+        expVideo.videoWidth = 640;
+        expVideo.videoHeight = 360;
+        editor.isClipRendered = (idx) => idx === 0;
+        assert.equal(studio._activeCaptureVideo(), expVideo, 'before expanding, Viewer <video> is capturable');
+        studio.root.classList.add('h3cx-timeline-expanded');
+
+        // Hidden Viewer <video> must not be returned by _activeCaptureVideo() when Expanded Timeline is active
+        assert.equal(studio._activeCaptureVideo(), null, 'Expanded Timeline must not capture hidden Viewer <video>');
+
+        // Scrubbing onto unrendered clip 2 disables Grab Frame instead of capturing stale clip 1 video
+        editor.playheadFrame = 60;
+        studio.syncTransport();
+        assert.equal(studio._resolveClipGrabTarget(), null, 'Expanded Timeline on unrendered clip has no clip grab target');
+        assert.equal(studio._canGrabFrame(), false, 'Expanded Timeline on unrendered clip disables Grab Frame');
+        assert.equal(grabBtn.disabled, true, 'Grab Frame button disabled on unrendered clip in Expanded Timeline');
+        const unrenderedRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(unrenderedRes, null, 'Expanded Timeline on unrendered clip must not grab stale hidden video');
+
+        // Scrubbing onto rendered clip 2 while hidden Viewer was still on clip 1 / compare view extracts clip 2
+        editor.isClipRendered = () => true;
+        studio.view = 'compare';
+        editor.playheadFrame = 60;
+        studio.syncTransport();
+        assert.equal(studio._canGrabFrame(), true, 'Expanded Timeline on rendered clip 2 enables Grab Frame');
+        const expTarget = studio._resolveClipGrabTarget();
+        assert.equal(expTarget?.box?.id, 'b', 'Expanded Timeline resolves scrubbed clip 2 regardless of hidden Viewer clip/view');
+        assert.equal(expTarget?.frame, 12, 'Expanded Timeline resolves exact clip-local frame on clip 2');
+        const beforeExpExtracts = extractedPayloads.length;
+        const expRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.ok(expRes?.filename, 'Expanded Timeline extracts rendered clip 2 via extractPatchFrame');
+        assert.equal(extractedPayloads.length, beforeExpExtracts + 1);
+        assert.equal(extractedPayloads.at(-1).box, 'b');
+        assert.equal(extractedPayloads.at(-1).frame, 12);
+
+        studio.root.classList.remove('h3cx-timeline-expanded');
+
+        // 10b) Trimmed final clip end (globalFrame === last.end) clamps to trim_out - 1 instead of trimmed-out frame trim_out
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true, trim_in: 4, trim_out: 20 },
+        ];
+        studio.view = 'full';
+        studio.showVideo('/view?filename=full.mp4', { view: 'full' });
+        const fullVideo = studio.activeVideo();
+        fullVideo.readyState = 4;
+        fullVideo.videoWidth = 640;
+        fullVideo.videoHeight = 360;
+        // Clip 1 visible = 48 ([0, 48)), Clip 2 visible = 20 - 4 = 16 ([48, 64)), so last.end = 64
+        editor.playheadFrame = 64;
+        const trimmedEndTarget = studio._resolveClipGrabTarget();
+        assert.equal(trimmedEndTarget?.box?.id, 'b', 'last.end resolves final trimmed clip');
+        assert.equal(trimmedEndTarget?.frame, 19, 'last.end clamps to trim_out - 1 (19) instead of trimmed-out frame 20');
+
+        // 10c) Baked full_video MP4 paused during an insert bridge (moves === 0) falls back to canvas capture
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true },
+        ];
+        editor.state.bridges = [{ before: 'b', mode: 'insert', frames: 24 }];
+        editor.videoClock = [
+          [0, 48, 0, 1],
+          [48, 24, 48, 0],
+          [72, 48, 48, 1],
+        ];
+        fullVideo.currentTime = 56 / 24; // inside insert bridge [48, 72)
+        editor.playheadFrame = 48; // timeline holds at clip 2 start during insert bridge
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video paused inside insert bridge (moves === 0) must not extract next clip base frame');
+        const beforeInsertExtracts = extractedPayloads.length;
+        const insertRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(insertRes?.source, 'canvas', 'baked full_video paused in insert bridge falls back to canvas capture');
+        assert.equal(extractedPayloads.length, beforeInsertExtracts, 'insert bridge grab must not call extractPatchFrame');
+
+        // Once video advances past the insert bridge into clip 2, clip extraction resumes
+        fullVideo.currentTime = 74 / 24; // video frame 74 -> clip 2 frame 2
+        editor.playheadFrame = 50;
+        const afterInsertTarget = studio._resolveClipGrabTarget();
+        assert.equal(afterInsertTarget?.box?.id, 'b', 'baked full_video past insert bridge resolves clip 2');
+        assert.equal(afterInsertTarget?.frame, 2, 'baked full_video past insert bridge resolves clip 2 frame 2');
+
+        // 10d) Baked full_video MP4 paused during an active edit bridge overlap window falls back to canvas capture
+        editor.videoClock = null;
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8 }];
+        editor.status = {
+          ...(savedStatus || {}),
+          bridges: [{ box: 'b', status: 'done', video: { filename: 'edit_bridge_b.mp4' } }],
+        };
+        editor.bridgeStatusOf = (id) => editor.status.bridges.find((entry) => entry.box === id) ?? null;
+
+        // Overlap window is [48 - 8, 48 + 8) = [40, 56)
+        editor.playheadFrame = 44;
+        fullVideo.currentTime = 44 / 24;
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video inside edit bridge left overlap falls back to canvas');
+        editor.playheadFrame = 50;
+        fullVideo.currentTime = 50 / 24;
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video inside edit bridge right overlap falls back to canvas');
+        const beforeEditExtracts = extractedPayloads.length;
+        const editBridgeRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(editBridgeRes?.source, 'canvas', 'baked full_video paused in edit bridge falls back to canvas capture');
+        assert.equal(extractedPayloads.length, beforeEditExtracts, 'edit bridge grab must not call extractPatchFrame');
+
+        // Outside edit bridge window, clip extraction works normally
+        editor.playheadFrame = 39;
+        fullVideo.currentTime = 39 / 24;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'a');
+        assert.equal(studio._resolveClipGrabTarget()?.frame, 39);
+        editor.playheadFrame = 56;
+        fullVideo.currentTime = 56 / 24;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b');
+        assert.equal(studio._resolveClipGrabTarget()?.frame, 8);
+
+        // Pending or bypassed edit bridge does not block clip extraction
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8, bypass: true }];
+        editor.playheadFrame = 50;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b', 'bypassed edit bridge does not block clip extraction');
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8 }];
+        editor.status.bridges = [{ box: 'b', status: 'pending', video: null }];
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b', 'unrendered edit bridge does not block clip extraction');
+      } finally {
+        studio.root.classList.remove('h3cx-timeline-expanded');
+        studio.view = savedView;
+        editor.state.boxes = savedBoxes;
+        editor.state.bridges = savedBridges;
+        editor.videoClock = savedVideoClock;
+        editor.status = savedStatus;
+        editor.isClipRendered = savedIsClipRendered;
+        editor.bridgeStatusOf = savedBridgeStatusOf;
+        video.dataset.box = savedVideoBox;
+        video.dataset.view = savedVideoView;
+        video.currentTime = savedVideoTime;
+        editor.playheadFrame = savedPlayhead;
+      }
+    }
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    document.createElement = origCreateElement;
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
 test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn fallback) and Shift+M / Alt+M marker jump shortcuts', async () => {
   const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
   const editingGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Editing and Marking');
@@ -2881,6 +4304,51 @@ test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn
     const countAtStart = seekCalls.length;
     studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
     assert.equal(seekCalls.length, countAtStart, 'Shift+M at first marker is a no-op');
+
+    // 6b) WCAG 2.1.4: Shift+M is gated through shortcutMode (active in 'single', suppressed in 'off' & 'modifier', and never misfires on AZERTY '?')
+    editor.setPlayhead(140);
+    // In 'single' mode, AZERTY '?' (code KeyM + shiftKey) opens shortcuts dialog and does NOT jump to previous marker
+    const countBeforeAzerty = seekCalls.length;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countBeforeAzerty, 'AZERTY ? (code KeyM) in single mode must not jump to previous marker');
+    assert.equal(studio.shortcutsDialog.open, true, 'AZERTY ? opens shortcuts dialog in single mode');
+    studio.key(makeKeyEvent('Escape', studio.shortcutsDialog));
+    assert.equal(studio.shortcutsDialog.open, false);
+
+    // In 'off' mode: Shift+M and AZERTY ? are suppressed, Alt+M stays active, and dialog shows Off badge for Shift+M
+    studio.setShortcutMode('off', { announce: false });
+    const prevMarkerRowsOff = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowsOff?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Off mode');
+    assert.equal(findAll(prevMarkerRowsOff, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Off mode');
+    const shiftMOff = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMOff);
+    assert.equal(shiftMOff.defaultPrevented, false, 'Shift+M must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    const azertyOff = makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(azertyOff);
+    assert.equal(azertyOff.defaultPrevented, false, 'AZERTY ? (code KeyM) must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    editor.setPlayhead(0);
+    const altMOff = makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' });
+    studio.key(altMOff);
+    assert.equal(altMOff.defaultPrevented, true, 'Alt+M stays active in Off mode');
+    assert.equal(seekCalls.at(-1), 24);
+
+    // In 'modifier' mode: Shift+M is suppressed and shows Off badge, while Alt+M stays active
+    studio.setShortcutMode('modifier', { announce: false });
+    const prevMarkerRowMod = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowMod?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Require Alt+Shift mode');
+    assert.equal(findAll(prevMarkerRowMod, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Require Alt+Shift mode');
+    editor.setPlayhead(140);
+    const shiftMMod = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMMod);
+    assert.equal(shiftMMod.defaultPrevented, false, 'Shift+M must be suppressed in Require Alt+Shift mode');
+    assert.equal(editor.playheadFrame, 140);
+
+    // Restore 'single' mode for remaining assertions
+    studio.setShortcutMode('single', { announce: false });
 
     // 7) Regression: Studio.key() blocks timeline shortcuts (Delete/Backspace/J/K/L/M/Arrows) while non-input controls inside markerPopover are focused
     editor.setPlayhead(24);
