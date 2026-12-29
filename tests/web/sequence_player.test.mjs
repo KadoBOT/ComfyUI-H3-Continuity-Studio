@@ -1871,3 +1871,331 @@ test('SequencePlayer toggle buttons keep stable labels, swap soundOff icon, sync
   }
 });
 
+test('Studio.currentSequencePlaylist memoizes by (editor, state, editRevision, status) and invalidates on edits or status updates', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const studio = Object.create(Studio.prototype);
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true, cut: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    bridges: [],
+    audio_clips: [],
+  };
+  const status1 = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      {id: 'b', status: 'pending'},
+    ],
+  };
+  const editor = {state, status: status1, editRevision: 1};
+  studio.host = {editor, viewUrl};
+
+  // Repeated calls with unchanged inputs return the exact same cached playlist object.
+  const pl1 = studio.currentSequencePlaylist();
+  const pl2 = studio.currentSequencePlaylist();
+  assert.strictEqual(pl1, pl2, 'unchanged state/status/editRevision must hit memoized playlist');
+  assert.equal(pl1.renderedBoxes, 1);
+  assert.equal(pl1.totalDuration, 2);
+
+  // In-place clip edit + editRevision increment invalidates immediately.
+  state.boxes[0].trim_in = 24;
+  editor.editRevision += 1;
+  const plTrimmed = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plTrimmed, pl1, 'in-place clip edit with editRevision bump must invalidate cache');
+  assert.equal(plTrimmed.totalDuration, 1);
+  assert.strictEqual(studio.currentSequencePlaylist(), plTrimmed, 'subsequent call hits updated cache');
+
+  // In-place audio edit + editRevision increment invalidates immediately.
+  state.audio_clips.push({
+    slot: 'audio1',
+    file: {filename: 'score.wav'},
+    start: 0,
+    source_start: 0,
+    duration: 2,
+    source_duration: 2,
+    in_full_video: true,
+  });
+  editor.editRevision += 1;
+  const plAudio = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plAudio, plTrimmed, 'audio edit with editRevision bump must invalidate cache');
+  assert.equal(plAudio.audioTracks.length, 1);
+
+  // In-place bridge edit + editRevision increment invalidates immediately.
+  state.bridges.push({before: 'b', frames: 12});
+  editor.editRevision += 1;
+  const plBridge = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plBridge, plAudio, 'bridge edit with editRevision bump must invalidate cache');
+
+  // Render status update invalidates immediately.
+  editor.status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+    ],
+  };
+  const plStatus = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plStatus, plBridge, 'new status object must invalidate cache');
+  assert.equal(plStatus.renderedBoxes, 2);
+  assert.equal(plStatus.mode, 'full');
+
+  // Replacing editor.state invalidates even if editRevision stays the same.
+  editor.state = {
+    version: 1,
+    boxes: [{id: 'a', frames: 48, exact: true, cut: true}],
+  };
+  const plReplaced = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plReplaced, plStatus, 'replacing editor.state reference must invalidate cache');
+  assert.equal(plReplaced.totalBoxes, 1);
+
+  // Explicit invalidation hook clears cache.
+  studio.invalidateSequencePlaylist();
+  const plExplicit = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plExplicit, plReplaced, 'invalidateSequencePlaylist() must clear cache');
+
+  // Host identity is part of the cache key even when two hosts share a prototype viewUrl method.
+  class SharedHost {
+    constructor(prefix, ed) { this.prefix = prefix; this.editor = ed; }
+    viewUrl(file) { return `${this.prefix}/${file.filename}`; }
+  }
+  const hostA = new SharedHost('/host-a', editor);
+  const hostB = new SharedHost('/host-b', editor);
+  studio.host = hostA;
+  const plHostA = studio.currentSequencePlaylist();
+  assert.equal(plHostA.segments[0].url, '/host-a/a.mp4');
+  assert.strictEqual(studio.currentSequencePlaylist(), plHostA, 'same host hits cache');
+  studio.host = hostB;
+  const plHostB = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plHostB, plHostA, 'different host sharing prototype viewUrl must invalidate cache');
+  assert.equal(plHostB.segments[0].url, '/host-b/a.mp4');
+
+  // Stub/custom editor without numeric editRevision bypasses memoization so in-place mutations are never stale.
+  const stubState = {
+    version: 1,
+    boxes: [{id: 'a', frames: 48, exact: true, cut: true}],
+  };
+  const stubEditor = {state: stubState, status: {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]}};
+  studio.host = {editor: stubEditor, viewUrl};
+  const plStub1 = studio.currentSequencePlaylist();
+  assert.equal(plStub1.totalDuration, 2);
+  assert.equal(studio._sequencePlaylistCache, null, 'non-numeric editRevision must not populate cache');
+  stubState.boxes[0].trim_in = 24;
+  const plStub2 = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plStub2, plStub1, 'in-place edit on editor without numeric editRevision must rebuild');
+  assert.equal(plStub2.totalDuration, 1);
+});
+
+test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer route boolean playability to hasSequencePlayable', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const {idleWatch} = await import('../../web/h3c_render_watch.mjs');
+
+  const makeStudioForPlayability = ({fullHref = null, status = null} = {}) => {
+    const studio = Object.create(Studio.prototype);
+    for (const name of [
+      'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'continuousExportButton',
+      'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
+      'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+    ]) {
+      studio[name] = document.createElement('div');
+    }
+    studio.mobileMedia = {matches: false};
+    studio.root = {hidden: false};
+    studio.view = 'take';
+    studio.sequencePlayer = null;
+    studio.pendingFullPlay = false;
+    studio.pendingRegion = null;
+    studio._activeRangeLoopKey = null;
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, cut: true},
+        {id: 'b', frames: 48, exact: true, cut: true},
+      ],
+    };
+    const defaultStatus = status ?? {
+      ok: true,
+      full_video: fullHref ? {file: {filename: 'full.mp4'}} : null,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 48}),
+      ],
+      video_export: fullHref
+        ? {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'master', master_ready: true, needs_master: false, building: false}
+        : {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false},
+    };
+    const editor = {
+      selected: 0,
+      editRevision: 1,
+      state,
+      status: defaultStatus,
+      loopRange: false,
+      activeRange: () => null,
+      classifyActiveRange: () => ({kind: 'clip', boxIndex: 0}),
+      select() {},
+      setTab() {},
+      box() { return this.state.boxes[this.selected]; },
+      statusOf(box) { return this.status?.boxes?.find((b) => b.id === box?.id) ?? null; },
+      fullLink: Object.assign(document.createElement('a'), {hidden: !fullHref}),
+      partialVideo: null,
+      previewVideo: null,
+      cast: {pinTargets: () => []},
+      host: {projectAttached: false},
+    };
+    if (fullHref) editor.fullLink.setAttribute('href', fullHref);
+    studio.host = {
+      editor,
+      runningBox: () => null,
+      viewUrl,
+    };
+    studio.syncTransport = () => {};
+    studio.syncVideoLoop = () => {};
+    studio.syncStarterCta = () => {};
+    studio.backToViewer = () => {};
+    studio.setLibrary = () => {};
+    studio.setReferencesVisible = () => {};
+    studio.setInspectorVisible = () => {};
+    studio.setMobilePage = () => {};
+    studio.refresh = () => {};
+    return {studio, editor};
+  };
+
+  // 1. restore(), togglePlayback() (expanded & unmounted), syncRangeLoopPlayback() must use hasSequencePlayable()
+  const {studio, editor} = makeStudioForPlayability({fullHref: null});
+  let playlistCalls = 0;
+  let playableCalls = 0;
+  const origPlaylist = studio.currentSequencePlaylist.bind(studio);
+  const origPlayable = studio.hasSequencePlayable.bind(studio);
+  studio.currentSequencePlaylist = () => { playlistCalls += 1; return origPlaylist(); };
+  studio.hasSequencePlayable = () => { playableCalls += 1; return origPlayable(); };
+
+  // restoreSnapshot()
+  studio.restoreSnapshot({view: 'full', selectedBoxId: 'a', resumeAt: 1.5, inspectorVisible: true}, {refreshCast: false});
+  assert.equal(playlistCalls, 0, 'restoreSnapshot() must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'restoreSnapshot() must call hasSequencePlayable()');
+  assert.deepEqual(studio.resumeAt, {time: 1.5, playing: false});
+
+  // togglePlayback() while expanded timeline is open (L6881)
+  playableCalls = 0;
+  playlistCalls = 0;
+  let expandedClosed = false;
+  studio.isTimelineExpanded = () => true;
+  studio.setTimelineExpanded = () => { expandedClosed = true; };
+  studio.activePlayer = () => ({kind: 'video', video: Object.assign(document.createElement('video'), {paused: false})});
+  editor.expandedTimeline = {toggleSelectedPlayback: () => false, togglePlaybackAtPlayhead: () => false};
+  studio.togglePlayback();
+  assert.equal(playlistCalls, 0, 'togglePlayback() expanded path must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'togglePlayback() expanded path must call hasSequencePlayable()');
+  assert.equal(expandedClosed, true);
+
+  // togglePlayback() with no active player (L6893)
+  playableCalls = 0;
+  playlistCalls = 0;
+  let seeked = false;
+  studio.isTimelineExpanded = () => false;
+  studio.activePlayer = () => null;
+  studio.currentPlayheadFrame = () => 0;
+  studio.seekTimeline = () => { seeked = true; };
+  studio.togglePlayback();
+  assert.equal(playlistCalls, 0, 'togglePlayback() unmounted path must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'togglePlayback() unmounted path must call hasSequencePlayable()');
+  assert.equal(seeked, true);
+
+  // syncRangeLoopPlayback() (L7100)
+  playableCalls = 0;
+  playlistCalls = 0;
+  studio._activeRangeLoopKey = '0:48:full';
+  studio._clearRegionPlayback = () => {};
+  studio.playActiveRangeLoop = () => {};
+  editor.loopRange = true;
+  editor.activeRange = () => ({inFrame: 0, outFrame: 48});
+  studio.syncRangeLoopPlayback();
+  assert.equal(playlistCalls, 0, 'syncRangeLoopPlayback() must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'syncRangeLoopPlayback() must call hasSequencePlayable()');
+
+  // 2. refreshPlayer() with current full MP4 in both take and full views skips currentSequencePlaylist()
+  //    and keeps fullButton text consistent even while rebuilding a ready MP4.
+  const rebuildingMp4Status = {
+    ok: true,
+    full_video: {file: {filename: 'full.mp4'}},
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+    ],
+    video_export: {
+      mode: 'full', can_build: true, boxes: 2, total: 2, ready: true,
+      quality: 'draft', master_ready: false, needs_master: true, building: true, building_quality: 'master',
+    },
+  };
+  const mp4Case = makeStudioForPlayability({fullHref: '/view/full.mp4', status: rebuildingMp4Status});
+  let mp4PlaylistCalls = 0;
+  let mp4PlayableCalls = 0;
+  const origMp4Playlist = mp4Case.studio.currentSequencePlaylist.bind(mp4Case.studio);
+  const origMp4Playable = mp4Case.studio.hasSequencePlayable.bind(mp4Case.studio);
+  mp4Case.studio.currentSequencePlaylist = () => { mp4PlaylistCalls += 1; return origMp4Playlist(); };
+  mp4Case.studio.hasSequencePlayable = () => { mp4PlayableCalls += 1; return origMp4Playable(); };
+  mp4Case.studio.view = 'take';
+  mp4Case.studio.refreshPlayer(idleWatch());
+  assert.equal(mp4PlaylistCalls, 0, 'refreshPlayer() in take view with current full MP4 must skip currentSequencePlaylist()');
+  assert.equal(mp4PlayableCalls, 1, 'refreshPlayer() should check hasSequencePlayable()');
+  const takeViewFullLabel = mp4Case.studio.fullButton.textContent;
+  assert.equal(mp4Case.studio.fullButton.title, 'Play the whole Timeline');
+  assert.equal(mp4Case.studio.continuousExportButton.hidden, false);
+
+  mp4Case.studio.view = 'full';
+  mp4Case.studio.refreshPlayer(idleWatch());
+  assert.equal(mp4PlaylistCalls, 0, 'refreshPlayer() in full view with current full MP4 must also skip currentSequencePlaylist()');
+  assert.equal(mp4Case.studio.fullButton.textContent, takeViewFullLabel, 'fullButton label must not flip between take and full views');
+
+  // 2b. openFullView() and playActiveRangeLoop() check hasSequencePlayable() first without building playlist unnecessarily
+  playableCalls = 0;
+  playlistCalls = 0;
+  let setViewArg = null;
+  studio.setView = (v) => { setViewArg = v; };
+  studio.openFullView();
+  assert.equal(playlistCalls, 0, 'openFullView() must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'openFullView() must call hasSequencePlayable()');
+  assert.equal(setViewArg, 'full');
+
+  playableCalls = 0;
+  playlistCalls = 0;
+  delete studio.playActiveRangeLoop;
+  studio.view = 'take';
+  studio.activePlayer = () => null;
+  studio.playRegion = () => {};
+  studio.playActiveRangeLoop();
+  assert.equal(playlistCalls, 0, 'playActiveRangeLoop() in preferTake path must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'playActiveRangeLoop() must call hasSequencePlayable()');
+
+  // 3. refreshPlayer() in instant preview mode (no full MP4) preserves exact labels, tooltips, and instantPreviewBadge
+  const seqCase = makeStudioForPlayability({fullHref: null});
+  seqCase.studio.view = 'full';
+  seqCase.studio.refreshPlayer(idleWatch());
+  assert.equal(seqCase.studio.fullButton.textContent, 'Full video');
+  assert.equal(seqCase.studio.fullButton.title, 'Play all rendered clips instantaneously in the browser');
+  assert.equal(seqCase.studio.continuousExportButton.hidden, false);
+  assert.match(seqCase.studio.badge.textContent, /Instant preview/i);
+  const cachedRef = seqCase.studio._sequencePlaylistCache?.playlist;
+  assert.ok(cachedRef, 'instant preview refresh should populate playlist cache');
+  seqCase.studio.refreshPlayer(idleWatch());
+  assert.strictEqual(seqCase.studio._sequencePlaylistCache?.playlist, cachedRef, 'repeated refreshPlayer on unchanged state/status reuses memoized playlist');
+
+  // 4. Studio.close() invalidates _sequencePlaylistCache so closed node references are not retained.
+  seqCase.studio.historyDialog = {close() {}};
+  seqCase.studio.closeShortcutsDialog = () => {};
+  seqCase.studio.hideConflictBanner = () => {};
+  seqCase.studio.hidePersistenceErrorBanner = () => {};
+  seqCase.studio.hideModelPreflightBanner = () => {};
+  seqCase.studio.hideSyncNotice = () => {};
+  seqCase.studio.hideActivity = () => {};
+  seqCase.studio.snapshot = () => ({});
+  seqCase.studio.giveBack = () => {};
+  seqCase.studio.host.history = {endGroup() {}};
+  seqCase.studio.close();
+  assert.equal(seqCase.studio._sequencePlaylistCache, null, 'Studio.close() must clear _sequencePlaylistCache');
+  seqCase.studio.sequencePlayer?.destroy?.();
+});
+
+
