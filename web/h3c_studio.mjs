@@ -362,13 +362,22 @@ const CSS = `
 .h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:17px; font-weight:600; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-section h3 { font-size:13px; margin-bottom:6px; }
 .h3cx-export-tabs { flex:0 0 auto; display:flex; align-items:center; gap:20px; padding:0 20px;
+  overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none;
   border-bottom:1px solid var(--h3c-border-strong,#2c313c); background:var(--h3c-surface,#1d2027); }
-.h3cx-export-tab { position:relative; display:inline-flex; align-items:center; padding:6px 0 10px; border:0;
+.h3cx-export-tabs::-webkit-scrollbar { display:none; }
+.h3cx-export-tab { position:relative; flex:0 0 auto; display:inline-flex; align-items:center; min-height:var(--h3c-target-min,24px); padding:6px 0 10px; border:0;
   border-bottom:2px solid transparent; margin-bottom:-1px; background:transparent;
   color:var(--h3b-muted,#8b95a5); font:500 13px/1.25 system-ui,-apple-system,sans-serif; cursor:pointer; white-space:nowrap; }
 .h3cx-export-tab:hover { color:#dfe3ea; }
-.h3cx-export-tab[aria-selected="true"] { color:var(--h3c-text-strong,#f0f3f8); border-bottom-color:var(--h3b-accent-line,#3b82f6); }
+.h3cx-export-tab[aria-selected="true"] { color:var(--h3c-text-strong,#f0f3f8); border-bottom-color:var(--h3c-state-active-border,#5b84c9); }
 .h3cx-export-tab:focus-visible { outline:2px solid var(--h3c-focus-color,#8fbcff); outline-offset:2px; border-radius:4px; }
+@media (max-width: 520px) {
+  .h3cx-export-tabs { flex-wrap:wrap; gap:4px 12px; padding:0 12px; }
+  .h3cx-export-tab { padding:6px 0 8px; margin-bottom:0; }
+}
+@media (pointer: coarse) {
+  .h3cx-export-tab { min-height:var(--h3c-target-coarse,44px); }
+}
 .h3cx-export-body { padding:16px 18px; display:flex; flex-direction:column; gap:14px; max-height:calc(92vh - 56px); overflow-y:auto; }
 .h3cx-export-modal .h3cx-export-body { flex:1 1 auto; min-height:0; max-height:none; padding:16px 20px; overflow-y:auto; }
 .h3cx-export-panel { display:flex; flex-direction:column; gap:14px; }
@@ -5153,7 +5162,7 @@ export class Studio {
     const stemsScopeNote = el(
       'p',
       'h3cx-export-scope-note',
-      'Standalone lossless audio stems always export the full timeline. Audio routing, gains, and stem format here also apply to Video Delivery and FCPXML stem exports.',
+      'Standalone lossless audio stems always export the full timeline. Audio routing, gains, and stem format here also apply to Video Delivery and FCPXML stem exports, and loudness normalization applies to Video Delivery and the combined mix stem.',
     );
     const audioGrid = el('div', 'h3cx-export-grid');
     audioGrid.append(
@@ -5255,11 +5264,18 @@ export class Studio {
 
     const subtitlesPanel = el('div', 'h3cx-export-panel');
     subtitlesPanel.dataset.exportPanel = 'subtitles';
-    const subtitlesScopeNote = el(
-      'p',
-      'h3cx-export-scope-note',
-      'Sidecar SRT / WebVTT export respects the Video Delivery export scope when In/Out markers are active. Sidecar and caption burn-in options below also apply to Video Delivery exports.',
-    );
+    const subtitlesScopeNote = el('p', 'h3cx-export-scope-note');
+    subtitlesScopeNote.setAttribute('data-export-subtitle-scope-note', '');
+    const syncSubtitlesScopeNote = () => {
+      const scopeSummary = scopeSelect.value === 'range' && markedRange
+        ? `Active export scope (set on Video Delivery): Marked In/Out range (f${markedRange.inFrame}–f${markedRange.outFrame}) — switch to Video Delivery to export the full timeline.`
+        : 'Active export scope: Full timeline.';
+      setText(
+        subtitlesScopeNote,
+        `${scopeSummary} Sidecar and caption burn-in options below also apply to Video Delivery exports.`,
+      );
+    };
+    syncSubtitlesScopeNote();
     const subtitlesGrid = el('div', 'h3cx-export-grid');
     subtitlesGrid.append(
       makeField('Subtitle format', subtitleFormatSelect),
@@ -5573,6 +5589,7 @@ export class Studio {
       if (fullOptionEl) {
         setText(fullOptionEl, formatFullOptionLabel(readiness.totalOutputFrames));
       }
+      syncSubtitlesScopeNote();
       const blocked = isExportBlocked();
       rangeWarning.hidden = !blocked;
       if (blocked) {

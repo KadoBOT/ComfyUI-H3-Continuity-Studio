@@ -708,7 +708,7 @@ test('Studio Export dialog renders 4 WAI-ARIA tabs with keyboard switching, pinn
   assert.equal(findAll(panels[3], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
   assert.match(findAll(panels[1], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
   assert.match(findAll(panels[2], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
-  assert.match(findAll(panels[3], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /Video Delivery export scope/i);
+  assert.match(findAll(panels[3], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /Active export scope: Full timeline\./);
 
   // Contextual primary button visibility per tab
   const visibleFooterButtons = () => findAll(foot, n => n.tagName === 'BUTTON' && !n.hidden).map(b => b.textContent);
@@ -1243,3 +1243,53 @@ test('Studio Export dialog disables caption burn-in when Pillow is unavailable a
   assert.match(note.textContent, /2 subtitle cues ready/i);
   studio.closeExportDialog();
 });
+
+test('Studio Export dialog updates subtitlesScopeNote dynamically across range and full scopes', () => {
+  // 1. With marked In/Out range: opening Subtitles tab surfaces the pre-selected range scope
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 0, total: 2},
+  });
+  editor.state = {version: 1, boxes: [{id: 'a', frames: 48}, {id: 'b', frames: 48}]};
+  editor.rangeIn = 24;
+  editor.rangeOut = 72;
+
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  const subScopeNote = findAll(dialog, n => n.getAttribute?.('data-export-subtitle-scope-note') !== null)[0];
+  const stemsPanel = findAll(dialog, n => n.dataset?.exportPanel === 'stems')[0];
+  const stemsNote = findAll(stemsPanel, n => n.classList?.contains('h3cx-export-scope-note'))[0];
+
+  assert.ok(subScopeNote);
+  assert.match(
+    subScopeNote.textContent,
+    /Active export scope \(set on Video Delivery\): Marked In\/Out range \(f24–f72\) — switch to Video Delivery to export the full timeline\./,
+  );
+  assert.match(stemsNote.textContent, /loudness normalization/i);
+
+  // Switching scope to full updates subtitlesScopeNote dynamically
+  scopeSel.value = 'full';
+  scopeSel.dispatchEvent({type: 'change'});
+  assert.match(subScopeNote.textContent, /Active export scope: Full timeline\./);
+  assert.doesNotMatch(subScopeNote.textContent, /Marked In\/Out range/);
+
+  // Switching scope back to range restores the Marked In/Out range wording
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  assert.match(
+    subScopeNote.textContent,
+    /Active export scope \(set on Video Delivery\): Marked In\/Out range \(f24–f72\)/,
+  );
+  studio.closeExportDialog();
+
+  // 2. Without marked In/Out range: starts with Full timeline scope
+  const fullCase = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 1, timed_text: 0, total: 1},
+  });
+  const fullDialog = fullCase.studio.openExportDialog({focusSection: 'subtitles'});
+  const fullSubScopeNote = findAll(fullDialog, n => n.getAttribute?.('data-export-subtitle-scope-note') !== null)[0];
+  assert.match(fullSubScopeNote.textContent, /Active export scope: Full timeline\./);
+  fullCase.studio.closeExportDialog();
+});
+
