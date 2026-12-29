@@ -1693,3 +1693,417 @@ test('promotePatchToClip retargets and reconciles multi-track overlap_switches a
   assert.equal(sTrail.overlap_switches[0].sound, resTrail.promotedId);
   tracks.validate(sTrail, (_, i) => model.visibleFrames(sTrail, i));
 });
+
+test('splitClipAt, branchFromFrame, and promotePatchToClip copy lora_overrides and memories as independent clones', () => {
+  const sampleLoras = [
+    { name: 'style/noir.safetensors', strength_model: 0.8, strength_clip: 0.6, enabled: true },
+    { name: 'char/mara.safetensors', strength_model: 1.0, enabled: false },
+  ];
+  const sampleMemories = [
+    { box: 'a', frame: 0, label: 'Hero wide' },
+    { box: 'a', frame: 12, label: 'Close-up' },
+  ];
+
+  const assertIndependentMeta = (left, right, label) => {
+    assert.equal(right.memory, 'selected', `${label}: memory mode preserved`);
+    assert.deepEqual(right.lora_overrides, sampleLoras, `${label}: lora_overrides copied`);
+    assert.deepEqual(right.memories, sampleMemories, `${label}: memories copied`);
+    assert.notEqual(right.lora_overrides, left.lora_overrides, `${label}: lora_overrides array cloned`);
+    assert.notEqual(right.memories, left.memories, `${label}: memories array cloned`);
+    // Mutate right half and confirm left half is untouched
+    right.lora_overrides[0].strength_model = 0.25;
+    right.lora_overrides.push({ name: 'extra.safetensors', strength_model: 0.5, enabled: true });
+    right.memories[0].label = 'Mutated';
+    right.memories.push({ box: 'b', frame: 24, label: 'Extra' });
+    assert.equal(left.lora_overrides.length, 2, `${label}: left lora_overrides length untouched`);
+    assert.equal(left.lora_overrides[0].strength_model, 0.8, `${label}: left lora_overrides entry untouched`);
+    assert.equal(left.memories.length, 2, `${label}: left memories length untouched`);
+    assert.equal(left.memories[0].label, 'Hero wide', `${label}: left memories entry untouched`);
+  };
+
+  for (const mode of ['linear', 'tracks']) {
+    const build = (boxes) => model.parseState(
+      mode === 'tracks'
+        ? trackedDoc(boxes.map((b, i) => ({ track: 'v1', start: i === 0 ? 0 : 124, ...b })))
+        : makeDoc(boxes, { requires: [model.CLIP_EDITS_FEATURE] }),
+    );
+
+    // 1. Freeze clip split
+    const sFreeze = build([
+      {
+        id: 'f1',
+        frames: 48,
+        exact: true,
+        cut: true,
+        prompt: 'Held pose.',
+        seed: 11,
+        memory: 'selected',
+        memories: sampleMemories,
+        lora_overrides: sampleLoras,
+        freeze: { source_take: 'TAKE_F', source_frame: 10, frames: 48 },
+      },
+    ]);
+    model.splitClipAt(sFreeze, 0, 24);
+    assertIndependentMeta(sFreeze.boxes[0], sFreeze.boxes[1], `${mode}/freeze`);
+
+    // 2. Rendered clip split (pinned take)
+    const sRendered = build([
+      {
+        id: 'r1',
+        frames: 124,
+        cut: true,
+        prompt: 'Styled shot.',
+        seed: 22,
+        memory: 'selected',
+        memories: sampleMemories,
+        lora_overrides: sampleLoras,
+      },
+    ]);
+    model.splitClipAt(sRendered, 0, 60, 'TAKE_R1');
+    assertIndependentMeta(sRendered.boxes[0], sRendered.boxes[1], `${mode}/rendered`);
+
+    // 3. Unrendered clip split
+    const sUnrendered = build([
+      {
+        id: 'u1',
+        frames: 124,
+        cut: true,
+        prompt: 'Draft shot.',
+        seed: 33,
+        memory: 'selected',
+        memories: sampleMemories,
+        lora_overrides: sampleLoras,
+      },
+    ]);
+    model.splitClipAt(sUnrendered, 0, 60, null);
+    assertIndependentMeta(sUnrendered.boxes[0], sUnrendered.boxes[1], `${mode}/unrendered`);
+
+    // 4. branchFromFrame archived tail
+    const sBranch = build([
+      {
+        id: 'b1',
+        frames: 124,
+        cut: true,
+        prompt: 'Branch source.',
+        seed: 44,
+        memory: 'selected',
+        memories: sampleMemories,
+        lora_overrides: sampleLoras,
+      },
+    ]);
+    model.branchFromFrame(sBranch, 0, 73, 39, { archiveTail: true, activeTakeCreated: 'TAKE_B1' });
+    assertIndependentMeta(sBranch.boxes[0], sBranch.boxes[2], `${mode}/branchFromFrame`);
+
+    // 5. promotePatchToClip (3-way split: middle + after)
+    const sPromote = build([
+      {
+        id: 'p1',
+        frames: 124,
+        cut: true,
+        prompt: 'Promote source.',
+        seed: 55,
+        memory: 'selected',
+        memories: sampleMemories,
+        lora_overrides: sampleLoras,
+      },
+    ]);
+    const pid = model.addPatch(sPromote, 0, { kind: 'ai_chunk', in_frame: 24, out_frame: 80, prompt: 'Middle fix.' });
+    model.promotePatchToClip(sPromote, 0, pid, 'BASE_P1', 'PATCH_P1');
+    assertIndependentMeta(sPromote.boxes[0], sPromote.boxes[1], `${mode}/promote-middle`);
+    assertIndependentMeta(sPromote.boxes[0], sPromote.boxes[2], `${mode}/promote-after`);
+  }
+});
+
+test('insertFreezeFrame at f === tIn fixes continuing seams, preserves exact duration, and retargets cut transitions/bridges', () => {
+  for (const mode of ['linear', 'tracks']) {
+    // 1. Continuing clip at f === tIn: sets box.cut = true, box.exact = true, preserves frames, no carryConflictBlocker, and freezeBox has no lora_overrides/memories
+    const contState = model.parseState(
+      mode === 'tracks'
+        ? trackedDoc([
+          { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          {
+            id: 'b',
+            track: 'v1',
+            start: 124,
+            frames: 68,
+            cut: false,
+            prompt: 'B continues.',
+            seed: 2,
+            memory: 'selected',
+            memories: [{ box: 'a', frame: 0, label: 'Hero wide' }],
+            lora_overrides: [{ name: 'style.safetensors', strength_model: 0.7, enabled: true }],
+          },
+        ])
+        : makeDoc([
+          { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          {
+            id: 'b',
+            frames: 68,
+            cut: false,
+            prompt: 'B continues.',
+            seed: 2,
+            memory: 'selected',
+            memories: [{ box: 'a', frame: 0, label: 'Hero wide' }],
+            lora_overrides: [{ name: 'style.safetensors', strength_model: 0.7, enabled: true }],
+          },
+        ], { requires: [model.CLIP_EDITS_FEATURE] }),
+    );
+
+    const res = model.insertFreezeFrame(contState, 1, 0, 'TAKE_B', 24);
+    assert.equal(res.split, false);
+    assert.equal(res.freezeIndex, 1);
+    assert.equal(contState.boxes.length, 3);
+    const freezeBox = contState.boxes[1];
+    const targetBox = contState.boxes[2];
+    assert.equal(freezeBox.id, res.freezeId);
+    assert.equal(freezeBox.cut, true);
+    assert.equal(freezeBox.memory, 'off');
+    assert.equal(freezeBox.lora_overrides, undefined);
+    assert.equal(freezeBox.memories, undefined);
+    assert.equal(targetBox.id, 'b');
+    assert.equal(targetBox.cut, true);
+    assert.equal(targetBox.exact, true);
+    assert.equal(targetBox.frames, 68);
+    assert.equal(model.carryConflictBlocker(contState, 2, 39), null);
+    if (mode === 'tracks') {
+      assert.equal(freezeBox.start, 124);
+      assert.equal(targetBox.start, 148);
+      tracks.validate(contState, (_, i) => model.visibleFrames(contState, i));
+    }
+
+    // 2. Cut clip with incoming cut_transition and bridge at f === tIn: retargets both to freezeBox.id and retains after normalize
+    const cutState = model.parseState(
+      mode === 'tracks'
+        ? trackedDoc([
+          { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          { id: 'b', track: 'v1', start: 124, frames: 90, cut: true, prompt: 'B cut.', seed: 2 },
+        ], {
+          bridges: [{ before: 'b', mode: 'insert', frames: 22, prompt: 'Bridge A->B.' }],
+          cut_transitions: [{ before: 'b', type: 'cross_dissolve', frames: 12, audio_offset: -6, audio_crossfade: 4 }],
+        })
+        : makeDoc([
+          { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          { id: 'b', frames: 90, cut: true, prompt: 'B cut.', seed: 2 },
+        ], {
+          requires: [model.CLIP_EDITS_FEATURE, 'cut-transitions-1'],
+          bridges: [{ before: 'b', mode: 'insert', frames: 22, prompt: 'Bridge A->B.' }],
+          cut_transitions: [{ before: 'b', type: 'cross_dissolve', frames: 12, audio_offset: -6, audio_crossfade: 4 }],
+        }),
+    );
+
+    const cutRes = model.insertFreezeFrame(cutState, 1, 0, 'TAKE_B', 24);
+    assert.equal(cutRes.freezeIndex, 1);
+    assert.equal(cutState.boxes[1].id, cutRes.freezeId);
+    assert.equal(cutState.boxes[2].id, 'b');
+    assert.equal(cutState.boxes[2].cut, true);
+    assert.equal(cutState.boxes[2].exact, undefined);
+    assert.equal(cutState.boxes[2].frames, 90);
+    assert.equal(cutState.bridges.length, 1);
+    assert.equal(cutState.bridges[0].before, cutRes.freezeId);
+    assert.equal(model.bridgeOf(cutState, 1)?.before, cutRes.freezeId);
+    assert.equal(model.bridgeOf(cutState, 2), undefined);
+    assert.equal(cutState.cut_transitions.length, 1);
+    assert.equal(cutState.cut_transitions[0].before, cutRes.freezeId);
+    assert.equal(model.cutTransitionOf(cutState, 1)?.before, cutRes.freezeId);
+    assert.equal(model.cutTransitionOf(cutState, 2), null);
+    if (mode === 'tracks') {
+      tracks.validate(cutState, (_, i) => model.visibleFrames(cutState, i));
+    }
+  }
+});
+
+test('insertFreezeFrame at f === tOut converts an immediately continuing follower clip to a cut and preserves its exact duration', () => {
+  for (const mode of ['linear', 'tracks']) {
+    const state = model.parseState(
+      mode === 'tracks'
+        ? trackedDoc([
+          { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          { id: 'b', track: 'v1', start: 124, frames: 68, cut: false, prompt: 'B continues.', seed: 2 },
+        ])
+        : makeDoc([
+          { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+          { id: 'b', frames: 68, cut: false, prompt: 'B continues.', seed: 2 },
+        ], { requires: [model.CLIP_EDITS_FEATURE] }),
+    );
+
+    const res = model.insertFreezeFrame(state, 0, 124, 'TAKE_A', 24);
+    assert.equal(res.split, false);
+    assert.equal(res.freezeIndex, 1);
+    assert.equal(state.boxes.length, 3);
+    const freezeBox = state.boxes[1];
+    const follower = state.boxes[2];
+    assert.equal(freezeBox.id, res.freezeId);
+    assert.equal(freezeBox.cut, true);
+    assert.equal(follower.id, 'b');
+    assert.equal(follower.cut, true);
+    assert.equal(follower.exact, true);
+    assert.equal(follower.frames, 68);
+    assert.equal(model.carryConflictBlocker(state, 2, 39), null);
+    if (mode === 'tracks') {
+      assert.equal(freezeBox.start, 124);
+      assert.equal(follower.start, 148);
+      tracks.validate(state, (_, i) => model.visibleFrames(state, i));
+    }
+  }
+});
+
+test('insertFreezeFrame handles normalize context, Clip 0 scene anchor retargeting, pre-freeze played length, stale seams, and 3-clip continuation chains', () => {
+  // 1a. Un-sized continuing clip (frames: null) never becomes NaN when normalize runs with or without options.context
+  const unsizedState = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: null, cut: false, prompt: 'B unsized.', seed: 2 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  unsizedState.boxes[1].frames = null;
+  model.insertFreezeFrame(unsizedState, 0, 60, 'TAKE_A', 24);
+  assert.equal(Number.isFinite(unsizedState.boxes[3].frames), true);
+  assert.equal(unsizedState.boxes[3].frames, model.defaultFrames(false, 39));
+
+  // Un-sized continuing follower at f === tOut gets default fresh frames without spurious exact: true
+  const unsizedFollow = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: null, cut: false, prompt: 'B unsized.', seed: 2 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  unsizedFollow.boxes[1].frames = null;
+  model.insertFreezeFrame(unsizedFollow, 0, 124, 'TAKE_A', 24, { context: 90 });
+  assert.equal(unsizedFollow.boxes[2].cut, true);
+  assert.equal(unsizedFollow.boxes[2].exact, undefined);
+  assert.equal(unsizedFollow.boxes[2].frames, model.defaultFrames(true, 90));
+
+  // Calling normalize(state) directly without context also defaults safely without producing NaN
+  const directNorm = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: null, cut: false, prompt: 'B unsized.', seed: 2 },
+  ]));
+  directNorm.boxes[1].frames = null;
+  model.normalize(directNorm);
+  assert.equal(Number.isFinite(directNorm.boxes[1].frames), true);
+
+  // 1b. At f === tIn on Clip 0 (scene start without new_scene), retargets accepted Scene 1 anchor to freezeBox.id
+  const anchorFile = { filename: 'scene1_first.png', subfolder: '', type: 'output' };
+  const anchorState = model.parseState(makeDoc([
+    {
+      id: 'a',
+      frames: 124,
+      cut: true,
+      prompt: 'Opening shot.',
+      seed: 1,
+      previews: [{ target: { kind: 'first' }, guide: anchorFile }],
+    },
+    { id: 'b', frames: 68, cut: false, prompt: 'Continues.', seed: 2 },
+  ], {
+    requires: [model.CLIP_EDITS_FEATURE],
+    continuity: {
+      version: 1,
+      anchors: [{
+        scene: 'a',
+        box: 'a',
+        target: { kind: 'first' },
+        file: anchorFile,
+        sha256: 'a'.repeat(64),
+        revision: 1,
+      }],
+    },
+  }));
+  const anchorRes = model.insertFreezeFrame(anchorState, 0, 0, 'TAKE_A', 24);
+  assert.equal(anchorState.continuity.anchors.length, 1);
+  assert.equal(anchorState.continuity.anchors[0].scene, anchorRes.freezeId);
+  assert.equal(anchorState.continuity.anchors[0].box, 'a');
+
+  // 2a. Un-normalized continuing clip (frames: 70 playing 68f) in tracks mode preserves 68f without overlapping follower
+  const unnormTracks = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', track: 'v1', start: 124, frames: 70, cut: false, prompt: 'B un-normalized.', seed: 2 },
+    { id: 'c', track: 'v1', start: 192, frames: 68, cut: true, prompt: 'C adjacent.', seed: 3 },
+  ]));
+  model.insertFreezeFrame(unnormTracks, 1, 0, 'TAKE_B', 24);
+  assert.equal(unnormTracks.boxes[2].id, 'b');
+  assert.equal(unnormTracks.boxes[2].cut, true);
+  assert.equal(unnormTracks.boxes[2].exact, true);
+  assert.equal(unnormTracks.boxes[2].frames, 68);
+  assert.equal(unnormTracks.boxes[2].start, 148);
+  assert.equal(unnormTracks.boxes[3].start, 216);
+  tracks.validate(unnormTracks, (_, i) => model.visibleFrames(unnormTracks, i));
+
+  // Same for f === tOut before an un-normalized continuing follower (frames: 73 playing 68f)
+  const unnormFollow = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', track: 'v1', start: 124, frames: 73, cut: false, prompt: 'B un-normalized.', seed: 2 },
+    { id: 'c', track: 'v1', start: 192, frames: 68, cut: true, prompt: 'C adjacent.', seed: 3 },
+  ]));
+  model.insertFreezeFrame(unnormFollow, 0, 124, 'TAKE_A', 24);
+  assert.equal(unnormFollow.boxes[2].frames, 68);
+  assert.equal(unnormFollow.boxes[2].exact, true);
+  assert.equal(unnormFollow.boxes[2].cut, true);
+  tracks.validate(unnormFollow, (_, i) => model.visibleFrames(unnormFollow, i));
+
+  // 2b. Linear Clip 0 with cut: false and un-normalized frames: 120 (playing 124f) stays 124f without spurious exact: true
+  const linearClip0 = model.parseState(makeDoc([
+    { id: 'a', frames: 120, cut: false, prompt: 'Clip 0.', seed: 1 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.insertFreezeFrame(linearClip0, 0, 0, 'TAKE_A', 24);
+  assert.equal(linearClip0.boxes[1].id, 'a');
+  assert.equal(linearClip0.boxes[1].cut, true);
+  assert.equal(linearClip0.boxes[1].frames, 124);
+  assert.equal(linearClip0.boxes[1].exact, undefined);
+
+  // 2c. Imported continuing clip does not receive spurious exact: true
+  const importedFollow = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: 68, cut: false, imported: true, prompt: 'Imported B.', seed: 2 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.insertFreezeFrame(importedFollow, 0, 124, 'TAKE_A', 24);
+  assert.equal(importedFollow.boxes[2].cut, true);
+  assert.equal(importedFollow.boxes[2].frames, 68);
+  assert.equal(importedFollow.boxes[2].exact, undefined);
+
+  // 3. 3-clip continuation chain A -> B(cut:false) -> C(cut:false): preserves B's length without silently
+  //    cascading cuts to C, surfacing drop_conflict (and carry_conflict when B < context) quick-fix actions.
+  const chainState = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: 68, cut: false, prompt: 'B continues A.', seed: 2 },
+    { id: 'c', frames: 68, cut: false, prompt: 'C continues B.', seed: 3 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.insertFreezeFrame(chainState, 1, 0, 'TAKE_B', 24);
+  assert.equal(chainState.boxes[2].id, 'b');
+  assert.equal(chainState.boxes[2].cut, true);
+  assert.equal(chainState.boxes[2].exact, true);
+  assert.equal(chainState.boxes[2].frames, 68);
+  assert.equal(chainState.boxes[3].id, 'c');
+  assert.equal(chainState.boxes[3].cut, false);
+  const dropBlocker = model.dropConflictBlocker(chainState, 3, 39);
+  assert.equal(dropBlocker?.code, 'drop_conflict');
+  assert.deepEqual(dropBlocker.actions.map((a) => a.id), ['set_cut', 'snap_to_grid']);
+  assert.deepEqual(dropBlocker.actions[0].params, { index: 3, cut: true });
+  assert.deepEqual(dropBlocker.actions[1].params, { index: 2, frames: 73 });
+
+  const shortChain = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: 34, cut: false, prompt: 'Short B.', seed: 2 },
+    { id: 'c', frames: 68, cut: false, prompt: 'C continues short B.', seed: 3 },
+  ], { requires: [model.CLIP_EDITS_FEATURE] }));
+  model.insertFreezeFrame(shortChain, 0, 124, 'TAKE_A', 24, { context: 39 });
+  assert.equal(shortChain.boxes[2].cut, true);
+  assert.equal(shortChain.boxes[2].exact, true);
+  assert.equal(shortChain.boxes[2].frames, 34);
+  assert.equal(shortChain.boxes[3].cut, false);
+  const carryBlocker = model.carryConflictBlocker(shortChain, 3, 39);
+  assert.equal(carryBlocker?.code, 'carry_conflict');
+  assert.deepEqual(carryBlocker.actions.map((a) => a.id), ['set_cut', 'set_frames']);
+  assert.deepEqual(carryBlocker.actions[0].params, { index: 3, cut: true });
+  assert.deepEqual(carryBlocker.actions[1].params, { index: 2, frames: 39 });
+
+  // 4. Stale inactive bridges / cut_transitions on a continuing clip (!wasCut) are stripped instead of resurrected
+  const staleState = model.parseState(makeDoc([
+    { id: 'a', frames: 124, cut: true, prompt: 'A.', seed: 1 },
+    { id: 'b', frames: 68, cut: false, prompt: 'B continues.', seed: 2 },
+  ], {
+    requires: [model.CLIP_EDITS_FEATURE, 'cut-transitions-1'],
+    bridges: [{ before: 'b', mode: 'insert', frames: 22, prompt: 'Stale bridge.' }],
+    cut_transitions: [{ before: 'b', type: 'cross_dissolve', frames: 12 }],
+  }));
+  model.insertFreezeFrame(staleState, 1, 0, 'TAKE_B', 24);
+  assert.deepEqual(staleState.bridges, []);
+  assert.deepEqual(staleState.cut_transitions, []);
+});
+
+
