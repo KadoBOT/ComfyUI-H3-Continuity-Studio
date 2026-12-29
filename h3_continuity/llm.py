@@ -17,6 +17,11 @@ REQUEST_SECONDS = 600
 PICTURE_SIDE = 768
 PICTURE_QUALITY = 85
 PICTURE_WORDS = re.compile(r"image|vision|multimodal", re.IGNORECASE)
+VIDEO_WORDS = re.compile(
+    r"video(?:_url)?|ffmpeg|avformat|avcodec|mp4|unsupported\s+(?:content|media|part)\s+type|"
+    r"invalid\s+(?:content\s+)?type",
+    re.IGNORECASE,
+)
 THINKING_WORDS = re.compile(r"reasoning", re.IGNORECASE)
 STREAM_WORDS = re.compile(r"\bstream(?:ing)?\b", re.IGNORECASE)
 EFFORTS = {effort: effort for effort in ("minimal", "low", "medium", "high", "xhigh", "max")}
@@ -30,6 +35,7 @@ _AUTH_TOKEN = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
 
 class ChatError(ValueError):
     """A failed request, with a message for the user; `refuses_pictures` when the model can't take pictures,
+    `refuses_video` when the server rejected a `video_url` payload,
     `refuses_format` when the server turned the reply format down, `refuses_thinking` when it turned
     reasoning_effort down, `refuses_stream` when streaming was rejected,
     `repetition` for an output loop, `truncated` for a reply cut off at the provider's length limit,
@@ -37,7 +43,7 @@ class ChatError(ValueError):
     `reason` the server's own message, and `reached` unless the connection itself failed."""
 
     def __init__(self, message, refuses_pictures=False, reached=True, refuses_format=False, reason="",
-                 refuses_thinking=False, refuses_stream=False, repetition=False,
+                 refuses_thinking=False, refuses_stream=False, refuses_video=False, repetition=False,
                  truncated=False, empty=False, partial=""):
         super().__init__(message)
         self.refuses_pictures = refuses_pictures
@@ -45,6 +51,7 @@ class ChatError(ValueError):
         self.refuses_format = refuses_format
         self.refuses_thinking = refuses_thinking
         self.refuses_stream = refuses_stream
+        self.refuses_video = refuses_video
         self.repetition = repetition
         self.truncated = truncated
         self.empty = empty
@@ -77,8 +84,11 @@ def _openai(messages, pictures):
         if items:
             content = [{"type": "text", "text": message["content"]}]
             for item in items:
-                content += [{"type": "text", "text": item["label"]},
-                            {"type": "image_url", "image_url": {"url": item["url"]}}]
+                if item.get("kind") == "video":
+                    media_part = {"type": "video_url", "video_url": {"url": item["url"]}}
+                else:
+                    media_part = {"type": "image_url", "image_url": {"url": item["url"]}}
+                content += [{"type": "text", "text": item["label"]}, media_part]
         else:
             content = message["content"]
         out.append({"role": message["role"], "content": content})
@@ -267,13 +277,25 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
         raise ChatError(f"{host} is limiting requests. Wait, then press Write again.")
     provider = scrub(provider_text(text), key).strip()
     sent_pictures = pictures and any(message.get("pictures") for message in messages)
+    sent_video = pictures and any(
+        isinstance(item, dict) and item.get("kind") == "video"
+        for message in messages
+        for item in (message.get("pictures") or ())
+    )
+    video_error_text = provider or scrub(_sanitize_provider_message(text), key).strip()
+    refuses_video = (
+        400 <= status < 500
+        and sent_video
+        and (status == 415 or bool(VIDEO_WORDS.search(video_error_text)))
+    )
     refuses_thinking = status in (400, 422) and "reasoning_effort" in body and bool(THINKING_WORDS.search(provider))
     refuses_stream = status in (400, 422) and stream and bool(STREAM_WORDS.search(provider))
-    refuses_pictures = status in (400, 422) and sent_pictures and bool(PICTURE_WORDS.search(provider))
+    refuses_pictures = status in (400, 422) and sent_pictures and not refuses_video and bool(PICTURE_WORDS.search(provider))
     detail = f"{host} answered {status}: {provider}" if provider else f"{host} answered {status}."
     raise ChatError(detail,
                     refuses_pictures=refuses_pictures,
                     refuses_format=status in (400, 422) and reply_format is not None and not refuses_thinking
-                    and not refuses_stream and not refuses_pictures,
+                    and not refuses_stream and not refuses_pictures and not refuses_video,
                     refuses_thinking=refuses_thinking, refuses_stream=refuses_stream,
-                    reason=provider)
+                    refuses_video=refuses_video,
+                    reason=provider or (video_error_text if refuses_video else ""))
