@@ -950,6 +950,381 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(len(legacy_bundle["meta"]["train_sequences"]), 1)
             self.assertEqual(len(legacy_bundle["meta"]["held_out_test_sequences"]), 1)
 
+            # 5. dataset.json vs manifest.jsonl split conflict raises ValueError even with held_out_sequences
+            meta_conflict_dir = tmp_path / "meta_conflict_bundle"
+            (meta_conflict_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(meta_conflict_dir / "samples/a.safetensors"))
+            (meta_conflict_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "a", "sequence": "seq_m", "split": "train", "files": {"latent": "samples/a.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (meta_conflict_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus", "sequence": None, "revision": None},
+                        "splits": {"sequence_splits": {"seq_m": "test"}},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(meta_conflict_dir)
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(meta_conflict_dir, held_out_sequences=["seq_m"])
+
+            # 6. Invalid split label raises ValueError
+            invalid_split_dir = tmp_path / "invalid_split_bundle"
+            (invalid_split_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(invalid_split_dir / "samples/a.safetensors"))
+            (invalid_split_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "a", "sequence": "seq_inv", "split": "val", "files": {"latent": "samples/a.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (invalid_split_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Corpus", "sequence": None, "revision": None},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(invalid_split_dir)
+
+            # 7. .pt bundle with train/test sequence overlap is rejected by _load_dataset_splits
+            overlap_pt = tmp_path / "overlap.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "dup_seq", "split": "train", "video": torch.ones(1, 24, 5, 4, 4, dtype=torch.float16)},
+                        {"seq": "dup_seq", "split": "test", "video": torch.zeros(1, 24, 5, 4, 4, dtype=torch.float16)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"num_clips": 2, "split_seed": 42},
+                },
+                str(overlap_pt),
+            )
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(overlap_pt)
+
+    def test_mixed_and_multi_bundle_splits_and_cross_bundle_override(self) -> None:
+        from h3_continuity.dataset_export import export_sequences_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Two single-sequence bundles exported with export_sequences_dataset (each emits split="train")
+            # placed under a shared parent directory must receive a valid train/test split
+            multi_single_root = tmp_path / "multi_single_root"
+            for i in range(2):
+                seq_name = f"single_seq_{i}"
+                seq_dir = tmp_path / "src_single" / seq_name
+                seq_dir.mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                (seq_dir / "manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "name": seq_name,
+                            "segments": [
+                                {
+                                    "index": 1,
+                                    "stem": "seg_0001",
+                                    "frames": 56,
+                                    "context_frames": 0,
+                                    "created": f"2026-08-0{i + 1}T10:00:00Z",
+                                    "carried_from": None,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                export_sequences_dataset(
+                    [
+                        {
+                            "sequence_folder": str(seq_dir),
+                            "project_metadata": {"id": f"p_{i}", "title": f"P {i}", "sequence": seq_name, "revision": 1},
+                        }
+                    ],
+                    output_dir=str(multi_single_root / f"bundle_{i}"),
+                    allowed_root=str(tmp_path),
+                    include_video=False,
+                    include_overlap=False,
+                    link_mode="copy",
+                )
+
+            tr_clips, te_clips, _, _, summary = train_mod._load_dataset_splits(multi_single_root)
+            self.assertEqual(summary["split_source"], "assigned")
+            self.assertEqual(summary["split_mode"], "sequence")
+            self.assertEqual(len(tr_clips), 1)
+            self.assertEqual(len(te_clips), 1)
+            self.assertEqual(set(summary["train_sequences"]) & set(summary["held_out_test_sequences"]), set())
+
+            # 2. Mixed directory ("exported+assigned"): 1 multi-sequence bundle with all-"train" exported splits
+            # + 1 unassigned bundle (1 sequence) -> unassigned sequence gets "test" instead of 0 test clips
+            mixed_root = tmp_path / "mixed_root"
+            exp_dir = mixed_root / "exported_train_only"
+            (exp_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(exp_dir / "samples/a.safetensors"))
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(exp_dir / "samples/b.safetensors"))
+            (exp_dir / "manifest.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"sample_id": "a", "sequence": "exp_a", "split": "train", "files": {"latent": "samples/a.safetensors"}}),
+                        json.dumps({"sample_id": "b", "sequence": "exp_b", "split": "train", "files": {"latent": "samples/b.safetensors"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (exp_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": None, "title": "Exported", "sequence": None, "revision": None},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            unassigned_dir = mixed_root / "unassigned_bundle"
+            (unassigned_dir / "samples").mkdir(parents=True)
+            save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(unassigned_dir / "samples/c.safetensors"))
+            (unassigned_dir / "manifest.jsonl").write_text(
+                json.dumps({"sample_id": "c", "sequence": "unassigned_c", "files": {"latent": "samples/c.safetensors"}})
+                + "\n",
+                encoding="utf-8",
+            )
+            (unassigned_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "pc", "title": "Unassigned", "sequence": "unassigned_c", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            tr_mix, te_mix, _, _, mix_summary = train_mod._load_dataset_splits(mixed_root)
+            self.assertEqual(mix_summary["split_source"], "exported+assigned")
+            self.assertEqual(mix_summary["split_mode"], "sequence")
+            self.assertEqual(mix_summary["train_sequences"], ["exp_a", "exp_b"])
+            self.assertEqual(mix_summary["held_out_test_sequences"], ["unassigned_c"])
+            self.assertEqual(len(tr_mix), 2)
+            self.assertEqual(len(te_mix), 1)
+
+            # 3. Cross-bundle split conflict raises ValueError by default, but matching held_out_sequences overrides it
+            conflict_root = tmp_path / "cross_conflict_root"
+            for bname, seq_splits in (
+                ("bundle_a", [("shared_seq", "train"), ("only_a", "test")]),
+                ("bundle_b", [("shared_seq", "test"), ("only_b", "train")]),
+            ):
+                bdir = conflict_root / bname
+                (bdir / "samples").mkdir(parents=True)
+                lines = []
+                for seq_n, sp in seq_splits:
+                    sid = f"{bname}_{seq_n}"
+                    save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / f"samples/{sid}.safetensors"))
+                    lines.append(
+                        json.dumps(
+                            {
+                                "sample_id": sid,
+                                "sequence": seq_n,
+                                "split": sp,
+                                "files": {"latent": f"samples/{sid}.safetensors"},
+                            }
+                        )
+                    )
+                (bdir / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": bname, "sequence": None, "revision": None},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            with self.assertRaises(ValueError):
+                train_ds.build_dataset_bundle(conflict_root)
+
+            override_bundle = train_ds.build_dataset_bundle(conflict_root, held_out_sequences=["shared_seq"])
+            self.assertEqual(override_bundle["meta"]["split_source"], "held_out_sequences")
+            self.assertEqual(override_bundle["meta"]["held_out_test_sequences"], ["shared_seq"])
+            self.assertEqual(override_bundle["meta"]["train_sequences"], ["only_a", "only_b"])
+
+    def test_missing_latents_do_not_steal_test_slot_and_out_of_order_cap_preserves_lineage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Sequence with missing .safetensors or missing "video" tensor is pruned before/after load
+            # and cannot steal the sole "test" slot or leave ghost entries in split_assignments
+            all_seqs = ["seq_a", "seq_b", "seq_c"]
+            initial_splits = train_ds.assign_sequence_splits(all_seqs, test_fraction=0.25, seed=42)
+            sole_test_seq = [s for s, sp in initial_splits.items() if sp == "test"][0]
+            remaining_seqs = sorted(s for s in all_seqs if s != sole_test_seq)
+
+            for mode in ("missing_file", "missing_video_key"):
+                bdir = tmp_path / f"pruned_{mode}"
+                (bdir / "samples").mkdir(parents=True)
+                lines = []
+                for seq_n in all_seqs:
+                    rel = f"samples/{seq_n}.safetensors"
+                    if seq_n == sole_test_seq:
+                        if mode == "missing_video_key":
+                            save_file({"audio": torch.zeros(1, 4)}, str(bdir / rel))
+                    else:
+                        save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(bdir / rel))
+                    lines.append(
+                        json.dumps({"sample_id": seq_n, "sequence": seq_n, "files": {"latent": rel}})
+                    )
+                (bdir / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": None, "title": mode, "sequence": None, "revision": None},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                tr_c, te_c, _, _, summary = train_mod._load_dataset_splits(bdir)
+                self.assertEqual(summary["split_mode"], "sequence")
+                self.assertEqual(len(tr_c), 1)
+                self.assertEqual(len(te_c), 1)
+                self.assertNotIn(sole_test_seq, summary["split_assignments"])
+                self.assertEqual(sorted(summary["split_assignments"].keys()), remaining_seqs)
+
+            # 2. Out-of-order manifest with max_per_sequence=2 sorts deterministically (active before take,
+            # index ascending) so parent and child clips are kept and Pass-2 links their continuation pair
+            ooo_dir = tmp_path / "out_of_order_bundle"
+            (ooo_dir / "samples").mkdir(parents=True)
+            t1 = "2026-09-01T10:00:00Z"
+            t2 = "2026-09-01T10:01:00Z"
+            t2_alt = "2026-09-01T10:02:00Z"
+            for sid in ("alt_take", "child_seg", "parent_seg"):
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(ooo_dir / f"samples/{sid}.safetensors"))
+            (ooo_dir / "manifest.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "sample_id": "alt_take",
+                                "sequence": "seq_ooo",
+                                "source": "take",
+                                "index": 1,
+                                "created": t2_alt,
+                                "carried_from": t1,
+                                "context_frames": 22,
+                                "files": {"latent": "samples/alt_take.safetensors"},
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "sample_id": "child_seg",
+                                "sequence": "seq_ooo",
+                                "source": "active",
+                                "index": 2,
+                                "created": t2,
+                                "carried_from": t1,
+                                "context_frames": 22,
+                                "files": {"latent": "samples/child_seg.safetensors"},
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "sample_id": "parent_seg",
+                                "sequence": "seq_ooo",
+                                "source": "active",
+                                "index": 1,
+                                "created": t1,
+                                "carried_from": None,
+                                "context_frames": 0,
+                                "files": {"latent": "samples/parent_seg.safetensors"},
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ooo_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "po", "title": "OOO", "sequence": "seq_ooo", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ooo_bundle = train_ds.build_dataset_bundle(ooo_dir, max_per_sequence=2)
+            self.assertEqual([c["sample_id"] for c in ooo_bundle["clips"]], ["parent_seg", "child_seg"])
+            self.assertEqual(len(ooo_bundle["continuation_pairs"]), 1)
+            self.assertEqual(ooo_bundle["continuation_pairs"][0]["prev_sample_id"], "parent_seg")
+            self.assertEqual(ooo_bundle["continuation_pairs"][0]["curr_sample_id"], "child_seg")
+
+            # 3. Whitespace-padded held_out_sequences on raw sequences matches cleanly
+            raw_root = tmp_path / "raw_sequences"
+            for i in range(3):
+                sdir = raw_root / f"raw_seq_{i}"
+                sdir.mkdir(parents=True)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(sdir / "seg_0001.safetensors"))
+                (sdir / "manifest.json").write_text(
+                    json.dumps(
+                        {
+                            "name": f"raw_seq_{i}",
+                            "segments": [
+                                {
+                                    "index": 1,
+                                    "stem": "seg_0001",
+                                    "frames": 56,
+                                    "context_frames": 0,
+                                    "created": f"2026-09-0{i + 1}T10:00:00Z",
+                                    "carried_from": None,
+                                }
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            raw_bundle = train_ds.build_dataset_bundle(raw_root, held_out_sequences=[" raw_seq_0 "])
+            self.assertEqual(raw_bundle["meta"]["split_source"], "held_out_sequences")
+            self.assertEqual(raw_bundle["meta"]["held_out_test_sequences"], ["raw_seq_0"])
+            self.assertEqual(raw_bundle["meta"]["train_sequences"], ["raw_seq_1", "raw_seq_2"])
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
