@@ -5201,13 +5201,18 @@ export class Studio {
       resultsBox.textContent = '';
       updateBusyState();
       try {
-        const res = await host.exportStems?.({
+        const payload = {
           stem_format: stemFormatSelect.value,
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
           loudness_preset: loudnessSelect.value || 'off',
-        });
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportStems?.(payload);
         if (!res || res.ok === false) {
           setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
@@ -5251,6 +5256,11 @@ export class Studio {
           payload.audio_routing = routingSelect.value;
           payload.generated_gain_db = Number(genGainInput.value) || 0;
           payload.soundtrack_gain_db = Number(stGainInput.value) || 0;
+          payload.loudness_preset = loudnessSelect.value || 'off';
+        }
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
         }
         const res = await host.exportInterchange?.(payload);
         if (!res || res.ok === false) {

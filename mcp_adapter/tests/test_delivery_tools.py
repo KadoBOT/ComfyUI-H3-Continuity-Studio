@@ -244,6 +244,57 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_vid['echo']['subtitle_source'], 'dialogue')
         self.assertNotIn('export_subtitles', managed_vid['echo'])
 
+    def test_export_stems_and_interchange_forward_range_and_loudness_preset(self):
+        native_stems = self.tools.h3_export_stems(
+            self.native_target,
+            self.native_rev,
+            stem_format='wav',
+            in_frame=12,
+            out_frame=48,
+        )
+        self.assertEqual(native_stems['echo']['in_frame'], 12)
+        self.assertEqual(native_stems['echo']['out_frame'], 48)
+
+        managed_stems = self.tools.h3_export_stems(
+            self.managed_target,
+            self.managed_rev,
+            stem_format='flac',
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_stems['echo']['kind'], 'stems')
+        self.assertEqual(managed_stems['echo']['in_frame'], 24)
+        self.assertEqual(managed_stems['echo']['out_frame'], 72)
+
+        native_ic = self.tools.h3_export_interchange(
+            self.native_target,
+            self.native_rev,
+            format='fcpxml',
+            include_stems=True,
+            loudness_preset='streaming_14',
+            in_frame=12,
+            out_frame=48,
+        )
+        self.assertEqual(native_ic['echo']['include_stems'], True)
+        self.assertEqual(native_ic['echo']['loudness_preset'], 'streaming_14')
+        self.assertEqual(native_ic['echo']['in_frame'], 12)
+        self.assertEqual(native_ic['echo']['out_frame'], 48)
+
+        managed_ic = self.tools.h3_export_interchange(
+            self.managed_target,
+            self.managed_rev,
+            format='edl',
+            include_stems=False,
+            loudness_preset='streaming_14',
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_ic['echo']['kind'], 'interchange')
+        self.assertEqual(managed_ic['echo']['format'], 'edl')
+        self.assertEqual(managed_ic['echo']['in_frame'], 24)
+        self.assertEqual(managed_ic['echo']['out_frame'], 72)
+        self.assertNotIn('loudness_preset', managed_ic['echo'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -537,8 +537,19 @@ class TimelineAPI:
             }
 
         if kind == "interchange":
-            interchange_fields = ("format", "output_fps", "include_stems", "start_tc_frames", "media_path_mode")
+            interchange_fields = (
+                "format", "output_fps", "include_stems", "start_tc_frames", "media_path_mode",
+                "in_frame", "out_frame",
+            )
             req = {**native, **{k: body[k] for k in interchange_fields if k in body and body[k] is not None}}
+            if req.get("include_stems"):
+                stem_opt_fields = (
+                    "stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db",
+                    "audio_clip_protection", "loudness_preset", "loudness_target_lufs",
+                )
+                for k in stem_opt_fields:
+                    if k in body and body[k] is not None:
+                        req[k] = body[k]
             if "output_fps" not in req:
                 profile_fps = (project.get("profile_snapshot") or {}).get("output_fps")
                 if profile_fps:
@@ -563,6 +574,8 @@ class TimelineAPI:
                 "clips": res.get("clips"),
                 "tracks": res.get("tracks"),
                 "transitions": res.get("transitions"),
+                "in_frame": res.get("in_frame"),
+                "out_frame": res.get("out_frame"),
                 "artifact": artifact,
             }
 
@@ -570,6 +583,7 @@ class TimelineAPI:
             stem_fields = (
                 "stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db",
                 "audio_clip_protection", "loudness_preset", "loudness_target_lufs",
+                "in_frame", "out_frame",
             )
             req = {**native, **{k: body[k] for k in stem_fields if k in body and body[k] is not None}}
             res = timeline_node.request_export_stems(req)
@@ -592,6 +606,8 @@ class TimelineAPI:
                 "kind": "stems",
                 "format": res["format"],
                 "audio_routing": res["audio_routing"],
+                "in_frame": res.get("in_frame"),
+                "out_frame": res.get("out_frame"),
                 "stems": stem_artifacts,
             }
             if res.get("loudness"):

@@ -3336,14 +3336,32 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
             _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
             has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+            in_frame = spec.get("in_frame")
+            out_frame = spec.get("out_frame")
+            has_range = in_frame is not None and out_frame is not None
             waiting = []
             if parsed.layers or has_edits:
-                _, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=False)
+                _, waiting = stacks.substitute(
+                    folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=has_range, make=False
+                )
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
-            loop_trim = rules.is_loop_trim_active(parsed)
+            loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
             if unchecked:
                 return {"ok": False, "error": unchecked}
+            if has_range:
+                total_frames, range_boxes, _range_spliced, _range_replaced = _range_scope(
+                    parsed, manifest, spliced, replaced, in_frame, out_frame
+                )
+                if out_frame > total_frames:
+                    return {
+                        "ok": False,
+                        "error": f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames).",
+                    }
+                if parsed.layers:
+                    waiting = stacks.waiting(folder, parsed, manifest, count, indices=range_boxes)
+                else:
+                    waiting = []
             if waiting:
                 return {"ok": False, "error": " ".join(waiting)}
 
@@ -3366,11 +3384,21 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
         else:
             view = manifest
             if parsed.layers or has_edits:
-                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=True)
-                if waiting:
+                view, waiting = stacks.substitute(
+                    folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=has_range, make=True
+                )
+                if not has_range and waiting:
                     return {"ok": False, "error": " ".join(waiting)}
             joined = {**view, "segments": store.placed(view, count)}
-            ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
+            if has_range:
+                virtual_parts = continuity._virtual_parts_for_range(
+                    joined, spliced, replaced, timeline=parsed
+                )
+                ordered = continuity._slice_parts_to_range(virtual_parts, in_frame, out_frame)
+                movie_offset = continuity._leading_movie_frames(virtual_parts, in_frame)
+            else:
+                ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
+                movie_offset = 0
             parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
             final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
                 folder,
@@ -3381,6 +3409,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 manifest=joined,
                 timeline=parsed,
                 delivery=spec,
+                movie_offset=movie_offset,
                 loudness_report=loudness_report,
             )
         stems = _delivery.export_audio_stems(
@@ -3401,7 +3430,14 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             }
             for s in stems
         ]
-        out = {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+        out = {
+            "ok": True,
+            "format": spec["stem_format"],
+            "audio_routing": spec["audio_routing"],
+            "stems": items,
+            "in_frame": in_frame,
+            "out_frame": out_frame,
+        }
         if loudness_report:
             out["loudness"] = loudness_report
         return out
@@ -3419,6 +3455,9 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
         media_path_mode = str(body.get("media_path_mode") or "absolute").strip().lower()
         if media_path_mode not in ("absolute", "relative"):
             raise ValueError(f"H3 Interchange: media_path_mode must be 'absolute' or 'relative', got {media_path_mode!r}.")
+        in_frame, out_frame = nle_interchange.resolve_range_bounds(
+            body.get("in_frame"), body.get("out_frame")
+        )
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         from .timeline_api.service import authorize_sequence
@@ -3454,7 +3493,11 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                 })
         stems_list = None
         if body.get("include_stems") and fmt == "fcpxml":
-            stem_res = request_export_stems(body, managed_owner=managed_owner, cancelled=cancelled)
+            stem_body = {k: v for k, v in body.items() if k not in ("in_frame", "out_frame")}
+            if in_frame is not None and out_frame is not None:
+                stem_body["in_frame"] = in_frame
+                stem_body["out_frame"] = out_frame
+            stem_res = request_export_stems(stem_body, managed_owner=managed_owner, cancelled=cancelled)
             if not stem_res.get("ok"):
                 return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
             stems_list = stem_res.get("stems") or []
@@ -3472,6 +3515,8 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             stems=stems_list,
             start_tc_frames=int(body.get("start_tc_frames") or 0),
             media_path_mode=media_path_mode,
+            in_frame=in_frame,
+            out_frame=out_frame,
         )
         _invalidate_disk_bytes_cache(folder)
         return {
@@ -3486,6 +3531,8 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             "tracks": result["tracks"],
             "transitions": result["transitions"],
             "size": result["size"],
+            "in_frame": result.get("in_frame"),
+            "out_frame": result.get("out_frame"),
             "view": _view(name, result["filename"], str(result["size"])),
         }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:

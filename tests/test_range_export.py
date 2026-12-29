@@ -648,6 +648,243 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertAlmostEqual(windows[0]["source_start"], 1.75)  # 0.25 + 36/24
         self.assertAlmostEqual(windows[0]["duration"], 1.0)
 
+    def test_single_track_request_export_stems_slices_range_and_passes_movie_offset(self):
+        import copy as _copy
+        parsed = _make_single_track_timeline((24, 24, 24))
+        insert_bridge = {
+            "box": "box_2",
+            "stem": "br_2",
+            "frames": 12,
+            "context_frames": 0,
+            "video": {"file": "br_2.mp4", "fps": 24},
+            "timeline": {"mode": "insert", "box": "box_2"},
+        }
+        # Output layout: box_1 [0, 24), insert_bridge [24, 36), box_2 [36, 60), box_3 [60, 84)
+        # Range [42, 66): 24 frames (18f of box_2 starting at 6 + 6f of box_3 starting at 0)
+        # movie_offset = 24 (box_1) + 6 (leading box_2) = 30 (skipping 12f inserting bridge)
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "seg_1", "frames": 24, "context_frames": 0, "video": {"file": "seg_1.mp4", "fps": 24}, "timeline": {"box": "box_1"}},
+                    {"index": 2, "stem": "seg_2", "frames": 24, "context_frames": 0, "video": {"file": "seg_2.mp4", "fps": 24}, "timeline": {"box": "box_2"}},
+                    {"index": 3, "stem": "seg_3", "frames": 24, "context_frames": 0, "video": {"file": "seg_3.mp4", "fps": 24}, "timeline": {"box": "box_3"}},
+                ],
+            }
+            node_funcs = _extract_functions(
+                "h3_continuity/nodes.py",
+                [
+                    "_prev_segment_for",
+                    "_entry_trim_bounds",
+                    "ordered_parts",
+                    "_slice_parts_to_range",
+                    "_leading_movie_frames",
+                    "_virtual_parts_for_range",
+                    "audio_parts",
+                ],
+                {"store": _FakeStore, "timeline": timeline},
+            )
+            assembled_calls = []
+
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
+
+            def _fake_assemble_routed_audio(folder, soundtrack, parts_for_st, ordered, **kw):
+                assembled_calls.append((ordered, kw))
+                total_frames = sum(p[2] for p in ordered)
+                samples = total_frames * 2000  # 48000 / 24 = 2000 samples per frame
+                return (samples, samples, {"audio1": samples})
+
+            fake_continuity = types.SimpleNamespace(
+                sequence_read_lock=lambda folder: _FakeLock(),
+                ordered_parts=node_funcs["ordered_parts"],
+                _virtual_parts_for_range=node_funcs["_virtual_parts_for_range"],
+                _slice_parts_to_range=node_funcs["_slice_parts_to_range"],
+                _leading_movie_frames=node_funcs["_leading_movie_frames"],
+                audio_parts=node_funcs["audio_parts"],
+                _assemble_routed_audio=_fake_assemble_routed_audio,
+            )
+            fake_store = types.SimpleNamespace(
+                load_manifest=lambda folder: _copy.deepcopy(manifest),
+                align=lambda m, ids: False,
+                placed=lambda m, count: [e for e in m["segments"] if 1 <= e["index"] <= count],
+                has_segment_latents=lambda folder, e: True,
+                played_frames=_FakeStore.played_frames,
+            )
+            fake_stacks = types.SimpleNamespace(
+                _box_source_take=lambda p, i: None,
+                _box_freeze=lambda p, i: None,
+                has_clip_edits=lambda p, i: False,
+                waiting=lambda *a, **kw: [],
+            )
+            fake_bridges = types.SimpleNamespace(
+                settings=lambda *a, **kw: {},
+                splice=lambda *a, **kw: ["br_2"],
+                spliced=lambda *a, **kw: [insert_bridge],
+            )
+            fake_audio_tracks = types.SimpleNamespace(
+                marked=lambda p, ref: [{"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+            )
+            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
+            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
+                authorize_sequence=lambda *a, **kw: None
+            )
+
+            orig_export_stems = delivery.export_audio_stems
+            try:
+                delivery.export_audio_stems = lambda folder, name, *, generated, soundtrack_slots, mixed, stem_format: [
+                    {"role": "generated", "file": f"{name}_stem_generated.{stem_format}", "samples": generated, "sample_rate": 48000, "channels": 2, "format": stem_format},
+                    {"role": "mix", "file": f"{name}_stem_mix.{stem_format}", "samples": mixed, "sample_rate": 48000, "channels": 2, "format": stem_format},
+                ]
+                ns = {
+                    "os": os,
+                    "copy": _copy,
+                    "FULL_VIDEO_CRF": 16,
+                    "rules": timeline,
+                    "store": fake_store,
+                    "continuity": fake_continuity,
+                    "stacks": fake_stacks,
+                    "bridges": fake_bridges,
+                    "audio_tracks": fake_audio_tracks,
+                    "track_output": types.SimpleNamespace(),
+                    "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
+                    "replacement_states": lambda *a, **kw: ([], [], ""),
+                    "_check_cancelled": lambda c: None,
+                    "read_request": lambda body: (parsed, tmp, {}, 0),
+                    "status_test": lambda *a, **kw: (lambda idx, entry: True, lambda idx, entry: ""),
+                    "_prune_standalone_stems": lambda *a, **kw: None,
+                    "_invalidate_disk_bytes_cache": lambda folder: None,
+                    "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
+                }
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_stems"], ns)
+                res = funcs["request_export_stems"]({
+                    "name": "demo",
+                    "stem_format": "wav",
+                    "audio_routing": "mix",
+                    "in_frame": 42,
+                    "out_frame": 66,
+                })
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["in_frame"], 42)
+                self.assertEqual(res["out_frame"], 66)
+                self.assertEqual(len(assembled_calls), 1)
+                ordered, kw = assembled_calls[0]
+                self.assertEqual([(p[0]["index"], p[1], p[2]) for p in ordered], [(2, 6, 18), (3, 0, 6)])
+                self.assertEqual(kw["movie_offset"], 30)
+                self.assertFalse(kw["loop_wrap"])
+                self.assertEqual(res["stems"][0]["samples"], 24 * 2000)
+
+                # Out-of-bounds range is rejected cleanly before assembling audio
+                oob = funcs["request_export_stems"]({
+                    "name": "demo",
+                    "stem_format": "wav",
+                    "in_frame": 10,
+                    "out_frame": 200,
+                })
+                self.assertFalse(oob["ok"])
+                self.assertIn("exceeds timeline length", oob["error"])
+                self.assertEqual(len(assembled_calls), 1)
+            finally:
+                delivery.export_audio_stems = orig_export_stems
+
+    def test_request_export_interchange_coordinates_range_with_bundled_stems(self):
+        import copy as _copy
+        parsed = _make_single_track_timeline((24, 24))
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "seg_1", "frames": 24, "context_frames": 0, "video": {"file": "seg_1.mp4", "fps": 24}, "timeline": {"box": "box_1"}},
+                    {"index": 2, "stem": "seg_2", "frames": 24, "context_frames": 0, "video": {"file": "seg_2.mp4", "fps": 24}, "timeline": {"box": "box_2"}},
+                ],
+            }
+            stem_calls = []
+            ic_calls = []
+
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
+
+            nle_ic = _load_module("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py")
+            orig_export_ic = nle_ic.export_interchange
+            try:
+                def _fake_export_ic(*a, **kw):
+                    ic_calls.append(kw)
+                    return {
+                        "format": "fcpxml",
+                        "version": "1.11",
+                        "filename": "demo_timeline.fcpxml",
+                        "extension": ".fcpxml",
+                        "mime_type": "application/xml",
+                        "fps": 24.0,
+                        "clips": 1,
+                        "tracks": 1,
+                        "transitions": 0,
+                        "size": 123,
+                        "in_frame": kw.get("in_frame"),
+                        "out_frame": kw.get("out_frame"),
+                    }
+
+                nle_ic.export_interchange = _fake_export_ic
+                sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
+                sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
+                    authorize_sequence=lambda *a, **kw: None
+                )
+                ns = {
+                    "os": os,
+                    "copy": _copy,
+                    "store": types.SimpleNamespace(
+                        load_manifest=lambda folder: _copy.deepcopy(manifest),
+                        align=lambda m, ids: False,
+                    ),
+                    "continuity": types.SimpleNamespace(sequence_read_lock=lambda folder: _FakeLock()),
+                    "bridges": types.SimpleNamespace(
+                        settings=lambda *a, **kw: {},
+                        splice=lambda *a, **kw: [],
+                        spliced=lambda *a, **kw: [],
+                    ),
+                    "audio_tracks": types.SimpleNamespace(marked=lambda p, ref: []),
+                    "_check_cancelled": lambda c: None,
+                    "read_request": lambda body: (parsed, tmp, {"width": 1280, "height": 720}, 0),
+                    "request_export_stems": lambda body, **kw: (
+                        stem_calls.append(dict(body)),
+                        {"ok": True, "stems": [{"role": "mix", "file": "demo_stem_mix.wav"}]},
+                    )[1],
+                    "_invalidate_disk_bytes_cache": lambda folder: None,
+                    "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
+                }
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["request_export_interchange"], ns)
+                res = funcs["request_export_interchange"]({
+                    "name": "demo",
+                    "format": "fcpxml",
+                    "include_stems": True,
+                    "loudness_preset": "streaming_14",
+                    "in_frame": 12,
+                    "out_frame": 36,
+                })
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["in_frame"], 12)
+                self.assertEqual(res["out_frame"], 36)
+                self.assertEqual(len(stem_calls), 1)
+                self.assertEqual(stem_calls[0]["in_frame"], 12)
+                self.assertEqual(stem_calls[0]["out_frame"], 36)
+                self.assertEqual(stem_calls[0]["loudness_preset"], "streaming_14")
+                self.assertEqual(len(ic_calls), 1)
+                self.assertEqual(ic_calls[0]["in_frame"], 12)
+                self.assertEqual(ic_calls[0]["out_frame"], 36)
+
+                # Invalid range fails before calling request_export_stems
+                bad = funcs["request_export_interchange"]({
+                    "name": "demo",
+                    "format": "fcpxml",
+                    "include_stems": True,
+                    "in_frame": 30,
+                    "out_frame": 10,
+                })
+                self.assertFalse(bad["ok"])
+                self.assertEqual(len(stem_calls), 1)
+            finally:
+                nle_ic.export_interchange = orig_export_ic
+
 
 if __name__ == "__main__":
     unittest.main()

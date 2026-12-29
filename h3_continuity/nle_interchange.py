@@ -305,6 +305,41 @@ def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[d
     return result
 
 
+def resolve_range_bounds(
+    in_frame: Any = None,
+    out_frame: Any = None,
+) -> tuple[int | None, int | None]:
+    """Validate optional half-open `[in_frame, out_frame)` export range bounds."""
+    has_in = in_frame is not None and in_frame != ""
+    has_out = out_frame is not None and out_frame != ""
+    if not has_in and not has_out:
+        return None, None
+    if has_in != has_out:
+        raise ValueError("H3 Interchange: both in_frame and out_frame must be provided together for range export.")
+
+    def _parse_bound(val: Any, field_name: str) -> int:
+        if isinstance(val, bool):
+            raise ValueError(f"H3 Interchange: {field_name} must be an integer.")
+        if isinstance(val, int):
+            return val
+        if isinstance(val, str):
+            try:
+                return int(val.strip())
+            except ValueError:
+                pass
+        raise ValueError(f"H3 Interchange: {field_name} must be an integer.")
+
+    resolved_in = _parse_bound(in_frame, "in_frame")
+    resolved_out = _parse_bound(out_frame, "out_frame")
+    if resolved_in < 0:
+        raise ValueError(f"H3 Interchange: in_frame must be >= 0, got {resolved_in}.")
+    if resolved_out <= resolved_in:
+        raise ValueError(
+            f"H3 Interchange: out_frame ({resolved_out}) must be greater than in_frame ({resolved_in})."
+        )
+    return resolved_in, resolved_out
+
+
 def _collect_interchange_model(
     folder: str,
     name: str,
@@ -318,8 +353,12 @@ def _collect_interchange_model(
     soundtrack_clips: list[dict[str, Any]] | None = None,
     stems: list[dict[str, Any]] | None = None,
     media_path_mode: str = "absolute",
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> dict[str, Any]:
     """Build a validated, format-independent interchange model from `parsed` + `manifest`."""
+    resolved_in, resolved_out = resolve_range_bounds(in_frame, out_frame)
+    has_range = resolved_in is not None and resolved_out is not None
     boxes = list(getattr(parsed, "boxes", None) or ())
     if not boxes:
         raise ValueError("H3 Interchange: timeline has no clips to export.")
@@ -851,7 +890,157 @@ def _collect_interchange_model(
         })
         audio_lane_cursor -= 1
 
-    # Optional exported stems
+    markers_out: list[dict[str, Any]] = []
+    for mk in getattr(parsed, "markers", None) or ():
+        if not isinstance(mk, dict):
+            continue
+        frame = mk.get("frame")
+        if type(frame) is not int or frame < 0:
+            continue
+        entry: dict[str, Any] = {
+            "id": str(mk.get("id") or ""),
+            "frame": frame,
+            "label": str(mk.get("label") or ""),
+            "color": str(mk.get("color") or "#4EA1F3"),
+        }
+        notes = str(mk.get("notes") or "").strip()
+        if notes:
+            entry["notes"] = notes
+        markers_out.append(entry)
+    markers_out.sort(key=lambda item: item["frame"])
+
+    if has_range:
+        assert resolved_in is not None and resolved_out is not None
+        if resolved_out > total_tl_frames:
+            raise ValueError(
+                f"H3 Interchange: export range out_frame ({resolved_out}) exceeds timeline length ({total_tl_frames} frames)."
+            )
+
+        # 1. Project primary spine (clips, bridges, gaps) onto [resolved_in, resolved_out)
+        sliced_spine: list[dict[str, Any]] = []
+        old_to_new_idx: dict[int, int] = {}
+        item_trim_info: dict[int, tuple[int, int]] = {}
+        for old_idx, item in enumerate(spine_items):
+            item_start = item["timeline_start"]
+            item_end = item_start + item["duration"]
+            lo = max(resolved_in, item_start)
+            hi = min(resolved_out, item_end)
+            if hi <= lo:
+                continue
+            lead_trim = lo - item_start
+            trail_trim = item_end - hi
+            new_item = dict(item)
+            new_item["timeline_start"] = lo - resolved_in
+            new_item["duration"] = hi - lo
+            if new_item["kind"] != "gap":
+                new_item["source_start"] = item.get("source_start", 0) + lead_trim
+                if lead_trim > 0:
+                    new_item["audio_offset_in"] = 0
+                    new_item["audio_crossfade"] = 0
+                if trail_trim > 0:
+                    new_item["audio_offset_out"] = 0
+            old_to_new_idx[old_idx] = len(sliced_spine)
+            item_trim_info[old_idx] = (lead_trim, trail_trim)
+            sliced_spine.append(new_item)
+
+        # Clear J/L audio offsets whose neighbor clip across the cut was dropped
+        for old_idx, new_idx in old_to_new_idx.items():
+            cur = sliced_spine[new_idx]
+            if cur["kind"] == "gap":
+                continue
+            if (old_idx - 1) not in old_to_new_idx:
+                cur["audio_offset_in"] = 0
+                cur["audio_crossfade"] = 0
+            if (old_idx + 1) not in old_to_new_idx:
+                cur["audio_offset_out"] = 0
+
+        # 2. Filter and clamp visual cut transitions to surviving internal cuts
+        sliced_transitions: list[dict[str, Any]] = []
+        for tr in transitions_out:
+            old_after = tr["after_index"]
+            old_next = old_after + 1
+            if old_after not in old_to_new_idx or old_next not in old_to_new_idx:
+                continue
+            new_after = old_to_new_idx[old_after]
+            new_next = old_to_new_idx[old_next]
+            if new_next != new_after + 1:
+                continue
+            cut_frame = spine_items[old_after]["timeline_start"] + spine_items[old_after]["duration"]
+            if not (resolved_in < cut_frame < resolved_out):
+                continue
+            prev_item = sliced_spine[new_after]
+            next_item = sliced_spine[new_next]
+            left, right = cut_transitions.transition_span(
+                int(tr["frames"]), prev_item["duration"], next_item["duration"]
+            )
+            if left + right <= 0:
+                continue
+            sliced_transitions.append({
+                **tr,
+                "after_index": new_after,
+                "frames": left + right,
+                "left": left,
+                "right": right,
+                "timeline_offset": next_item["timeline_start"] - left,
+            })
+
+        # 3. Project connected video clips onto [resolved_in, resolved_out)
+        sliced_connected_video: list[dict[str, Any]] = []
+        for vc in connected_video:
+            vc_start = vc["timeline_start"]
+            vc_end = vc_start + vc["duration"]
+            lo = max(resolved_in, vc_start)
+            hi = min(resolved_out, vc_end)
+            if hi <= lo:
+                continue
+            new_vc = dict(vc)
+            new_vc["timeline_start"] = lo - resolved_in
+            new_vc["duration"] = hi - lo
+            new_vc["source_start"] = vc.get("source_start", 0) + (lo - vc_start)
+            sliced_connected_video.append(new_vc)
+
+        # 4. Project soundtrack audio clips onto [resolved_in, resolved_out)
+        sliced_connected_audio: list[dict[str, Any]] = []
+        for ac in connected_audio:
+            ac_start = ac["timeline_start"]
+            ac_end = ac_start + ac["duration"]
+            lo = max(resolved_in, ac_start)
+            hi = min(resolved_out, ac_end)
+            if hi <= lo:
+                continue
+            new_ac = dict(ac)
+            new_ac["timeline_start"] = lo - resolved_in
+            new_ac["duration"] = hi - lo
+            new_ac["source_start"] = ac.get("source_start", 0) + (lo - ac_start)
+            sliced_connected_audio.append(new_ac)
+
+        # 5. Filter and rebase overlap switches
+        surviving_box_ids = {
+            item["box_id"]
+            for item in (*sliced_spine, *sliced_connected_video)
+            if item.get("box_id")
+        }
+        sliced_switches: list[dict[str, Any]] = []
+        for sw in overlap_switches_out:
+            if resolved_in <= sw["at"] < resolved_out and sw["to"] in surviving_box_ids:
+                sliced_switches.append({**sw, "at": sw["at"] - resolved_in})
+
+        # 6. Filter and rebase user markers
+        sliced_markers: list[dict[str, Any]] = [
+            {**mk, "frame": mk["frame"] - resolved_in}
+            for mk in markers_out
+            if resolved_in <= mk["frame"] < resolved_out
+        ]
+
+        spine_items = sliced_spine
+        transitions_out = sliced_transitions
+        connected_video = sliced_connected_video
+        connected_audio = sliced_connected_audio
+        overlap_switches_out = sliced_switches
+        markers_out = sliced_markers
+        total_tl_frames = resolved_out - resolved_in
+
+    # Optional exported stems (already sliced to the active range when range export is used)
     for st in stems or ():
         st_path = st.get("path") or (os.path.join(folder, st["file"]) if st.get("file") else None)
         if not st_path:
@@ -881,24 +1070,14 @@ def _collect_interchange_model(
         })
         audio_lane_cursor -= 1
 
-    markers_out: list[dict[str, Any]] = []
-    for mk in getattr(parsed, "markers", None) or ():
-        if not isinstance(mk, dict):
-            continue
-        frame = mk.get("frame")
-        if type(frame) is not int or frame < 0:
-            continue
-        entry: dict[str, Any] = {
-            "id": str(mk.get("id") or ""),
-            "frame": frame,
-            "label": str(mk.get("label") or ""),
-            "color": str(mk.get("color") or "#4EA1F3"),
+    emitted_assets = [assets[k] for k in asset_order]
+    if has_range:
+        used_asset_ids = {
+            item["asset_id"]
+            for item in (*spine_items, *connected_video, *connected_audio)
+            if item.get("asset_id")
         }
-        notes = str(mk.get("notes") or "").strip()
-        if notes:
-            entry["notes"] = notes
-        markers_out.append(entry)
-    markers_out.sort(key=lambda item: item["frame"])
+        emitted_assets = [a for a in emitted_assets if a["id"] in used_asset_ids]
 
     return {
         "name": name or "H3 Timeline",
@@ -906,7 +1085,9 @@ def _collect_interchange_model(
         "width": out_w,
         "height": out_h,
         "total_tl_frames": total_tl_frames,
-        "assets": [assets[k] for k in asset_order],
+        "in_frame": resolved_in,
+        "out_frame": resolved_out,
+        "assets": emitted_assets,
         "spine": spine_items,
         "connected_video": connected_video,
         "connected_audio": connected_audio,
@@ -999,6 +1180,8 @@ def build_fcpxml(
     soundtrack_clips: list[dict[str, Any]] | None = None,
     stems: list[dict[str, Any]] | None = None,
     media_path_mode: str = "absolute",
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Generate an FCPXML 1.11 document string and summary stats."""
     model = _collect_interchange_model(
@@ -1013,6 +1196,8 @@ def build_fcpxml(
         soundtrack_clips=soundtrack_clips,
         stems=stems,
         media_path_mode=media_path_mode,
+        in_frame=in_frame,
+        out_frame=out_frame,
     )
     fps = model["fps"]
     fmt_id = "r1"
@@ -1253,6 +1438,8 @@ def build_fcpxml(
         "audio_clips": len(model["connected_audio"]),
         "markers": emitted_markers,
         "duration_frames": total_out_frames,
+        "in_frame": model.get("in_frame"),
+        "out_frame": model.get("out_frame"),
     }
     return xml_text, stats
 
@@ -1269,6 +1456,8 @@ def build_edl(
     active_bridges: set[str] | None = None,
     start_tc_frames: int = 0,
     media_path_mode: str = "absolute",
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Generate a CMX 3600 EDL string and summary stats for the primary video track."""
     model = _collect_interchange_model(
@@ -1281,6 +1470,8 @@ def build_edl(
         height=height,
         active_bridges=active_bridges,
         media_path_mode=media_path_mode,
+        in_frame=in_frame,
+        out_frame=out_frame,
     )
     fps = model["fps"]
     tc_base = max(0, int(start_tc_frames or 0))
@@ -1388,6 +1579,8 @@ def build_edl(
         "transitions": dissolve_count,
         "markers": emitted_markers,
         "duration_frames": _scale_frames(model["total_tl_frames"], fps),
+        "in_frame": model.get("in_frame"),
+        "out_frame": model.get("out_frame"),
     }
     return edl_text, stats
 
@@ -1408,6 +1601,8 @@ def export_interchange(
     start_tc_frames: int = 0,
     media_path_mode: str = "absolute",
     filename: str | None = None,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> dict[str, Any]:
     """Build and atomically write an FCPXML 1.11 or CMX 3600 EDL file into `folder`."""
     resolved_fmt = normalize_format(fmt)
@@ -1425,6 +1620,8 @@ def export_interchange(
             soundtrack_clips=soundtrack_clips,
             stems=stems,
             media_path_mode=media_path_mode,
+            in_frame=in_frame,
+            out_frame=out_frame,
         )
     else:
         content, stats = build_edl(
@@ -1438,6 +1635,8 @@ def export_interchange(
             active_bridges=active_bridges,
             start_tc_frames=start_tc_frames,
             media_path_mode=media_path_mode,
+            in_frame=in_frame,
+            out_frame=out_frame,
         )
 
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "timeline")).strip("._") or "timeline"

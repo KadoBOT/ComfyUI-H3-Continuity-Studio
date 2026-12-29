@@ -831,5 +831,310 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, "media_invalid")
 
 
+class InterchangeRangeExportTests(unittest.TestCase):
+    def test_single_track_fcpxml_range_trims_clips_clamps_transitions_rebases_markers_and_matches_stem_duration(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            # Single-track layout:
+            # b1: trim_in=6, trim_out=42 -> dur=36 -> [0, 36)
+            # b2: trim_in=12, trim_out=48 -> dur=36 -> [36, 72) (12f cross_dissolve before b2 at cut 36)
+            # bridge b3: dur=24 -> [72, 96)
+            # b3: dur=48 -> [96, 144)
+            parsed.markers = [
+                {"id": "m_before", "frame": 10, "label": "Before"},
+                {"id": "m_in", "frame": 32, "label": "Start Edge"},
+                {"id": "m_mid", "frame": 40, "label": "Inside B2"},
+                {"id": "m_after", "frame": 60, "label": "At Out Edge"},
+            ]
+            stem_f = _touch_media(tmp, "demo_stem_mix.wav")
+            stems = [{"role": "mix", "file": stem_f, "sample_rate": 48000, "channels": 2}]
+
+            # Range [32, 60): duration = 28f
+            # b1: [32, 36) -> dur=4, timeline_start=0, source_start=6 + 32 = 38
+            # b2: [36, 60) -> dur=24, timeline_start=4, source_start=12
+            # cut_transition before b2 (12f requested): clamped by b1 dur=4 -> left+right <= 4
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "range_single",
+                parsed,
+                manifest,
+                stems=stems,
+                in_frame=32,
+                out_frame=60,
+            )
+            self.assertEqual(stats["duration_frames"], 28)
+            self.assertEqual(stats["in_frame"], 32)
+            self.assertEqual(stats["out_frame"], 60)
+            self.assertEqual(stats["clips"], 2)
+            self.assertEqual(stats["transitions"], 1)
+            self.assertEqual(stats["markers"], 2)
+            self.assertEqual(stats["audio_clips"], 1)
+
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            seq = root.find("./library/event/project/sequence")
+            self.assertEqual(seq.attrib["duration"], "2800/2400s")
+            self.assertEqual(seq.attrib["tcStart"], "0s")
+
+            spine = seq.find("spine")
+            spine_children = list(spine)
+            self.assertEqual([c.tag for c in spine_children], ["asset-clip", "transition", "asset-clip"])
+
+            c1, tr, c2 = spine_children
+            self.assertEqual(c1.attrib["offset"], "0s")
+            self.assertEqual(c1.attrib["start"], "3800/2400s")
+            self.assertEqual(c1.attrib["duration"], "400/2400s")
+            self.assertEqual(c2.attrib["offset"], "400/2400s")
+            self.assertEqual(c2.attrib["start"], "1200/2400s")
+            self.assertEqual(c2.attrib["duration"], "2400/2400s")
+
+            # Transition span: cut_transitions.transition_span(12, 4, 24) -> left=4, right=8 (total 12f, offset=0s)
+            self.assertEqual(tr.attrib["duration"], "1200/2400s")
+            self.assertEqual(tr.attrib["offset"], "0s")
+
+            # Tighter range [32, 40) trims both sides to 4f each -> transition clamped to 8f (4+4)
+            xml_tight, tight_stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "range_tight",
+                parsed,
+                manifest,
+                in_frame=32,
+                out_frame=40,
+            )
+            self.assertEqual(tight_stats["duration_frames"], 8)
+            tight_root = ET.fromstring(xml_tight.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            tight_tr = tight_root.find("./library/event/project/sequence/spine/transition")
+            self.assertEqual(tight_tr.attrib["duration"], "800/2400s")
+            self.assertEqual(tight_tr.attrib["offset"], "0s")
+
+            # DTD ordering: connected stem clip appears before markers on c1
+            c1_tags = [child.tag for child in list(c1)]
+            self.assertLess(c1_tags.index("asset-clip"), c1_tags.index("marker"))
+
+            # Bundled stem duration matches sliced range duration (28f)
+            stem_clip = c1.find("asset-clip")
+            self.assertEqual(stem_clip.attrib["duration"], "2800/2400s")
+            self.assertEqual(stem_clip.attrib["start"], "0s")
+            stem_asset = root.find(f"./resources/asset[@id='{stem_clip.attrib['ref']}']")
+            self.assertEqual(stem_asset.attrib["duration"], "2800/2400s")
+
+            # Markers filtered and rebased
+            markers = root.findall(".//marker")
+            self.assertEqual([m.attrib["value"] for m in markers], ["Start Edge", "Inside B2"])
+            self.assertEqual(markers[0].attrib["start"], "3800/2400s")  # c1.start(38) + (0 - 0)
+            self.assertEqual(markers[1].attrib["start"], "1600/2400s")  # c2.start(12) + (8 - 4)
+
+    def test_multitrack_fcpxml_range_slices_connected_video_soundtrack_and_switches(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest, soundtrack_clips = _multitrack_fixture(tmp)
+            # c1 [0, 48), c2 [48, 96), c3 on v2 [36, 60) with trim_in=4
+            # overlap switch sw1: at=42, fade=6, to=c3
+            # soundtrack: start=0.0, source_start=0.5s (12f), duration=4.0s (96f)
+            # Range [40, 70): duration=30f
+            # c1: [40, 48) -> dur=8, timeline_start=0, source_start=40
+            # c2: [48, 70) -> dur=22, timeline_start=8, source_start=0
+            # c3: [40, 60) -> dur=20, timeline_start=0, source_start=4 + (40-36) = 8
+            # soundtrack: [40, 70) -> dur=30, timeline_start=0, source_start=12 + 40 = 52
+            # sw1: at=42 -> rebased at=2
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "range_mt",
+                parsed,
+                manifest,
+                soundtrack_clips=soundtrack_clips,
+                in_frame=40,
+                out_frame=70,
+            )
+            self.assertEqual(stats["duration_frames"], 30)
+            self.assertEqual(stats["clips"], 3)
+            self.assertEqual(stats["audio_clips"], 1)
+
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            spine = root.find("./library/event/project/sequence/spine")
+            c1 = spine.findall("asset-clip")[0]
+            self.assertEqual(c1.attrib["start"], "4000/2400s")
+            self.assertEqual(c1.attrib["duration"], "800/2400s")
+
+            connected = c1.findall("asset-clip")
+            v2_clip = [c for c in connected if c.attrib.get("lane") == "1"][0]
+            self.assertEqual(v2_clip.attrib["start"], "800/2400s")
+            self.assertEqual(v2_clip.attrib["duration"], "2000/2400s")
+            self.assertEqual(v2_clip.attrib["offset"], "4000/2400s")  # c1.start(40) + (0 - 0)
+
+            sw_marker = v2_clip.find("marker")
+            self.assertIsNotNone(sw_marker)
+            # v2_clip.start(8) + (sw.at(2) - v2_clip.timeline_start(0)) = 10
+            self.assertEqual(sw_marker.attrib["start"], "1000/2400s")
+
+            st_clip = [c for c in connected if c.attrib.get("lane") == "-1"][0]
+            self.assertEqual(st_clip.attrib["start"], "5200/2400s")
+            self.assertEqual(st_clip.attrib["duration"], "3000/2400s")
+
+    def test_edl_range_projects_spine_adjusts_timecodes_clamps_dissolve_and_filters_markers(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            parsed.markers = [
+                {"id": "m0", "frame": 5, "label": "Too Early"},
+                {"id": "m1", "frame": 34, "label": "In Range"},
+                {"id": "m2", "frame": 80, "label": "Too Late"},
+            ]
+            # Range [32, 40): b1 [32,36) src 38..42 rec 0..4; b2 [36,40) src 12..16 rec 4..8
+            # Dissolve before b2 clamped to 8f (left=4, right=4)
+            edl_text, stats = nle_interchange.build_edl(
+                str(tmp),
+                "range_edl",
+                parsed,
+                manifest,
+                in_frame=32,
+                out_frame=40,
+            )
+            self.assertEqual(stats["duration_frames"], 8)
+            self.assertEqual(stats["clips"], 2)
+            self.assertEqual(stats["transitions"], 1)
+            self.assertEqual(stats["markers"], 1)
+            self.assertIn("00:00:01:14 00:00:01:18 00:00:00:00 00:00:00:04", edl_text)  # b1: src 38..42, rec 0..4
+            self.assertIn("D    008 00:00:00:08 00:00:00:16 00:00:00:00 00:00:00:08", edl_text)  # b2 dissolve clamped to 8f
+            self.assertIn("In Range", edl_text)
+            self.assertNotIn("Too Early", edl_text)
+            self.assertNotIn("Too Late", edl_text)
+
+    def test_invalid_range_bounds_rejected_without_writing_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            for bad_in, bad_out in (
+                (-1, 24),
+                (24, 24),
+                (30, 10),
+                (0, None),
+                (None, 24),
+                (0, 999),
+                (True, 24),
+            ):
+                with self.assertRaises(ValueError):
+                    nle_interchange.export_interchange(
+                        str(tmp),
+                        "bad_range",
+                        parsed,
+                        manifest,
+                        fmt="fcpxml",
+                        in_frame=bad_in,
+                        out_frame=bad_out,
+                    )
+            self.assertFalse((tmp / "bad_range_timeline.fcpxml").exists())
+
+    def test_timeline_api_forwards_range_and_loudness_preset_for_stems_and_interchange(self):
+        with tempfile.TemporaryDirectory() as td:
+            arts, out_root, _APIError, _artifacts_mod = DeliveryCapabilitiesAndTimelineAPIInterchangeTests._make_artifacts(
+                DeliveryCapabilitiesAndTimelineAPIInterchangeTests(), td
+            )
+            seq_dir = out_root / "h3_sequences" / "demo"
+            seq_dir.mkdir(parents=True, exist_ok=True)
+            parsed, manifest = _single_track_fixture(seq_dir)
+            import wave
+            stem_file = "demo_stem_mix.wav"
+            with wave.open(str(seq_dir / stem_file), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(3)
+                wf.setframerate(48000)
+                wf.writeframes(b"\x00" * (2 * 3 * 4800))
+
+            tl_node = sys.modules["h3_continuity.timeline_node"]
+            captured = {"interchange": [], "stems": []}
+
+            def _req_interchange(req):
+                captured["interchange"].append(dict(req))
+                res = nle_interchange.export_interchange(
+                    str(seq_dir),
+                    req["name"],
+                    parsed,
+                    manifest,
+                    fmt=req.get("format", "fcpxml"),
+                    in_frame=req.get("in_frame"),
+                    out_frame=req.get("out_frame"),
+                )
+                return {
+                    "ok": True,
+                    **res,
+                    "view": {"filename": res["filename"], "subfolder": "h3_sequences/demo", "type": "output"},
+                }
+
+            def _req_stems(req):
+                captured["stems"].append(dict(req))
+                return {
+                    "ok": True,
+                    "format": req.get("stem_format", "wav"),
+                    "audio_routing": req.get("audio_routing", "mix"),
+                    "in_frame": req.get("in_frame"),
+                    "out_frame": req.get("out_frame"),
+                    "stems": [
+                        {
+                            "role": "mix",
+                            "format": "wav",
+                            "file": stem_file,
+                            "sample_rate": 48000,
+                            "view": {"filename": stem_file, "subfolder": "h3_sequences/demo", "type": "output"},
+                        }
+                    ],
+                }
+
+            tl_node.request_export_interchange = _req_interchange
+            tl_node.request_export_stems = _req_stems
+
+            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+            project = {
+                "id": "proj_rng",
+                "sequence": "demo",
+                "revision": 4,
+                "lease": None,
+                "profile_sha256": "deadbeef",
+                "profile_snapshot": {"output_fps": 24},
+                "prepared": {"timeline": {"version": 1, "boxes": []}, "settings": {"width": 1280, "height": 720}},
+            }
+
+            class StubRecords:
+                def get_project(self, pid):
+                    return project
+
+            api = object.__new__(service_mod.TimelineAPI)
+            api.artifacts = arts
+            api.records = StubRecords()
+
+            ic_resp = api.export_project(
+                "proj_rng",
+                {
+                    "kind": "interchange",
+                    "format": "fcpxml",
+                    "expected_revision": 4,
+                    "include_stems": True,
+                    "loudness_preset": "streaming_14",
+                    "in_frame": 12,
+                    "out_frame": 60,
+                },
+            )
+            self.assertEqual(ic_resp["in_frame"], 12)
+            self.assertEqual(ic_resp["out_frame"], 60)
+            self.assertEqual(captured["interchange"][0]["in_frame"], 12)
+            self.assertEqual(captured["interchange"][0]["out_frame"], 60)
+            self.assertEqual(captured["interchange"][0]["loudness_preset"], "streaming_14")
+
+            st_resp = api.export_project(
+                "proj_rng",
+                {
+                    "kind": "stems",
+                    "stem_format": "wav",
+                    "expected_revision": 4,
+                    "in_frame": 12,
+                    "out_frame": 60,
+                },
+            )
+            self.assertEqual(st_resp["in_frame"], 12)
+            self.assertEqual(st_resp["out_frame"], 60)
+            self.assertEqual(captured["stems"][0]["in_frame"], 12)
+            self.assertEqual(captured["stems"][0]["out_frame"], 60)
+
+
 if __name__ == "__main__":
     unittest.main()

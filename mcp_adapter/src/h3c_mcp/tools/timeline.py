@@ -2470,8 +2470,10 @@ class TimelineTools(ToolGroup):
         soundtrack_gain_db: float = 0.0,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
@@ -2482,6 +2484,10 @@ class TimelineTools(ToolGroup):
             extra['loudness_preset'] = loudness_preset
         if loudness_target_lufs is not None:
             extra['loudness_target_lufs'] = loudness_target_lufs
+        if in_frame is not None:
+            extra['in_frame'] = in_frame
+        if out_frame is not None:
+            extra['out_frame'] = out_frame
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),
@@ -2508,8 +2514,11 @@ class TimelineTools(ToolGroup):
         include_stems: bool = False,
         start_tc_frames: int = 0,
         media_path_mode: Literal['absolute', 'relative'] = 'absolute',
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
+        loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
     ) -> dict[str, Any]:
-        """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+        """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with optional In/Out range slicing and bundled stems without re-encoding video."""
         extra: dict[str, Any] = {
             'format': format,
             'media_path_mode': media_path_mode,
@@ -2518,8 +2527,14 @@ class TimelineTools(ToolGroup):
             extra['output_fps'] = output_fps
         if include_stems:
             extra['include_stems'] = True
+            if loudness_preset is not None:
+                extra['loudness_preset'] = loudness_preset
         if start_tc_frames:
             extra['start_tc_frames'] = start_tc_frames
+        if in_frame is not None:
+            extra['in_frame'] = in_frame
+        if out_frame is not None:
+            extra['out_frame'] = out_frame
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),

@@ -439,6 +439,7 @@ test('Studio Export dialog parses interchange_formats capabilities, disables inc
     audio_routing: 'mix',
     generated_gain_db: -2,
     soundtrack_gain_db: 1.5,
+    loudness_preset: 'off',
   });
   assert.match(statusLine.textContent, /FCPXML/);
   assert.match(statusLine.textContent, /3 clips/);
@@ -797,5 +798,76 @@ test('Studio Export dialog disables caption burn-in when Pillow is unavailable a
   assert.match(burnInCb.title, /Pillow/i);
   assert.equal(exportSubBtn.disabled, false);
   assert.match(note.textContent, /2 subtitle cues ready/i);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog sends in_frame/out_frame on Export stems only and Export FCPXML / EDL in range mode, and forwards loudness_preset when bundling stems', async () => {
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'FCPXML 1.11 (.fcpxml)', extension: '.fcpxml', available: true},
+        {id: 'edl', label: 'CMX 3600 EDL (.edl)', extension: '.edl', available: true},
+      ],
+    },
+  });
+  editor.rangeIn = 12;
+  editor.rangeOut = 36;
+
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  const loudnessSel = byField('loudness_preset');
+  const icFmtSel = byField('format');
+  const includeStemsCb = byField('include_stems');
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+
+  // 1. Full timeline mode omits in_frame / out_frame
+  scopeSel.value = 'full';
+  scopeSel.dispatchEvent({type: 'change'});
+  click(exportStemsBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 1);
+  assert.equal('in_frame' in calls.exportStems[0], false);
+  assert.equal('out_frame' in calls.exportStems[0], false);
+
+  // 2. Range mode attaches in_frame / out_frame to Export stems only
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  loudnessSel.value = 'streaming_14';
+  click(exportStemsBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 2);
+  assert.equal(calls.exportStems[1].in_frame, 12);
+  assert.equal(calls.exportStems[1].out_frame, 36);
+  assert.equal(calls.exportStems[1].loudness_preset, 'streaming_14');
+
+  // 3. Range mode + Include stems attaches in_frame, out_frame, and loudness_preset to Export FCPXML / EDL
+  icFmtSel.value = 'fcpxml';
+  icFmtSel.dispatchEvent({type: 'change'});
+  includeStemsCb.checked = true;
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 1);
+  assert.equal(calls.exportInterchange[0].format, 'fcpxml');
+  assert.equal(calls.exportInterchange[0].include_stems, true);
+  assert.equal(calls.exportInterchange[0].in_frame, 12);
+  assert.equal(calls.exportInterchange[0].out_frame, 36);
+  assert.equal(calls.exportInterchange[0].loudness_preset, 'streaming_14');
+
+  // 4. Range mode EDL omits loudness_preset (stems disabled) but still attaches in_frame / out_frame
+  icFmtSel.value = 'edl';
+  icFmtSel.dispatchEvent({type: 'change'});
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 2);
+  assert.equal(calls.exportInterchange[1].format, 'edl');
+  assert.equal(calls.exportInterchange[1].include_stems, false);
+  assert.equal(calls.exportInterchange[1].in_frame, 12);
+  assert.equal(calls.exportInterchange[1].out_frame, 36);
+  assert.equal('loudness_preset' in calls.exportInterchange[1], false);
+
   studio.closeExportDialog();
 });
