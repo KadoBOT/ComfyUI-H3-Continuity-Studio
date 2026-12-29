@@ -1,21 +1,21 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
-import {LibraryManager} from './h3c_library_manager.mjs?v=bc7f92fed91c';
+import {LibraryManager} from './h3c_library_manager.mjs?v=a1b9530b184d';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=d5d5f4570e65';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=686e72e01940';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
-import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=16bcb09753e5';
+import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8b79dd536183';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=190e8b83a744';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=e554e2f15a1e';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3a2947563867';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=c6fdce083001';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,11 +27,12 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=23d5f51e4ad0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=da7021fdeb04';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3ff359d2544f';
+import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=562924ca70e3';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=ded012440ae8';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=1a683c2caea2';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -1229,6 +1230,40 @@ export class Studio {
       this.syncSizeMatchNotice();
       this.refresh();
     });
+    root.addEventListener('h3c-stage-boxes-open', (event) => {
+      if (event.detail) this.openStageBoxOverlay(event.detail);
+    });
+    root.addEventListener('h3c-stage-boxes-close', () => {
+      this.closeStageBoxOverlay();
+    });
+    root.addEventListener('h3c-stage-boxes-sync', (event) => {
+      const detail = event.detail;
+      if (!this._stageAnnotations?.isOpen?.() || !detail) return;
+      if (detail.owner && this._stageBoxOwner) {
+        if (detail.owner.kind !== this._stageBoxOwner.kind
+          || detail.owner.boxId !== this._stageBoxOwner.boxId
+          || (detail.owner.patchId ?? null) !== (this._stageBoxOwner.patchId ?? null)) {
+          return;
+        }
+      }
+      this._stageAnnotations.setBoxes(Array.isArray(detail.boxes) ? detail.boxes : []);
+    });
+    root.addEventListener('h3c-stage-boxes-focus', (event) => {
+      const detail = event.detail;
+      if (!detail) return;
+      if (detail.openConfig && (!this._stageAnnotations?.isOpen?.()
+        || this._stageBoxOwner?.kind !== detail.openConfig.owner?.kind
+        || this._stageBoxOwner?.boxId !== detail.openConfig.owner?.boxId
+        || (this._stageBoxOwner?.patchId ?? null) !== (detail.openConfig.owner?.patchId ?? null))) {
+        this.openStageBoxOverlay(detail.openConfig);
+      }
+      if (detail.boxId && Number.isFinite(detail.frame)) {
+        this.seekClipLocalFrame(detail.boxId, detail.frame);
+      }
+      if (Number.isInteger(detail.visualBoxId) && this._stageAnnotations?.isOpen?.()) {
+        this._stageAnnotations.selectBox(detail.visualBoxId);
+      }
+    });
 
     const close = button('✕', 'Close the Studio (Esc)', () => this.close(), 'h3cx-close');
     close.setAttribute('aria-label', 'Close the Studio');
@@ -1769,6 +1804,11 @@ export class Studio {
     this.continuousExportCancelButton.hidden = true;
     this.continuousExportBar.append(this.continuousExportNote, this.continuousExportCancelButton);
     const stage = this.stage = el('div', 'h3cx-stage');
+    this._stageAnnotations = new StageAnnotationsOverlay();
+    this._stageBoxOwner = null;
+    this._forceBaseTake = false;
+    this._savedStageForBaseTake = null;
+    this._savedStageViewBeforeOverlay = null;
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
     this.stagePipButton = button('Pin PiP', 'Pin live preview as a floating window while you work elsewhere in Studio',
@@ -2232,6 +2272,7 @@ export class Studio {
 
   setTimelineExpanded(on) {
     const next = Boolean(on);
+    if (next) this.closeStageOverlays({restoreFocus: false});
     const leavingFocus = next && Boolean(this.focusPage);
     if (next && this.layout.minimized) this.layout.minimized = false;
     if (this.layout.expanded === next && !leavingFocus) {
@@ -2274,8 +2315,15 @@ export class Studio {
         this._stopReverseShuttle?.();
         this._clearRegionPlayback?.();
         const active = this.activePlayer?.();
-        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        const media = this._mediaOf?.(active) ?? null;
         if (media && !media.paused) media.pause?.();
+        if (media) {
+          const baseRate = this._effectivePlaybackRate();
+          try {
+            if (active.kind === 'video') media.defaultPlaybackRate = baseRate;
+            media.playbackRate = baseRate;
+          } catch { /* ignore */ }
+        }
         this.shuttleSpeed = 0;
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
@@ -2299,6 +2347,7 @@ export class Studio {
         if (regions?.hint) regions.hint.hidden = effective && !regions.hint.classList?.contains?.('problem');
         if (effective) {
           if (!wasEffective || !editor.expandedTimeline?.active) {
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
             // Unhide expanded root BEFORE computing default zoom so viewportEl.clientWidth is live (not 0).
             editor.expandedTimeline?.setActive?.(true, {render: false});
             const targetZoom = this.currentZoom();
@@ -2309,6 +2358,11 @@ export class Studio {
           }
           this._syncExpandedLivePreview?.(this.host?.watch?.() ?? null);
         } else {
+          if (wasEffective) {
+            this._stopReverseShuttle?.();
+            this.shuttleSpeed = 0;
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
+          }
           editor.expandedTimeline?.setLivePreview?.(null);
           editor.expandedTimeline?.setActive?.(false);
           if (wasEffective) {
@@ -2321,9 +2375,11 @@ export class Studio {
               this._inspectorDirty = false;
               this.refresh();
             }
+            this.syncTransport?.();
           }
         }
       }
+      if (effective && !wasEffective) this.syncTransport?.();
       if (!forceCompact) this._syncLivePip?.(this.host?.watch?.() ?? null);
     } finally {
       this._inApplyExpanded = false;
@@ -3233,6 +3289,8 @@ export class Studio {
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
+    this.closeStageOverlays({restoreFocus: false});
+    host.editor?.clearReviseBoxes?.();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
@@ -3296,10 +3354,13 @@ export class Studio {
         this._applyStoryResultSummary?.(res);
       } else if (action === 'revise') {
         const instruction = String(detail.instruction ?? '').trim();
+        const visualBoxes = Array.isArray(detail.visualBoxes) && detail.visualBoxes.length ? detail.visualBoxes : null;
+        const chunkMediaMode = detail.chunkMediaMode || null;
+        const hasBoxNote = Boolean(visualBoxes?.some((b) => String(b?.note ?? '').trim()));
         const updatePremise = Boolean(detail.updatePremise);
         const updateCast = detail.updateCast !== false;
         const advanced = Boolean(detail.advanced);
-        if (!instruction) return;
+        if (!instruction && !hasBoxNote) return;
         this.showActivity({text: `Revising clip ${num} with AI…`, onStop});
         const res = await host.runStoryExpand?.(boxId, {
           force: true,
@@ -3307,9 +3368,11 @@ export class Studio {
           updatePremise,
           updateCast,
           advanced,
+          ...(visualBoxes ? {visualBoxes} : {}),
+          ...(chunkMediaMode ? {chunkMediaMode} : {}),
           onProgress: (v) => this.showActivity({text: v?.progress || v?.message || `Revising clip ${num}…`, onStop}),
         });
-        detail.onDone?.();
+        detail.onDone?.(res);
         const castNote = formatCastChanges(res?.cast_changes);
         const baseMsg = updatePremise ? `Clip ${num} and story premise updated.` : `Clip ${num} revised.`;
         this.showActivity({text: castNote ? `${baseMsg} ${castNote}.` : baseMsg});
@@ -3957,6 +4020,7 @@ export class Studio {
   close() {
     if (this.root.hidden) return;
     const closingHost = this.host;
+    this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
     this.closeShortcutsDialog({ restoreFocus: false });
@@ -4016,6 +4080,7 @@ export class Studio {
   setInspectorVisible(visible) {
     const next = !!visible;
     const wasVisible = this.inspectorVisible;
+    if (!next) this.closeStageOverlays({restoreFocus: false});
     if (next && !wasVisible && this.mobileMedia?.matches && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement);
     }
@@ -4115,6 +4180,7 @@ export class Studio {
     const referenceSection=page==='pictures'||page==='refmods'?page:null;
     if(referenceSection)page='assets';
     if (!FOCUS.includes(page)) return;
+    this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (!this.focusPage || (active && !this.focus?.contains?.(active))) {
       this._focusReturnEl = captureFocusOrigin(active) ?? this._focusReturnEl ?? null;
@@ -4158,6 +4224,18 @@ export class Studio {
 
   inspect(target) {
     if (!target || !['clip', 'patch', 'audio', 'text', 'overlap'].includes(target.kind)) return;
+    if (this._stageBoxOwner) {
+      const sameClip = target.kind === 'clip' && this._stageBoxOwner.kind === 'revise'
+        && this._stageBoxOwner.boxId === target.box;
+      const samePatch = target.kind === 'patch' && this._stageBoxOwner.kind === 'patch'
+        && this._stageBoxOwner.boxId === target.boxId && this._stageBoxOwner.patchId === target.patchId;
+      if (!sameClip && !samePatch) {
+        this.closeStageBoxOverlay();
+      }
+    }
+    if (target.kind !== 'patch' && this.patchInspector?._maskOpen) {
+      this.patchInspector.closeMaskEditor({restoreFocus: false});
+    }
     this.inspectorTarget = target;
     if (this.host?.editor) {
       this.host.editor.inspectedPatchId = target.kind === 'patch' ? target.patchId : null;
@@ -7257,6 +7335,7 @@ export class Studio {
       const route = res.chunk_media_route ?? res.media_route ?? null;
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(route, chunkMediaModeSelect.value));
       this.patchInspector?.syncDefaultMediaMode?.(savedMode, route);
+      this.host?.editor?.syncReviseMediaMode?.(savedMode, route);
       savedHosts = Array.isArray(res.hosts) ? [...res.hosts] : [];
       settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
       settingsHasKey = Boolean(res.has_key);
@@ -7722,7 +7801,10 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+      if (this._stageAnnotations?.isOpen?.()) {
+        this.closeStageBoxOverlay();
+        return;
+      } else if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
         return;
       } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;
@@ -7971,13 +8053,18 @@ export class Studio {
     if ((this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle();
     const active = this.activePlayer();
     const media = this._mediaOf(active);
+    const et = this.host?.editor?.expandedTimeline;
+    const inlinePlaying = Boolean(this.isTimelineExpanded?.() && et?.isInlinePlaying?.());
     if ((this.shuttleSpeed ?? 0) > 1) {
-      this.shuttleSpeed = media && !media.paused ? 1 : 0;
+      this.shuttleSpeed = (inlinePlaying || (media && !media.paused)) ? 1 : 0;
     }
     if (media) {
-      if (active.kind === 'video') media.defaultPlaybackRate = next;
-      media.playbackRate = next;
+      try {
+        if (active.kind === 'video') media.defaultPlaybackRate = next;
+        media.playbackRate = next;
+      } catch { /* ignore */ }
     }
+    et?.setPlaybackRate?.(next);
     this.syncTransport?.();
     return next;
   }
@@ -7992,8 +8079,22 @@ export class Studio {
 
   togglePlayback() {
     if (this.isTimelineExpanded?.()) {
+      const wasReverse = (this.shuttleSpeed ?? 0) < 0;
+      this._stopReverseShuttle();
+      if (wasReverse) {
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
       const et = this.host?.editor?.expandedTimeline;
+      const wasInlinePlaying = Boolean(et?.isInlinePlaying?.());
       if (et?.toggleSelectedPlayback?.() || et?.togglePlaybackAtPlayhead?.()) {
+        if (wasInlinePlaying || !et?.isInlinePlaying?.()) {
+          this.shuttleSpeed = 0;
+          et?.setPlaybackRate?.(this._effectivePlaybackRate());
+        } else {
+          this.shuttleSpeed = 1;
+        }
         this.syncTransport?.();
         return;
       }
@@ -8079,21 +8180,79 @@ export class Studio {
   shuttle(dir) {
     const baseRate = this._effectivePlaybackRate();
     if (this.isTimelineExpanded?.()) {
+      const editor = this.host?.editor;
+      const et = editor?.expandedTimeline;
+      this._clearRegionPlayback?.();
       if (dir === 0) {
-        this.host?.editor?.expandedTimeline?.stopInlinePlayback?.();
+        et?.stopInlinePlayback?.();
         this._stopReverseShuttle();
-        this._clearRegionPlayback?.();
         const active = this.activePlayer();
         const media = this._mediaOf(active);
         if (media) {
           media.pause?.();
-          media.playbackRate = baseRate;
+          try { media.playbackRate = baseRate; } catch { /* ignore */ }
         }
+        et?.setPlaybackRate?.(baseRate);
         this.shuttleSpeed = 0;
         this.syncTransport?.();
         return;
       }
-      this.setTimelineExpanded(false);
+      if (dir > 0) {
+        this._stopReverseShuttle();
+        const inlineVid = et?.startInlinePlayback?.() ?? null;
+        if (!inlineVid) {
+          this.shuttleSpeed = 0;
+          this.syncTransport?.();
+          return;
+        }
+        const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
+        this.shuttleSpeed = next;
+        try {
+          inlineVid.defaultPlaybackRate = next;
+          inlineVid.playbackRate = next;
+        } catch { /* ignore */ }
+        inlineVid.play?.()?.catch?.(() => {});
+        this.syncTransport?.();
+        return;
+      }
+      // Reverse shuttle (J) in Expanded Timeline: pause inline playback and step playhead backward at -1x/-2x/-4x.
+      if (this._reverseTimer != null) {
+        clearInterval(this._reverseTimer);
+        this._reverseTimer = null;
+      }
+      et?.stopInlinePlayback?.();
+      et?.setPlaybackRate?.(baseRate);
+      if (!editor?.state?.boxes?.length) {
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
+      const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
+      this.shuttleSpeed = next;
+      const speed = Math.abs(next);
+      const framesPerTick = speed >= 4 ? 2 : 1;
+      const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * speed)));
+      const stepReverse = () => {
+        if (!this.isTimelineExpanded?.() || this.host?.editor !== editor || !editor?.state?.boxes?.length) {
+          this._stopReverseShuttle();
+          this.syncTransport?.();
+          return;
+        }
+        const cur = Number.isFinite(editor.playheadFrame) ? editor.playheadFrame : 0;
+        const nextFrame = Math.max(0, Math.round(cur - framesPerTick));
+        editor.setPlayhead(nextFrame);
+        if (nextFrame <= 0) {
+          this._stopReverseShuttle();
+        }
+        this.syncTransport?.();
+      };
+      stepReverse();
+      if (this.shuttleSpeed < 0 && (Number(editor.playheadFrame) || 0) > 0) {
+        this._reverseTimer = setInterval(stepReverse, intervalMs);
+        this._reverseTimer.unref?.();
+      }
+      this.syncTransport?.();
+      return;
     }
     const active = this.activePlayer();
     const media = this._mediaOf(active);
@@ -8416,6 +8575,14 @@ export class Studio {
     const editorFrame = editor?.playheadFrame;
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
+    if (this.isTimelineExpanded?.()) {
+      if (!inlinePlaying && (this.shuttleSpeed ?? 0) > 0) {
+        this.shuttleSpeed = 0;
+        editor?.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
+      } else if (inlinePlaying && (this.shuttleSpeed ?? 0) < 0) {
+        this._stopReverseShuttle();
+      }
+    }
     const playing = inlinePlaying || Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
     const hasInlinePlayable = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.hasAnyPlayableClip?.());
     const hasVideo = Boolean(media)
@@ -8437,6 +8604,157 @@ export class Studio {
     if (!playing) {
       this.transport.updateAudioLevel?.(null);
     }
+    if (this._stageAnnotations?.isOpen?.()) {
+      this._stageAnnotations.syncFrame();
+    }
+  }
+
+  clipLocalFrameFor(boxId) {
+    const editor = this.host?.editor;
+    if (!editor || !boxId) return 0;
+    const video = this.activeVideo();
+    if (video && video.dataset?.box === boxId
+      && ['take', 'chosen'].includes(video.dataset?.view)
+      && video.dataset?.stacked !== '1') {
+      return Math.max(0, Math.round((Number(video.currentTime) || 0) * FPS));
+    }
+    const boxIndex = editor.state?.boxes?.findIndex((b) => b.id === boxId) ?? -1;
+    if (boxIndex < 0) return 0;
+    const box = editor.state.boxes[boxIndex];
+    const globalFrame = this.currentPlayheadFrame();
+    const clipStart = boxStart(editor.state, boxIndex);
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    return trimIn + Math.round(globalFrame - clipStart);
+  }
+
+  seekClipLocalFrame(boxId, localFrame) {
+    const editor = this.host?.editor;
+    if (!editor || !boxId || !Number.isFinite(localFrame)) return;
+    const targetFrame = Math.max(0, Math.round(localFrame));
+    const video = this.activeVideo();
+    if (video && video.dataset?.box === boxId
+      && ['take', 'chosen'].includes(video.dataset?.view)
+      && video.dataset?.stacked !== '1') {
+      video.currentTime = targetFrame / FPS;
+      this.syncPlayhead(video);
+      if (this._stageAnnotations?.isOpen?.()) {
+        this._stageAnnotations.syncFrame(targetFrame);
+      }
+      return;
+    }
+    const boxIndex = editor.state?.boxes?.findIndex((b) => b.id === boxId) ?? -1;
+    if (boxIndex < 0) return;
+    const box = editor.state.boxes[boxIndex];
+    const clipStart = boxStart(editor.state, boxIndex);
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const timelineFrame = Math.max(0, clipStart + (targetFrame - trimIn));
+    this.seekTimeline(timelineFrame);
+    if (this._stageAnnotations?.isOpen?.()) {
+      this._stageAnnotations.syncFrame(targetFrame);
+    }
+  }
+
+  setForceBaseTake(enabled) {
+    const next = Boolean(enabled);
+    if (next === this._forceBaseTake) return;
+    if (next) {
+      if (!this._savedStageForBaseTake) {
+        this._savedStageForBaseTake = { view: this.view, chosen: this.chosen };
+      }
+      this._forceBaseTake = true;
+      this.view = 'take';
+      this.chosen = null;
+    } else {
+      this._forceBaseTake = false;
+      const saved = this._savedStageForBaseTake;
+      this._savedStageForBaseTake = null;
+      if (saved) {
+        this.view = saved.view;
+        this.chosen = saved.chosen;
+      }
+    }
+    if (this.host?.editor) {
+      this.refreshPlayer(this.host.watch?.() ?? { running: false, preview: null });
+    }
+  }
+
+  openStageBoxOverlay(config = {}) {
+    if (!this.stage) return false;
+    if (this.patchInspector?._maskOpen) {
+      this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
+    }
+    if (this._stageAnnotations?.isOpen?.()) {
+      this._stageAnnotations.close();
+    }
+    const boxId = config.boxId ?? config.owner?.boxId ?? this.host?.editor?.box?.()?.id ?? null;
+    const forceBaseTake = Boolean(config.forceBaseTake);
+    if (forceBaseTake) {
+      this.setForceBaseTake(true);
+    } else if (this._forceBaseTake) {
+      this.setForceBaseTake(false);
+    } else if (this.view && this.view !== 'take') {
+      this._savedStageViewBeforeOverlay = { view: this.view, chosen: this.chosen };
+      this.view = 'take';
+      if (this.host?.editor) {
+        this.refreshPlayer(this.host.watch?.() ?? { running: false, preview: null });
+      }
+    }
+    this._stageBoxOwner = config.owner ? { ...config.owner } : (boxId ? { kind: 'clip', boxId } : null);
+    const userOnClose = typeof config.onClose === 'function' ? config.onClose : null;
+    this._stageAnnotations.open({
+      stage: this.stage,
+      getVideo: () => this.activeVideo(),
+      getFrame: typeof config.getFrame === 'function'
+        ? config.getFrame
+        : () => this.clipLocalFrameFor(boxId),
+      minFrame: config.minFrame ?? 0,
+      maxFrame: config.maxFrame ?? null,
+      boxes: Array.isArray(config.boxes) ? config.boxes : [],
+      readOnly: Boolean(config.readOnly),
+      onChange: config.onChange ?? null,
+      onClose: () => {
+        this._stageBoxOwner = null;
+        if (!this.patchInspector?._maskOpen) {
+          if (this._forceBaseTake) {
+            this.setForceBaseTake(false);
+          } else if (this._savedStageViewBeforeOverlay) {
+            const saved = this._savedStageViewBeforeOverlay;
+            this._savedStageViewBeforeOverlay = null;
+            this.view = saved.view;
+            this.chosen = saved.chosen;
+            if (this.host?.editor) {
+              this.refreshPlayer(this.host.watch?.() ?? { running: false, preview: null });
+            }
+          }
+        }
+        userOnClose?.();
+      },
+    });
+    return true;
+  }
+
+  closeStageBoxOverlay() {
+    if (this._stageAnnotations?.isOpen?.()) {
+      this._stageAnnotations.close();
+      return true;
+    }
+    return false;
+  }
+
+  closeStageOverlays({ restoreFocus = false } = {}) {
+    let closed = false;
+    if (this._stageAnnotations?.isOpen?.()) {
+      this._stageAnnotations.close();
+      closed = true;
+    }
+    if (this.patchInspector?._maskOpen) {
+      this.patchInspector.closeMaskEditor({ restoreFocus });
+      closed = true;
+    }
+    if (this._forceBaseTake) {
+      this.setForceBaseTake(false);
+    }
+    return closed;
   }
 
   // Player
@@ -8638,9 +8956,10 @@ export class Studio {
     // A clip with several videos plays its stack; a picked video of it plays its own take.
     const layer = this.view === 'bridge' ? null : editor.pickedLayer?.();
     const layerEntry = layer ? entry?.videos?.find((video) => video.id === layer.id) ?? null : null;
+    const useBaseTake = Boolean(this._forceBaseTake && (this.view ?? 'take') === 'take' && !layer);
     const take = this.view === 'chosen' ? chosen.video : this.view === 'candidate' ? this.candidate.file
       : layer ? layerEntry?.video?.file ?? null
-      : (this.view === 'bridge' ? null : entry?.stack?.file) ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
+      : (this.view === 'bridge' || useBaseTake ? null : entry?.stack?.file) ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
     const takeUrl = take ? this.host.viewUrl(take) : null;
     const fullUrl = editor.fullLink.hidden ? null : editor.fullLink.getAttribute('href');
     const partial = fullUrl ? editor.partialVideo : null;
@@ -8895,7 +9214,7 @@ export class Studio {
         && currentPlayer?.kind === 'video' && currentPlayer.video.dataset.view === 'full') {
         this.resumeAt = {time: currentPlayer.video.currentTime, playing: !currentPlayer.video.paused};
       }
-      const stacked = view === 'take' && !layer && !!entry?.stack?.file;
+      const stacked = view === 'take' && !layer && !this._forceBaseTake && !!entry?.stack?.file;
       let usingSequence = false;
       if (view === 'full' && hasCurrentFullMp4) {
         const region = this.pendingRegion;
@@ -9523,6 +9842,7 @@ export class Studio {
     if (!node || this.screen.firstElementChild !== node) return;
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
+    if (this._stageAnnotations?.isOpen?.()) this._stageAnnotations.syncFrame();
   }
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside

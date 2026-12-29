@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=16bcb09753e5';
+import * as model from './h3c_timeline_model.mjs?v=8b79dd536183';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=90cb2598d58e';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=e84c5d8cd338';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -13,6 +13,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {computeVideoContentRect, normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -136,6 +137,23 @@ const CSS = `
 .h3cp-render-hint { color: #f0c674; }
 .h3cp-mask-card { display: flex; flex-direction: column; gap: 8px; }
 .h3cp-mask-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.h3cp-boxes-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cp-boxes-badge { padding: 1px 6px; border-radius: 9px; font-size: 11px; font-weight: 600; background: rgba(255,59,48,.16); color: #ffb3ae; border: 1px solid rgba(255,59,48,.42); font-variant-numeric: tabular-nums; }
+.h3cp-boxes-badge[hidden] { display: none; }
+.h3cp-boxes-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cp-boxes-chips[hidden] { display: none; }
+.h3cp-box-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border-radius: 4px; border: 1px solid #444d5e; background: #161920; padding: 1px 4px 1px 6px; font-size: 11px; color: #dfe3ea; }
+.h3cp-box-chip.is-change { border-color: rgba(255,59,48,.55); }
+.h3cp-box-chip.is-keep { border-color: rgba(34,197,94,.55); }
+.h3cp-box-chip-btn { background: transparent; border: 0; color: inherit; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cp-box-remove { background: transparent; border: 0; color: #9aa4b4; cursor: pointer; padding: 0 3px; font-size: 12px; line-height: 1; }
+.h3cp-box-remove:hover:not(:disabled) { color: #ff8a80; }
+.h3cp-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3cp-lock-tip { margin: 0; padding: 6px 8px; border-radius: 5px; background: rgba(240,180,90,.12); border: 1px solid rgba(240,180,90,.38); color: #f6e3bf; font-size: 11px; line-height: 1.4; }
+.h3cp-adv-mask-details { border-top: 1px solid #2c313c; padding-top: 6px; }
+.h3cp-adv-mask-details > summary { cursor: pointer; font-size: 12px; font-weight: 500; color: #aab1bd; user-select: none; }
+.h3cp-adv-mask-details > summary:hover { color: #dfe3ea; }
+.h3cp-adv-mask-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .h3cp-mask-tools { display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap; }
 .h3cp-mask-tools .h3ct-button[aria-pressed="true"] { background: #2a3a55; border-color: #5b84c9; color: #e3edff; }
 .h3cp-mask-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -483,6 +501,11 @@ export class PatchInspector {
     this._maskLoadTicket = 0;
     this._maskTargetKey = null;
     this._maskOpen = false;
+    this._boxesOverlayOpen = false;
+    this._boxFeatherPx = 16;
+    this._boxMaskDirtyKeys = new Set();
+    this._boxMaskCompileTicket = 0;
+    this._advMaskAutoKey = null;
     this._maskTool = 'brush'; // 'brush' | 'eraser' | 'rect'
     this._maskBrushSize = 28;
     this._maskFeatherPx = 12;
@@ -630,8 +653,11 @@ export class PatchInspector {
     const nextKey = boxId && patchId ? `${boxId}:${patchId}` : null;
     this.target = nextKey ? {boxId, patchId} : null;
     if (prevKey !== nextKey) {
+      this.closeVisualBoxesOverlay();
       this.closeMaskEditor({restoreFocus: false});
       this._resetMaskCanvasState({resetParams: true});
+      this._boxFeatherPx = 16;
+      this._advMaskAutoKey = null;
       this._maskTargetKey = nextKey;
       this.note = null;
       this.activeTab = 'edit';
@@ -844,13 +870,23 @@ export class PatchInspector {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly) return null;
     if (ctx.editor.typingTimer != null) ctx.editor.commit(false);
-    const freshCtx = this._resolve();
+    let freshCtx = this._resolve();
     if (!freshCtx || freshCtx.readOnly) return null;
     const {blockedReason} = this._renderBlockedState(freshCtx);
     if (blockedReason) {
       this.note = {text: blockedReason, problem: true};
       this.render();
       return null;
+    }
+    const reqKey = `${freshCtx.box.id}:${freshCtx.patch.id}`;
+    const hasChangeBoxes = Array.isArray(freshCtx.patch.visual_boxes)
+      && freshCtx.patch.visual_boxes.some((b) => b?.intent === 'change');
+    if (freshCtx.patch.lock_to_boxes && hasChangeBoxes
+      && (this._boxMaskDirtyKeys.has(reqKey) || !freshCtx.patch.spatial_mask)) {
+      const compiled = await this.compileMaskFromBoxes(freshCtx.box.id, freshCtx.patch.id);
+      if (!compiled) return null;
+      freshCtx = this._resolve();
+      if (!freshCtx || freshCtx.readOnly) return null;
     }
     return freshCtx.editor.queueBatchTarget({
       count: this.takeCount(),
@@ -868,8 +904,13 @@ export class PatchInspector {
     const reqBoxId = box.id;
     const reqPatchId = patch.id;
     const reqKey = `${reqBoxId}:${reqPatchId}`;
+    const isAudioOnly = patch.kind === 'audio_patch';
+    const visualBoxes = !isAudioOnly && Array.isArray(patch.visual_boxes) && patch.visual_boxes.length
+      ? structuredClone(patch.visual_boxes)
+      : null;
+    const hasBoxNote = Boolean(visualBoxes?.some((b) => String(b?.note ?? '').trim()));
     const instruction = String(this.aiInput.value ?? '').trim();
-    if (!instruction) {
+    if (!instruction && !hasBoxNote) {
       setText(this.aiNoteEl, 'Type what you want to change first.');
       this.aiNoteEl.classList.add('problem');
       this.aiNoteEl.hidden = false;
@@ -896,7 +937,6 @@ export class PatchInspector {
     try {
       const timeline = parseJSON(model.serialize(editor.state));
       const priorHistory = Array.isArray(patch.ai_history) ? structuredClone(patch.ai_history) : [];
-      const isAudioOnly = patch.kind === 'audio_patch';
       const res = await callChunkEdit({
         timeline,
         sequence: editor.host.sequenceName?.() ?? '',
@@ -913,6 +953,7 @@ export class PatchInspector {
         current_prompt: patch.prompt ?? '',
         context_frames: editor.host.context?.() ?? 39,
         chunk_media_mode: this.mediaMode,
+        ...(visualBoxes ? {visual_boxes: visualBoxes} : {}),
       });
       if (!res || res.ok === false) {
         throw new Error(res?.error || 'AI Assist failed.');
@@ -930,9 +971,11 @@ export class PatchInspector {
       const nextPrompt = typeof res.prompt === 'string' ? res.prompt : (live.patch.prompt ?? '');
       const snapped = liveIsAudioOnly ? null : computeSnappedWindow(live.editor, live.boxIndex, live.patch, nextExit);
       const baseHistory = Array.isArray(live.patch.ai_history) ? structuredClone(live.patch.ai_history) : priorHistory;
+      const userTurnText = instruction
+        || (visualBoxes?.filter((b) => String(b?.note ?? '').trim()).map((b) => `#${b.id}: ${b.note}`).join('; ') ?? '');
       const nextHistory = [
         ...baseHistory,
-        {role: 'user', content: instruction},
+        {role: 'user', content: userTurnText},
         {
           role: 'assistant',
           content: res.note || nextPrompt,
@@ -1793,10 +1836,11 @@ export class PatchInspector {
       const rect = typeof canvas.getBoundingClientRect === 'function'
         ? canvas.getBoundingClientRect()
         : {left: 0, top: 0, width: canvas.width || 640, height: canvas.height || 360};
-      const rw = rect.width || canvas.width || 640;
-      const rh = rect.height || canvas.height || 360;
-      const cx = (Number(event.clientX) || 0) - (rect.left || 0);
-      const cy = (Number(event.clientY) || 0) - (rect.top || 0);
+      const contentRect = computeVideoContentRect(rect, rect, canvas.width, canvas.height);
+      const rw = contentRect.width || rect.width || canvas.width || 640;
+      const rh = contentRect.height || rect.height || canvas.height || 360;
+      const cx = (Number(event.clientX) || 0) - ((rect.left || 0) + (contentRect.left || 0));
+      const cy = (Number(event.clientY) || 0) - ((rect.top || 0) + (contentRect.top || 0));
       return {
         x: Math.max(0, Math.min(canvas.width, (cx / rw) * canvas.width)),
         y: Math.max(0, Math.min(canvas.height, (cy / rh) * canvas.height)),
@@ -2087,11 +2131,208 @@ export class PatchInspector {
     this._redrawMaskReticle();
   }
 
+  _boxMaskDims(editor) {
+    const stageVideo = this.studio?.activeVideo?.() ?? this.studio?.stage?.querySelector?.('video:not(.h3cx-live)');
+    const vw = Number(stageVideo?.videoWidth) || 0;
+    const vh = Number(stageVideo?.videoHeight) || 0;
+    const tlSize = editor?.host?.timelineSize?.() ?? this.studio?.host?.timelineSize?.();
+    if (Array.isArray(tlSize) && Number(tlSize[0]) >= 16 && Number(tlSize[1]) >= 16) {
+      return {width: Math.round(Number(tlSize[0])), height: Math.round(Number(tlSize[1]))};
+    }
+    const sw = Number(editor?.state?.settings?.width) || 0;
+    const sh = Number(editor?.state?.settings?.height) || 0;
+    if (sw >= 16 && sh >= 16) return {width: Math.round(sw), height: Math.round(sh)};
+    if (vw >= 16 && vh >= 16) return {width: Math.round(vw), height: Math.round(vh)};
+    return {width: 640, height: 360};
+  }
+
+  _visualBoxesOverlayConfig(ctx) {
+    const reqBoxId = ctx.box.id;
+    const reqPatchId = ctx.patch.id;
+    return {
+      owner: {kind: 'patch', boxId: reqBoxId, patchId: reqPatchId},
+      boxId: reqBoxId,
+      boxes: Array.isArray(ctx.patch.visual_boxes) ? structuredClone(ctx.patch.visual_boxes) : [],
+      minFrame: ctx.patch.in_frame,
+      maxFrame: ctx.patch.out_frame,
+      readOnly: ctx.readOnly,
+      forceBaseTake: true,
+      onChange: (nextBoxes) => this._handleVisualBoxesChanged(reqBoxId, reqPatchId, nextBoxes),
+      onClose: () => this._handleVisualBoxesClosed(reqBoxId, reqPatchId),
+    };
+  }
+
+  openVisualBoxesOverlay() {
+    const ctx = this._resolve();
+    if (!ctx) return false;
+    if (ctx.patch.kind !== 'ai_chunk' && ctx.patch.kind !== 'keyframe_chunk') return false;
+    if (typeof this.studio?.openStageBoxOverlay !== 'function') return false;
+    this._boxesOverlayOpen = true;
+    this.studio.openStageBoxOverlay(this._visualBoxesOverlayConfig(ctx));
+    this.render();
+    return true;
+  }
+
+  closeVisualBoxesOverlay({rerender = true} = {}) {
+    if (!this._boxesOverlayOpen) return false;
+    this._boxesOverlayOpen = false;
+    this.studio?.closeStageBoxOverlay?.();
+    if (rerender && this.target) this.render();
+    return true;
+  }
+
+  toggleVisualBoxesOverlay() {
+    if (this._boxesOverlayOpen) return this.closeVisualBoxesOverlay();
+    return this.openVisualBoxesOverlay();
+  }
+
+  _handleVisualBoxesChanged(boxId, patchId, nextBoxes) {
+    const live = this._resolveTarget(boxId, patchId);
+    if (!live || live.readOnly) return;
+    const reqKey = `${boxId}:${patchId}`;
+    const normalized = normalizeVisualBoxes(nextBoxes, {
+      minFrame: live.patch.in_frame,
+      maxFrame: live.patch.out_frame,
+      strict: false,
+    });
+    const hasChange = normalized.some((b) => b.intent === 'change');
+    const updates = {visual_boxes: normalized.length ? normalized : null};
+    if (live.patch.lock_to_boxes) {
+      if (hasChange) {
+        this._boxMaskDirtyKeys.add(reqKey);
+      } else {
+        this._boxMaskDirtyKeys.delete(reqKey);
+        updates.lock_to_boxes = false;
+        updates.spatial_mask = null;
+      }
+    }
+    this._updateSpecific(boxId, patchId, updates);
+  }
+
+  _handleVisualBoxesClosed(boxId, patchId) {
+    this._boxesOverlayOpen = false;
+    const reqKey = `${boxId}:${patchId}`;
+    const live = this._resolveTarget(boxId, patchId);
+    if (live && !live.readOnly && live.patch.lock_to_boxes && this._boxMaskDirtyKeys.has(reqKey)) {
+      this.compileMaskFromBoxes(boxId, patchId);
+      return;
+    }
+    if (this.target) this.render();
+  }
+
+  async compileMaskFromBoxes(boxId, patchId, {featherPx = null} = {}) {
+    const live = this._resolveTarget(boxId, patchId);
+    if (!live || live.readOnly || this._maskBusy) return null;
+    if (live.patch.kind !== 'ai_chunk' && live.patch.kind !== 'keyframe_chunk') return null;
+    const boxes = Array.isArray(live.patch.visual_boxes) ? structuredClone(live.patch.visual_boxes) : [];
+    const hasChange = boxes.some((b) => b?.intent === 'change');
+    const reqKey = `${boxId}:${patchId}`;
+    if (!hasChange) {
+      this._boxMaskDirtyKeys.delete(reqKey);
+      this._maskNotes.set(reqKey, {text: 'Draw at least one red Change box to lock pixels.', problem: true});
+      this.render();
+      return null;
+    }
+    const rawFeather = featherPx != null ? Number(featherPx) : Number(this._boxFeatherPx);
+    const reqFeatherPx = Number.isFinite(rawFeather)
+      ? Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, rawFeather))
+      : 16;
+    const dims = this._boxMaskDims(live.editor);
+    const payload = {
+      visual_boxes: boxes,
+      width: dims.width,
+      height: dims.height,
+      in_frame: live.patch.in_frame,
+      out_frame: live.patch.out_frame,
+      feather_px: reqFeatherPx,
+      invert: false,
+    };
+    const ticket = ++this._boxMaskCompileTicket;
+    this._maskBusy = true;
+    this._maskNotes.set(reqKey, {text: 'Compiling region lock mask from Change boxes…', problem: false});
+    this.render();
+    try {
+      let compiled;
+      if (typeof live.editor.host?.compilePatchMaskFromBoxes === 'function') {
+        compiled = await live.editor.host.compilePatchMaskFromBoxes(payload);
+      } else if (typeof this.studio?.host?.compilePatchMaskFromBoxes === 'function') {
+        compiled = await this.studio.host.compilePatchMaskFromBoxes(payload);
+      } else if (typeof globalThis.fetch === 'function') {
+        const resp = await globalThis.fetch('/h3c/patches/mask-from-boxes', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.ok || !data.spatial_mask) {
+          throw new Error(data?.error || 'Could not compile spatial mask from visual boxes.');
+        }
+        compiled = data.spatial_mask;
+      } else {
+        throw new Error('Mask-from-boxes endpoint is unavailable.');
+      }
+      if (!compiled?.file?.filename) {
+        throw new Error('Compiled box mask is missing file metadata.');
+      }
+      this._boxMaskDirtyKeys.delete(reqKey);
+      this._updateSpecific(boxId, patchId, {
+        spatial_mask: structuredClone(compiled),
+        lock_to_boxes: true,
+      });
+      this._maskNotes.set(reqKey, {
+        text: `Region locked outside Change boxes (${compiled.file.filename}).`,
+        problem: false,
+      });
+      return compiled;
+    } catch (error) {
+      this._maskNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      return null;
+    } finally {
+      if (ticket === this._boxMaskCompileTicket) this._maskBusy = false;
+      this.render();
+    }
+  }
+
+  async setLockToBoxes(enabled) {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly || this._maskBusy) return null;
+    if (ctx.patch.kind !== 'ai_chunk' && ctx.patch.kind !== 'keyframe_chunk') return null;
+    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    if (enabled) {
+      return this.compileMaskFromBoxes(ctx.box.id, ctx.patch.id);
+    }
+    this._boxMaskDirtyKeys.delete(reqKey);
+    this._maskNotes.set(reqKey, {text: 'Region lock disabled (visual boxes kept).', problem: false});
+    this._update({spatial_mask: null, lock_to_boxes: false});
+    return null;
+  }
+
+  clearVisualBoxes() {
+    const ctx = this._resolve();
+    if (!ctx || ctx.readOnly) return;
+    const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+    this._boxMaskDirtyKeys.delete(reqKey);
+    const updates = {visual_boxes: null};
+    if (ctx.patch.lock_to_boxes) {
+      updates.lock_to_boxes = false;
+      updates.spatial_mask = null;
+    }
+    this._update(updates);
+    if (this._boxesOverlayOpen) {
+      this.studio?._stageAnnotations?.setBoxes?.([]);
+    }
+  }
+
   openMaskEditor() {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly) return;
     if (ctx.patch.kind !== 'ai_chunk' && ctx.patch.kind !== 'keyframe_chunk') return;
     this._maskOpen = true;
+    if (this._boxesOverlayOpen) {
+      this._boxesOverlayOpen = false;
+      this.studio?.closeStageBoxOverlay?.();
+    }
+    this.studio?.setForceBaseTake?.(true);
     const existing = ctx.patch.spatial_mask;
     if (existing) {
       this._maskFeatherPx = Number(existing.feather_px ?? 0);
@@ -2127,7 +2368,7 @@ export class PatchInspector {
     });
   }
 
-  closeMaskEditor({restoreFocus = true} = {}) {
+  closeMaskEditor({restoreFocus = true, keepBaseTake = false} = {}) {
     this._maskLoadTicket += 1;
     this._detachMaskEscapeListener();
     if (!this._maskDirty) {
@@ -2138,6 +2379,7 @@ export class PatchInspector {
     }
     if (!this._maskOpen && !this._maskOverlayEl?.parentNode) {
       this._maskFocusManager.deactivate({restoreFocus: false});
+      if (!keepBaseTake && !this._boxesOverlayOpen) this.studio?.setForceBaseTake?.(false);
       return;
     }
     this._maskOpen = false;
@@ -2149,6 +2391,7 @@ export class PatchInspector {
     this._redrawMaskReticle();
     this._maskOverlayEl?.parentNode?.removeChild?.(this._maskOverlayEl);
     if (this.maskInlineHostEl) this.maskInlineHostEl.hidden = true;
+    if (!keepBaseTake && !this._boxesOverlayOpen) this.studio?.setForceBaseTake?.(false);
     if (this.target) this.render();
     this._maskFocusManager.deactivate({restoreFocus});
   }
@@ -2156,11 +2399,12 @@ export class PatchInspector {
   clearSpatialMask({commit = true} = {}) {
     this._resetMaskCanvasState({resetParams: false});
     const ctx = this._resolve();
-    if (commit && ctx && !ctx.readOnly && ctx.patch.spatial_mask != null) {
+    if (commit && ctx && !ctx.readOnly && (ctx.patch.spatial_mask != null || ctx.patch.lock_to_boxes)) {
       const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+      this._boxMaskDirtyKeys.delete(reqKey);
       this._selectedMaskKeyframeFrames.delete(reqKey);
       this._maskNotes.set(reqKey, {text: 'Spatial mask cleared.', problem: false});
-      this._update({spatial_mask: null});
+      this._update({spatial_mask: null, lock_to_boxes: false});
     } else if (ctx) {
       const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
       this._maskNotes.set(reqKey, {text: 'Mask canvas cleared.', problem: false});
@@ -2240,7 +2484,8 @@ export class PatchInspector {
           ...(bbox ? {bbox} : {}),
           ...(existingKeyframes ? {keyframes: existingKeyframes} : {}),
         };
-        this._updateSpecific(reqBoxId, reqPatchId, {spatial_mask: nextMask});
+        this._boxMaskDirtyKeys.delete(reqKey);
+        this._updateSpecific(reqBoxId, reqPatchId, {spatial_mask: nextMask, lock_to_boxes: false});
       }
       if (this._targetKey() === reqKey) {
         this._maskDirty = false;
@@ -2688,12 +2933,73 @@ export class PatchInspector {
 
     this.promptWrapEl.append(promptField, this.refsDetailsEl, this.aiAssistEl);
 
-    // Spatial Mask card (for ai_chunk and keyframe_chunk)
+    // Unified Visual boxes & region lock card (for ai_chunk and keyframe_chunk)
     this.maskCardEl = el('div', 'h3cp-card h3cp-mask-card');
     this.maskCardEl.hidden = true;
+    const boxesHead = el('div', 'h3cp-mask-head');
+    boxesHead.append(el('p', 'h3cp-group-title', 'Visual boxes & region lock'));
+    const boxesActions = el('div', 'h3cp-boxes-actions');
+    this.visualBoxesToggleBtn = button(
+      'Draw boxes on Stage',
+      'Draw numbered Change/Keep bounding boxes over the clip on Stage',
+      () => this.toggleVisualBoxesOverlay(),
+    );
+    this.visualBoxesToggleBtn.setAttribute('aria-pressed', 'false');
+    this.visualBoxesBadgeEl = el('span', 'h3cp-boxes-badge', '');
+    this.visualBoxesBadgeEl.hidden = true;
+    this.visualBoxesClearBtn = button('Clear boxes', 'Remove all visual boxes from this patch', () => this.clearVisualBoxes());
+    this.visualBoxesClearBtn.hidden = true;
+    boxesActions.append(this.visualBoxesToggleBtn, this.visualBoxesBadgeEl, this.visualBoxesClearBtn);
+    boxesHead.append(boxesActions);
+
+    this.visualBoxesChipsEl = el('div', 'h3cp-boxes-chips');
+    this.visualBoxesChipsEl.hidden = true;
+
+    this.lockToBoxesRowEl = el('div', 'h3cp-lock-row');
+    const lockLabel = el('label', 'h3cp-field-inline h3c-checkbox-target');
+    this.lockToBoxesInput = el('input');
+    this.lockToBoxesInput.type = 'checkbox';
+    this.lockToBoxesInput.setAttribute('aria-label', 'Lock pixels outside Change boxes');
+    this.lockToBoxesInput.addEventListener('change', () => {
+      this.setLockToBoxes(Boolean(this.lockToBoxesInput.checked));
+    });
+    lockLabel.append(this.lockToBoxesInput, el('span', 'h3cp-label', 'Lock pixels outside Change boxes'));
+
+    const boxFeatherWrap = el('label', 'h3cp-fade-item');
+    this.boxFeatherInput = el('input', 'h3ct-number h3cp-num');
+    Object.assign(this.boxFeatherInput, {
+      type: 'number',
+      min: '0',
+      max: String(model.MAX_MASK_FEATHER_PX),
+      step: '1',
+      value: String(this._boxFeatherPx),
+    });
+    this.boxFeatherInput.setAttribute('aria-label', 'Region lock feather radius in pixels');
+    this.boxFeatherInput.addEventListener('change', () => {
+      const parsed = Number(this.boxFeatherInput.value);
+      const val = Number.isFinite(parsed) ? Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, parsed)) : 16;
+      this._boxFeatherPx = val;
+      this.boxFeatherInput.value = String(val);
+      const cur = this._resolve();
+      if (cur && !cur.readOnly && cur.patch.lock_to_boxes) {
+        this.compileMaskFromBoxes(cur.box.id, cur.patch.id, {featherPx: val});
+      }
+    });
+    boxFeatherWrap.append(el('span', 'h3cp-label', 'Feather px'), this.boxFeatherInput);
+    this.lockToBoxesRowEl.append(lockLabel, boxFeatherWrap);
+
+    this.lockChunkTipEl = el(
+      'p',
+      'h3cp-lock-tip',
+      "Tip: For object removal, enable 'Allow major motion or lip-sync changes' in Settings so @chunk doesn't re-draw the removed object.",
+    );
+    this.lockChunkTipEl.hidden = true;
+
+    this.advancedMaskDetailsEl = el('details', 'h3cp-adv-mask-details');
+    this.advancedMaskSummaryEl = el('summary', null, 'Advanced brush mask');
+    const advMaskBody = el('div', 'h3cp-adv-mask-body');
     const maskHead = el('div', 'h3cp-mask-head');
-    maskHead.append(el('p', 'h3cp-group-title', 'Spatial mask (optional)'));
-    this.maskToggleBtn = button('Edit mask on Stage', 'Open the Stage mask drawing overlay', () => {
+    this.maskToggleBtn = button('Edit brush mask on Stage', 'Open the Stage brush mask drawing overlay', () => {
       if (this._maskOpen) this.closeMaskEditor();
       else this.openMaskEditor();
     });
@@ -2868,16 +3174,25 @@ export class PatchInspector {
     this.maskStatusEl.setAttribute('role', 'status');
     this.maskStatusEl.hidden = true;
 
-    this.maskCardEl.append(
+    advMaskBody.append(
       maskHead,
       maskToolsRow,
       maskParamsRow,
       this.maskInlineHostEl,
       maskActionsRow,
       this.maskKeyframesEl,
+    );
+    this.advancedMaskDetailsEl.append(this.advancedMaskSummaryEl, advMaskBody);
+
+    this.maskCardEl.append(
+      boxesHead,
+      this.visualBoxesChipsEl,
+      this.lockToBoxesRowEl,
+      this.lockChunkTipEl,
+      this.advancedMaskDetailsEl,
       this.maskStatusEl,
     );
-    this.tabPanels.edit.append(this.kindSectionEl, this.editAudioSlotEl, this.promptWrapEl, this.maskCardEl);
+    this.tabPanels.edit.append(this.kindSectionEl, this.editAudioSlotEl, this.maskCardEl, this.promptWrapEl);
 
     // --- Tab 2: Settings ---
     // Group 1 — Blending & continuity
@@ -3068,6 +3383,7 @@ export class PatchInspector {
   render() {
     const ctx = this._resolve();
     if (!ctx) {
+      this.closeVisualBoxesOverlay({rerender: false});
       this.closeMaskEditor({restoreFocus: false});
       if (this._maskTargetKey !== null) {
         this._resetMaskCanvasState({resetParams: true});
@@ -3081,6 +3397,7 @@ export class PatchInspector {
     }
     const currentKey = `${ctx.box.id}:${ctx.patch.id}`;
     if (this._maskTargetKey !== currentKey) {
+      this.closeVisualBoxesOverlay({rerender: false});
       this.closeMaskEditor({restoreFocus: false});
       this._resetMaskCanvasState({resetParams: true});
       this._maskTargetKey = currentKey;
@@ -3340,14 +3657,116 @@ export class PatchInspector {
       }
     }
 
-    // Spatial mask card (visible for visual AI patches: ai_chunk and keyframe_chunk)
+    // Unified Visual boxes & region lock card (visible for visual AI patches: ai_chunk and keyframe_chunk)
     const showSpatialMask = patch.kind === 'ai_chunk' || patch.kind === 'keyframe_chunk';
     this.maskCardEl.hidden = !showSpatialMask;
     if ((!showSpatialMask || readOnly) && this._maskOpen) {
       this.closeMaskEditor({restoreFocus: false});
     }
+    if (!showSpatialMask && this._boxesOverlayOpen) {
+      this.closeVisualBoxesOverlay();
+    }
     if (showSpatialMask) {
+      const reqKey = `${box.id}:${patch.id}`;
       const existingMask = patch.spatial_mask;
+      const visualBoxes = Array.isArray(patch.visual_boxes) ? patch.visual_boxes : [];
+      const hasChangeBoxes = visualBoxes.some((b) => b?.intent === 'change');
+      const isLockedToBoxes = Boolean(patch.lock_to_boxes);
+
+      if (this._advMaskAutoKey !== reqKey) {
+        this._advMaskAutoKey = reqKey;
+        if (this.advancedMaskDetailsEl) {
+          this.advancedMaskDetailsEl.open = Boolean(existingMask && !isLockedToBoxes);
+        }
+      }
+
+      if (this.visualBoxesToggleBtn) {
+        this.visualBoxesToggleBtn.disabled = readOnly || this._maskBusy;
+        this.visualBoxesToggleBtn.setAttribute('aria-pressed', String(this._boxesOverlayOpen));
+      }
+      if (this.visualBoxesBadgeEl) {
+        this.visualBoxesBadgeEl.hidden = visualBoxes.length === 0;
+        setText(this.visualBoxesBadgeEl, visualBoxes.length ? `Boxes (${visualBoxes.length})` : '');
+      }
+      if (this.visualBoxesClearBtn) {
+        this.visualBoxesClearBtn.hidden = visualBoxes.length === 0;
+        this.visualBoxesClearBtn.disabled = readOnly || this._maskBusy || visualBoxes.length === 0;
+      }
+      if (this.visualBoxesChipsEl) {
+        this.visualBoxesChipsEl.hidden = visualBoxes.length === 0;
+        if (!visualBoxes.length) {
+          this.visualBoxesChipsEl.replaceChildren();
+        } else {
+          this.visualBoxesChipsEl.replaceChildren(...visualBoxes.map((b) => {
+            const firstFrame = b.keyframes?.[0]?.frame ?? patch.in_frame;
+            const intentLabel = b.intent === 'keep' ? 'Keep' : 'Change';
+            const notePreview = b.note
+              ? ` · "${b.note.length > 28 ? `${b.note.slice(0, 27)}…` : b.note}"`
+              : '';
+            const chip = el('span', `h3cp-box-chip is-${b.intent === 'keep' ? 'keep' : 'change'}`);
+            const focusBtn = el('button', 'h3cp-box-chip-btn');
+            focusBtn.type = 'button';
+            setText(focusBtn, `#${b.id} ${intentLabel} · f${firstFrame}${notePreview}`);
+            focusBtn.title = `Jump to f${firstFrame} and select box #${b.id}`;
+            focusBtn.disabled = readOnly || this._maskBusy;
+            focusBtn.addEventListener('click', () => {
+              const cur = this._resolve();
+              if (!cur) return;
+              if (!this._boxesOverlayOpen) this.openVisualBoxesOverlay();
+              this.studio?.seekClipLocalFrame?.(cur.box.id, firstFrame);
+              this.studio?._stageAnnotations?.selectBox?.(b.id);
+            });
+            const removeBtn = el('button', 'h3cp-box-remove', '×');
+            removeBtn.type = 'button';
+            removeBtn.setAttribute('aria-label', `Remove box #${b.id}`);
+            removeBtn.title = `Remove box #${b.id}`;
+            removeBtn.disabled = readOnly || this._maskBusy;
+            removeBtn.addEventListener('click', () => {
+              const cur = this._resolve();
+              if (!cur || cur.readOnly) return;
+              const remaining = (cur.patch.visual_boxes ?? []).filter((item) => item.id !== b.id);
+              const stillHasChange = remaining.some((item) => item.intent === 'change');
+              const updates = {visual_boxes: remaining.length ? remaining : null};
+              if (cur.patch.lock_to_boxes && !stillHasChange) {
+                updates.lock_to_boxes = false;
+                updates.spatial_mask = null;
+                this._boxMaskDirtyKeys.delete(reqKey);
+              }
+              this._update(updates);
+              if (this._boxesOverlayOpen) {
+                this.studio?._stageAnnotations?.setBoxes?.(remaining);
+              }
+              if (cur.patch.lock_to_boxes && stillHasChange) {
+                this.compileMaskFromBoxes(cur.box.id, cur.patch.id);
+              }
+            });
+            chip.append(focusBtn, removeBtn);
+            return chip;
+          }));
+        }
+      }
+
+      if (this.lockToBoxesInput) {
+        this.lockToBoxesInput.checked = isLockedToBoxes;
+        this.lockToBoxesInput.disabled = readOnly || this._maskBusy || !hasChangeBoxes;
+        this.lockToBoxesInput.title = hasChangeBoxes
+          ? 'Compile red Change boxes into a spatial mask locking pixels outside them'
+          : 'Draw at least one red Change box to lock pixels outside it';
+      }
+      if (this.boxFeatherInput) {
+        if (isLockedToBoxes && existingMask && document.activeElement !== this.boxFeatherInput) {
+          this._boxFeatherPx = Number(existingMask.feather_px ?? 16);
+          this.boxFeatherInput.value = String(this._boxFeatherPx);
+        } else if (document.activeElement !== this.boxFeatherInput) {
+          this.boxFeatherInput.value = String(this._boxFeatherPx);
+        }
+        this.boxFeatherInput.disabled = readOnly || this._maskBusy || !hasChangeBoxes;
+      }
+      if (this.lockChunkTipEl) {
+        const showTip = isLockedToBoxes && (patch.ref_mode ?? 'video_ref') === 'video_ref';
+        this.lockChunkTipEl.hidden = !showTip;
+      }
+
       if (existingMask) {
         if (document.activeElement !== this.maskFeatherInput) {
           this._maskFeatherPx = Number(existingMask.feather_px ?? 0);
@@ -3373,7 +3792,7 @@ export class PatchInspector {
         this.maskInvertInput.checked = this._maskInvert;
       }
       const maskControlsDisabled = readOnly || this._maskBusy || !existingMask;
-      setText(this.maskToggleBtn, this._maskOpen ? 'Close mask editor' : 'Edit mask on Stage');
+      setText(this.maskToggleBtn, this._maskOpen ? 'Close mask editor' : 'Edit brush mask on Stage');
       this.maskToggleBtn.setAttribute('aria-pressed', String(this._maskOpen));
       this.maskToggleBtn.disabled = readOnly || this._maskBusy;
       for (const [id, btn] of this._maskToolButtons) {
