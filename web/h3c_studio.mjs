@@ -113,6 +113,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
     items: Object.freeze([
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'F']), description: 'Search timeline clips & markers / open Edit Index' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
       Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
     ]),
@@ -6625,7 +6626,8 @@ export class Studio {
     const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
-      if (!inModal && this.host?.editor?.timelineIndex) {
+      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
         event.preventDefault();
         event.stopPropagation();
         if (this.layout?.minimized) this.setTimelineMinimized(false);
@@ -6659,7 +6661,7 @@ export class Studio {
       else if (this.host?.editor?.card?.root?.isConnected) this.host.editor.card.hide();
       else if (this.host?.editor?.clipActions?.open) this.host.editor.clipActions.open = false;
       else if (field) {
-        if (field.classList?.contains?.('h3cti-search') && this.host?.editor?.timelineIndex?.query?.trim()) {
+        if (field.classList?.contains?.('h3cti-search') && (this.host?.editor?.timelineIndex?.query?.trim() || field.value?.trim())) {
           this.host.editor.timelineIndex.setQuery('', { immediate: true });
         } else {
           field.blur();

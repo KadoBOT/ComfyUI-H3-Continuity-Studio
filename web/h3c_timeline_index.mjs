@@ -1,16 +1,17 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
 import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { formatTimecode } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=eeb671e712ec';
+import { bindTablist } from './h3c_a11y.mjs?v=86429c164546';
 
 const STYLE_ID = 'h3cti-style';
 const GENERIC_MENTION_RE = /(?<![\w@])@([a-zA-Z][a-zA-Z0-9_-]*)/g;
+let nextInstanceId = 0;
 
 export const STATUS_PILLS = [
   { id: 'outdated', label: 'Outdated' },
@@ -268,6 +269,14 @@ const CSS = `
 }
 .h3cti-pill[hidden] { display: none !important; }
 
+.h3cti-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
 .h3cti-list {
   display: flex;
   flex-direction: column;
@@ -275,6 +284,11 @@ const CSS = `
   overflow-y: auto;
   min-height: 0;
   flex: 1 1 auto;
+}
+.h3cti-item {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
 }
 .h3cti-row {
   display: flex;
@@ -422,25 +436,34 @@ function rawBoxPrompt(box) {
 }
 
 function importedLabelForBox(box) {
-  const imp = box?.imported;
-  if (!imp || typeof imp !== 'object') return '';
-  return String(
-    imp.label
-    ?? imp.name
-    ?? imp.filename
-    ?? imp.file?.filename
-    ?? ''
-  ).trim();
+  if (!box) return '';
+  if (typeof box.import_name === 'string' && box.import_name.trim()) {
+    return box.import_name.trim();
+  }
+  const imp = box.imported;
+  if (imp && typeof imp === 'object') {
+    return String(
+      imp.label
+      ?? imp.name
+      ?? imp.filename
+      ?? imp.file?.filename
+      ?? ''
+    ).trim();
+  }
+  return '';
 }
 
 function castEntityLookup(state) {
   const map = new Map();
   const bible = state?.bible;
   if (!bible || typeof bible !== 'object') return map;
-  for (const list of [bible.characters, bible.places, bible.props]) {
+  for (const list of [bible.entities, bible.characters, bible.places, bible.props]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      if (item && item.id) map.set(item.id, String(item.name ?? item.label ?? '').trim());
+      if (item && item.id) {
+        const name = String(item.name ?? item.label ?? '').trim();
+        if (name) map.set(item.id, name);
+      }
     }
   }
   return map;
@@ -452,7 +475,7 @@ function normalizeMentionToken(raw) {
   return `@${cleaned}`;
 }
 
-export function extractClipMentions(state, box, entityMap = null) {
+export function extractClipMentions(state, box, entityMap = null, precompiledPrompt = null) {
   const found = [];
   const seen = new Set();
   const add = (raw) => {
@@ -461,43 +484,76 @@ export function extractClipMentions(state, box, entityMap = null) {
     seen.add(token);
     found.push(token);
   };
-  const promptText = rawBoxPrompt(box);
+  const promptText = precompiledPrompt != null ? String(precompiledPrompt) : rawBoxPrompt(box);
   for (const ref of model.mentions(promptText)) {
     add(ref.name);
   }
   for (const match of promptText.matchAll(GENERIC_MENTION_RE)) {
     add(match[1]);
   }
-  if (box?.cast && typeof box.cast === 'object' && !Array.isArray(box.cast)) {
+  const hasCast = Boolean(box?.cast && typeof box.cast === 'object' && !Array.isArray(box.cast));
+  const hasSchedule = Boolean(box?.schedule && typeof box.schedule === 'object');
+  if (hasCast || hasSchedule) {
     const entities = entityMap ?? castEntityLookup(state);
-    for (const [label, entityId] of Object.entries(box.cast)) {
-      const entityName = entities.get(entityId) || '';
-      if (entityName) add(entityName.replace(/\s+/g, '_'));
-      if (label && !/^subject\s*\d+$/i.test(label.trim())) {
-        add(label.replace(/\s+/g, '_'));
+    if (hasCast) {
+      for (const [label, entityId] of Object.entries(box.cast)) {
+        const entityName = entities.get(entityId) || '';
+        if (entityName) add(entityName.replace(/\s+/g, '_'));
+        if (label && !/^subject\s*\d+$/i.test(label.trim())) {
+          add(label.replace(/\s+/g, '_'));
+        }
+      }
+    }
+    if (hasSchedule) {
+      if (Array.isArray(box.schedule.entities)) {
+        for (const entityId of box.schedule.entities) {
+          const entityName = entities.get(entityId) || '';
+          if (entityName) add(entityName.replace(/\s+/g, '_'));
+        }
+      }
+      if (typeof box.schedule.place === 'string' && box.schedule.place) {
+        const placeName = entities.get(box.schedule.place) || '';
+        if (placeName) add(placeName.replace(/\s+/g, '_'));
       }
     }
   }
   return found;
 }
 
-export function clipSearchText(state, box, index, entityMap = null) {
+export function clipSearchText(state, box, index, entityMap = null, precompiledPrompt = null) {
   const parts = [];
   const num = index + 1;
   parts.push(`#${num}`, `clip ${num}`);
-  const promptText = rawBoxPrompt(box);
+  const promptText = precompiledPrompt != null ? String(precompiledPrompt) : rawBoxPrompt(box);
   if (promptText) parts.push(promptText);
   if (box?.prompt && box.prompt !== promptText) parts.push(String(box.prompt));
+  if (typeof box?.beat === 'string' && box.beat.trim()) parts.push(box.beat.trim());
   if (box?.join?.note) parts.push(String(box.join.note));
   const impLabel = importedLabelForBox(box);
   if (impLabel) parts.push(impLabel);
-  if (box?.cast && typeof box.cast === 'object' && !Array.isArray(box.cast)) {
+  const hasCast = Boolean(box?.cast && typeof box.cast === 'object' && !Array.isArray(box.cast));
+  const hasSchedule = Boolean(box?.schedule && typeof box.schedule === 'object');
+  if (hasCast || hasSchedule) {
     const entities = entityMap ?? castEntityLookup(state);
-    for (const [label, entityId] of Object.entries(box.cast)) {
-      if (label) parts.push(label);
-      const entityName = entities.get(entityId);
-      if (entityName) {
-        parts.push(entityName, `@${entityName.replace(/\s+/g, '_')}`);
+    if (hasCast) {
+      for (const [label, entityId] of Object.entries(box.cast)) {
+        if (label) parts.push(label);
+        const entityName = entities.get(entityId);
+        if (entityName) {
+          parts.push(entityName, `@${entityName.replace(/\s+/g, '_')}`);
+        }
+      }
+    }
+    if (hasSchedule) {
+      if (Array.isArray(box.schedule.entities)) {
+        for (const entityId of box.schedule.entities) {
+          const entityName = entities.get(entityId);
+          if (entityName) parts.push(entityName, `@${entityName.replace(/\s+/g, '_')}`);
+        }
+      }
+      if (typeof box.schedule.place === 'string' && box.schedule.place) {
+        const placeName = entities.get(box.schedule.place);
+        if (placeName) parts.push(placeName, `@${placeName.replace(/\s+/g, '_')}`);
       }
     }
   }
@@ -508,7 +564,8 @@ export function collectTimelineMentions(state) {
   const entities = castEntityLookup(state);
   const all = new Set();
   for (const box of state?.boxes ?? []) {
-    for (const token of extractClipMentions(state, box, entities)) {
+    const promptText = rawBoxPrompt(box);
+    for (const token of extractClipMentions(state, box, entities, promptText)) {
       all.add(token);
     }
   }
@@ -527,7 +584,7 @@ export function buildClipIndexEntries(state, {
   const entities = castEntityLookup(state);
   const entries = boxes.map((box, index) => {
     const startFrame = tIndex?.startById?.get(box.id) ?? 0;
-    const frames = tracks.visibleLength(box);
+    const frames = model.visibleFrames(state, index);
     const statusObj = typeof statusOf === 'function' ? statusOf(box) : null;
     const statusName = statusObj?.status ?? 'pending';
     const seamWarnings = (!stale && Array.isArray(statusObj?.seam_warnings)) ? statusObj.seam_warnings : [];
@@ -536,11 +593,14 @@ export function buildClipIndexEntries(state, {
     const hasProblem = Boolean(info?.problems?.length) || statusName === 'missing';
     const hasWarning = Boolean(info?.warnings?.length) || seamWarnings.length > 0 || checkIssue || hasProblem;
     const join = model.joinKind(box);
-    const mentions = extractClipMentions(state, box, entities);
+    const rawPrompt = rawBoxPrompt(box);
+    const mentions = extractClipMentions(state, box, entities, rawPrompt);
     const isImported = model.isImported(state, index);
     const impLabel = importedLabelForBox(box);
-    const promptText = rawBoxPrompt(box).replace(/\s+/g, ' ').trim();
-    const promptPreview = promptText || impLabel || (box.freeze ? 'Freeze frame' : 'Empty prompt');
+    const promptText = rawPrompt.replace(/\s+/g, ' ').trim();
+    const promptPreview = promptText
+      || impLabel
+      || (isImported ? 'Imported clip' : (box.freeze ? 'Freeze frame' : 'Empty prompt'));
     return {
       id: box.id,
       index,
@@ -556,7 +616,7 @@ export function buildClipIndexEntries(state, {
       importedLabel: impLabel,
       mentions,
       promptPreview,
-      searchText: clipSearchText(state, box, index, entities),
+      searchText: clipSearchText(state, box, index, entities, rawPrompt),
     };
   });
   entries.sort((a, b) => (a.startFrame - b.startFrame) || (a.index - b.index));
@@ -581,6 +641,7 @@ export function buildMarkerIndexEntries(state) {
     .map((marker) => {
       const frame = Math.max(0, Math.round(Number(marker?.frame) || 0));
       const label = String(marker?.label ?? '').trim();
+      const notes = String(marker?.notes ?? '').trim();
       const id = String(marker?.id ?? '');
       const color = typeof marker?.color === 'string' && marker.color.trim()
         ? marker.color.trim()
@@ -591,9 +652,10 @@ export function buildMarkerIndexEntries(state) {
         id,
         frame,
         label,
+        notes,
         color,
         timecode: tc,
-        searchText: `${label} ${id} f${frame} ${tc} ${sec}`.toLowerCase(),
+        searchText: `${label} ${notes} ${id} f${frame} ${tc} ${sec}`.toLowerCase(),
       };
     })
     .sort((a, b) => (a.frame - b.frame) || a.id.localeCompare(b.id));
@@ -671,6 +733,8 @@ export class TimelineIndex {
     ensureTimelineIndexStyle();
     this.editor = editor;
     this.debounceMs = debounceMs;
+    this._uid = ++nextInstanceId;
+    this.drawerId = `h3cti-drawer-${this._uid}`;
     this.query = '';
     this.statuses = new Set();
     this.joinKinds = new Set();
@@ -684,7 +748,15 @@ export class TimelineIndex {
     this._lastMarkers = [];
     this._lastMatchedMarkers = [];
     this._lastMatchSet = null;
+    this._entriesStale = true;
     this._drawerHost = null;
+    this._mentionButtons = new Map();
+    this._mentionLabel = el('span', 'h3cti-pill-label', 'Cast / @');
+    this._mentionKeySig = '';
+    this._clipRows = new Map();
+    this._markerRows = new Map();
+    this._listKeySig = '';
+    this._tablist = null;
 
     this.compactBar = this.createSearchBar({ variant: 'compact' });
     this.expandedBar = this.createSearchBar({ variant: 'expanded' });
@@ -717,12 +789,12 @@ export class TimelineIndex {
 
   getMatchSet() {
     if (!this.isFilterActive()) return null;
-    if (this._lastMatchSet == null) this.recompute();
+    if (this._lastMatchSet == null || this._entriesStale) this.recompute();
     return this._lastMatchSet;
   }
 
   getMatchingClipIds() {
-    if (!this._lastEntries.length && this.editor?.state?.boxes?.length) {
+    if (this._entriesStale || (!this._lastEntries.length && this.editor?.state?.boxes?.length)) {
       this.recompute();
     }
     return this._lastMatchedClips.map((e) => e.id);
@@ -751,12 +823,17 @@ export class TimelineIndex {
         this.flushSearch();
         if (!this.open) this.setOpen(true);
       } else if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        if (this.query.trim()) {
+        const hasText = Boolean(this.query.trim() || input.value.trim());
+        if (hasText) {
+          event.preventDefault();
+          event.stopPropagation();
           this.setQuery('', { immediate: true });
         } else {
-          input.blur();
+          if (this._searchTimer != null) {
+            clearTimeout(this._searchTimer);
+            this._searchTimer = null;
+          }
+          // Let Escape propagate to Studio.key() (or TimelineEditor.root) to blur and restore focus cleanly.
         }
       }
     });
@@ -770,7 +847,7 @@ export class TimelineIndex {
     toggle.dataset.action = 'toggle-index';
     toggle.setAttribute('aria-pressed', String(this.open));
     toggle.setAttribute('aria-expanded', String(this.open));
-    toggle.setAttribute('aria-controls', 'h3cti-drawer');
+    toggle.setAttribute('aria-controls', this.drawerId);
     toggle.title = 'Toggle Edit Index drawer (Cmd/Ctrl+F)';
     toggle.addEventListener('click', (event) => {
       event.preventDefault();
@@ -785,22 +862,18 @@ export class TimelineIndex {
 
   _buildDrawer() {
     const drawer = this.drawerEl = el('aside', 'h3cti-drawer');
-    drawer.id = 'h3cti-drawer';
+    drawer.id = this.drawerId;
     drawer.setAttribute('role', 'region');
     drawer.setAttribute('aria-label', 'Edit Index');
     drawer.hidden = !this.open;
 
     const head = el('div', 'h3cti-drawer-head');
     const tabs = el('div', 'h3cti-tabs');
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Edit Index views');
     this._tabButtons = {};
     for (const [key, label] of [['clips', 'Clips'], ['markers', 'Markers']]) {
       const btn = el('button', 'h3cti-tab');
       btn.type = 'button';
-      btn.setAttribute('role', 'tab');
       btn.dataset.tab = key;
-      btn.setAttribute('aria-selected', String(this.tab === key));
       const lbl = el('span', null, label);
       const cnt = el('span', 'h3cti-tab-count', '0');
       btn.append(lbl, cnt);
@@ -896,10 +969,25 @@ export class TimelineIndex {
 
     this.filtersEl.append(statusRow, joinRow, mentionRow);
 
+    this.panelEl = el('div', 'h3cti-panel');
     this.listEl = el('div', 'h3cti-list');
     this.listEl.setAttribute('role', 'list');
 
-    drawer.append(head, this.filtersEl, this.listEl);
+    this.panelEl.append(this.filtersEl, this.listEl);
+    drawer.append(head, this.panelEl);
+
+    this._tablist = bindTablist({
+      container: tabs,
+      tabs: [
+        { key: 'clips', tab: this._tabButtons.clips.btn },
+        { key: 'markers', tab: this._tabButtons.markers.btn },
+      ],
+      panel: this.panelEl,
+      activeKey: this.tab,
+      prefix: `h3cti-tabs-${this._uid}`,
+      label: 'Edit Index views',
+      onSelect: (key) => this.setTab(key),
+    });
   }
 
   mountDrawer(hostEl) {
@@ -1008,7 +1096,8 @@ export class TimelineIndex {
     if (tab !== 'clips' && tab !== 'markers') return;
     if (this.tab === tab) return;
     this.tab = tab;
-    this.render();
+    this._tablist?.sync(tab);
+    this.render({ skipRecompute: !this._entriesStale });
   }
 
   setOpen(open, { focusInput = false } = {}) {
@@ -1055,7 +1144,7 @@ export class TimelineIndex {
     this.editor?.applyFilterDimming?.();
   }
 
-  recompute() {
+  recompute({ renderIndex = null, described = null } = {}) {
     const editor = this.editor;
     const state = editor?.state;
     if (!state) {
@@ -1064,17 +1153,26 @@ export class TimelineIndex {
       this._lastMarkers = [];
       this._lastMatchedMarkers = [];
       this._lastMatchSet = null;
+      this._entriesStale = false;
       return;
     }
-    const renderIndex = model.buildAudioIndex(state);
-    const connectedObj = editor.host?.connected?.() ?? {};
-    const connected = editor.connectedSets?.(connectedObj) ?? null;
-    const context = editor.host?.context?.() ?? 0;
+    const rIndex = renderIndex ?? model.buildAudioIndex(state);
+    let describeFn = null;
+    if (Array.isArray(described)) {
+      describeFn = (idx) => described[idx] ?? null;
+    } else {
+      const connectedObj = editor.host?.connected?.() ?? {};
+      const connected = editor.connectedSets?.(connectedObj) ?? null;
+      const context = editor.host?.context?.() ?? 0;
+      if (connected) {
+        describeFn = (idx) => editor.describe?.(idx, connected, context, rIndex);
+      }
+    }
     this._lastEntries = buildClipIndexEntries(state, {
       statusOf: (box) => editor.statusOf?.(box) ?? null,
-      describe: connected ? (idx) => editor.describe?.(idx, connected, context, renderIndex) : null,
+      describe: describeFn,
       stale: Boolean(editor.stale),
-      trackIndex: renderIndex.trackIndex,
+      trackIndex: rIndex.trackIndex,
     });
     this._lastMatchedClips = filterClipEntries(this._lastEntries, this);
     this._lastMarkers = buildMarkerIndexEntries(state);
@@ -1082,11 +1180,34 @@ export class TimelineIndex {
     this._lastMatchSet = this.isFilterActive()
       ? new Set(this._lastMatchedClips.map((e) => e.id))
       : null;
+    this._entriesStale = false;
   }
 
-  render({ skipRecompute = false } = {}) {
-    if (!skipRecompute) this.recompute();
+  render({ skipRecompute = false, renderIndex = null, described = null } = {}) {
     const active = this.isFilterActive();
+    if (!this.open && !active) {
+      if (!skipRecompute) {
+        this._entriesStale = true;
+        this._lastMatchSet = null;
+      }
+      const state = this.editor?.state;
+      const totalClips = state?.boxes?.length ?? 0;
+      const totalMarkers = Array.isArray(state?.markers) ? state.markers.length : 0;
+      const countText = this.tab === 'markers'
+        ? `${totalMarkers} ${totalMarkers === 1 ? 'marker' : 'markers'}`
+        : `${totalClips} ${totalClips === 1 ? 'clip' : 'clips'}`;
+      for (const bar of this._bars) {
+        setText(bar.count, countText);
+        bar.count.classList.toggle('is-filtered', false);
+        bar.toggle.setAttribute('aria-pressed', 'false');
+        bar.toggle.setAttribute('aria-expanded', 'false');
+      }
+      return;
+    }
+
+    if (!skipRecompute || this._entriesStale) {
+      this.recompute({ renderIndex, described });
+    }
     const totalClips = this._lastEntries.length;
     const matchedClips = this._lastMatchedClips.length;
     const totalMarkers = this._lastMarkers.length;
@@ -1105,8 +1226,8 @@ export class TimelineIndex {
     }
 
     // Update drawer tabs & header actions
+    this._tablist?.sync(this.tab);
     for (const [key, rec] of Object.entries(this._tabButtons)) {
-      rec.btn.setAttribute('aria-selected', String(this.tab === key));
       setText(rec.cnt, key === 'clips'
         ? (active ? `${matchedClips}/${totalClips}` : String(totalClips))
         : (this.query.trim() ? `${matchedMarkers}/${totalMarkers}` : String(totalMarkers)));
@@ -1136,33 +1257,16 @@ export class TimelineIndex {
       btn.setAttribute('aria-pressed', String(this.joinKinds.has(pill.id)));
     }
 
-    // Sync @mention pills
-    const availableMentions = collectTimelineMentions(this.editor?.state);
-    for (const activeMention of this.mentions) {
-      if (!availableMentions.includes(activeMention)) availableMentions.push(activeMention);
+    // Sync @mention pills derived from _lastEntries (preserving DOM & focus)
+    const mentionSet = new Set();
+    for (const entry of this._lastEntries) {
+      for (const token of entry.mentions) mentionSet.add(token);
     }
-    if (availableMentions.length) {
-      this.mentionRowEl.hidden = false;
-      const mentionNodes = [el('span', 'h3cti-pill-label', 'Cast / @')];
-      for (const token of availableMentions) {
-        const btn = el('button', 'h3cti-pill', token);
-        btn.type = 'button';
-        btn.dataset.mentionFilter = token;
-        btn.setAttribute('aria-pressed', String(this.mentions.has(token)));
-        btn.addEventListener('click', (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          this.toggleMention(token);
-        });
-        mentionNodes.push(btn);
-      }
-      this.mentionRowEl.replaceChildren(...mentionNodes);
-    } else {
-      this.mentionRowEl.hidden = true;
-      this.mentionRowEl.replaceChildren();
-    }
+    for (const activeMention of this.mentions) mentionSet.add(activeMention);
+    const availableMentions = [...mentionSet].sort((a, b) => a.localeCompare(b));
+    this._syncMentionPills(availableMentions);
 
-    // Render chronological rows
+    // Render chronological rows (reusing DOM nodes to preserve focus)
     if (this.tab === 'markers') {
       this._renderMarkerRows();
     } else {
@@ -1170,22 +1274,107 @@ export class TimelineIndex {
     }
   }
 
+  _syncMentionPills(availableMentions) {
+    if (!availableMentions.length) {
+      this.mentionRowEl.hidden = true;
+      if (this._mentionKeySig !== '') {
+        this._mentionKeySig = '';
+        this.mentionRowEl.replaceChildren();
+        this._mentionButtons.clear();
+      }
+      return;
+    }
+    this.mentionRowEl.hidden = false;
+    const nextSig = availableMentions.join('\0');
+    const nodes = [this._mentionLabel];
+    const nextSet = new Set(availableMentions);
+    for (const token of availableMentions) {
+      let btn = this._mentionButtons.get(token);
+      if (!btn) {
+        btn = el('button', 'h3cti-pill', token);
+        btn.type = 'button';
+        btn.dataset.mentionFilter = token;
+        btn.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.toggleMention(token);
+        });
+        this._mentionButtons.set(token, btn);
+      }
+      btn.setAttribute('aria-pressed', String(this.mentions.has(token)));
+      nodes.push(btn);
+    }
+    for (const existing of [...this._mentionButtons.keys()]) {
+      if (!nextSet.has(existing)) this._mentionButtons.delete(existing);
+    }
+    if (nextSig !== this._mentionKeySig) {
+      const focused = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedToken = focused && this.mentionRowEl.contains?.(focused)
+        ? focused.dataset?.mentionFilter ?? null
+        : null;
+      this._mentionKeySig = nextSig;
+      this.mentionRowEl.replaceChildren(...nodes);
+      if (focusedToken) {
+        const nextBtn = this._mentionButtons.get(focusedToken);
+        if (nextBtn && document.activeElement !== nextBtn) nextBtn.focus?.();
+      }
+    }
+  }
+
+  _getOrCreateClipRow(entry) {
+    let rec = this._clipRows.get(entry.id);
+    if (!rec) {
+      const item = el('div', 'h3cti-item');
+      item.setAttribute('role', 'listitem');
+      const row = el('button', 'h3cti-row is-clip');
+      row.type = 'button';
+      const top = el('div', 'h3cti-row-top');
+      const dot = el('span', 'h3cti-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      const num = el('span', 'h3cti-num');
+      const tc = el('span', 'h3cti-tc');
+      const dur = el('span', 'h3cti-dur');
+      const joinBadge = el('span', 'h3cti-join-badge');
+      const warn = el('span', 'h3cti-warn-badge', '⚠');
+      warn.title = 'Clip has seam, continuity, or validation warning';
+      warn.hidden = true;
+      top.append(dot, num, tc, dur, joinBadge, warn);
+      const preview = el('div', 'h3cti-row-preview');
+      row.append(top, preview);
+      row.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const idx = Number(row.dataset.clipIndex);
+        if (Number.isInteger(idx) && idx >= 0) this.editor?.jumpToClip?.(idx);
+      });
+      item.append(row);
+      rec = { item, row, dot, num, tc, dur, joinBadge, warn, preview };
+      this._clipRows.set(entry.id, rec);
+    }
+    return rec;
+  }
+
   _renderClipRows() {
     const entries = this._lastMatchedClips;
     if (!entries.length) {
-      const empty = el('div', 'h3cti-empty', this._lastEntries.length
+      const msg = this._lastEntries.length
         ? 'No clips match the active search or filters.'
-        : 'No clips in this timeline.');
-      this.listEl.replaceChildren(empty);
+        : 'No clips in this timeline.';
+      const sig = `empty:clips:${msg}`;
+      if (this._listKeySig !== sig) {
+        this._listKeySig = sig;
+        this.listEl.replaceChildren(el('div', 'h3cti-empty', msg));
+      }
       return;
     }
     const span = Math.max(1, Math.round(this.editor?.span ?? this.editor?.defaultSpan?.() ?? 1));
     const selectedIds = this.editor?.selectedIds ?? new Set();
     const selectedIdx = this.editor?.selected ?? -1;
-    const rows = entries.map((entry) => {
-      const row = el('button', 'h3cti-row is-clip');
-      row.type = 'button';
-      row.setAttribute('role', 'listitem');
+    const nextIds = new Set();
+    const items = entries.map((entry) => {
+      nextIds.add(entry.id);
+      const rec = this._getOrCreateClipRow(entry);
+      const { item, row, dot, num, tc, dur, joinBadge, warn, preview } = rec;
       row.dataset.clipId = entry.id;
       row.dataset.clipIndex = String(entry.index);
       row.dataset.status = entry.status;
@@ -1193,65 +1382,111 @@ export class TimelineIndex {
       const isSelected = entry.index === selectedIdx || selectedIds.has(entry.id);
       row.classList.toggle('is-selected', isSelected);
 
-      const top = el('div', 'h3cti-row-top');
-      const dot = el('span', `h3cti-dot ${entry.status}`);
-      dot.setAttribute('aria-hidden', 'true');
-      const num = el('span', 'h3cti-num', `#${entry.number}`);
-      const tc = el('span', 'h3cti-tc', formatShortTimecode(entry.startFrame, model.FPS));
+      const dotClass = `h3cti-dot ${entry.status}`;
+      if (dot.className !== dotClass) dot.className = dotClass;
+      setText(num, `#${entry.number}`);
+      setText(tc, formatShortTimecode(entry.startFrame, model.FPS));
       tc.title = formatTimecode(entry.startFrame, span, model.FPS);
-      const dur = el('span', 'h3cti-dur', `${entry.durationSec} s`);
-      const joinBadge = el('span', `h3cti-join-badge is-${entry.joinKind}`, JOIN_LABELS[entry.joinKind] ?? entry.joinKind);
-      top.append(dot, num, tc, dur, joinBadge);
-      if (entry.hasWarning || entry.hasProblem) {
-        const warn = el('span', 'h3cti-warn-badge', '⚠');
-        warn.title = 'Clip has seam, continuity, or validation warning';
-        top.append(warn);
-      }
-
-      const preview = el('div', 'h3cti-row-preview', entry.promptPreview);
-      row.append(top, preview);
-      row.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        this.editor?.jumpToClip?.(entry.index);
-      });
-      return row;
+      setText(dur, `${entry.durationSec} s`);
+      const joinClass = `h3cti-join-badge is-${entry.joinKind}`;
+      if (joinBadge.className !== joinClass) joinBadge.className = joinClass;
+      setText(joinBadge, JOIN_LABELS[entry.joinKind] ?? entry.joinKind);
+      warn.hidden = !(entry.hasWarning || entry.hasProblem);
+      setText(preview, entry.promptPreview);
+      return item;
     });
-    this.listEl.replaceChildren(...rows);
+    for (const id of [...this._clipRows.keys()]) {
+      if (!nextIds.has(id)) this._clipRows.delete(id);
+    }
+    const nextSig = `clips:${entries.map((e) => e.id).join('\0')}`;
+    if (this._listKeySig !== nextSig) {
+      const focused = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedClipId = focused && this.listEl.contains?.(focused)
+        ? focused.dataset?.clipId ?? null
+        : null;
+      this._listKeySig = nextSig;
+      this.listEl.replaceChildren(...items);
+      if (focusedClipId) {
+        const nextRow = this._clipRows.get(focusedClipId)?.row;
+        if (nextRow && document.activeElement !== nextRow) nextRow.focus?.();
+      }
+    }
   }
 
-  _renderMarkerRows() {
-    const markers = this._lastMatchedMarkers;
-    if (!markers.length) {
-      const empty = el('div', 'h3cti-empty', this._lastMarkers.length
-        ? 'No markers match the active search.'
-        : 'No markers on this timeline yet. Press M to add one.');
-      this.listEl.replaceChildren(empty);
-      return;
-    }
-    const rows = markers.map((marker) => {
+  _getOrCreateMarkerRow(marker) {
+    const key = marker.id || `f:${marker.frame}`;
+    let rec = this._markerRows.get(key);
+    if (!rec) {
+      const item = el('div', 'h3cti-item');
+      item.setAttribute('role', 'listitem');
       const row = el('button', 'h3cti-row is-marker');
       row.type = 'button';
-      row.setAttribute('role', 'listitem');
-      row.dataset.markerId = marker.id;
-      row.dataset.frame = String(marker.frame);
-
       const top = el('div', 'h3cti-row-top');
       const dot = el('span', 'h3cti-marker-dot');
-      dot.style.setProperty?.('--h3cti-marker-color', marker.color);
-      const tc = el('span', 'h3cti-tc', marker.timecode);
-      const frameLbl = el('span', 'h3cti-dur', `f${marker.frame}`);
-      const label = el('span', 'h3cti-marker-label', marker.label || `Marker at f${marker.frame}`);
+      dot.setAttribute('aria-hidden', 'true');
+      const tc = el('span', 'h3cti-tc');
+      const frameLbl = el('span', 'h3cti-dur');
+      const label = el('span', 'h3cti-marker-label');
       top.append(dot, tc, frameLbl, label);
       row.append(top);
       row.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        this.editor?.jumpToMarker?.(marker.frame);
+        const frame = Number(row.dataset.frame);
+        if (Number.isFinite(frame)) this.editor?.jumpToMarker?.(frame);
       });
-      return row;
+      item.append(row);
+      rec = { item, row, dot, tc, frameLbl, label };
+      this._markerRows.set(key, rec);
+    }
+    return { key, rec };
+  }
+
+  _renderMarkerRows() {
+    const markers = this._lastMatchedMarkers;
+    if (!markers.length) {
+      const msg = this._lastMarkers.length
+        ? 'No markers match the active search.'
+        : 'No markers on this timeline yet. Press M to add one.';
+      const sig = `empty:markers:${msg}`;
+      if (this._listKeySig !== sig) {
+        this._listKeySig = sig;
+        this.listEl.replaceChildren(el('div', 'h3cti-empty', msg));
+      }
+      return;
+    }
+    const nextKeys = new Set();
+    const keys = [];
+    const items = markers.map((marker) => {
+      const { key, rec } = this._getOrCreateMarkerRow(marker);
+      nextKeys.add(key);
+      keys.push(key);
+      const { item, row, dot, tc, frameLbl, label } = rec;
+      row.dataset.markerId = marker.id;
+      row.dataset.frame = String(marker.frame);
+      dot.style.setProperty?.('--h3cti-marker-color', marker.color);
+      setText(tc, marker.timecode);
+      setText(frameLbl, `f${marker.frame}`);
+      setText(label, marker.label || `Marker at f${marker.frame}`);
+      row.title = marker.notes || '';
+      return item;
     });
-    this.listEl.replaceChildren(...rows);
+    for (const k of [...this._markerRows.keys()]) {
+      if (!nextKeys.has(k)) this._markerRows.delete(k);
+    }
+    const nextSig = `markers:${keys.join('\0')}`;
+    if (this._listKeySig !== nextSig) {
+      const focused = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusedMarkerKey = focused && this.listEl.contains?.(focused)
+        ? (focused.dataset?.markerId || (focused.dataset?.frame ? `f:${focused.dataset.frame}` : null))
+        : null;
+      this._listKeySig = nextSig;
+      this.listEl.replaceChildren(...items);
+      if (focusedMarkerKey) {
+        const nextRow = this._markerRows.get(focusedMarkerKey)?.row;
+        if (nextRow && document.activeElement !== nextRow) nextRow.focus?.();
+      }
+    }
   }
 
   destroy() {
@@ -1259,5 +1494,7 @@ export class TimelineIndex {
       clearTimeout(this._searchTimer);
       this._searchTimer = null;
     }
+    this._tablist?.destroy?.();
+    this._tablist = null;
   }
 }

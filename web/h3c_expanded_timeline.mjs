@@ -2468,10 +2468,13 @@ export class ExpandedTimeline {
       this.viewportEl.style?.setProperty?.('--h3ct-zoom', String(this.zoom));
       this._lastVpWidth = this.viewportEl.clientWidth || 0;
       this._lastVpHeight = this.root.clientHeight || this.viewportEl.clientHeight || 0;
-      if (changed && render) this.render();
-      else this._syncLivePreviewDom();
-      this.editor?.timelineIndex?.render?.();
-      this.applyFilterDimming();
+      if (changed && render) {
+        this.render();
+      } else {
+        this._syncLivePreviewDom();
+        this.editor?.timelineIndex?.render?.();
+        this.applyFilterDimming();
+      }
     } else if (changed) {
       this.editor?.timelineIndex?.render?.();
     }
@@ -2487,10 +2490,13 @@ export class ExpandedTimeline {
       rec.card.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
     }
     for (const [id, rec] of this._promptNodes.entries()) {
+      if (rec?.kind === 'bridge') continue;
       const cell = rec?.cell ?? rec;
       if (!cell?.classList) continue;
-      const dimmed = Boolean(matchSet && id && !matchSet.has(id));
+      const boxId = rec?.boxId ?? id;
+      const dimmed = Boolean(matchSet && boxId && !matchSet.has(boxId));
       cell.classList.toggle('is-dimmed', dimmed);
+      cell.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
     }
   }
 
@@ -3204,6 +3210,7 @@ export class ExpandedTimeline {
       && this._spans.items.reduce((n, it) => n + (it.kind === 'clip' ? 1 : 0), 0) === state.boxes.length
     ) {
       this._updateVisualMemoryAndSelection();
+      this.editor?.timelineIndex?.render?.({ skipRecompute: true });
       return;
     }
 
@@ -3247,6 +3254,8 @@ export class ExpandedTimeline {
       this._syncFooterAndEmptyLanes(state, spans);
       this.placePlayhead(this._playheadFrame);
       this._syncLivePreviewDom();
+      this.editor?.timelineIndex?.render?.({ renderIndex });
+      this.applyFilterDimming();
 
       if (this._composerTarget) {
         const valid = this._composerTarget.kind === 'bridge'

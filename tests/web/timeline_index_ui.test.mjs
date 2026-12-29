@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs?v=0c9411b835d6';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
-import { Studio } from '../../web/h3c_studio.mjs';
+import { Studio, STUDIO_SHORTCUTS } from '../../web/h3c_studio.mjs';
 
 function setupDom() {
   installDom();
@@ -77,23 +78,23 @@ function setupDom() {
 }
 
 function makeDoc() {
-  return {
+  return model.parseState(JSON.stringify({
     version: 1,
     prompt: 'Cinematic night sequence',
     bible: {
-      characters: [{ id: 'ch_hero', name: 'Hero' }],
+      entities: [{ id: 'ent_hero', name: 'Hero', kind: 'character' }],
     },
     boxes: [
-      { id: 'b1', frames: 81, prompt: '@hero enters neon diner with @image1', cut: false, cast: { Hero: 'ch_hero' } },
+      { id: 'b1', frames: 81, prompt: '@hero enters neon diner with @image1', cut: false, cast: { Hero: 'ent_hero' } },
       { id: 'b2', frames: 81, prompt: 'Rain streaks on window glass', cut: true },
-      { id: 'b3', frames: 81, prompt: '@hero looks up at rooftop sign', cut: false, join: { kind: 'transition', note: 'Slow pan' }, cast: { Hero: 'ch_hero' } },
-      { id: 'b4', frames: 81, prompt: 'Harbor sunrise establishing shot', cut: true, new_scene: true },
+      { id: 'b3', frames: 81, prompt: '@hero looks up at rooftop sign', cut: false, join: { kind: 'transition', note: 'Slow pan' }, cast: { Hero: 'ent_hero' } },
+      { id: 'b4', frames: 81, prompt: '', cut: true, new_scene: true, imported: true, import_name: 'harbor_sunrise_01.mp4' },
     ],
     markers: [
       { id: 'm2', frame: 180, label: 'Review transition seam', color: '#6ea5ff' },
       { id: 'm1', frame: 36, label: 'Opening beat', color: '#f0b84a' },
     ],
-  };
+  }));
 }
 
 function makeStatus() {
@@ -259,6 +260,18 @@ test('Status pills, cut-mode pills, and Markers tab jump/seek work in both Compa
   assert.equal(expCards[0].classList.contains('is-dimmed'), true);
   assert.equal(expCards[3].classList.contains('is-dimmed'), false);
 
+  // Prompt cells are dimmed consistently with clip cards in Expanded Timeline
+  const expPromptCells = findAll(editor.expandedTimeline.promptRow, (n) => n.classList?.contains('h3cet-prompt-cell'));
+  assert.equal(expPromptCells.length, 4);
+  assert.equal(expPromptCells[0].classList.contains('is-dimmed'), true);
+  assert.equal(expPromptCells[3].classList.contains('is-dimmed'), false);
+
+  // Mutating state while Expanded Timeline is active updates Edit Index rows and counts
+  editor.state.boxes.push({ id: 'b5', frames: 81, prompt: 'New night scene', cut: true, new_scene: true, seed: 5 });
+  editor.renderTrack();
+  rows = findAll(editor.timelineIndex.listEl, (n) => n.classList?.contains('h3cti-row'));
+  assert.deepEqual(rows.map((r) => r.dataset.clipId), ['b4', 'b5']);
+
   // Switch to Markers tab -> sorted by frame, clicking seeks to marker.frame
   const markersTab = findAll(editor.timelineIndex.drawerEl, (n) => n.dataset?.tab === 'markers')[0];
   click(markersTab);
@@ -344,4 +357,134 @@ test('Studio binds Cmd/Ctrl+F to focus search + open drawer and Escape dismisses
 
   studio.giveBack();
   assert.ok(editor.timelineIndex.compactBar.parentNode, 'giveBack restores searchBar');
+});
+
+test('ARIA semantics, unique drawer IDs, bindTablist keyboard nav, and focus preservation on render', () => {
+  const { editor: editorA } = makeEditor();
+  const { editor: editorB } = makeEditor();
+
+  // Unique per-instance drawer IDs
+  assert.notEqual(editorA.timelineIndex.drawerEl.id, editorB.timelineIndex.drawerEl.id);
+  const toggleA = findAll(editorA.timelineIndex.compactBar, (n) => n.dataset?.action === 'toggle-index')[0];
+  assert.equal(toggleA.getAttribute('aria-controls'), editorA.timelineIndex.drawerEl.id);
+
+  editorA.timelineIndex.setOpen(true);
+
+  // role="listitem" is on wrapper div, NOT directly on <button>
+  const rowButtons = findAll(editorA.timelineIndex.listEl, (n) => n.classList?.contains('h3cti-row'));
+  assert.equal(rowButtons.length, 4);
+  for (const btn of rowButtons) {
+    assert.equal(btn.tagName, 'BUTTON');
+    assert.equal(btn.getAttribute('role'), null, 'button must not override its role with listitem');
+    assert.equal(btn.parentNode.getAttribute('role'), 'listitem', 'button is wrapped in role="listitem"');
+  }
+
+  // Focus is preserved on clip row and @mention pill across re-render/click
+  const firstRow = rowButtons[0];
+  firstRow.focus();
+  assert.equal(document.activeElement, firstRow);
+  editorA.timelineIndex.render();
+  assert.equal(document.activeElement, firstRow, 're-render must preserve focused row element');
+  assert.equal(findAll(editorA.timelineIndex.listEl, (n) => n.classList?.contains('h3cti-row'))[0], firstRow);
+
+  const heroPill = findAll(editorA.timelineIndex.mentionRowEl, (n) => n.dataset?.mentionFilter === '@hero')[0];
+  assert.ok(heroPill);
+  heroPill.focus();
+  click(heroPill);
+  assert.equal(document.activeElement, heroPill, 'toggling @mention pill preserves focus');
+  assert.equal(heroPill.getAttribute('aria-pressed'), 'true');
+
+  // bindTablist wires tabpanel, aria-controls, aria-labelledby, roving tabIndex, and ArrowRight
+  const clipsTab = editorA.timelineIndex._tabButtons.clips.btn;
+  const markersTab = editorA.timelineIndex._tabButtons.markers.btn;
+  assert.equal(editorA.timelineIndex.panelEl.getAttribute('role'), 'tabpanel');
+  assert.equal(clipsTab.getAttribute('aria-controls'), editorA.timelineIndex.panelEl.id);
+  assert.equal(editorA.timelineIndex.panelEl.getAttribute('aria-labelledby'), clipsTab.id);
+  assert.equal(clipsTab.tabIndex, 0);
+  assert.equal(markersTab.tabIndex, -1);
+
+  clipsTab.focus();
+  keydown(clipsTab, 'ArrowRight');
+  assert.equal(editorA.timelineIndex.tab, 'markers');
+  assert.equal(markersTab.getAttribute('aria-selected'), 'true');
+  assert.equal(markersTab.tabIndex, 0);
+  assert.equal(clipsTab.tabIndex, -1);
+  assert.equal(editorA.timelineIndex.panelEl.getAttribute('aria-labelledby'), markersTab.id);
+});
+
+test('Escape inside debounce window cancels timer and clears input; Cmd/Ctrl+F respects focusPage, mobilePage, and STUDIO_SHORTCUTS', async () => {
+  const { editor } = makeEditor();
+  editor.timelineIndex.debounceMs = 60;
+  editor.timelineIndex.setOpen(true);
+  const input = findAll(editor.timelineIndex.compactBar, (n) => n.classList?.contains('h3cti-search'))[0];
+
+  // Type text (pending debounce, query still empty) then press Escape immediately
+  input.value = 'rooftop';
+  input.dispatchEvent({ type: 'input', bubbles: true });
+  assert.equal(editor.timelineIndex.query, '');
+  const esc1 = keydown(input, 'Escape');
+  assert.equal(esc1.defaultPrevented, true);
+  assert.equal(input.value, '');
+  assert.equal(editor.timelineIndex.query, '');
+
+  // Wait past debounce window to ensure stale timer was cancelled
+  await new Promise((r) => setTimeout(r, 85));
+  assert.equal(editor.timelineIndex.query, '', 'cancelled debounce timer must not apply stale query');
+
+  // Standalone Escape when empty bubbles to editor.root and blurs input
+  input.focus();
+  assert.equal(document.activeElement, input);
+  keydown(input, 'Escape');
+  assert.notEqual(document.activeElement, input, 'standalone Escape blurs empty search input');
+
+  // Studio Cmd/Ctrl+F guards on focusPage & non-timeline mobile tabs
+  const studio = new Studio();
+  const savedWrap = document.createElement('div');
+  const savedBar = document.createElement('div');
+  savedWrap.append(savedBar);
+  studio.host = { editor, savedBar, hasVideo: () => true, watch: () => null, sync: () => {} };
+  studio.borrow();
+  document.body.append(studio.root);
+
+  // In Studio, Escape when empty bubbles to Studio.key() which blurs input and focuses studio.root
+  input.focus();
+  assert.equal(document.activeElement, input);
+  keydown(input, 'Escape');
+  assert.equal(document.activeElement, studio.root, 'empty search bubbles Escape to Studio.key() and focuses studio.root');
+
+  const fireCtrlF = () => {
+    let prevented = false;
+    studio.key({
+      type: 'keydown',
+      key: 'f',
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      repeat: false,
+      target: studio.root,
+      preventDefault() { prevented = true; },
+      stopPropagation() {},
+    });
+    return prevented;
+  };
+
+  studio.focusPage = 'story';
+  assert.equal(fireCtrlF(), false, 'Cmd/Ctrl+F must not hijack browser find on focusPage');
+  studio.focusPage = null;
+
+  studio.mobileMedia = { matches: true };
+  studio.mobilePage = 'viewer';
+  assert.equal(fireCtrlF(), false, 'Cmd/Ctrl+F must not hijack browser find on hidden mobile tab');
+  studio.mobilePage = 'timeline';
+  assert.equal(fireCtrlF(), true, 'Cmd/Ctrl+F works on mobile timeline tab');
+
+  // STUDIO_SHORTCUTS documents Ctrl/Cmd+F
+  const allShortcuts = STUDIO_SHORTCUTS.flatMap((g) => g.items);
+  assert.ok(
+    allShortcuts.some((item) => item.keys.includes('Ctrl/Cmd') && item.keys.includes('F')),
+    'STUDIO_SHORTCUTS documents Ctrl/Cmd+F',
+  );
+
+  studio.giveBack();
 });
