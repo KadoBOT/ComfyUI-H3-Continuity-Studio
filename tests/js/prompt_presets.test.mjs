@@ -6,10 +6,12 @@ import {
   BUILTIN_PROMPT_PRESETS,
   applyPresetToLegacyPrompt,
   applyPresetToSpec,
+  deletePromptPreset,
   extractPresetFieldsFromClip,
   fetchPromptPresets,
   filterPresets,
   presetFieldBadges,
+  savePromptPreset,
 } from '../../web/h3c_prompt_presets.mjs';
 import {PromptPresetsBar} from '../../web/h3c_prompt_presets_bar.mjs';
 import {compilePromptSpec, createEmptyPromptSpec, lintPromptSpec} from '../../web/h3c_prompt_spec.mjs';
@@ -492,6 +494,60 @@ test('PromptPresetsBar Escape handler closes open popover from root and ignores 
   assert.equal(stopped, 1);
   assert.equal(prevented, 1);
   assert.equal(triggerFocused, 1);
+});
+
+test('prompt preset helpers surface structured storage errors and sanitize raw HTTP 500 bodies', async () => {
+  const busyFetch = async () => ({
+    ok: false,
+    status: 503,
+    headers: new Headers({'Retry-After': '1'}),
+    text: async () => JSON.stringify({
+      ok: false,
+      error: 'Studio storage is temporarily busy. Please try again in a moment.',
+      error_code: 'storage_busy',
+      retryable: true,
+    }),
+  });
+  await assert.rejects(
+    () => savePromptPreset(busyFetch, {title: 'Look', fields: {style: '35mm'}}),
+    (err) => {
+      assert.equal(err.status, 503);
+      assert.equal(err.error_code, 'storage_busy');
+      assert.equal(err.retryable, true);
+      assert.match(err.message, /temporarily busy/i);
+      return true;
+    },
+  );
+
+  const rawText500 = async () => ({
+    ok: false,
+    status: 500,
+    text: async () => '500 Internal Server Error\n\nServer got itself in trouble\nsqlite3.OperationalError: database is locked',
+  });
+  await assert.rejects(
+    () => fetchPromptPresets(rawText500),
+    (err) => {
+      assert.equal(err.status, 500);
+      assert.doesNotMatch(err.message, /Server got itself in trouble|sqlite3/i);
+      assert.match(err.message, /internal error/i);
+      return true;
+    },
+  );
+
+  const html500 = async () => ({
+    ok: false,
+    status: 500,
+    text: async () => '<html><body><h1>500 Internal Server Error</h1><p>readonly database</p></body></html>',
+  });
+  await assert.rejects(
+    () => deletePromptPreset(html500, 'preset_1'),
+    (err) => {
+      assert.equal(err.status, 500);
+      assert.doesNotMatch(err.message, /<html|<h1>|readonly database/i);
+      assert.match(err.message, /internal error/i);
+      return true;
+    },
+  );
 });
 
 test('TimelineEditor mounts one shared presets bar above both prompt modes, applies & undoes on raw-text clips, and never duplicates', async () => {

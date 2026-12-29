@@ -3,16 +3,16 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=da335b074d8c';
+import * as model from './h3c_timeline_model.mjs?v=a353f7fdd5bc';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=9421dc17d177';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=a9706fef6880';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=3046854160a6';
-import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=3f481134f879';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=241e5d5ec826';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
@@ -793,7 +793,7 @@ export class PatchInspector {
       return updated;
     } catch (error) {
       if (isCurrent) {
-        this.note = {text: error?.message ?? String(error), problem: true};
+        this.note = {text: formatUserError(error), problem: true};
         this.render();
       }
       return null;
@@ -1082,7 +1082,7 @@ export class PatchInspector {
       return res;
     } catch (error) {
       if (this._targetKey() === reqKey) {
-        setText(this.aiNoteEl, error?.message ?? String(error));
+        setText(this.aiNoteEl, formatUserError(error, 'Could not draft the chunk edit. Try again.'));
         this.aiNoteEl.classList.add('problem');
         this.aiNoteEl.hidden = false;
       }
@@ -1294,7 +1294,7 @@ export class PatchInspector {
       });
       res = await resp.json();
     } else {
-      throw new Error('Frame extraction endpoint is unavailable.');
+      throw new Error('Frame extraction is unavailable right now. Check that ComfyUI is running and try again.');
     }
     if (!res?.ok || !res.file?.filename) {
       throw new Error(res?.error || `Could not extract frame f${frame}.`);
@@ -1357,7 +1357,7 @@ export class PatchInspector {
       this._kfNotes.set(noteKey, {text: `Downloaded frame f${k}.`, problem: false});
       return extracted.file;
     } catch (error) {
-      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: formatUserError(error, 'Could not extract frame. Try again.'), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -1437,7 +1437,9 @@ export class PatchInspector {
         this._kfNotes.set(noteKey, {text: `Guide still ready for f${k}.`, problem: false});
       } else if (effectiveReceipt?.state === 'failed' || effectiveReceipt?.state === 'cancelled') {
         this._kfNotes.set(noteKey, {
-          text: effectiveReceipt.error || `Still generation ${effectiveReceipt.state}.`,
+          text: effectiveReceipt.error
+            ? formatUserError(effectiveReceipt.error, `Still generation ${effectiveReceipt.state}.`)
+            : `Still generation ${effectiveReceipt.state}.`,
           problem: true,
         });
       } else {
@@ -1451,7 +1453,7 @@ export class PatchInspector {
       }
       return receipt;
     } catch (error) {
-      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: formatUserError(error, 'Could not generate guide still. Try again.'), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -1487,7 +1489,7 @@ export class PatchInspector {
         }
         imported = data.file;
       } else {
-        throw new Error('Still import endpoint is unavailable.');
+        throw new Error('Still upload is unavailable right now. Check that ComfyUI is running and try again.');
       }
       if (!imported?.filename) throw new Error('Imported still descriptor is missing filename.');
       const live = this._resolveTarget(reqBoxId, reqPatchId);
@@ -1500,7 +1502,7 @@ export class PatchInspector {
       this._kfNotes.set(noteKey, {text: 'Uploaded retouched guide still.', problem: false});
       return imported;
     } catch (error) {
-      this._kfNotes.set(noteKey, {text: error?.message ?? String(error), problem: true});
+      this._kfNotes.set(noteKey, {text: formatUserError(error, 'Could not upload guide still. Try again.'), problem: true});
       return null;
     } finally {
       if (ticket === this._kfTicket) this._kfBusy = false;
@@ -2458,7 +2460,7 @@ export class PatchInspector {
         }
         compiled = data.spatial_mask;
       } else {
-        throw new Error('Mask-from-boxes endpoint is unavailable.');
+        throw new Error('Region lock compilation is unavailable right now. Check that ComfyUI is running and try again.');
       }
       if (!compiled?.file?.filename) {
         throw new Error('Compiled box mask is missing file metadata.');
@@ -2474,7 +2476,7 @@ export class PatchInspector {
       });
       return compiled;
     } catch (error) {
-      this._maskNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      this._maskNotes.set(reqKey, {text: formatUserError(error, 'Could not compile region lock mask. Try again.'), problem: true});
       return null;
     } finally {
       if (ticket === this._boxMaskCompileTicket) this._maskBusy = false;
@@ -2688,7 +2690,7 @@ export class PatchInspector {
         }
         uploaded = data.file;
       } else {
-        throw new Error('Spatial mask upload endpoint is unavailable.');
+        throw new Error('Spatial mask upload is unavailable right now. Check that ComfyUI is running and try again.');
       }
       if (!uploaded?.filename) throw new Error('Uploaded spatial mask descriptor is missing filename.');
       const live = this._resolveTarget(reqBoxId, reqPatchId);
@@ -2779,7 +2781,7 @@ export class PatchInspector {
       );
       return uploaded;
     } catch (error) {
-      this._maskNotes.set(reqKey, {text: error?.message ?? String(error), problem: true});
+      this._maskNotes.set(reqKey, {text: formatUserError(error, 'Could not save spatial mask. Try again.'), problem: true});
       return null;
     } finally {
       if (ticket === this._maskTicket) this._maskBusy = false;
@@ -3162,7 +3164,7 @@ export class PatchInspector {
           ctx.editor.inspectClip?.();
         }
       } catch (error) {
-        this.note = {text: error?.message ?? String(error), problem: true};
+        this.note = {text: formatUserError(error, 'Could not promote patch. Try again.'), problem: true};
         this.render();
       }
     }, 'h3cp-promote-btn');
@@ -4878,13 +4880,16 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         statusText = readyNote.text;
         statusProblem = false;
       } else if (tracked?.state === 'failed' || tracked?.state === 'cancelled') {
-        const errNote = {text: tracked.error || `Still generation ${tracked.state}.`, problem: true};
+        const errNote = {
+          text: tracked.error ? formatUserError(tracked.error, `Still generation ${tracked.state}.`) : `Still generation ${tracked.state}.`,
+          problem: true,
+        };
         inspector._kfNotes.set(noteKey, errNote);
         statusText = errNote.text;
         statusProblem = true;
       } else if (tracked) {
         if (tracked.error) {
-          statusText = tracked.error;
+          statusText = formatUserError(tracked.error, 'Still generation failed. Try again.');
           statusProblem = true;
         } else {
           statusText = `Still generation ${tracked.state} — will attach automatically when complete.`;
@@ -4904,7 +4909,9 @@ PatchInspector.registerKindSection('keyframe_chunk', {
           && (!pendingReceipt.prompt_id || pendingReceipt.prompt_id !== dismissedId)) {
         const isErr = pendingReceipt.state === 'failed' || pendingReceipt.state === 'cancelled' || Boolean(pendingReceipt.error);
         statusText = isErr
-          ? (pendingReceipt.error || `Still generation ${pendingReceipt.state}.`)
+          ? (pendingReceipt.error
+            ? formatUserError(pendingReceipt.error, `Still generation ${pendingReceipt.state}.`)
+            : `Still generation ${pendingReceipt.state}.`)
           : `Still generation ${pendingReceipt.state} — will attach automatically when complete.`;
         statusProblem = isErr;
       }
