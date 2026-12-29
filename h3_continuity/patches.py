@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from . import timing
+from . import timing, visual_boxes
 from .timing import AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP
 
 FEATURE = "clip-edits-1"
@@ -777,6 +777,26 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
     patch_copy["spatial_mask"] = next_mask
 
 
+def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
+    """Rebase `patch_copy["visual_boxes"]` onto `[keep_in, keep_out)` shifted by `-shift`."""
+    if not isinstance(patch_copy, dict):
+        return
+    raw_boxes = patch_copy.get("visual_boxes")
+    if not isinstance(raw_boxes, list) or not raw_boxes:
+        return
+    if not _is_int(keep_in) or not _is_int(keep_out) or keep_out <= keep_in:
+        return
+    rebased = visual_boxes.rebase_visual_boxes_for_range(
+        raw_boxes, keep_in, keep_out, shift=shift
+    )
+    patch_copy["visual_boxes"] = rebased
+    has_change = isinstance(rebased, list) and any(
+        isinstance(b, dict) and b.get("intent") == "change" for b in rebased
+    )
+    if not has_change and patch_copy.get("lock_to_boxes"):
+        patch_copy["lock_to_boxes"] = False
+
+
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
     """Validate and normalize `raw_box["patches"]`.
 
@@ -949,8 +969,28 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
                 if raw_mask is not None
                 else None
             )
+            raw_visual_boxes = item.get("visual_boxes")
+            if raw_visual_boxes is None:
+                parsed_visual_boxes = None
+            else:
+                validated_boxes = visual_boxes.validate_visual_boxes(
+                    raw_visual_boxes,
+                    min_frame=in_frame,
+                    max_frame=out_frame,
+                    label=f"patch {patch_id!r} visual_boxes",
+                )
+                parsed_visual_boxes = validated_boxes if validated_boxes else None
+            raw_lock_to_boxes = item.get("lock_to_boxes")
+            if raw_lock_to_boxes is None:
+                lock_to_boxes = False
+            elif type(raw_lock_to_boxes) is not bool:
+                raise ValueError(f"patch {patch_id!r} lock_to_boxes must be true or false")
+            else:
+                lock_to_boxes = raw_lock_to_boxes
         else:
             spatial_mask = None
+            parsed_visual_boxes = None
+            lock_to_boxes = False
 
         # Intentionally omit any `active_take` key: manifest["patches"] is the sole active truth.
         parsed.append({
@@ -976,6 +1016,8 @@ def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[
             "keyframe_guides": keyframe_guides,
             "gain_db": gain_db,
             "spatial_mask": spatial_mask,
+            "visual_boxes": parsed_visual_boxes,
+            "lock_to_boxes": lock_to_boxes,
         })
     return parsed
 

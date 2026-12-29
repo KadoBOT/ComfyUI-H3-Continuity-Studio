@@ -423,11 +423,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 delivery_fingerprint_key=delivery.delivery_fingerprint_key,
             )
             fake_ct = types.SimpleNamespace(fingerprint_payload=lambda x: ())
-            sys.modules["h3_continuity.cut_transitions"] = fake_ct
             fake_service = types.SimpleNamespace(authorize_sequence=lambda *a, **kw: None)
-            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-            sys.modules["h3_continuity.timeline_api.service"] = fake_service
-
             ns = {
                 "os": os,
                 "FULL_VIDEO_CRF": 16,
@@ -442,44 +438,50 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
                 "replacement_states": lambda *a, **kw: ([], [], ""),
                 "_check_cancelled": lambda c: None,
+                "_invalidate_disk_bytes_cache": lambda folder: None,
                 "read_request": lambda body: (parsed, tmp, {}, 0),
                 "status_test": lambda *a, **kw: (lambda idx, entry: idx == 0, lambda idx, entry: ""),
                 "_missing_media_error": lambda p, m: f"missing {sorted(m)}",
                 "_status": lambda *a, **kw: {"ok": True},
                 "_finish_status_timed_text": lambda status, parsed, context: status,
             }
-            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
-            req_build = funcs["request_video_build"]
+            with mock.patch.dict(sys.modules, {
+                "h3_continuity.cut_transitions": fake_ct,
+                "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                "h3_continuity.timeline_api.service": fake_service,
+            }):
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                req_build = funcs["request_video_build"]
 
-            # 1. Full timeline export fails because clip 2 & 3 are unrendered
-            res_full = req_build({"name": "demo", "quality": "master"})
-            self.assertFalse(res_full["ok"])
-            self.assertIn("Render every clip", res_full["error"])
-            self.assertEqual(len(rebuild_calls), 0)
+                # 1. Full timeline export fails because clip 2 & 3 are unrendered
+                res_full = req_build({"name": "demo", "quality": "master"})
+                self.assertFalse(res_full["ok"])
+                self.assertIn("Render every clip", res_full["error"])
+                self.assertEqual(len(rebuild_calls), 0)
 
-            # 2. Range [0, 24) covers only rendered clip 1 -> succeeds without blocking on clips 2 & 3!
-            res_range_ok = req_build({"name": "demo", "quality": "master", "in_frame": 0, "out_frame": 24})
-            self.assertTrue(res_range_ok["ok"], res_range_ok)
-            self.assertEqual(len(rebuild_calls), 1)
-            _, kw = rebuild_calls[0]
-            self.assertEqual(kw["delivery"]["in_frame"], 0)
-            self.assertEqual(kw["delivery"]["out_frame"], 24)
-            self.assertFalse(kw["delivery"]["is_default_mp4"])
-            self.assertFalse(kw["loop_trim"])
-            # Cached full_video record stays untouched
-            self.assertEqual(manifest["full_video"]["sources"], "cached-full-fp")
+                # 2. Range [0, 24) covers only rendered clip 1 -> succeeds without blocking on clips 2 & 3!
+                res_range_ok = req_build({"name": "demo", "quality": "master", "in_frame": 0, "out_frame": 24})
+                self.assertTrue(res_range_ok["ok"], res_range_ok)
+                self.assertEqual(len(rebuild_calls), 1)
+                _, kw = rebuild_calls[0]
+                self.assertEqual(kw["delivery"]["in_frame"], 0)
+                self.assertEqual(kw["delivery"]["out_frame"], 24)
+                self.assertFalse(kw["delivery"]["is_default_mp4"])
+                self.assertFalse(kw["loop_trim"])
+                # Cached full_video record stays untouched
+                self.assertEqual(manifest["full_video"]["sources"], "cached-full-fp")
 
-            # 3. Range [12, 36) overlaps unrendered clip 2 -> fails naming clip 2 without starting encode
-            res_range_blocked = req_build({"name": "demo", "quality": "master", "in_frame": 12, "out_frame": 36})
-            self.assertFalse(res_range_blocked["ok"])
-            self.assertIn("clip 2 (box_2)", res_range_blocked["error"])
-            self.assertEqual(len(rebuild_calls), 1)
+                # 3. Range [12, 36) overlaps unrendered clip 2 -> fails naming clip 2 without starting encode
+                res_range_blocked = req_build({"name": "demo", "quality": "master", "in_frame": 12, "out_frame": 36})
+                self.assertFalse(res_range_blocked["ok"])
+                self.assertIn("clip 2 (box_2)", res_range_blocked["error"])
+                self.assertEqual(len(rebuild_calls), 1)
 
-            # 4. Range exceeding timeline length -> fails with clear bounds error
-            res_range_oob = req_build({"name": "demo", "quality": "master", "in_frame": 0, "out_frame": 99})
-            self.assertFalse(res_range_oob["ok"])
-            self.assertIn("exceeds timeline length", res_range_oob["error"])
-            self.assertEqual(len(rebuild_calls), 1)
+                # 4. Range exceeding timeline length -> fails with clear bounds error
+                res_range_oob = req_build({"name": "demo", "quality": "master", "in_frame": 0, "out_frame": 99})
+                self.assertFalse(res_range_oob["ok"])
+                self.assertIn("exceeds timeline length", res_range_oob["error"])
+                self.assertEqual(len(rebuild_calls), 1)
 
     def test_request_video_build_passes_layout_spliced_for_earlier_inserting_bridge(self):
         parsed = _make_single_track_timeline((24, 24))
@@ -543,11 +545,6 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 soundtrack_sources=lambda st: (),
             )
             fake_media = types.SimpleNamespace(delivery_fingerprint_key=delivery.delivery_fingerprint_key)
-            sys.modules["h3_continuity.cut_transitions"] = types.SimpleNamespace(fingerprint_payload=lambda x: ())
-            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
-                authorize_sequence=lambda *a, **kw: None
-            )
             ns = {
                 "os": os,
                 "FULL_VIDEO_CRF": 16,
@@ -562,20 +559,26 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
                 "replacement_states": lambda *a, **kw: ([], [], ""),
                 "_check_cancelled": lambda c: None,
+                "_invalidate_disk_bytes_cache": lambda folder: None,
                 "read_request": lambda body: (parsed, tmp, {}, 0),
                 "status_test": lambda *a, **kw: (lambda idx, entry: idx == 1, lambda idx, entry: ""),
                 "_missing_media_error": lambda p, m: f"missing {sorted(m)}",
                 "_status": lambda *a, **kw: {"ok": True},
                 "_finish_status_timed_text": lambda status, parsed, context: status,
             }
-            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
-            res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
-            self.assertTrue(res["ok"], res)
-            self.assertEqual(len(rebuild_calls), 1)
-            args, kw = rebuild_calls[0]
-            # Positional arg 4 is use_spliced (empty for range fingerprinting); layout_spliced preserves insert_bridge.
-            self.assertEqual(args[4], [])
-            self.assertEqual(kw["layout_spliced"], [insert_bridge])
+            with mock.patch.dict(sys.modules, {
+                "h3_continuity.cut_transitions": types.SimpleNamespace(fingerprint_payload=lambda x: ()),
+                "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                "h3_continuity.timeline_api.service": types.SimpleNamespace(authorize_sequence=lambda *a, **kw: None),
+            }):
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(len(rebuild_calls), 1)
+                args, kw = rebuild_calls[0]
+                # Positional arg 4 is use_spliced (empty for range fingerprinting); layout_spliced preserves insert_bridge.
+                self.assertEqual(args[4], [])
+                self.assertEqual(kw["layout_spliced"], [insert_bridge])
 
     def test_multitrack_assemble_rows_audio_passes_movie_offset_for_continuous_soundtrack(self):
         doc = {
