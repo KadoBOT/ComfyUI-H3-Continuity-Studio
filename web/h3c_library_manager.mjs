@@ -457,8 +457,11 @@ export class LibraryManager {
     this.confirmState = null; // { kind: 'delete-projects' | 'delete-folder', projects?: [], folder?: string }
     this.statusMessage = '';
     this.statusIsError = false;
+    this._statusIsLoadError = false;
     this.loadError = null;
     this.requestSeq = 0;
+    this._sessionSeq = 0;
+    this._destroyed = false;
     this.searchTimer = null;
     this.loading = false;
     this.mutationLock = createAsyncLock();
@@ -515,6 +518,7 @@ export class LibraryManager {
     searchInput.setAttribute('aria-label', 'Search projects');
     searchInput.addEventListener('input', () => {
       this._closeMenu({restoreFocus: false});
+      this.clearStatus();
       const prevEmpty = !this.query.trim();
       this.query = searchInput.value;
       const nowEmpty = !this.query.trim();
@@ -582,6 +586,7 @@ export class LibraryManager {
     folderSelect.setAttribute('aria-label', 'Filter by folder');
     folderSelect.addEventListener('change', () => {
       this._closeMenu({restoreFocus: false});
+      this.clearStatus();
       this.folder = folderSelect.value;
       this.folderEditor = null;
       if (this.isFolderFirstMode()) {
@@ -631,6 +636,7 @@ export class LibraryManager {
     sortSelect.value = this.sort;
     sortSelect.addEventListener('change', () => {
       this._closeMenu({restoreFocus: false});
+      this.clearStatus();
       const match = SORTS.find(([key]) => key === sortSelect.value) ?? SORTS[0];
       this.sort = match[0];
       this.dir = match[1];
@@ -871,6 +877,7 @@ export class LibraryManager {
 
   dismissSubState() {
     if (this.renamingId) {
+      if (this.mutationLock.busy) return;
       this.renamingId = null;
       this.renderList();
       return;
@@ -914,6 +921,8 @@ export class LibraryManager {
   }
 
   async open() {
+    if (this._destroyed) return null;
+    this._sessionSeq += 1;
     if (this.mount && !this.dialog.parentNode) this.mount.append(this.dialog);
     this.expandedFolder = null;
     this.folder = '';
@@ -938,8 +947,8 @@ export class LibraryManager {
         initialFocus: () => this.searchInput,
         fallbackFocus: () => this.mount,
         beforeCancel: ({reason}) => {
+          if (this.confirmState && this.mutationLock.busy) return false;
           if ((reason === 'escape' || reason === 'cancel') && this.hasSubState()) {
-            if (this.confirmState && this.mutationLock.busy) return false;
             this.dismissSubState();
             return false;
           }
@@ -959,6 +968,7 @@ export class LibraryManager {
   }
 
   _cleanupState() {
+    this._sessionSeq += 1;
     this._totalDiskSeq += 1;
     this._totalDiskInFlight = false;
     this.datasetExportDialog?.close?.();
@@ -985,10 +995,44 @@ export class LibraryManager {
   }
 
   destroy() {
+    this._destroyed = true;
     this.close();
     this._unsubscribeMutationLock?.();
     this._unsubscribeMutationLock = null;
     this.dialog.remove();
+  }
+
+  _isActiveSession(sessionSeq) {
+    return !this._destroyed && this.isOpen && sessionSeq === this._sessionSeq;
+  }
+
+  _clearMutationErrorStatus() {
+    if (this.statusMessage && !this._statusIsLoadError) {
+      this.clearStatus();
+    }
+  }
+
+  _firstInteractiveListControl() {
+    if (!this.listEl) return null;
+    const candidates = this.listEl.querySelectorAll?.('.h3cl-main, .h3cl-folder-toggle, button') ?? [];
+    for (const node of candidates) {
+      if (node && !node.hidden && !node.disabled && node.isConnected !== false) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  _restoreFocusAfterRetry(origin) {
+    const retryTarget = origin === 'list'
+      ? (this.listEl?.querySelector?.('.h3cl-retry-btn') ?? this.statusBanner?.querySelector?.('.h3cl-retry-btn'))
+      : (this.statusBanner?.querySelector?.('.h3cl-retry-btn') ?? this.listEl?.querySelector?.('.h3cl-retry-btn'));
+    if (retryTarget && !retryTarget.hidden && !retryTarget.disabled) {
+      retryTarget.focus?.();
+      return;
+    }
+    const target = this._firstInteractiveListControl() ?? this.searchInput;
+    target?.focus?.();
   }
 
   _syncMutationControls() {
@@ -1008,13 +1052,18 @@ export class LibraryManager {
         control.disabled = busy;
       }
     }
+    if (this.statusBanner) {
+      for (const control of this.statusBanner.querySelectorAll?.('.h3cl-retry-btn') ?? []) {
+        control.disabled = busy;
+      }
+    }
     if (this.listEl) {
       for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap') ?? []) {
         for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
           control.disabled = busy;
         }
       }
-      for (const control of this.listEl.querySelectorAll?.('.h3cl-pin, .h3cl-main') ?? []) {
+      for (const control of this.listEl.querySelectorAll?.('.h3cl-pin, .h3cl-main, .h3cl-retry-btn') ?? []) {
         if (control.tagName === 'BUTTON') control.disabled = busy;
       }
     }
@@ -1022,12 +1071,16 @@ export class LibraryManager {
 
   async createProject(button = this.newProjectButton, folderOverride = null) {
     const folder = folderOverride ?? (this.expandedFolder || this.folder || this.defaultFolder);
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, busyLabel: button ? 'Creating…' : null, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       try {
         await this.adapter.createProject?.({folder});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.clearStatus();
         if (this.isOpen) this.close();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true, {
           onRetry: () => this.createProject(null, folder),
         });
@@ -1044,6 +1097,7 @@ export class LibraryManager {
     this.folders = [];
     this.projects = [];
     this.loadError = null;
+    this.clearStatus();
     this.selected.clear();
     this.focusedIndex = 0;
     this.renamingId = null;
@@ -1061,6 +1115,7 @@ export class LibraryManager {
     const onRetry = typeof options === 'function' ? options : (options?.onRetry ?? null);
     this.statusMessage = message || '';
     this.statusIsError = Boolean(isError);
+    this._statusIsLoadError = Boolean(isError && options && typeof options === 'object' && options.isLoadError);
     this.statusBanner.hidden = !this.statusMessage;
     this.statusBanner.classList.toggle('h3cl-banner-error', this.statusIsError);
     this.statusBanner.setAttribute('role', this.statusIsError ? 'alert' : 'status');
@@ -1068,17 +1123,30 @@ export class LibraryManager {
     if (!this.statusMessage) return;
     const actions = el('div', 'h3cl-banner-actions');
     if (typeof onRetry === 'function') {
-      const retryBtn = makeButton('Retry', 'h3cl-btn', () =>
-        runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => onRetry()));
+      const retryBtn = makeButton('Retry', 'h3cl-btn h3cl-retry-btn', async () => {
+        const shouldRestoreFocus = typeof document !== 'undefined' && document.activeElement === retryBtn;
+        const sessionSeq = this._sessionSeq;
+        await runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => onRetry());
+        if (
+          shouldRestoreFocus
+          && this._isActiveSession(sessionSeq)
+          && typeof document !== 'undefined'
+          && (document.activeElement == null || document.activeElement === document.body)
+        ) {
+          this._restoreFocusAfterRetry('banner');
+        }
+      });
       actions.append(retryBtn);
     }
     actions.append(makeButton('Dismiss', 'h3cl-btn h3cl-btn-quiet', () => this.clearStatus()));
     this.statusBanner.append(el('span', null, this.statusMessage), actions);
+    this._syncMutationControls();
   }
 
   clearStatus() {
     this.statusMessage = '';
     this.statusIsError = false;
+    this._statusIsLoadError = false;
     this.statusBanner.hidden = true;
     this.statusBanner.replaceChildren();
   }
@@ -1189,28 +1257,35 @@ export class LibraryManager {
     const submit = () => {
       const name = input.value.trim();
       if (!name) return;
+      const sessionSeq = this._sessionSeq;
       return runAsyncAction({
         button: submitBtn,
         busyLabel: editor.mode === 'rename' ? 'Renaming…' : 'Creating…',
         lock: this.mutationLock,
       }, async () => {
+        this._clearMutationErrorStatus();
         try {
           let alreadyRefreshed = false;
           if (editor.mode === 'rename') {
             if (name !== editor.oldName) {
               await this.post('/h3c/library/folders', {action: 'rename', name: editor.oldName, new_name: name});
+              if (this._destroyed || sessionSeq !== this._sessionSeq) return;
               if (this.folder === editor.oldName) this.folder = name;
               if (this.expandedFolder === editor.oldName) this.expandedFolder = name;
             }
           } else {
             await this.post('/h3c/library/folders', {action: 'create', name});
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             if (editor.moveProjectId) {
               await this.postMeta(editor.moveProjectId, {folder: name});
+              if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             } else if (Array.isArray(editor.moveProjectIds) && editor.moveProjectIds.length) {
               await this.runBulk(editor.moveProjectIds, 'move', {folder: name, useLock: false});
+              if (this._destroyed || sessionSeq !== this._sessionSeq) return;
               alreadyRefreshed = true;
             }
           }
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
           this.folderEditor = null;
           this.renderFolderBar();
           if (!alreadyRefreshed) {
@@ -1218,6 +1293,7 @@ export class LibraryManager {
             await this.refresh();
           }
         } catch (error) {
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
           this.showStatus(error?.message ?? String(error), true);
         }
       });
@@ -1292,24 +1368,40 @@ export class LibraryManager {
         this.confirmState = null;
         this.renderConfirmBar();
       });
-      const deleteFolderBtn = makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', () =>
-        runAsyncAction({button: deleteFolderBtn, busyLabel: 'Deleting…', lock: this.mutationLock}, async () => {
+      const deleteFolderBtn = makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', () => {
+        const sessionSeq = this._sessionSeq;
+        let succeeded = false;
+        return runAsyncAction({
+          button: deleteFolderBtn,
+          busyLabel: 'Deleting…',
+          lock: this.mutationLock,
+          onBusyChange: (busy) => {
+            if (!busy && succeeded && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
+              this.confirmState = null;
+              this.renderConfirmBar();
+            }
+          },
+        }, async () => {
+          this._clearMutationErrorStatus();
           const moveTo = destSelect.value || defaultDest;
           try {
             await this.post('/h3c/library/folders', {action: 'delete', name: state.folder, move_to: moveTo});
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             if (this.folder === state.folder) this.folder = '';
             if (this.expandedFolder === state.folder) {
               this.expandedFolder = null;
               this.projects = [];
             }
-            this.confirmState = null;
-            this.renderConfirmBar();
             this.adapter.onMutated?.();
             await this.refresh();
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+            succeeded = true;
           } catch (error) {
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             this.showStatus(error?.message ?? String(error), true);
           }
-        }));
+        });
+      });
       actions.append(cancelBtn, deleteFolderBtn);
       this.confirmBar.append(copy, actions);
       this._syncMutationControls();
@@ -1341,20 +1433,27 @@ export class LibraryManager {
       this.confirmState = null;
       this.renderConfirmBar();
     });
-    const deletePermBtn = makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', () =>
-      runAsyncAction({button: deletePermBtn, busyLabel: 'Deleting…', lock: this.mutationLock}, async () => {
-        const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
-        try {
-          if (targets.length === 1) {
-            await this.deleteSingle(targets[0].id, deleteMedia, {useLock: false});
-          } else {
-            await this.runBulk(targets.map((p) => p.id), 'delete', {deleteMedia, useLock: false});
+    const deletePermBtn = makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', () => {
+      const sessionSeq = this._sessionSeq;
+      return runAsyncAction({
+        button: deletePermBtn,
+        busyLabel: 'Deleting…',
+        lock: this.mutationLock,
+        onBusyChange: (busy) => {
+          if (!busy && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
+            this.confirmState = null;
+            this.renderConfirmBar();
           }
-        } finally {
-          this.confirmState = null;
-          this.renderConfirmBar();
+        },
+      }, async () => {
+        const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
+        if (targets.length === 1) {
+          await this.deleteSingle(targets[0].id, deleteMedia, {useLock: false});
+        } else {
+          await this.runBulk(targets.map((p) => p.id), 'delete', {deleteMedia, useLock: false});
         }
-      }));
+      });
+    });
     actions.append(cancelBtn, deletePermBtn);
     this.confirmBar.append(copy, actions);
     this._syncMutationControls();
@@ -1374,10 +1473,13 @@ export class LibraryManager {
   }
 
   toggleFolder(folderName) {
+    this.clearStatus();
     if (this.expandedFolder === folderName) {
       this.expandedFolder = null;
       this.folder = '';
       this.folderLoading = null;
+      this.loading = false;
+      this.loadError = null;
       this.projects = [];
       this.selected.clear();
       this.focusedIndex = 0;
@@ -1408,10 +1510,14 @@ export class LibraryManager {
   }
 
   async refresh() {
+    if (this._destroyed) return null;
     const seq = ++this.requestSeq;
-    const hadLoadError = Boolean(this.loadError);
+    const sessionSeq = this._sessionSeq;
     this.loading = true;
     this.loadError = null;
+    if (this.isFolderFirstMode() && this.expandedFolder && !this.projects.length) {
+      this.folderLoading = this.expandedFolder;
+    }
     this.renderList();
     const folderFirst = this.isFolderFirstMode();
     const targetFolder = folderFirst ? (this.expandedFolder || '') : this.folder;
@@ -1426,7 +1532,7 @@ export class LibraryManager {
     });
     try {
       const data = await this.adapter.request(`/h3c/library/projects?${params.toString()}`);
-      if (seq !== this.requestSeq) return data;
+      if (this._destroyed || seq !== this.requestSeq || sessionSeq !== this._sessionSeq) return data;
       if (data && data.ok === false) throw new Error(data.error || 'Could not load projects.');
       if (typeof data?.default_folder === 'string' && data.default_folder.trim()) {
         this.defaultFolder = data.default_folder.trim();
@@ -1459,7 +1565,7 @@ export class LibraryManager {
       this.folderLoading = null;
       this.loading = false;
       this.loadError = null;
-      if (hadLoadError) this.clearStatus();
+      if (this._statusIsLoadError) this.clearStatus();
       const visibleIds = new Set(this.projects.map((p) => p.id));
       for (const id of [...this.selected]) {
         if (!visibleIds.has(id)) this.selected.delete(id);
@@ -1478,17 +1584,17 @@ export class LibraryManager {
       this.renderBulkBar();
       return data;
     } catch (error) {
-      if (seq === this.requestSeq) {
+      if (!this._destroyed && seq === this.requestSeq && sessionSeq === this._sessionSeq) {
         this.loading = false;
         this.folderLoading = null;
         const message = error?.message ?? String(error);
         this.loadError = message;
-        this.showStatus(message, true, {onRetry: () => this.refresh()});
+        this.showStatus(message, true, {onRetry: () => this.refresh(), isLoadError: true});
         this.renderList();
       }
       return null;
     } finally {
-      if (seq === this.requestSeq) {
+      if (!this._destroyed && seq === this.requestSeq && sessionSeq === this._sessionSeq) {
         this.loading = false;
         this.listEl?.removeAttribute?.('aria-busy');
       }
@@ -1499,8 +1605,19 @@ export class LibraryManager {
     const wrap = el('div', 'h3cl-empty h3cl-empty-error');
     wrap.setAttribute('role', 'alert');
     wrap.append(el('div', 'h3cl-empty-error-msg', message || 'Could not load projects.'));
-    const retryBtn = makeButton('Retry', 'h3cl-btn', () =>
-      runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refresh()));
+    const retryBtn = makeButton('Retry', 'h3cl-btn h3cl-retry-btn', async () => {
+      const shouldRestoreFocus = typeof document !== 'undefined' && document.activeElement === retryBtn;
+      const sessionSeq = this._sessionSeq;
+      await runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refresh());
+      if (
+        shouldRestoreFocus
+        && this._isActiveSession(sessionSeq)
+        && typeof document !== 'undefined'
+        && (document.activeElement == null || document.activeElement === document.body)
+      ) {
+        this._restoreFocusAfterRetry('list');
+      }
+    });
     wrap.append(retryBtn);
     return wrap;
   }
@@ -1536,6 +1653,7 @@ export class LibraryManager {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
       } else if (this.loadError) {
         this.listEl.append(this._renderInlineError(this.loadError));
+        this._syncMutationControls();
       } else {
         this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
       }
@@ -1602,6 +1720,7 @@ export class LibraryManager {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
       } else if (this.loadError) {
         this.listEl.append(this._renderInlineError(this.loadError));
+        this._syncMutationControls();
       } else {
         this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
       }
@@ -1896,11 +2015,11 @@ export class LibraryManager {
       if (isMenuOpen) {
         const menu = el('div', 'h3cl-menu');
         const dupBtn = makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () =>
-          this.duplicateProject(project.id, {button: dupBtn}));
+          this.duplicateProject(project.id));
         const archiveBtn = makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
-          this.setArchived(project.id, !project.archived, {button: archiveBtn}));
+          this.setArchived(project.id, !project.archived));
         const trashBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () =>
-          this.trashProject(project.id, {button: trashBtn}));
+          this.trashProject(project.id));
         const items = [dupBtn, archiveBtn, trashBtn];
         menu.append(...items);
         actions.append(menu);
@@ -2037,30 +2156,46 @@ export class LibraryManager {
   }
 
   async openRow(project, {button = null} = {}) {
-    if (!this.canOpen()) return;
+    if (!project || !this.canOpen()) return;
+    if (this.view === 'trash' || project.trashed_at != null) return;
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       try {
         await this.adapter.openProject?.(project);
-        this.close();
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        if (this.isOpen) this.close();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true, {
-          onRetry: () => this.openRow(project),
+          onRetry: () => {
+            const current = this.projects.find((p) => p.id === project.id);
+            if (!current || this.view === 'trash' || current.trashed_at != null || !this.canOpen()) {
+              this.clearStatus();
+              return;
+            }
+            return this.openRow(current);
+          },
         });
       }
     });
   }
 
   async togglePin(project, {button = null} = {}) {
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       const nextPinned = !project.pinned;
       project.pinned = nextPinned;
       this.renderList();
       try {
         await this.postMeta(project.id, {pinned: nextPinned});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
         project.pinned = !nextPinned;
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.renderList();
         this.showStatus(error?.message ?? String(error), true);
       }
@@ -2075,17 +2210,22 @@ export class LibraryManager {
       this.renderList();
       return;
     }
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, busyLabel: button ? 'Saving…' : null, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       try {
         const result = await this.postMeta(project.id, {title: trimmed});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.renamingId = null;
         const currentId = this.adapter.currentId?.() ?? null;
         if (currentId && project.id === currentId) {
           await this.adapter.onCurrentRenamed?.(trimmed, result?.project ?? result ?? null);
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         }
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.renamingId = null;
         this.renderList();
         this.showStatus(error?.message ?? String(error), true);
@@ -2094,112 +2234,197 @@ export class LibraryManager {
   }
 
   async moveProject(id, folder, {button = null} = {}) {
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, busyLabel: button ? 'Moving…' : null, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       try {
         await this.postMeta(id, {folder});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
     });
   }
 
   async setArchived(id, archived, {button = null} = {}) {
-    return runAsyncAction({
-      button,
-      busyLabel: button ? (archived ? 'Archiving…' : 'Unarchiving…') : null,
+    if (this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    let succeeded = false;
+    const result = await runAsyncAction({
+      button: trigger ?? button,
       lock: this.mutationLock,
     }, async () => {
-      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
+      this._clearMutationErrorStatus();
       try {
         await this.postMeta(id, {archived});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.adapter.onMutated?.();
         await this.refresh();
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        succeeded = true;
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
     });
+    if (
+      restoreFocus
+      && succeeded
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body)
+    ) {
+      (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
   }
 
   async duplicateProject(id, {button = null} = {}) {
-    return runAsyncAction({button, busyLabel: button ? 'Duplicating…' : null, lock: this.mutationLock}, async () => {
-      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
+    if (this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    let succeeded = false;
+    const result = await runAsyncAction({
+      button: trigger ?? button,
+      lock: this.mutationLock,
+    }, async () => {
+      this._clearMutationErrorStatus();
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.adapter.onMutated?.();
         await this.refresh();
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        succeeded = true;
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
     });
+    if (
+      restoreFocus
+      && succeeded
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body)
+    ) {
+      (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
   }
 
   async trashProject(id, {button = null} = {}) {
-    return runAsyncAction({button, busyLabel: button ? 'Moving…' : null, lock: this.mutationLock}, async () => {
-      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
+    if (this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    let succeeded = false;
+    const result = await runAsyncAction({
+      button: trigger ?? button,
+      lock: this.mutationLock,
+    }, async () => {
+      this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         if (currentId && id === currentId) {
           await this.adapter.onCurrentRemoved?.([id], 'trash');
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         }
         this.selected.delete(id);
         this.adapter.onMutated?.();
         await this.refresh();
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        succeeded = true;
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
     });
+    if (
+      restoreFocus
+      && succeeded
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body)
+    ) {
+      (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
   }
 
   async restoreProject(id, {button = null} = {}) {
+    const sessionSeq = this._sessionSeq;
     return runAsyncAction({button, busyLabel: button ? 'Restoring…' : null, lock: this.mutationLock}, async () => {
+      this._clearMutationErrorStatus();
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/restore`, {});
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.selected.delete(id);
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
     });
   }
 
   async deleteSingle(id, deleteMedia, {button = null, useLock = true} = {}) {
-    return runAsyncAction({
-      button,
-      busyLabel: button ? 'Deleting…' : null,
-      lock: useLock ? this.mutationLock : null,
-    }, async () => {
+    const sessionSeq = this._sessionSeq;
+    const run = async () => {
+      this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
       const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
       try {
         await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         if (currentId && id === currentId) {
           await this.adapter.onCurrentRemoved?.([id], 'delete');
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         }
         this.selected.delete(id);
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
-    });
+    };
+    if (!useLock && !button) return run();
+    return runAsyncAction({
+      button,
+      busyLabel: button ? 'Deleting…' : null,
+      lock: useLock ? this.mutationLock : null,
+    }, run);
   }
 
   async runBulk(ids, action, {folder, deleteMedia, button = null, busyLabel = null, useLock = true} = {}) {
     if (!ids.length) return;
+    const sessionSeq = this._sessionSeq;
     const defaultBusyLabel = action === 'restore' ? 'Restoring…'
       : action === 'archive' ? 'Archiving…'
       : action === 'unarchive' ? 'Unarchiving…'
       : action === 'delete' ? 'Deleting…'
       : 'Moving…';
-    return runAsyncAction({
-      button,
-      busyLabel: button ? (busyLabel ?? defaultBusyLabel) : null,
-      lock: useLock ? this.mutationLock : null,
-    }, async () => {
+    const run = async () => {
+      this._clearMutationErrorStatus();
       const currentId = this.adapter.currentId?.() ?? null;
       const body = {ids, action};
       if (action === 'move') body.folder = folder ?? '';
@@ -2208,11 +2433,13 @@ export class LibraryManager {
       }
       try {
         const result = await this.post('/h3c/library/bulk', body);
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         const succeeded = Array.isArray(result.succeeded) ? result.succeeded : [];
         const failed = Array.isArray(result.failed) ? result.failed : [];
         for (const id of succeeded) this.selected.delete(id);
         if ((action === 'trash' || action === 'delete') && currentId && succeeded.includes(currentId)) {
           await this.adapter.onCurrentRemoved?.([currentId], action);
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         }
         if (failed.length) {
           const errors = failed.map((item) => item.error || item.id).join('; ');
@@ -2224,9 +2451,16 @@ export class LibraryManager {
         this.adapter.onMutated?.();
         await this.refresh();
       } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.showStatus(error?.message ?? String(error), true);
       }
-    });
+    };
+    if (!useLock && !button) return run();
+    return runAsyncAction({
+      button,
+      busyLabel: button ? (busyLabel ?? defaultBusyLabel) : null,
+      lock: useLock ? this.mutationLock : null,
+    }, run);
   }
 
   updateFocusStyles() {
