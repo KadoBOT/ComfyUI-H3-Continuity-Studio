@@ -771,18 +771,166 @@ test('PromptFormPanel renders non_camera_field_camera_leak pills and jumps to su
     pill.click();
   };
 
-  clickMatching('subject_definitions[0].description');
+  clickMatching('Subjects & references · <Subject 1> description');
   assert.equal(h.panel.section, 'subject_definitions');
 
-  clickMatching('retention_analysis[0].detail');
+  clickMatching('Reference retention · <Subject 1> details');
   assert.equal(h.panel.section, 'retention_analysis');
 
-  clickMatching('shots[0].style');
+  clickMatching('Shot 1 · Style');
   assert.equal(h.panel.section, 'shots');
 
-  clickMatching('shots[0].lighting.atmosphere');
+  clickMatching('Shot 1 · Atmosphere');
   assert.equal(h.panel.section, 'detail_lighting');
 
-  clickMatching('shots[0].action_chain.primary_action');
+  clickMatching('Shot 1 · Main Action');
   assert.equal(h.panel.section, 'detail_action');
+});
+
+test('Warning pills use plain labels, route basic actions to Shots, focus exact inputs without mutating prompt_spec.advanced or undo history', () => {
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.subject_definitions = [
+    { target: '<Subject 1>', description: 'Nadia in a tight close-up', sources: [{ slot: 'image1', role: 'appearance' }] },
+  ];
+  spec.shots[0].action_chain.primary_action = '<Subject 2> steps forward in 35mm film grain as the camera dollies in';
+  spec.shots[0].action_chain.additional_actions = ['She ducks under a slow tilt down'];
+  spec.shots[0].lighting.atmosphere = 'Mist softens into dreamy bokeh';
+  spec.shots[0].environment_feedback.physical_response = 'Dust swirls in the defocused background';
+  spec.shots[0].continuity.continuity = 'Keep the 360° orbit momentum';
+  spec.shots[0].subject_state.gaze = 'Stares past the telephoto lens';
+  spec.shots[0].scene_sound = 'Footsteps echo under an aerial flyover.';
+
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 192, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+
+  const pills = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill'));
+  assert.ok(pills.length >= 8, 'Expected warning pills for screen FX, unbound subject, and camera leaks');
+  for (const pill of pills) {
+    assert.doesNotMatch(pill.textContent, /CFG=1/, 'Warning pill must not contain CFG=1 jargon');
+    assert.doesNotMatch(pill.textContent, /shots\[\d+\]\.|subject_definitions|camera_chain|action_chain/, 'Warning pill must not contain raw schema paths');
+    assert.doesNotMatch(pill.textContent, /Shot \d+ · Shot \d+/, 'Warning pill must not duplicate Shot N prefix');
+  }
+
+  // Track which element receives .focus()
+  let lastFocused = null;
+  const origRender = h.panel.render.bind(h.panel);
+  h.panel.render = () => {
+    origRender();
+    for (const ctrl of [...h.panel.controls.values(), ...h.panel.controlsByPath.values()]) {
+      if (ctrl && !ctrl._focusSpyInstalled) {
+        ctrl._focusSpyInstalled = true;
+        const origFocus = ctrl.focus?.bind(ctrl);
+        ctrl.focus = (...args) => { lastFocused = ctrl; return origFocus?.(...args); };
+      }
+    }
+  };
+  h.panel.render();
+
+  const beforeHistory = h.history.entries.length;
+  const beforeUndoSteps = h.undoSteps.length;
+  const findPill = (code, textSub) => findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === code && n.textContent.includes(textSub))[0];
+
+  // 1. Basic primary_action warning stays on Shots, focuses Shot 1 Main Action, keeps advanced=false, 0 undo steps
+  const fxPill = findPill('unsolicited_screen_fx', 'Shot 1 · Main Action');
+  assert.ok(fxPill, 'Expected plain-language unsolicited_screen_fx pill for Shot 1 · Main Action');
+  fxPill.click();
+  assert.equal(h.panel.section, 'shots');
+  assert.equal(h.panel.advanced, false);
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, false);
+  assert.equal(h.history.entries.length, beforeHistory);
+  assert.equal(h.undoSteps.length, beforeUndoSteps);
+  assert.equal(lastFocused?.getAttribute?.('aria-label'), 'Shot 1 Main Action');
+
+  // 2. Basic additional_actions[0] warning stays on Shots and focuses Shot 1 Action 2
+  const extraActPill = findPill('non_camera_field_camera_leak', 'Shot 1 · Action 2');
+  assert.ok(extraActPill, 'Expected pill for Shot 1 · Action 2');
+  extraActPill.click();
+  assert.equal(h.panel.section, 'shots');
+  assert.equal(h.panel.advanced, false);
+  assert.equal(lastFocused?.getAttribute?.('aria-label'), 'Shot 1 Action 2');
+
+  // 3. Subject definition warning jumps to Subjects & references and focuses <Subject 1> description
+  const subLeakPill = findPill('non_camera_field_camera_leak', 'Subjects & references · <Subject 1> description');
+  assert.ok(subLeakPill);
+  subLeakPill.click();
+  assert.equal(h.panel.section, 'subject_definitions');
+  assert.equal(lastFocused?.getAttribute?.('aria-label'), '<Subject 1> description');
+
+  // 4. Unbound subject ref jumps to Subjects & references and focuses Add subject / reference
+  const unboundPill = findPill('unbound_subject_ref', 'Subjects & references');
+  assert.ok(unboundPill);
+  unboundPill.click();
+  assert.equal(h.panel.section, 'subject_definitions');
+  assert.equal(lastFocused?.textContent, 'Add subject / reference');
+
+  // 5. Scene sound warning jumps to overall_soundscape and focuses Shot 1 Scene sound
+  const soundPill = findPill('non_camera_field_camera_leak', 'Shot 1 · Scene sound');
+  assert.ok(soundPill);
+  soundPill.click();
+  assert.equal(h.panel.section, 'overall_soundscape');
+  assert.equal(lastFocused?.getAttribute?.('aria-label'), 'Shot 1 Scene sound');
+
+  // 6. Advanced detail warnings reveal advanced tabs via local pin ONLY (prompt_spec.advanced stays false, 0 undo steps)
+  for (const [needle, expectedTab, expectedLabel] of [
+    ['Shot 1 · Atmosphere', 'detail_lighting', 'Shot 1 Atmosphere'],
+    ['Shot 1 · Physical response', 'detail_effects', 'Shot 1 Physical response'],
+    ['Shot 1 · Continuity', 'detail_continuity', 'Shot 1 Continuity'],
+    ['Shot 1 · Gaze', 'detail_acting', 'Shot 1 Gaze'],
+  ]) {
+    const p = findPill('non_camera_field_camera_leak', needle);
+    assert.ok(p, `Expected pill for ${needle}`);
+    p.click();
+    assert.equal(h.panel.section, expectedTab);
+    assert.equal(h.panel.advanced, true, 'Local UI pin should show advanced tabs');
+    assert.equal(h.stored().boxes[0].prompt_spec.advanced, false, 'Must NOT mutate prompt_spec.advanced');
+    assert.equal(h.history.entries.length, beforeHistory, 'Must NOT add history entry');
+    assert.equal(h.undoSteps.length, beforeUndoSteps, 'Must NOT add undo step');
+    assert.equal(lastFocused?.getAttribute?.('aria-label'), expectedLabel);
+  }
+
+  // 7. Turning Advanced switch OFF clears local pin without mutating prompt_spec or adding an undo step
+  h.advancedSwitch().click();
+  assert.equal(h.panel.advanced, false);
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, false);
+  assert.equal(h.history.entries.length, beforeHistory);
+  assert.equal(h.undoSteps.length, beforeUndoSteps);
+});
+
+test('Structured Shots tab omits recording-cues banner when no cues exist and switches to manual dialogue in one click', () => {
+  // Case 1: Zero timeline dialogue cues -> no banner, direct Add dialogue button
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.shots[0].action_chain.primary_action = 'She opens the door.';
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+    hasTextAi: false, // exercises pooled _specShotsTab path as well
+  });
+  h.openTab('Shots');
+  assert.doesNotMatch(h.panel.root.textContent, /recording cues/i, 'Banner must stay hidden when no dialogue cues exist');
+  assert.equal(findAll(h.panel.root, (n) => n.tagName === 'BUTTON' && n.textContent === 'Use typed dialogue').length, 0);
+  const addDlgBtn = buttonNamed(h.panel.root, 'Add dialogue');
+  assert.ok(addDlgBtn, 'Add dialogue must be rendered directly when no cues exist');
+
+  // One click switches video.dialogue to manual and opens a draft dialogue row ready for typing
+  addDlgBtn.click();
+  assert.equal(h.stored().boxes[0].dialogue, 'manual');
+  assert.ok(h.field('Shot 1 dialogue 1 words'), 'Draft dialogue words input must open in one click');
+  h.input('Shot 1 dialogue 1 words', 'Good evening.');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].dialogue.length, 1);
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].dialogue[0].text, 'Good evening.');
+
+  // Case 2: Timeline has recording cues -> banner appears and Add dialogue is gated behind Use typed dialogue
+  const hCues = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+    hasTextAi: false,
+  });
+  hCues.editor.state.dialogue = { cues: [{ id: 'cue-1', start: 0, end: 24, text: 'Hello from audio' }] };
+  hCues.panel.render();
+  hCues.openTab('Shots');
+  assert.match(hCues.panel.root.textContent, /recording cues/i, 'Banner must appear when timeline has dialogue cues');
+  assert.ok(buttonNamed(hCues.panel.root, 'Use typed dialogue'));
+  assert.equal(findAll(hCues.panel.root, (n) => n.tagName === 'BUTTON' && n.textContent === 'Add dialogue').length, 0, 'Add dialogue must stay hidden until Use typed dialogue is clicked');
+  buttonNamed(hCues.panel.root, 'Use typed dialogue').click();
+  assert.equal(hCues.stored().boxes[0].dialogue, 'manual');
+  assert.ok(buttonNamed(hCues.panel.root, 'Add dialogue'));
 });

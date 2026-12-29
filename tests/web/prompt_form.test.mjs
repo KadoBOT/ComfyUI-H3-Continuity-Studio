@@ -179,9 +179,16 @@ test('prompt section tabs are icon and text tabs in the Studio section tab style
     assert.equal(tab.childNodes[1].className,'h3ci-caption');assert.ok(tab.childNodes[1].textContent);
   }
 });
-test('manual dialogue is an explicit choice and never duplicates recording-owned lines',()=>{
+test('manual dialogue is an explicit choice when recording cues exist and one-click when no cues exist',()=>{
   const prompt='integrated_multimodal_description:\n[Shot 1] She waits.';
   const h=formHarness({prompt});
+  // With no recording cues, banner stays hidden and Add dialogue switches to manual in one click
+  assert.doesNotMatch(h.panel.root.textContent,/recording cues/i);
+  assert.ok(buttonNamed(h.panel.root,'Add dialogue'));
+
+  // When timeline has recording cues, banner appears and Add dialogue is gated behind Use typed dialogue
+  h.editor.state.dialogue={cues:[{id:'cue-1',start:0,end:24,text:'Recorded line'}]};
+  h.panel.render();
   assert.match(h.panel.root.textContent,/recording cues/i);
   assert.equal(findAll(h.panel.root,n=>n.tagName==='BUTTON'&&n.textContent==='Add dialogue').length,0);
   buttonNamed(h.panel.root,'Use typed dialogue').click();
@@ -191,7 +198,8 @@ test('manual dialogue is an explicit choice and never duplicates recording-owned
 });
 test('dialogue metadata can be filled one field at a time before spoken text is added',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] She waits.'});
-  buttonNamed(h.panel.root,'Use typed dialogue').click();buttonNamed(h.panel.root,'Add dialogue').click();
+  buttonNamed(h.panel.root,'Add dialogue').click();
+  assert.equal(h.stored().boxes[0].dialogue,'manual');
   h.input('Shot 1 dialogue 1 speaker IDs','S1');h.input('Shot 1 dialogue 1 language','English');
   h.input('Shot 1 dialogue 1 speaker','<Subject 1>');h.input('Shot 1 dialogue 1 words','Hello.');
   assert.ok(h.stored().boxes[0].prompt.includes('<Subject 1> (S1) says: <d>[English] Hello.</d>'));
