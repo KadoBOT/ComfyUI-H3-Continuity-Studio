@@ -1,6 +1,7 @@
 """One chat completion on an OpenAI-compatible API, with pictures as data URLs and errors in plain words. The key
 never appears in a message."""
 
+import asyncio
 import base64
 import io
 import json
@@ -228,16 +229,20 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
                 timeout=aiohttp.ClientTimeout(sock_connect=timeout, sock_read=timeout),
             ) as session:
                 async with session.post(url, json=body, headers=headers, allow_redirects=False) as response:
-                    if 300 <= response.status < 400:
-                        raise ChatError(f"{host} redirected the request ({response.status}); redirects are not allowed.")
-                    if response.status == 200 and response.content_type == "text/event-stream":
-                        return await _stream_text(response, host)
-                    status = response.status
-                    if status == 200:
-                        text = await response.text()
-                    else:
-                        raw = await response.content.read(MAX_ERROR_BODY_BYTES)
-                        text = raw.decode("utf-8", errors="replace")
+                    try:
+                        if 300 <= response.status < 400:
+                            raise ChatError(f"{host} redirected the request ({response.status}); redirects are not allowed.")
+                        if response.status == 200 and response.content_type == "text/event-stream":
+                            return await _stream_text(response, host)
+                        status = response.status
+                        if status == 200:
+                            text = await response.text()
+                        else:
+                            raw = await response.content.read(MAX_ERROR_BODY_BYTES)
+                            text = raw.decode("utf-8", errors="replace")
+                    except asyncio.CancelledError:
+                        response.close()
+                        raise
     except ChatError as error:
         error.args = (scrub(str(error), key),)
         error.reason = scrub(error.reason, key)
