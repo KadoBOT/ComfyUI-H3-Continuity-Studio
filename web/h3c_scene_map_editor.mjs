@@ -3,6 +3,7 @@
 import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, serializeLayout, placeCamera} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=1f4cf3f040a0';
 import {formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 export const HEIGHT = 640;
@@ -33,12 +34,6 @@ const STYLE = `
 .h3csm-inline-label{display:inline-flex;gap:5px;align-items:center}
 .h3csm button,.h3csm select,.h3csm input{font:inherit;color:#dfe3ea;background:#252a33;border:1px solid #3a414d;border-radius:5px;padding:3px 8px;min-height:26px;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
 .h3csm select,.h3csm input{background:#14171d;border-color:#343a46}
-.h3csm input[type="checkbox"]{appearance:none;-webkit-appearance:none;width:var(--h3c-target-min,24px);height:var(--h3c-target-min,24px);min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);margin:0;padding:0;border:0;border-radius:5px;background:transparent;display:inline-grid;place-items:center;flex:0 0 auto;cursor:pointer}
-.h3csm input[type="checkbox"]::before{content:"";width:16px;height:16px;box-sizing:border-box;border-radius:4px;border:1.5px solid #647084;background:#14171d;transition:background-color .12s ease,border-color .12s ease}
-.h3csm input[type="checkbox"]:hover:not(:disabled)::before{border-color:#8493ab}
-.h3csm input[type="checkbox"]:checked::before{border-color:var(--h3b-accent-line,#5283d6);background-color:var(--h3b-accent,#3d6bb8);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.8 8.8 9.8 3.3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:12px 12px}
-.h3csm input[type="checkbox"]:indeterminate::before{border-color:var(--h3b-accent-line,#5283d6);background-color:var(--h3b-accent,#3d6bb8);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:12px 12px}
-.h3csm input[type="checkbox"]:disabled{opacity:.45;cursor:default}
 .h3csm button{cursor:pointer}
 .h3csm button:not(.on):hover:not(:disabled){background:#2e343f;border-color:#4b5363}
 .h3csm button:focus-visible,.h3csm select:focus-visible,.h3csm input:focus-visible{outline:var(--h3c-focus-width) solid var(--h3c-focus-color);outline-offset:var(--h3c-focus-offset)}
@@ -116,6 +111,7 @@ export class SceneMapEditor {
   // --- building -------------------------------------------------------------------------------------------------
 
   build() {
+    ensureThemeStyle();
     ensureFocusStyle();
     if (!document.getElementById('h3csm-style')) document.head.append(el('style', {id: 'h3csm-style', textContent: STYLE}));
     const instanceId = ++nextInstanceId;

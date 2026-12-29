@@ -1,13 +1,13 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ce020774815f';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a4f035bf9a4c';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=37973d7f35b8';
+import {LibraryManager} from './h3c_library_manager.mjs?v=95494692ff22';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=748a8fc53e8c';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=835ac5b9292c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -19,7 +19,7 @@ import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3
 import { ComparePlayer } from './h3c_compare_player.mjs?v=005de156faf4';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=1f4cf3f040a0';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
@@ -327,13 +327,6 @@ const CSS = `
 :is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>:is(input:not([type=checkbox]),select){flex:1 1 auto;width:auto!important;min-width:0}
 :is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>.h3ct-number{flex:0 1 120px}
 :is(.h3cx-inspector,.h3cx-project-section) .h3ct-field>input[type=checkbox]{margin:0}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]{appearance:none;-webkit-appearance:none;box-sizing:border-box;width:var(--h3c-target-min,24px);height:var(--h3c-target-min,24px);min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);margin:0;padding:0;border:0;border-radius:5px;background:transparent;display:inline-grid;place-items:center;flex:0 0 auto;cursor:pointer;vertical-align:middle}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]::before{content:"";width:16px;height:16px;box-sizing:border-box;border-radius:4px;border:1.5px solid #647084;background:#14171d;transition:background-color .12s ease,border-color .12s ease}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]:hover:not(:disabled)::before{border-color:#8493ab}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]:checked::before{border-color:var(--h3b-accent-line,#5283d6);background-color:var(--h3b-accent,#3d6bb8);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.8 8.8 9.8 3.3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:12px 12px}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]:indeterminate::before{border-color:var(--h3b-accent-line,#5283d6);background-color:var(--h3b-accent,#3d6bb8);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:center;background-size:12px 12px}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset,1px)}
-:is(.h3cx-studio,.h3cx-export-dialog) input[type="checkbox"]:disabled{opacity:.45;cursor:default}
 .h3cx-inspector .h3ct-field:has(textarea),.h3cx-inspector .h3ct-field:has(.h3ct-picture-picker){flex-direction:column;align-items:stretch}
 .h3cx-inspector .h3ct-field:has(textarea)>.h3ct-label{flex:none}
 .h3cx-inspector :is(input:not([type=checkbox]),select){min-height:28px;padding:3px 8px;border-radius:5px}
@@ -793,7 +786,6 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-autosave-row input[type="checkbox"], .h3cx-ai-check input[type="checkbox"] { margin:0; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }

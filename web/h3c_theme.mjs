@@ -272,6 +272,79 @@ export const THEME_CSS = `
   background: var(--h3b-accent-hover);
   border-color: var(--h3b-accent-hover-line);
 }
+
+/* Shared 24px minimum hit-target checkboxes across Studio, dialogs, standalone TimelineEditor, and SceneMapEditor */
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: var(--h3c-target-min, 24px);
+  height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px);
+  min-height: var(--h3c-target-min, 24px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+  vertical-align: middle;
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: 4px;
+  border: 1.5px solid #647084;
+  background: #14171d;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:hover:not(:disabled)::before {
+  border-color: #8493ab;
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:checked::before {
+  border-color: var(--h3b-accent-line, #5283d6);
+  background-color: var(--h3b-accent, #3d6bb8);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.8 8.8 9.8 3.3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 12px;
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:indeterminate::before {
+  border-color: var(--h3b-accent-line, #5283d6);
+  background-color: var(--h3b-accent, #3d6bb8);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 12px;
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 1px);
+}
+:is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+@media (forced-colors: active) {
+  :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"] {
+    appearance: auto;
+    -webkit-appearance: auto;
+    display: inline-block;
+    padding: 4px;
+    accent-color: Highlight;
+  }
+  :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]::before {
+    content: none;
+  }
+  :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"]:disabled {
+    opacity: 1;
+  }
+}
 `;
 
 export function ensureThemeStyle() {
