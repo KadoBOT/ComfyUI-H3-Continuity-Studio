@@ -1017,7 +1017,7 @@ export class PatchInspector {
           available: false,
           reason: error?.message || noGenMsg,
           label: '',
-          missingSocket: missingSocketFromError(error) || 'still_image',
+          missingSocket: missingSocketFromError(error),
         };
         if (this.target) this.render();
       });

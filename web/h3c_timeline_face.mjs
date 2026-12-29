@@ -1,6 +1,6 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
 import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=0c9411b835d6';
-import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=f49f78d53758';
 import {FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY} from './h3c_copy.mjs?v=fd024fecd04d';
 export const FACE_HEIGHT = 120;
@@ -17,9 +17,10 @@ const CSS = `
 .h3ct-face-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .h3ct-conflict-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .h3ct-conflict-actions[hidden] { display: none !important; }
-.h3ct-face button { padding: 2px 8px; font: inherit; color: var(--input-text, #ddd); white-space: nowrap; cursor: pointer;
+.h3ct-face button { min-height: 24px; padding: 2px 8px; font: inherit; color: var(--input-text, #ddd); white-space: nowrap; cursor: pointer;
   background: var(--comfy-input-bg, #222); border: 1px solid var(--border-color, #444); border-radius: 4px; }
 .h3ct-face button:hover:not(:disabled) { filter: brightness(1.25); }
+.h3ct-face button:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3ct-face button:disabled { opacity: .45; cursor: default; }
 .h3ct-face .h3ct-primary { border-color: #2AA9A1; }
 `;
@@ -44,6 +45,7 @@ function button(text, title, onClick, className = '') {
 
 export class TimelineFace {
   constructor({open, openStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch, retryFailedBatch, continueRemainingBatch, dismissBatchNotice, optionalSockets = null, onToggleOptionalSockets = null}) {
+    ensureFocusStyle();
     if (!document.getElementById(STYLE_ID)) {
       const style = el('style');
       style.id = STYLE_ID;
@@ -102,7 +104,6 @@ export class TimelineFace {
       },
       'h3ct-sockets-toggle',
     );
-    this.socketsButton.setAttribute('aria-pressed', 'false');
     this.socketsButton.hidden = !this._onToggleOptionalSockets;
     this._stopDirectOnly = false;
     const actions = el('div', 'h3ct-face-actions');
@@ -143,7 +144,6 @@ export class TimelineFace {
       this.socketsButton.title = isExpanded
         ? OPTIONAL_SOCKET_COPY.hideSocketsTooltip
         : OPTIONAL_SOCKET_COPY.showSocketsTooltip;
-      this.socketsButton.setAttribute('aria-pressed', String(isExpanded));
     }
     if (this.optionalSocketsWidget) {
       this.optionalSocketsWidget.value = isExpanded;

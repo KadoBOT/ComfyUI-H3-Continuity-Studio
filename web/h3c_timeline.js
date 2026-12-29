@@ -35,18 +35,18 @@ import {
 } from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=948e2531057a';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=12fa7a5f8c8c';
+import { studio } from './h3c_studio.mjs?v=9c84ec3998ae';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=79b804e6161e';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=f626b77aac99';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b814c1258e0f';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=cc288345ae9e';
 import { pictureRefs } from './h3c_pictures.mjs?v=b4f3988d13dd';
 import { voiceRefs } from './h3c_voices.mjs?v=aabc2a101663';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=75cfa81f3bec';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=3b61c6224e5f';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=6fc250c6c3e5';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=027405faf686';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=f16d4c0effdc';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -601,7 +601,10 @@ export class TimelineHost {
       this.controlsRead = null;
       this.connectedCache = null;
       const shown = studio();
-      if (shown.host === this) shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+      if (shown.host === this) {
+        shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+        shown.syncStarterCta?.();
+      }
       editor.render();
       this.editor.markStale();
       this.schedule();
@@ -2879,7 +2882,8 @@ export class TimelineHost {
     if (showAll) {
       this.setOptionalSockets(true);
     } else {
-      revealOptionalSocketOnNode(this.node, socketName);
+      const result = revealOptionalSocketOnNode(this.node, socketName);
+      if (!result?.revealed && !result?.alreadyVisible) return false;
       this.face?.syncOptionalSockets?.(optionalSocketsExpanded(this.node));
       this.fit();
       this.node.setDirtyCanvas?.(true, true);

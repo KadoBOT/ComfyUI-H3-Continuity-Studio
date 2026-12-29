@@ -376,15 +376,20 @@ test('TimelineFace Show sockets / Hide sockets button stays synchronized with Ad
 
   assert.equal(face.socketsButton.hidden, false);
   assert.equal(face.socketsButton.textContent, OPTIONAL_SOCKET_COPY.showSocketsLabel);
-  assert.equal(face.socketsButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(face.socketsButton.getAttribute('aria-pressed'), null, 'swapping label must not combine with aria-pressed');
   assert.equal(face.optionalSocketsWidget.value, false);
+
+  const faceStyle = document.getElementById('h3ct-face-style')?.textContent ?? '';
+  assert.match(faceStyle, /\.h3ct-face button\s*\{[^}]*min-height:\s*24px/, 'face buttons meet 24px target height');
+  assert.match(faceStyle, /\.h3ct-face button:focus-visible\s*\{[^}]*outline:/, 'face buttons have :focus-visible outline');
+  assert.ok(document.getElementById('h3c-focus-style'), 'ensureFocusStyle() is injected');
 
   // Clicking Show sockets reveals all optional sockets and updates both controls.
   face.socketsButton.click();
   assert.equal(optionalSocketsExpanded(node), true);
   assert.deepEqual(node.inputs.map((i) => i.name), ['clip', 'still_image', 'text_generator']);
   assert.equal(face.socketsButton.textContent, OPTIONAL_SOCKET_COPY.hideSocketsLabel);
-  assert.equal(face.socketsButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(face.socketsButton.getAttribute('aria-pressed'), null);
   assert.equal(face.optionalSocketsWidget.value, true);
 
   // Toggling via Advanced widget collapses sockets and updates the node-face button back to Show sockets.
@@ -392,7 +397,7 @@ test('TimelineFace Show sockets / Hide sockets button stays synchronized with Ad
   assert.equal(optionalSocketsExpanded(node), false);
   assert.deepEqual(node.inputs.map((i) => i.name), ['clip']);
   assert.equal(face.socketsButton.textContent, OPTIONAL_SOCKET_COPY.showSocketsLabel);
-  assert.equal(face.socketsButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(face.socketsButton.getAttribute('aria-pressed'), null);
   assert.equal(face.optionalSocketsWidget.value, false);
 });
 
@@ -528,6 +533,8 @@ test('Studio keeps Story, Cast, and References tabs visible and shows inline set
   const revealed = [];
   let textGenWired = false;
   let stillWired = false;
+  const prepRoot = document.createElement('details');
+  prepRoot.open = false;
 
   const studio = new Studio();
   studio.host = {
@@ -537,7 +544,7 @@ test('Studio keeps Story, Cast, and References tabs visible and shows inline set
     hasStillImageInput: () => stillWired,
     revealOptionalSocket: (socketName, opts) => revealed.push({ socketName, opts }),
     connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
-    editor: { state: { boxes: [] } },
+    editor: { state: { boxes: [] }, cast: { preparation: { root: prepRoot } } },
   };
   studio.syncStarterCta();
 
@@ -551,6 +558,14 @@ test('Studio keeps Story, Cast, and References tabs visible and shows inline set
   assert.equal(studio.projectTextGeneratorBanner.hidden, false);
   assert.equal(studio.castSocketBanner.hidden, false);
   assert.equal(studio.referencesSocketBanner.hidden, false);
+
+  // Opening ReferencePreparationPanel hides castSocketBanner so the Cast page never stacks duplicate callouts
+  prepRoot.open = true;
+  prepRoot.dispatchEvent({ type: 'toggle', target: prepRoot });
+  assert.equal(studio.castSocketBanner.hidden, true, 'castSocketBanner hides while ReferencePreparationPanel is open');
+  prepRoot.open = false;
+  prepRoot.dispatchEvent({ type: 'toggle', target: prepRoot });
+  assert.equal(studio.castSocketBanner.hidden, false, 'castSocketBanner reappears when ReferencePreparationPanel closes');
 
   const revealTextBtn = buttonNamed(studio.projectTextGeneratorBanner, OPTIONAL_SOCKET_COPY.text_generator.revealLabel);
   const revealStillBtn = buttonNamed(studio.referencesSocketBanner, OPTIONAL_SOCKET_COPY.still_image.revealLabel);
@@ -572,4 +587,98 @@ test('Studio keeps Story, Cast, and References tabs visible and shows inline set
   assert.equal(studio.projectTextGeneratorBanner.hidden, true);
   assert.equal(studio.castSocketBanner.hidden, true);
   assert.equal(studio.referencesSocketBanner.hidden, true);
+});
+
+test('FrameImages proactively displays inline still_image callout when stillControls returns null', async () => {
+  installDom();
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  proto.querySelectorAll ??= () => [];
+  const body = document.createElement('body');
+  document.body = body;
+  const { FrameImages } = await import('../../web/h3c_frame_images.mjs');
+
+  const revealed = [];
+  let controlsValue = null;
+  const box = { id: 'b1', frames: 39, prompt: 'A foggy harbor at dawn' };
+  const editor = {
+    state: { boxes: [box] },
+    selected: 0,
+    readOnly: '',
+    status: { boxes: [] },
+    commit() {},
+    render() {},
+    host: {
+      context: () => 39,
+      connected: () => ({ images: [] }),
+      referenceContext: () => 'ctx1',
+      viewUrl: (f) => `/view?filename=${f?.filename ?? ''}`,
+      stillControls: async () => controlsValue,
+      generateStill: async () => ({}),
+      revealOptionalSocket: (socketName) => revealed.push(socketName),
+    },
+  };
+
+  const panel = new FrameImages(editor);
+  panel.open('b1', { kind: 'first' });
+  await panel.controlsReady;
+
+  assert.equal(panel.recipeAvailable, false);
+  assert.equal(panel.socketCalloutEl.hidden, false, 'proactive .h3c-socket-callout is visible when recipeAvailable is false');
+  assert.equal(panel.revealSocketButton.hidden, false, 'Reveal still_image on node button is visible');
+  assert.match(panel.socketCalloutEl.textContent, /still_image is hidden by default/i);
+
+  panel.revealSocketButton.click();
+  await Promise.resolve();
+  assert.deepEqual(revealed, ['still_image']);
+
+  // Once still_image is wired and controls resolve, the callout hides automatically.
+  controlsValue = { label: 'Flux', adapter: 'pixels' };
+  await panel.refreshControls();
+  assert.equal(panel.recipeAvailable, true);
+  assert.equal(panel.socketCalloutEl.hidden, true, 'callout hides once still_image recipe is wired');
+});
+
+test('PatchInspector does not show Reveal still_image button on unrelated server/network errors', async () => {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const patch = {
+    id: 'p1',
+    kind: 'keyframe_chunk',
+    in_frame: 0,
+    out_frame: 39,
+    prompt: 'Hold steady',
+    guides: [{ frame: 0, image: null, retouch_prompt: '' }],
+  };
+  const box = { id: 'b1', frames: 39, prompt: 'Wide shot', patches: [patch] };
+  const editor = {
+    state: { boxes: [box] },
+    selected: 0,
+    readOnly: '',
+    status: { boxes: [{ id: 'b1', video: { file: { filename: 'c1.mp4' } } }] },
+    commit() {},
+    render() {},
+    host: {
+      stillControls: async () => { throw new Error('504 Gateway Timeout'); },
+      generateStill: async () => ({}),
+      revealOptionalSocket: () => {},
+    },
+  };
+  const studioMock = {
+    host: { editor },
+    setPage() {},
+    backToViewer() {},
+    inspect() {},
+    playheadFrame: () => 0,
+  };
+
+  const inspector = new PatchInspector(studioMock);
+  inspector.inspect('b1', 'p1');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const revealBtn = buttonNamed(inspector.root, OPTIONAL_SOCKET_COPY.still_image.revealLabel);
+  assert.ok(!revealBtn || revealBtn.hidden, 'Reveal still_image button must stay hidden for unrelated server errors');
+  assert.match(inspector.root.textContent, /504 Gateway Timeout/);
 });

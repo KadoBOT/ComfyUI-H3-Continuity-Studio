@@ -209,6 +209,11 @@ export const THEME_CSS = `
   color: var(--h3c-focus-color, #8fbcff) !important;
   background: transparent !important;
 }
+.h3c-socket-show-all-btn:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 2px);
+  border-radius: 3px;
+}
 .h3c-dialog[open] {
   position: fixed;
   inset: 0;
