@@ -590,3 +590,72 @@ test('compact timeline dimming updates immediately after prompt commit and statu
     'active toggle/tab/pill borders should use Highlight in forced-colors: active',
   );
 });
+
+test('Compact Edit Index floats on Studio root, collapses Filters behind toggle with active count badge, and shortens search placeholder', () => {
+  const { editor } = makeEditor();
+
+  // Search placeholder is shortened while aria-label and title preserve full scope
+  const compactSearch = findAll(editor.timelineIndex.compactBar, (n) => n.classList?.contains('h3cti-search'))[0];
+  const expandedSearch = findAll(editor.timelineIndex.expandedBar, (n) => n.classList?.contains('h3cti-search'))[0];
+  for (const input of [compactSearch, expandedSearch]) {
+    assert.equal(input.placeholder, 'Search clips…');
+    assert.equal(input.getAttribute('aria-label'), 'Search clips, @mentions, markers');
+    assert.equal(input.title, 'Search clips, @mentions, markers');
+  }
+
+  // Open Edit Index in compact mode: Filters toggle is visible and filter rows are collapsed by default
+  editor.timelineIndex.setOpen(true);
+  const filtersBtn = editor.timelineIndex.filtersToggleBtn;
+  const badge = editor.timelineIndex.filtersBadgeEl;
+  assert.ok(filtersBtn, 'Filters toggle button exists');
+  assert.equal(filtersBtn.hidden, false);
+  assert.equal(filtersBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(filtersBtn.getAttribute('aria-controls'), editor.timelineIndex.filtersEl.id);
+  assert.equal(editor.timelineIndex.filtersEl.hidden, true, 'compact filters are collapsed by default');
+  assert.equal(badge.hidden, true, 'badge hidden when no filters are active');
+
+  // Clicking Filters button expands pill rows
+  click(filtersBtn);
+  assert.equal(filtersBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(editor.timelineIndex.filtersEl.hidden, false, 'clicking Filters reveals pill rows');
+
+  // Activating status, cut, and mention filters updates the badge count and preserves it when collapsed
+  editor.timelineIndex.toggleStatus('outdated');
+  editor.timelineIndex.toggleJoinKind('cut');
+  editor.timelineIndex.toggleMention('@hero');
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, '3');
+  assert.equal(filtersBtn.classList.contains('has-active'), true);
+
+  click(filtersBtn);
+  assert.equal(editor.timelineIndex.filtersEl.hidden, true, 'clicking Filters again collapses pill rows');
+  assert.equal(badge.hidden, false, 'active count badge remains visible when collapsed');
+  assert.equal(badge.textContent, '3');
+
+  // Clearing filters hides the badge
+  editor.timelineIndex.clearFilters();
+  assert.equal(badge.hidden, true);
+  assert.equal(badge.textContent, '');
+  assert.equal(filtersBtn.classList.contains('has-active'), false);
+
+  // Switching to Expanded timeline hides the compact Filters toggle and shows filter rows directly
+  editor.expandedTimeline.setActive(true);
+  assert.equal(filtersBtn.hidden, true, 'expanded right-rail hides compact Filters toggle');
+  assert.equal(editor.timelineIndex.filtersEl.hidden, false, 'expanded right-rail keeps filter rows visible');
+  editor.expandedTimeline.setActive(false);
+  assert.equal(filtersBtn.hidden, false);
+  assert.equal(editor.timelineIndex.filtersEl.hidden, true);
+
+  // Studio.borrow() mounts compactDrawerHost directly on studio.root (floating overlay) instead of studio.track
+  const studio = new Studio();
+  const savedWrap = document.createElement('div');
+  const savedBar = document.createElement('div');
+  savedWrap.append(savedBar);
+  studio.host = { editor, savedBar, hasVideo: () => true, watch: () => null, sync: () => {} };
+  studio.borrow();
+  assert.equal(editor.timelineIndex.compactDrawerHost.parentNode, studio.root, 'compact Edit Index mounts on studio.root');
+  assert.notEqual(editor.timelineIndex.compactDrawerHost.parentNode, studio.track, 'compact Edit Index is not inline inside studio.track');
+
+  studio.giveBack();
+  assert.equal(editor.timelineIndex.compactDrawerHost.parentNode, editor.root, 'giveBack restores compactDrawerHost to editor.root');
+});

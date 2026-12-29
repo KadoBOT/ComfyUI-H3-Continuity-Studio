@@ -701,6 +701,9 @@ const CSS = `
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
+ .h3cx-studio:not([data-mobile-page="timeline"]) > .h3cti-host.is-compact { display:none !important; }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact .h3cti-drawer { max-height:min(420px, 52dvh); }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
@@ -819,7 +822,8 @@ const CSS = `
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
 }
 .h3cx-studio.h3cx-timeline-hidden > .h3cx-track,
-.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h { display:none !important; }
+.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h,
+.h3cx-studio.h3cx-timeline-hidden > .h3cti-host.is-compact { display:none !important; }
 .h3cx-studio.h3cx-timeline-expanded .h3cx-main,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-split-h,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-pane-toggles,
@@ -4165,6 +4169,7 @@ export class Studio {
     this.resizeViewport();
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
+    this.positionCompactIndexDrawer();
   }
 
   resizeViewport() {
@@ -6563,7 +6568,7 @@ export class Studio {
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     if (regions.searchBar) this.place(regions.searchBar, this.searchSlot);
-    if (regions.indexDrawer) this.place(regions.indexDrawer, this.track);
+    if (regions.indexDrawer) this.place(regions.indexDrawer, this.root);
     this.place(regions.lane, this.track);
     if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -6593,6 +6598,10 @@ export class Studio {
       };
     }
     this.host.editor.onPlayheadChange = () => this.syncTransport?.();
+    if (this.host.editor.timelineIndex) {
+      this.host.editor.timelineIndex.onDrawerLayoutChange = () => this.positionCompactIndexDrawer();
+    }
+    this.positionCompactIndexDrawer();
     if (!this.isTimelineExpanded()) this.host.editor.renderTrack();
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
@@ -6617,6 +6626,7 @@ export class Studio {
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
+      if (this.host.editor.timelineIndex) this.host.editor.timelineIndex.onDrawerLayoutChange = null;
       if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
@@ -6646,7 +6656,34 @@ export class Studio {
     editor?.renderPanelInfo?.();
   }
 
+  positionCompactIndexDrawer() {
+    const index = this.host?.editor?.timelineIndex;
+    const host = index?.compactDrawerHost;
+    if (!host || host.parentNode !== this.root) return;
+    if (this.mobileMedia?.matches || this.isTimelineExpanded?.() || !index.isOpen || host.hidden) {
+      host.style.removeProperty('left');
+      host.style.removeProperty('bottom');
+      host.style.removeProperty('--h3cti-max-h');
+      return;
+    }
+    const rootRect = this.root.getBoundingClientRect?.();
+    const trackRect = this.track?.getBoundingClientRect?.();
+    if (!rootRect || !trackRect || !rootRect.width || !rootRect.height || !trackRect.height) return;
+    const gap = 8;
+    const pad = 12;
+    const barBottom = this.bar?.getBoundingClientRect?.()?.bottom ?? rootRect.top;
+    const bottomOffset = Math.max(gap, Math.round(rootRect.bottom - trackRect.top + gap));
+    const availAbove = Math.max(160, Math.floor(trackRect.top - barBottom - gap * 2));
+    const maxH = Math.min(420, Math.floor(rootRect.height * 0.52), availAbove);
+    host.style.bottom = `${bottomOffset}px`;
+    host.style.setProperty('--h3cti-max-h', `${maxH}px`);
+    const drawerWidth = Math.min(680, Math.max(240, rootRect.width - pad * 2));
+    const clampedLeft = Math.max(pad, Math.min(pad, rootRect.width - drawerWidth - pad));
+    host.style.left = `${Math.round(clampedLeft)}px`;
+  }
+
   trackResized() {
+    this.positionCompactIndexDrawer();
     const width = this.track.clientWidth;
     if (!this.host || !width || width === this.trackWidth) return;
     this.trackWidth = width;
