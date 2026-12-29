@@ -447,12 +447,70 @@ test('Mobile emptyInspector + Add Clip 1 creates Clip 1 and reveals + Add second
   emptyAddClipBtn.click();
   assert.equal(editor.state.boxes.length, 1);
   assert.equal(addSecondBtn.hidden, false, '+ Add second clip appears after blank Clip 1 is added');
+  document.activeElement?.blur?.();
   addSecondBtn.click();
   assert.equal(editor.state.boxes.length, 2);
   assert.equal(editor.state.boxes[1].cut, false);
   assert.equal(editor.selected, 1);
   assert.equal(studio.page, 'box');
   assert.equal(studio.focusPage, null);
+  assert.equal(studio.starterCta.hidden, true, 'starter CTA hides after Clip 2 is added');
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', '+ Add second clip restores focus onto Clip 2 prompt textarea');
+});
+
+test('Applying a starter template over a blank Clip 1 exits raw prompt mode into editable structured fields', async () => {
+  const { studio, editor } = await makeHarness(
+    { version: 1, prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
+  const startClipBtn = buttonNamed(studio.starterCta, 'Start writing Clip 1');
+  startClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1);
+  const reusedId = editor.state.boxes[0].id;
+  assert.equal(editor.rawPrompt, true, 'blank Clip 1 starts in raw prompt mode');
+  assert.equal(editor.structureEl.hidden, true);
+
+  const brollCard = studio.starterTemplateCards.find((card) => card.dataset.starterTemplate === 'broll-sequence');
+  assert.ok(brollCard, 'B-roll Sequence starter template card exists');
+  brollCard.click();
+
+  assert.equal(editor.state.boxes.length, 3, 'starter template populates 3 clips reusing blank Clip 1');
+  assert.equal(editor.state.boxes[0].id, reusedId, 'blank Clip 1 is reused in place');
+  assert.equal(editor.rawPrompt, false, 'applying starter template exits raw prompt mode');
+  assert.equal(editor.structureEl.hidden, false, 'structured prompt form is visible');
+  assert.equal(editor.rawPromptEl.hidden, true, 'raw prompt container is hidden');
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', 'focus lands on a prompt textarea');
+  assert.notEqual(document.activeElement, editor.promptEl, 'focus does not stay trapped in read-only raw textarea');
+  assert.equal(Boolean(document.activeElement?.readOnly), false, 'focused structured prompt textarea is editable');
+});
+
+test('Read-only timelines disable starterClipBtn and starterSecondClipBtn and block mutations', async () => {
+  const { studio, editor } = await makeHarness(
+    { version: 1, requires: ['future-feature-v99'], prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
+  assert.deepEqual(editor.readOnly, ['future-feature-v99']);
+  studio.syncStarterCta();
+
+  assert.equal(studio.starterClipBtn.disabled, true, 'starterClipBtn is disabled when timeline is read-only');
+  assert.equal(studio.starterSecondClipBtn.disabled, true, 'starterSecondClipBtn is disabled when timeline is read-only');
+  assert.equal(studio.emptyInspectorClipBtn.disabled, true, 'emptyInspectorClipBtn is disabled when timeline is read-only');
+  for (const card of studio.starterTemplateCards) {
+    assert.equal(card.disabled, true, 'starter template cards are disabled when timeline is read-only');
+  }
+
+  studio.startWritingClip1();
+  assert.equal(editor.state.boxes.length, 0, 'startWritingClip1 is a no-op when timeline is read-only');
+  studio.addSecondClip();
+  assert.equal(editor.state.boxes.length, 0, 'addSecondClip is a no-op when timeline is read-only');
 });
 
 test('Expanded Story workspace persists duration/pacing/format/audio/detail, two-way syncs Visual Style, runs Write/Outline/Expand, renders Cast/Notes/Suggestions, and saves Thinking effort', async () => {

@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
-import {LibraryManager} from './h3c_library_manager.mjs?v=6a23dacc7db2';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a2b4a3b57b7a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=eff484be1b8a';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -10000,7 +10000,11 @@ export class Studio {
     const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     const boxCount = this.host?.editor?.state?.boxes?.length ?? 0;
     const mobile = Boolean(this.mobileMedia?.matches);
-    if (this.starterSecondClipBtn) this.starterSecondClipBtn.hidden = boxCount === 0;
+    if (this.starterClipBtn) this.starterClipBtn.disabled = readOnly;
+    if (this.starterSecondClipBtn) {
+      this.starterSecondClipBtn.hidden = boxCount === 0;
+      this.starterSecondClipBtn.disabled = readOnly;
+    }
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorClipBtn) {
@@ -10059,6 +10063,11 @@ export class Studio {
     editor.selectionAnchor = firstIndex;
     const firstBox = editor.state.boxes[firstIndex];
     editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    if (firstBox) {
+      if ('rawPrompt' in editor) editor.rawPrompt = false;
+      if (editor._lastPromptVideoId === firstBox.id) editor._lastPromptVideoId = null;
+      if (editor.promptEl && editor.activePromptEl === editor.promptEl) editor.activePromptEl = null;
+    }
     editor.commit?.();
     this.host?.undoStep?.();
     this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
@@ -10068,7 +10077,7 @@ export class Studio {
 
   startWritingClip1() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     } else if (editor.selected !== 0 && typeof editor.select === 'function') {
@@ -10081,7 +10090,7 @@ export class Studio {
 
   addSecondClip() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     }
@@ -10092,6 +10101,7 @@ export class Studio {
     }
     const boxId = editor.box()?.id ?? editor.state?.boxes?.[1]?.id ?? null;
     this.inspect({ kind: 'clip', box: boxId, reveal: true });
+    editor.focusClipPrompt?.();
   }
 
   chosenLabel(chosen) {
