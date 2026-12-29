@@ -3364,6 +3364,7 @@ export class Studio {
     }
     if (this.host !== host) {
       this.giveBack();
+      this.invalidateSequencePlaylist();
       this.host = host;
       this.historySignature = null;
       this.libraryPage = 'references';
@@ -3640,6 +3641,7 @@ export class Studio {
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
+    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);
@@ -4016,24 +4018,33 @@ export class Studio {
   }
 
   currentSequencePlaylist() {
-    const editor = this.host?.editor ?? null;
+    const host = this.host ?? null;
+    const editor = host?.editor ?? null;
     const state = editor?.state ?? null;
     const status = editor?.status && editor.status.ok !== false ? editor.status : null;
-    const stateVersion = editor?.editRevision ?? 0;
-    const viewUrl = this.host?.viewUrl ?? null;
-    const cache = this._sequencePlaylistCache;
-    if (
-      cache
-      && cache.editor === editor
-      && cache.state === state
-      && cache.stateVersion === stateVersion
-      && cache.status === status
-      && cache.viewUrl === viewUrl
-    ) {
-      return cache.playlist;
+    const canCache = state == null || typeof editor?.editRevision === 'number';
+    const stateVersion = typeof editor?.editRevision === 'number' ? editor.editRevision : null;
+    const viewUrl = host?.viewUrl ?? null;
+    if (canCache) {
+      const cache = this._sequencePlaylistCache;
+      if (
+        cache
+        && cache.host === host
+        && cache.editor === editor
+        && cache.state === state
+        && cache.stateVersion === stateVersion
+        && cache.status === status
+        && cache.viewUrl === viewUrl
+      ) {
+        return cache.playlist;
+      }
     }
     const playlist = buildSequencePlaylist(state, status, (file) => this.host?.viewUrl?.(file) ?? '');
-    this._sequencePlaylistCache = {editor, state, stateVersion, status, viewUrl, playlist};
+    if (canCache) {
+      this._sequencePlaylistCache = {host, editor, state, stateVersion, status, viewUrl, playlist};
+    } else {
+      this._sequencePlaylistCache = null;
+    }
     return playlist;
   }
 
@@ -4083,8 +4094,7 @@ export class Studio {
       this.setView('full');
       return;
     }
-    const playlist = this.currentSequencePlaylist();
-    if (playlist.segments.length > 0) {
+    if (this.hasSequencePlayable()) {
       this.pendingFullPlay = true;
       this.setView('full');
       return;
@@ -7066,8 +7076,8 @@ export class Studio {
     const range = editor?.activeRange?.();
     if (!editor || !range) return;
     const cls = editor.classifyActiveRange(range);
-    const playlist = this.currentSequencePlaylist();
-    const hasFull = !editor.fullLink?.hidden || playlist.segments.length > 0;
+    const hasSequence = this.hasSequencePlayable();
+    const hasFull = !editor.fullLink?.hidden || hasSequence;
     let active = this.activePlayer();
     const shown = active?.kind === 'video' ? active.video : null;
     const preferTake = (this.view === 'take' || shown?.dataset?.view === 'take' || !hasFull)
@@ -7096,9 +7106,10 @@ export class Studio {
     if (hasFull) {
       const exportState = videoExport(editor.status);
       const hasCurrentMp4 = Boolean(!editor.fullLink?.hidden && exportState?.ready !== false);
-      const clock = hasCurrentMp4 || (playlist.segments.length === 0 && !editor.fullLink?.hidden)
+      const playlist = (hasCurrentMp4 || !hasSequence) ? null : this.currentSequencePlaylist();
+      const clock = hasCurrentMp4 || (!hasSequence && !editor.fullLink?.hidden)
         ? (editor.videoClock ?? (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null))
-        : (playlist.clock?.length ? playlist.clock : (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null));
+        : (playlist?.clock?.length ? playlist.clock : (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null));
       const startSec = videoSeconds(clock, range.inFrame);
       const endSec = videoSeconds(clock, Math.max(range.inFrame, range.outFrame - 1));
       if (startSec != null && endSec != null) {
@@ -7515,9 +7526,7 @@ export class Studio {
     const hasCurrentFullMp4 = Boolean(fullUrl && exportState?.ready !== false);
     const view = this.view ?? 'take';
     const hasSequence = this.hasSequencePlayable();
-    const playlist = (!hasSequence || (hasCurrentFullMp4 && view !== 'full'))
-      ? null
-      : this.currentSequencePlaylist();
+    const playlist = (!hasSequence || hasCurrentFullMp4) ? null : this.currentSequencePlaylist();
     const attached = editor.host?.projectAttached === true;
     const building = !!(exportState?.building || editor.status?.preview_video_building || editor.status?.partial_video_building || editor.status?.full_video_building);
     const exportError = exportState?.error || editor.status?.preview_error || editor.status?.export_error || '';

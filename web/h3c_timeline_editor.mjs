@@ -2519,6 +2519,7 @@ export class TimelineEditor {
       try {
         tracks.validate(this.state, (_, i) => model.visibleFrames(this.state, i));
       } catch (error) {
+        this.editRevision = (this.editRevision ?? 0) + 1;
         this._switchReconcileNotice = '';
         this.followNote = error?.message ?? String(error);
         this.renderHint();

@@ -803,3 +803,39 @@ test('Studio playlist memoization avoids redundant builds across repeated refres
   assert.equal(afterStatus.renderedBoxes, 50);
 });
 
+test('TimelineEditor.writeState increments editRevision even when tracks.validate throws and returns false', () => {
+  const initialState = {
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'c1', track: 'v1', start: 0, frames: 48, cut: true, prompt: 'a'},
+      {id: 'c2', track: 'v1', start: 48, frames: 48, cut: true, prompt: 'b'},
+    ],
+  };
+  let text = JSON.stringify(initialState);
+  let saveCalls = 0;
+  const editor = new TimelineEditor({
+    read: () => text,
+    write: (v) => { text = v; saveCalls += 1; },
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view/${f.filename}`,
+    changed() {},
+    async refresh() {},
+    async preflight() { return null; },
+    async queue() {},
+  });
+  const revBefore = editor.editRevision;
+  const savesBefore = saveCalls;
+  // Point clip 2 at a nonexistent track so tracks.validate() throws after in-place state mutation.
+  editor.state.boxes[1].track = 'missing-track';
+  const ok = editor.writeState();
+  assert.equal(ok, false, 'invalid track reference must fail tracks.validate and return false');
+  assert.equal(saveCalls, savesBefore, 'failed writeState must not call save()');
+  assert.equal(editor.editRevision, revBefore + 1, 'failed writeState must still increment editRevision');
+});
+

@@ -1955,6 +1955,37 @@ test('Studio.currentSequencePlaylist memoizes by (editor, state, editRevision, s
   studio.invalidateSequencePlaylist();
   const plExplicit = studio.currentSequencePlaylist();
   assert.notStrictEqual(plExplicit, plReplaced, 'invalidateSequencePlaylist() must clear cache');
+
+  // Host identity is part of the cache key even when two hosts share a prototype viewUrl method.
+  class SharedHost {
+    constructor(prefix, ed) { this.prefix = prefix; this.editor = ed; }
+    viewUrl(file) { return `${this.prefix}/${file.filename}`; }
+  }
+  const hostA = new SharedHost('/host-a', editor);
+  const hostB = new SharedHost('/host-b', editor);
+  studio.host = hostA;
+  const plHostA = studio.currentSequencePlaylist();
+  assert.equal(plHostA.segments[0].url, '/host-a/a.mp4');
+  assert.strictEqual(studio.currentSequencePlaylist(), plHostA, 'same host hits cache');
+  studio.host = hostB;
+  const plHostB = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plHostB, plHostA, 'different host sharing prototype viewUrl must invalidate cache');
+  assert.equal(plHostB.segments[0].url, '/host-b/a.mp4');
+
+  // Stub/custom editor without numeric editRevision bypasses memoization so in-place mutations are never stale.
+  const stubState = {
+    version: 1,
+    boxes: [{id: 'a', frames: 48, exact: true, cut: true}],
+  };
+  const stubEditor = {state: stubState, status: {ok: true, boxes: [makeStatusBox('a', 'a.mp4', {frames: 48})]}};
+  studio.host = {editor: stubEditor, viewUrl};
+  const plStub1 = studio.currentSequencePlaylist();
+  assert.equal(plStub1.totalDuration, 2);
+  assert.equal(studio._sequencePlaylistCache, null, 'non-numeric editRevision must not populate cache');
+  stubState.boxes[0].trim_in = 24;
+  const plStub2 = studio.currentSequencePlaylist();
+  assert.notStrictEqual(plStub2, plStub1, 'in-place edit on editor without numeric editRevision must rebuild');
+  assert.equal(plStub2.totalDuration, 1);
 });
 
 test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer route boolean playability to hasSequencePlayable', async () => {
@@ -2084,8 +2115,21 @@ test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer r
   assert.equal(playlistCalls, 0, 'syncRangeLoopPlayback() must not call currentSequencePlaylist()');
   assert.equal(playableCalls, 1, 'syncRangeLoopPlayback() must call hasSequencePlayable()');
 
-  // 2. refreshPlayer() with current full MP4 in take view skips currentSequencePlaylist() and preserves button state
-  const mp4Case = makeStudioForPlayability({fullHref: '/view/full.mp4'});
+  // 2. refreshPlayer() with current full MP4 in both take and full views skips currentSequencePlaylist()
+  //    and keeps fullButton text consistent even while rebuilding a ready MP4.
+  const rebuildingMp4Status = {
+    ok: true,
+    full_video: {file: {filename: 'full.mp4'}},
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+    ],
+    video_export: {
+      mode: 'full', can_build: true, boxes: 2, total: 2, ready: true,
+      quality: 'draft', master_ready: false, needs_master: true, building: true, building_quality: 'master',
+    },
+  };
+  const mp4Case = makeStudioForPlayability({fullHref: '/view/full.mp4', status: rebuildingMp4Status});
   let mp4PlaylistCalls = 0;
   let mp4PlayableCalls = 0;
   const origMp4Playlist = mp4Case.studio.currentSequencePlaylist.bind(mp4Case.studio);
@@ -2096,9 +2140,34 @@ test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer r
   mp4Case.studio.refreshPlayer(idleWatch());
   assert.equal(mp4PlaylistCalls, 0, 'refreshPlayer() in take view with current full MP4 must skip currentSequencePlaylist()');
   assert.equal(mp4PlayableCalls, 1, 'refreshPlayer() should check hasSequencePlayable()');
-  assert.equal(mp4Case.studio.fullButton.textContent, 'Full video');
+  const takeViewFullLabel = mp4Case.studio.fullButton.textContent;
   assert.equal(mp4Case.studio.fullButton.title, 'Play the whole Timeline');
   assert.equal(mp4Case.studio.continuousExportButton.hidden, false);
+
+  mp4Case.studio.view = 'full';
+  mp4Case.studio.refreshPlayer(idleWatch());
+  assert.equal(mp4PlaylistCalls, 0, 'refreshPlayer() in full view with current full MP4 must also skip currentSequencePlaylist()');
+  assert.equal(mp4Case.studio.fullButton.textContent, takeViewFullLabel, 'fullButton label must not flip between take and full views');
+
+  // 2b. openFullView() and playActiveRangeLoop() check hasSequencePlayable() first without building playlist unnecessarily
+  playableCalls = 0;
+  playlistCalls = 0;
+  let setViewArg = null;
+  studio.setView = (v) => { setViewArg = v; };
+  studio.openFullView();
+  assert.equal(playlistCalls, 0, 'openFullView() must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'openFullView() must call hasSequencePlayable()');
+  assert.equal(setViewArg, 'full');
+
+  playableCalls = 0;
+  playlistCalls = 0;
+  delete studio.playActiveRangeLoop;
+  studio.view = 'take';
+  studio.activePlayer = () => null;
+  studio.playRegion = () => {};
+  studio.playActiveRangeLoop();
+  assert.equal(playlistCalls, 0, 'playActiveRangeLoop() in preferTake path must not call currentSequencePlaylist()');
+  assert.equal(playableCalls, 1, 'playActiveRangeLoop() must call hasSequencePlayable()');
 
   // 3. refreshPlayer() in instant preview mode (no full MP4) preserves exact labels, tooltips, and instantPreviewBadge
   const seqCase = makeStudioForPlayability({fullHref: null});
@@ -2112,6 +2181,20 @@ test('Studio restore, togglePlayback, syncRangeLoopPlayback, and refreshPlayer r
   assert.ok(cachedRef, 'instant preview refresh should populate playlist cache');
   seqCase.studio.refreshPlayer(idleWatch());
   assert.strictEqual(seqCase.studio._sequencePlaylistCache?.playlist, cachedRef, 'repeated refreshPlayer on unchanged state/status reuses memoized playlist');
+
+  // 4. Studio.close() invalidates _sequencePlaylistCache so closed node references are not retained.
+  seqCase.studio.historyDialog = {close() {}};
+  seqCase.studio.closeShortcutsDialog = () => {};
+  seqCase.studio.hideConflictBanner = () => {};
+  seqCase.studio.hidePersistenceErrorBanner = () => {};
+  seqCase.studio.hideModelPreflightBanner = () => {};
+  seqCase.studio.hideSyncNotice = () => {};
+  seqCase.studio.hideActivity = () => {};
+  seqCase.studio.snapshot = () => ({});
+  seqCase.studio.giveBack = () => {};
+  seqCase.studio.host.history = {endGroup() {}};
+  seqCase.studio.close();
+  assert.equal(seqCase.studio._sequencePlaylistCache, null, 'Studio.close() must clear _sequencePlaylistCache');
   seqCase.studio.sequencePlayer?.destroy?.();
 });
 
