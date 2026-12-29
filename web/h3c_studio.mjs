@@ -4414,14 +4414,8 @@ export class Studio {
       : options?.focusSection === 'stems'
         ? 'stems'
         : 'video';
-    const tabHeadings = {
-      video: 'Export',
-      stems: 'Export',
-      interchange: 'Export',
-    };
-
     const header = el('div', 'h3cx-export-header');
-    const heading = el('h2', null, tabHeadings[initialTab]);
+    const heading = el('h2', null, 'Export');
     heading.id = 'h3cx-export-modal-title';
     const closeXBtn = button('×', 'Close export dialog', () => this.closeExportDialog(), 'h3cx-export-close');
     closeXBtn.setAttribute('aria-label', 'Close modal');
@@ -4480,9 +4474,20 @@ export class Studio {
       return null;
     };
     const markedRange = resolveMarkedRange();
-    const fullFrames = Array.isArray(editor?.state?.boxes) && editor.state.boxes.length
-      ? totalFrames(editor.state)
-      : 0;
+    const resolveTimelineOutputLayout = () => {
+      const boxes = editor?.state?.boxes;
+      if (!Array.isArray(boxes) || !boxes.length) {
+        return {trackIndex: null, outSpans: [], totalOutputFrames: 0};
+      }
+      const trackIndex = tracks.buildIndex(editor.state, (_, i) => visibleFrames(editor.state, i));
+      const outSpans = tracks.outputSpans(editor.state, trackIndex);
+      const totalOutputFrames = outSpans.length
+        ? outSpans[outSpans.length - 1].outputEnd
+        : Math.max(0, totalFrames(editor.state, trackIndex));
+      return {trackIndex, outSpans, totalOutputFrames};
+    };
+    const initialLayout = resolveTimelineOutputLayout();
+    const fullFrames = initialLayout.totalOutputFrames;
     const fullOptionLabel = fullFrames > 0
       ? `Full timeline (f0–f${fullFrames}, ${fullFrames}f · ${(fullFrames / timelineFps).toFixed(2)}s at ${fpsLabel} fps)`
       : 'Full timeline';
@@ -4511,21 +4516,123 @@ export class Studio {
     const rangeWarningText = el('span', null, '');
     rangeWarning.append(rangeWarningIcon, rangeWarningText);
 
-    const findUnrenderedClipsInRange = (range) => {
-      if (!range || !Array.isArray(editor?.state?.boxes) || !editor.state.boxes.length) return [];
-      const spans = tracks.placements(editor.state, (_, i) => visibleFrames(editor.state, i));
-      const unrendered = [];
-      for (let i = 0; i < editor.state.boxes.length; i++) {
-        const box = editor.state.boxes[i];
-        const span = spans[i];
-        if (!box || !span) continue;
-        if (span.start < range.outFrame && span.end > range.inFrame) {
-          const boxStatus = editor.statusOf?.(box);
-          const rendered = boxStatus?.status === 'done' || boxStatus?.status === 'outdated' || boxStatus?.status === 'kept';
-          if (!rendered) unrendered.push({index: i + 1, id: box.id});
+    const evaluateExportReadiness = (scope, statusOverride = undefined) => {
+      const boxes = editor?.state?.boxes;
+      const layout = resolveTimelineOutputLayout();
+      const currentStatus = statusOverride !== undefined ? statusOverride : editor?.status;
+      if (!currentStatus?.ok) {
+        return {
+          statusLoaded: false,
+          outOfBounds: false,
+          totalOutputFrames: layout.totalOutputFrames,
+          unrendered: [],
+          missing: [],
+        };
+      }
+      if (!Array.isArray(boxes) || !boxes.length) {
+        return {
+          statusLoaded: true,
+          outOfBounds: false,
+          totalOutputFrames: 0,
+          unrendered: [],
+          missing: [],
+        };
+      }
+      const isRangeScope = scope === 'range' && Boolean(markedRange);
+      if (isRangeScope && markedRange.outFrame > layout.totalOutputFrames) {
+        return {
+          statusLoaded: true,
+          outOfBounds: true,
+          totalOutputFrames: layout.totalOutputFrames,
+          unrendered: [],
+          missing: [],
+        };
+      }
+
+      let activeIds = null;
+      if (isRangeScope) {
+        activeIds = new Set();
+        const visible = tracks.visibleSpans(editor.state, layout.trackIndex);
+        const tlIntervals = [];
+        for (const span of layout.outSpans) {
+          if (span.bridgeId) continue;
+          const lo = Math.max(markedRange.inFrame, span.outputStart);
+          const hi = Math.min(markedRange.outFrame, span.outputEnd);
+          if (hi <= lo) continue;
+          const tlStart = span.start + (lo - span.outputStart);
+          const tlEnd = span.start + (hi - span.outputStart);
+          tlIntervals.push([tlStart, tlEnd]);
+          for (const vs of visible) {
+            if (vs.id && vs.start < tlEnd && vs.end > tlStart) {
+              activeIds.add(vs.id);
+            }
+          }
+        }
+        if (tracks.enabled(editor.state) && Array.isArray(editor.state.overlap_switches) && tlIntervals.length) {
+          for (const sw of editor.state.overlap_switches) {
+            if (!sw || !Number.isFinite(sw.at)) continue;
+            const a = layout.trackIndex.placementById.get(sw.from);
+            const b = layout.trackIndex.placementById.get(sw.to);
+            if (!a || !b) continue;
+            const ovStart = Math.max(a.start, b.start);
+            const ovEnd = Math.min(a.end, b.end);
+            if (ovEnd <= ovStart) continue;
+            const fade = Math.max(0, Number(sw.fade) || 0);
+            const fadeStart = sw.at - Math.floor(fade / 2);
+            const fadeEnd = sw.at + Math.ceil(fade / 2);
+            for (const [tlStart, tlEnd] of tlIntervals) {
+              if (fade > 0 && fadeStart < tlEnd && fadeEnd > tlStart) {
+                if (sw.from) activeIds.add(sw.from);
+                if (sw.to) activeIds.add(sw.to);
+              }
+              if (sw.sound && sw.sound !== 'screen' && ovStart < tlEnd && ovEnd > tlStart) {
+                activeIds.add(sw.sound);
+              }
+            }
+          }
+        }
+        if (!tracks.enabled(editor.state) && Array.isArray(editor.state.bridges) && tlIntervals.length) {
+          for (const br of editor.state.bridges) {
+            if (!br || br.mode !== 'edit' || br.bypass === true) continue;
+            const afterIdx = layout.trackIndex.indexById.get(br.before);
+            const beforeIdx = afterIdx != null ? tracks.previousIndex(editor.state, afterIdx, true, layout.trackIndex) : null;
+            if (afterIdx == null || beforeIdx == null) continue;
+            const cut = layout.trackIndex.placements[afterIdx]?.start ?? 0;
+            const leftN = Math.max(0, Number(br.left) || 0);
+            const rightN = Math.max(0, Number(br.right) || 0);
+            for (const [tlStart, tlEnd] of tlIntervals) {
+              if (cut - leftN < tlEnd && cut + rightN > tlStart) {
+                activeIds.add(boxes[beforeIdx].id);
+                activeIds.add(boxes[afterIdx].id);
+                break;
+              }
+            }
+          }
         }
       }
-      return unrendered;
+
+      const unrendered = [];
+      const missing = [];
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i];
+        if (!box) continue;
+        if (activeIds && !activeIds.has(box.id)) continue;
+        const boxStatus = editor.statusOf?.(box);
+        const rendered = boxStatus?.status === 'done'
+          || boxStatus?.status === 'outdated'
+          || Boolean(boxStatus?.video?.file);
+        if (!rendered) {
+          if (boxStatus?.status === 'missing') missing.push({index: i + 1, id: box.id});
+          else unrendered.push({index: i + 1, id: box.id});
+        }
+      }
+      return {
+        statusLoaded: true,
+        outOfBounds: false,
+        totalOutputFrames: layout.totalOutputFrames,
+        unrendered,
+        missing,
+      };
     };
 
     const formatClipList = (clips) => {
@@ -4622,12 +4729,16 @@ export class Studio {
       makeField('Audio format', audioFormatSelect, 'h3cx-export-field-wide'),
     );
     const stemsRow = el('label', 'h3cx-autosave-row');
-    stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems'));
+    stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems (uses Audio Stems routing, gains, and format)'));
     videoPanel.append(scopeField, rangeWarning, videoGrid, stemsRow);
 
     const stemsPanel = el('div', 'h3cx-export-panel');
     stemsPanel.dataset.exportPanel = 'stems';
-    const stemsScopeNote = el('p', 'h3cx-export-scope-note', 'Standalone lossless audio stems always export the full timeline.');
+    const stemsScopeNote = el(
+      'p',
+      'h3cx-export-scope-note',
+      'Standalone lossless audio stems always export the full timeline. Audio routing, gains, and stem format here also apply to Video Delivery and FCPXML stem exports.',
+    );
     const audioGrid = el('div', 'h3cx-export-grid');
     audioGrid.append(
       makeField('Audio routing', routingSelect),
@@ -4664,7 +4775,7 @@ export class Studio {
     const includeStemsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
     includeStemsCheckbox.setAttribute('data-export-field', 'include_stems');
     const includeStemsRow = el('label', 'h3cx-autosave-row');
-    includeStemsRow.append(includeStemsCheckbox, el('span', null, 'Include lossless audio stems (FCPXML only)'));
+    includeStemsRow.append(includeStemsCheckbox, el('span', null, 'Include lossless audio stems (FCPXML only — uses Audio Stems settings)'));
 
     const interchangePanel = el('div', 'h3cx-export-panel');
     interchangePanel.dataset.exportPanel = 'interchange';
@@ -4701,15 +4812,74 @@ export class Studio {
       stems: {text: '', error: false, links: []},
       interchange: {text: '', error: false, links: []},
     };
-    let unrenderedInRange = [];
+    let readiness = {
+      statusLoaded: Boolean(editor?.status?.ok),
+      outOfBounds: false,
+      totalOutputFrames: fullFrames,
+      unrendered: [],
+      missing: [],
+    };
+
+    const isExportBlocked = () => Boolean(
+      readiness.statusLoaded
+      && (readiness.outOfBounds || readiness.unrendered.length > 0 || readiness.missing.length > 0),
+    );
+
+    const buildReadinessMessages = () => {
+      const targetNoun = scopeSelect.value === 'range' && markedRange ? 'this range' : 'the full timeline';
+      if (readiness.outOfBounds && markedRange) {
+        return {
+          warning: `Marked range end (f${markedRange.outFrame}) exceeds timeline length (${readiness.totalOutputFrames} frames). Adjust In/Out markers before exporting this range.`,
+          hint: `Adjust In/Out markers within 0–${readiness.totalOutputFrames} frames.`,
+          title: `Marked range end (f${markedRange.outFrame}) exceeds timeline length (${readiness.totalOutputFrames} frames)`,
+        };
+      }
+      const hasMissing = readiness.missing.length > 0;
+      const hasUnrendered = readiness.unrendered.length > 0;
+      if (hasMissing && hasUnrendered) {
+        const missLabel = formatClipList(readiness.missing);
+        const missVerb = readiness.missing.length === 1 ? 'is' : 'are';
+        const unrendLabel = formatClipList(readiness.unrendered);
+        const unrendVerb = readiness.unrendered.length === 1 ? 'is' : 'are';
+        return {
+          warning: `${missLabel} ${missVerb} missing media and ${unrendLabel} ${unrendVerb} not rendered yet. Relink ${missLabel} and render ${unrendLabel} before exporting ${targetNoun}.`,
+          hint: `Relink ${missLabel} and render ${unrendLabel} before exporting.`,
+          title: `Relink ${missLabel} and render ${unrendLabel} before exporting ${targetNoun}`,
+        };
+      }
+      if (hasMissing) {
+        const missLabel = formatClipList(readiness.missing);
+        const missVerb = readiness.missing.length === 1 ? 'is' : 'are';
+        return {
+          warning: `${missLabel} ${missVerb} missing media. Relink or re-import ${missLabel} before exporting ${targetNoun}.`,
+          hint: `Relink missing media for ${missLabel} before exporting.`,
+          title: `Relink or re-import ${missLabel} before exporting ${targetNoun}`,
+        };
+      }
+      if (hasUnrendered) {
+        const unrendLabel = formatClipList(readiness.unrendered);
+        const unrendVerb = readiness.unrendered.length === 1 ? 'is' : 'are';
+        return {
+          warning: `${unrendLabel} ${unrendVerb} not rendered yet. Render ${unrendLabel} before exporting ${targetNoun}.`,
+          hint: `Ready after rendering ${unrendLabel}.`,
+          title: `Render ${unrendLabel} before exporting ${targetNoun}`,
+        };
+      }
+      return {warning: '', hint: '', title: ''};
+    };
 
     const renderFooterForActiveTab = () => {
       const state = tabState[activeTab] || {text: '', error: false, links: []};
       let displayText = state.text;
       let displayError = state.error;
-      if (activeTab === 'video' && !displayText && scopeSelect.value === 'range' && unrenderedInRange.length) {
-        displayText = `Ready after rendering ${formatClipList(unrenderedInRange)}, or switch to Full timeline.`;
-        displayError = false;
+      if (activeTab === 'video' && !displayText) {
+        if (!readiness.statusLoaded) {
+          displayText = 'Waiting for timeline status…';
+          displayError = false;
+        } else if (isExportBlocked()) {
+          displayText = buildReadinessMessages().hint;
+          displayError = false;
+        }
       }
       setText(statusLine, displayText);
       statusLine.classList.toggle('is-error', Boolean(displayError));
@@ -4766,8 +4936,6 @@ export class Studio {
 
     let requestActive = false;
     let pendingDelivery = false;
-    let hasStemsOnlyResult = false;
-    let hasInterchangeResult = false;
     let lastRenderedDeliverySig = '';
 
     const deliverySignature = (dv) => {
@@ -4785,16 +4953,14 @@ export class Studio {
       return spec ? spec.available !== false : false;
     };
 
-    const isRangeBlocked = () => Boolean(markedRange && scopeSelect.value === 'range' && unrenderedInRange.length > 0);
-
     const updateBusyState = () => {
       const locked = Boolean(requestActive || pendingDelivery);
-      const rangeBlocked = isRangeBlocked();
+      const exportBlocked = isExportBlocked();
       if (exportVideoBtn) {
-        exportVideoBtn.disabled = locked || rangeBlocked;
+        exportVideoBtn.disabled = locked || exportBlocked;
         exportVideoBtn.setAttribute('aria-busy', String(locked));
-        exportVideoBtn.title = rangeBlocked
-          ? `Render ${formatClipList(unrenderedInRange)} before exporting this range`
+        exportVideoBtn.title = exportBlocked
+          ? buildReadinessMessages().title
           : 'Build and download the selected delivery format';
       }
       if (exportStemsBtn) {
@@ -4808,24 +4974,19 @@ export class Studio {
       progressEl.hidden = !locked;
     };
 
-    const updateRangeReadiness = () => {
-      unrenderedInRange = markedRange ? findUnrenderedClipsInRange(markedRange) : [];
-      const blocked = isRangeBlocked();
+    const updateRangeReadiness = (statusOverride = undefined) => {
+      readiness = evaluateExportReadiness(scopeSelect.value, statusOverride);
+      const blocked = isExportBlocked();
       rangeWarning.hidden = !blocked;
       if (blocked) {
-        const clipLabel = formatClipList(unrenderedInRange);
-        const verb = unrenderedInRange.length === 1 ? 'is' : 'are';
-        setText(
-          rangeWarningText,
-          `${clipLabel} ${verb} not rendered yet. Render ${clipLabel} before exporting this range, or switch to Full timeline.`,
-        );
+        setText(rangeWarningText, buildReadinessMessages().warning);
       } else {
         setText(rangeWarningText, '');
       }
       updateBusyState();
       if (activeTab === 'video') renderFooterForActiveTab();
     };
-    scopeSelect.addEventListener('change', updateRangeReadiness);
+    scopeSelect.addEventListener('change', () => updateRangeReadiness());
 
     const syncInterchangeState = () => {
       const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
@@ -4837,14 +4998,13 @@ export class Studio {
 
     const syncFromStatus = (status, {initial = false} = {}) => {
       if (requestActive) return;
-      updateRangeReadiness();
+      updateRangeReadiness(status);
       const dv = status?.delivery_video ?? null;
       const sig = deliverySignature(dv);
       if (dv?.building) {
         pendingDelivery = true;
-        hasStemsOnlyResult = false;
-        hasInterchangeResult = false;
         lastRenderedDeliverySig = sig;
+        progressEl.setAttribute('aria-label', 'Encoding delivery video');
         setTabStatus('video', 'Encoding delivery video in background…', {
           error: false,
           links: dv.file ? deliveryLinksFrom(dv) : undefined,
@@ -4853,7 +5013,7 @@ export class Studio {
         return;
       }
       if (dv?.error) {
-        const shouldReport = pendingDelivery || (initial && activeTab === 'video') || sig !== lastRenderedDeliverySig;
+        const shouldReport = pendingDelivery || initial || sig !== lastRenderedDeliverySig;
         pendingDelivery = false;
         if (shouldReport) {
           lastRenderedDeliverySig = sig;
@@ -4863,8 +5023,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const allowInitial = initial && activeTab === 'video';
-        const shouldRender = pendingDelivery || allowInitial || (!initial && !hasStemsOnlyResult && !hasInterchangeResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || sig !== lastRenderedDeliverySig;
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -4895,12 +5054,11 @@ export class Studio {
     let setActiveTab = () => {};
 
     exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
-      if (requestActive || pendingDelivery || isRangeBlocked()) return;
+      if (requestActive || pendingDelivery || isExportBlocked()) return;
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
       requestActive = true;
-      hasStemsOnlyResult = false;
-      hasInterchangeResult = false;
+      progressEl.setAttribute('aria-label', 'Encoding delivery video');
       setTabStatus('video', 'Starting delivery export…', {error: false, links: []});
       updateBusyState();
       try {
@@ -4952,6 +5110,7 @@ export class Studio {
       if (requestActive || pendingDelivery) return;
       if (activeTab !== 'stems') setActiveTab('stems');
       requestActive = true;
+      progressEl.setAttribute('aria-label', 'Exporting lossless audio stems');
       setTabStatus('stems', 'Exporting lossless audio stems…', {error: false, links: []});
       updateBusyState();
       try {
@@ -4965,8 +5124,6 @@ export class Studio {
           setTabStatus('stems', formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
         }
-        hasStemsOnlyResult = true;
-        hasInterchangeResult = false;
         const stems = res.stems || [];
         const links = stems
           .filter(s => s?.view)
@@ -4988,6 +5145,7 @@ export class Studio {
       if (requestActive || pendingDelivery || !isSelectedInterchangeAvailable()) return;
       if (activeTab !== 'interchange') setActiveTab('interchange');
       requestActive = true;
+      progressEl.setAttribute('aria-label', 'Exporting NLE timeline interchange');
       setTabStatus('interchange', 'Exporting NLE timeline interchange…', {error: false, links: []});
       updateBusyState();
       try {
@@ -5010,8 +5168,6 @@ export class Studio {
           setTabStatus('interchange', formatUserError(res?.error, 'Interchange export failed.'), {error: true});
           return;
         }
-        hasInterchangeResult = true;
-        hasStemsOnlyResult = false;
         const clipCount = Number(res.clips ?? 0);
         const trackCount = Number(res.tracks ?? 0);
         const formatLabel = String(res.format || fmt).toUpperCase();
@@ -5049,7 +5205,6 @@ export class Studio {
     setActiveTab = (nextKey) => {
       if (!panelsByKey[nextKey]) return;
       activeTab = nextKey;
-      setText(heading, tabHeadings[activeTab]);
       for (const [key, panelEl] of Object.entries(panelsByKey)) {
         panelEl.hidden = key !== activeTab;
       }
@@ -5100,7 +5255,7 @@ export class Studio {
       ? interchangeFormatSelect
       : initialTab === 'stems'
         ? routingSelect
-        : profileSelect;
+        : (markedRange ? scopeSelect : profileSelect);
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,

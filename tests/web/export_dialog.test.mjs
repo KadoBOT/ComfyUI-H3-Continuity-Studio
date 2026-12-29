@@ -761,31 +761,35 @@ test('Studio Export dialog pre-selects marked range with timeline fps and warns/
   const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
   const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
 
-  // Pre-selected to marked range and formatted with 30 fps (60f = 2.00s at 30 fps)
+  // Pre-selected to marked range, focused on scopeSelect, and formatted with 30 fps (60f = 2.00s at 30 fps)
   assert.equal(scopeSel.value, 'range');
+  assert.equal(document.activeElement, scopeSel);
   const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
   assert.match(opts[1].textContent, /f30–f90/);
   assert.match(opts[1].textContent, /60f · 2\.00s at 30 fps/);
 
-  // Inline warning names Clip 2 and disables Export video
+  // Inline warning names Clip 2 without suggesting Full timeline, and disables Export video
   assert.equal(warning.hidden, false);
   assert.equal(warning.getAttribute('role'), 'alert');
   assert.match(warning.textContent, /Clip 2/);
+  assert.doesNotMatch(warning.textContent, /Full timeline/i);
   assert.equal(exportVideoBtn.disabled, true);
   assert.match(statusLine.textContent, /Clip 2/);
+  assert.doesNotMatch(statusLine.textContent, /Full timeline/i);
 
   // Clicking disabled Export video does not submit
   exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
   await new Promise(r => setTimeout(r, 0));
   assert.equal(calls.buildVideo.length, 0);
 
-  // Switching to Full timeline clears the warning and re-enables Export video
+  // Switching to Full timeline still blocks master export because Clip 2 is unrendered
   scopeSel.value = 'full';
   scopeSel.dispatchEvent({type: 'change'});
-  assert.equal(warning.hidden, true);
-  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /Clip 2/);
+  assert.equal(exportVideoBtn.disabled, true);
 
-  // Switching back to range re-shows warning until clip 2 finishes rendering
+  // Switching back to range keeps warning until clip 2 finishes rendering
   scopeSel.value = 'range';
   scopeSel.dispatchEvent({type: 'change'});
   assert.equal(warning.hidden, false);
@@ -800,8 +804,144 @@ test('Studio Export dialog pre-selects marked range with timeline fps and warns/
   studio.closeExportDialog();
 });
 
-test('Studio Export dialog opening NLE Interchange activates Interchange tab and omits stale MP4 delivery status', () => {
-  const {studio} = makeExportStudio({
+test('Studio Export dialog does not block when status is unloaded and distinguishes missing media vs video.file rendered clips', () => {
+  const {studio, editor} = makeExportStudio(null);
+  editor.state = {
+    version: 1,
+    boxes: [
+      {id: 'clip1', frames: 24, imported: true},
+      {id: 'clip2', frames: 24, imported: true},
+    ],
+  };
+  editor.statusOf = () => undefined;
+  editor.rangeIn = 0;
+  editor.rangeOut = 48;
+
+  const dialog = studio.openExportDialog();
+  const warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+
+  // Unloaded status must not block export and shows non-blocking waiting hint
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.match(statusLine.textContent, /Waiting for timeline status/i);
+
+  // Once status loads: clip1 has video.file (rendered), clip2 is missing media
+  editor.status = {ok: true};
+  editor.statusOf = (box) => (
+    box.id === 'clip1'
+      ? {video: {file: {filename: 'clip1.mp4'}}}
+      : {status: 'missing'}
+  );
+  studio.refreshPlayer(idleWatch());
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /Clip 2.*missing media/i);
+  assert.doesNotMatch(warning.textContent, /Clip 1/);
+  assert.doesNotMatch(warning.textContent, /not rendered yet/i);
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog uses output-frame coordinates with active insert bridges and blocks out-of-bounds ranges', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  editor.state = {
+    version: 1,
+    boxes: [
+      {id: 'clip1', frames: 30, imported: true},
+      {id: 'clip2', frames: 30, imported: true},
+    ],
+    bridges: [
+      {before: 'clip2', frames: 20, mode: 'insert'},
+    ],
+  };
+  editor.statusOf = (box) => (
+    box.id === 'clip1'
+      ? {status: 'done', video: {file: {filename: 'clip1.mp4'}}}
+      : {status: 'pending'}
+  );
+
+  // Output spans: clip1 [0,30), bridge [30,50), clip2 [50,80); totalOutputFrames = 80
+  // Range [0, 40) only touches clip1 + bridge (not clip2) -> NOT blocked
+  editor.rangeIn = 0;
+  editor.rangeOut = 40;
+  let dialog = studio.openExportDialog();
+  let scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  let fullOpt = findAll(scopeSel, n => n.tagName === 'OPTION')[0];
+  let warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  let exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.match(fullOpt.textContent, /f0–f80, 80f/);
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+  studio.closeExportDialog();
+
+  // Range [55, 75) overlaps clip2 [50, 80) -> blocked naming Clip 2
+  editor.rangeIn = 55;
+  editor.rangeOut = 75;
+  dialog = studio.openExportDialog();
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /Clip 2/);
+  studio.closeExportDialog();
+
+  // Out-of-bounds range [50, 90) exceeds 80 output frames -> blocked with bounds warning
+  editor.rangeIn = 50;
+  editor.rangeOut = 90;
+  dialog = studio.openExportDialog();
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /exceeds timeline length \(80 frames\)/i);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog ignores occluded lower-track clips in multi-track ranges', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  editor.state = {
+    version: 1,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'low', track: 'v1', start: 0, frames: 60, imported: true},
+      {id: 'high', track: 'v2', start: 0, frames: 48, imported: true},
+    ],
+  };
+  editor.statusOf = (box) => (
+    box.id === 'high'
+      ? {status: 'done', video: {file: {filename: 'high.mp4'}}}
+      : {status: 'pending'}
+  );
+
+  // Range [0, 48): lower-track clip is completely occluded by rendered upper-track clip -> NOT blocked
+  editor.rangeIn = 0;
+  editor.rangeOut = 48;
+  let dialog = studio.openExportDialog();
+  let warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  let exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+  studio.closeExportDialog();
+
+  // Range [0, 60): lower-track clip is exposed on [48, 60) -> blocked naming Clip 1
+  editor.rangeIn = 0;
+  editor.rangeOut = 60;
+  dialog = studio.openExportDialog();
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /Clip 1/);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog opening NLE Interchange keeps Interchange footer clean, hydrates Video Delivery tab, and updates progress aria-label per export type', async () => {
+  const {studio, editor} = makeExportStudio({
     ok: true,
     delivery_video: {
       building: false,
@@ -815,13 +955,54 @@ test('Studio Export dialog opening NLE Interchange activates Interchange tab and
   const formatSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
   const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
   const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
+  const progressEl = findAll(dialog, n => n.tagName === 'PROGRESS')[0];
+  const stemsNote = findAll(panels[1], n => n.classList?.contains('h3cx-export-scope-note'))[0];
 
+  // Cross-tab audio settings helper copy is clear on Audio Stems tab
+  assert.match(stemsNote.textContent, /Video Delivery/i);
+  assert.match(stemsNote.textContent, /FCPXML/i);
+
+  // Interchange opens clean with zero stale MP4 links
   assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
   assert.equal(panels[2].hidden, false);
   assert.equal(panels[0].hidden, true);
   assert.equal(document.activeElement, formatSel);
   assert.equal(statusLine.textContent, '');
   assert.equal(findAll(resultsBox, n => n.tagName === 'A').length, 0);
+
+  // Switching to Video Delivery immediately shows the hydrated delivery link without waiting for a poll
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  click(tabs[0]);
+  assert.match(statusLine.textContent, /Delivery export ready/i);
+  assert.equal(findAll(resultsBox, n => n.tagName === 'A')[0].download, 'stale_delivery.mp4');
+
+  // After running an interchange export, a subsequent delivery_video poll still updates Video Delivery tab
+  click(tabs[2]);
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  click(exportInterchangeBtn);
+  assert.equal(progressEl.getAttribute('aria-label'), 'Exporting NLE timeline interchange');
+  await new Promise(r => setTimeout(r, 0));
+
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'fresh_delivery.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+  // Interchange tab keeps its own result
+  assert.match(statusLine.textContent, /FCPXML/);
+  // Video Delivery tab receives the updated delivery result
+  click(tabs[0]);
+  assert.equal(findAll(resultsBox, n => n.tagName === 'A')[0].download, 'fresh_delivery.mp4');
+
+  // Audio Stems export updates progress aria-label
+  click(tabs[1]);
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  click(exportStemsBtn);
+  assert.equal(progressEl.getAttribute('aria-label'), 'Exporting lossless audio stems');
+  await new Promise(r => setTimeout(r, 0));
 
   studio.closeExportDialog();
 });
