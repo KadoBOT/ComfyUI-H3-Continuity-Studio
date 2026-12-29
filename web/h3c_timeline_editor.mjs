@@ -17,7 +17,7 @@ import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGui
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7d896e6693ae';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=748a8fc53e8c';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6f7c7e14080e';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=a2f8b86bb006';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=ec782268f81c';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
 import { CastPage } from './h3c_cast.mjs?v=d151256237be';
@@ -34,7 +34,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c7068307791d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cffa1e42870d';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b19648142ca2';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=613ded579e6e';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';

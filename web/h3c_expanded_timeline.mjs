@@ -7756,7 +7756,6 @@ export class ExpandedTimeline {
       memBtn.type = 'button';
       memBtn.dataset.memClip = box.id;
       memBtn.dataset.memMode = memMode;
-      memBtn.setAttribute('aria-label', 'Remembers');
       memBtn.setAttribute('aria-haspopup', 'menu');
       memBtn.title = 'What earlier clips this clip remembers — click for visual modes';
       memBtn.disabled = readOnly;
@@ -7765,6 +7764,7 @@ export class ExpandedTimeline {
         el('span', 'h3cet-chip-v', phrase),
         icon('chevron'),
       );
+      setAccessibleLabel(memBtn, { description: 'What earlier clips this clip remembers' });
       memBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openMemoryModePopover(idx, layerId, memBtn);
