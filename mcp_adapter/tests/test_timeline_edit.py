@@ -233,7 +233,7 @@ class TimelineEditTest(unittest.TestCase):
         self.assertIs(saved['boxes'][0]['audio_pitch_preserve'], False)
         self.assertEqual(res['applied_operations'], ['retime_box:b1'])
 
-        # Resetting omits default fields
+        # Resetting omits default fields AND strips clip-edits-1 when no other clip edits remain
         self.doc['timeline'] = saved
         reset = self.tools.h3_timeline_edit(
             self.target, {'project': 2, 'snapshot': 1},
@@ -243,12 +243,66 @@ class TimelineEditTest(unittest.TestCase):
         self.assertNotIn('speed', saved_reset['boxes'][0])
         self.assertNotIn('reverse', saved_reset['boxes'][0])
         self.assertNotIn('audio_pitch_preserve', saved_reset['boxes'][0])
+        self.assertNotIn('clip-edits-1', saved_reset.get('requires') or [])
+
+        # Item 14: audio_pitch_preserve=False at speed=1.0 is dropped
+        self.doc['timeline'] = saved_reset
+        rev_only = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0, reverse=True, audio_pitch_preserve=False)],
+        )
+        saved_rev_only = json.loads(rev_only['document_json'])['timeline']
+        self.assertIs(saved_rev_only['boxes'][0]['reverse'], True)
+        self.assertNotIn('audio_pitch_preserve', saved_rev_only['boxes'][0])
+
+        # Item 12: upsert_box rejects invalid speed/reverse/audio_pitch_preserve and freeze+retime
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as err_up_spd:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 4, 'snapshot': 1},
+                [TimelineOperation(op='upsert_box', box={'id': 'b1', 'frames': 48, 'prompt': 'A', 'speed': 10.0})],
+            )
+        self.assertEqual(err_up_spd.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as err_up_frz:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 4, 'snapshot': 1},
+                [TimelineOperation(op='upsert_box', box={
+                    'id': 'b1', 'frames': 48, 'prompt': 'A', 'speed': 0.5,
+                    'freeze': {'source_take': '2026-01-01T00:00:00', 'source_frame': 0, 'frames': 24},
+                })],
+            )
+        self.assertEqual(err_up_frz.exception.code, 'invalid_arguments')
+
+        # Item 6: split_box on 0.5x and reversed clip in tracks mode keeps non-overlapping start positions
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['clip-edits-1', 'timeline-tracks-1'],
+            'tracks': [{'id': 't1', 'name': 'V1', 'type': 'video'}],
+            'boxes': [
+                {'id': 'b1', 'track': 't1', 'start': 0, 'frames': 48, 'exact': True, 'speed': 0.5, 'reverse': True, 'prompt': 'Slow rev'},
+            ],
+        }
+        split_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b1', new_box_id='b1_r', frame=20)],
+        )
+        split_tl = json.loads(split_res['document_json'])['timeline']
+        self.assertEqual(len(split_tl['boxes']), 2)
+        left_b, right_b = split_tl['boxes']
+        # Reversed at 0.5x: visible offset 20 = 10 source frames from end (48 - 10 = 38).
+        # Left plays [38, 48) (10 src -> 20 vis), right plays [0, 38) (38 src -> 76 vis) starting at 20.
+        self.assertEqual(left_b['trim_in'], 38)
+        self.assertEqual(right_b['trim_out'], 38)
+        self.assertEqual(right_b['start'], 20)
+        self.assertEqual(right_b['speed'], 0.5)
+        self.assertIs(right_b['reverse'], True)
 
         # Reject out-of-range speed and freeze clips
         self.doc['timeline'] = saved_reset
         with self.assertRaises(StudioError) as err_spd:
             self.tools.h3_timeline_edit(
-                self.target, {'project': 3, 'snapshot': 1},
+                self.target, {'project': 5, 'snapshot': 1},
                 [TimelineOperation(op='retime_box', box_id='b1', speed=5.0)],
             )
         self.assertEqual(err_spd.exception.code, 'invalid_arguments')
@@ -256,7 +310,7 @@ class TimelineEditTest(unittest.TestCase):
         self.doc['timeline']['boxes'][0]['freeze'] = {'source_take': '2026-01-01T00:00:00', 'source_frame': 0, 'frames': 24}
         with self.assertRaises(StudioError) as err_frz:
             self.tools.h3_timeline_edit(
-                self.target, {'project': 3, 'snapshot': 1},
+                self.target, {'project': 5, 'snapshot': 1},
                 [TimelineOperation(op='retime_box', box_id='b1', speed=0.5)],
             )
         self.assertEqual(err_frz.exception.code, 'invalid_arguments')

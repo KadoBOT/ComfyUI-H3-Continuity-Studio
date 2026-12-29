@@ -1,14 +1,14 @@
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import * as model from './h3c_timeline_model.mjs?v=6f1e9cdf8131';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=5566bf1369c7';
+import * as model from './h3c_timeline_model.mjs?v=154145195084';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=15b3f2f03efc';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=43b18ba14a92';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {freeAudioSlot} from './h3c_voices.mjs?v=656d1efdc153';
+import {freeAudioSlot} from './h3c_voices.mjs?v=cd2a6c497aff';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=aef8c66f2785';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=9d7bfb867a1c';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -21,7 +21,7 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=9ab7245d1890';
+} from './h3c_audio_mix_overlay.mjs?v=0a3d85e58e55';
 
 export {gainDbToPercent, percentToGainDb};
 

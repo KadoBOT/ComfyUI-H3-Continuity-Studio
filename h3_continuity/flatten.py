@@ -208,6 +208,7 @@ def _grid_frames_for(visible_frames: int) -> int:
 def _apply_flattened_box_state(timeline, index: int, out_played: int, *, out_ctx: int = 0) -> None:
     """Clear clip-edits and legacy layers on `timeline` box `index` and update its flattened length/exact flag."""
     was_tail_trimmed = rules.is_loop_tail_trimmed(timeline, index)
+    was_retimed = stacks._is_retimed(timeline, index)
     was_imported = rules.is_imported(timeline, index)
     if index < len(getattr(timeline, "patches", [])):
         timeline.patches[index] = []
@@ -239,7 +240,7 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int, *, out_ctx
     box.frames = int(out_played)
     if was_imported and not box.cut and int(out_ctx) == 0:
         box.cut = True
-    if box.loop_to_start and (was_tail_trimmed or (len(timeline.boxes) == 1 and box.frames < 2)):
+    if box.loop_to_start and (was_tail_trimmed or was_retimed or (len(timeline.boxes) == 1 and box.frames < 2)):
         box.loop_to_start = False
     fresh = rules.is_fresh(timeline, index)
     exact_flag = box.frames != rules.snap_frames(box.frames, fresh)

@@ -5,10 +5,10 @@ Kept free of ComfyUI/PyTorch imports at module load time so it can be unit-teste
 
 from __future__ import annotations
 
-from array import array
-from fractions import Fraction
 import math
-from typing import Sequence
+from array import array
+from collections.abc import Sequence
+from fractions import Fraction
 
 import av
 
@@ -21,6 +21,8 @@ _CHUNK_SAMPLES = 4096
 
 def atempo_chain(speed: float) -> list[float]:
     """Decompose `speed` in [0.25, 4.0] into a chain of FFmpeg `atempo` factors in [0.5, 2.0]."""
+    if isinstance(speed, bool):
+        raise TypeError(f"speed ({speed!r}) must be a finite number between {MIN_SPEED} and {MAX_SPEED}")
     rate = float(speed)
     if not math.isfinite(rate) or rate < MIN_SPEED or rate > MAX_SPEED:
         raise ValueError(f"speed ({speed!r}) must be between {MIN_SPEED} and {MAX_SPEED}")
@@ -79,12 +81,20 @@ def retime_pcm_planes(
     if channels == 0:
         return []
     sr = int(sample_rate)
-    if sr <= 0:
+    if isinstance(sample_rate, bool) or sr <= 0:
         raise ValueError(f"sample_rate ({sample_rate!r}) must be positive")
+    if isinstance(speed, bool):
+        raise TypeError(f"speed ({speed!r}) must be a finite number between {MIN_SPEED} and {MAX_SPEED}")
     rate = float(speed)
     if not math.isfinite(rate) or rate < MIN_SPEED or rate > MAX_SPEED:
         raise ValueError(f"speed ({speed!r}) must be between {MIN_SPEED} and {MAX_SPEED}")
-    total_samples = len(planes[0]) // 4
+    plane_len = len(planes[0])
+    if plane_len % 4 != 0:
+        raise ValueError(f"PCM plane byte length ({plane_len}) must be a multiple of 4 (float32)")
+    for ch_idx, p in enumerate(planes[1:], start=1):
+        if len(p) != plane_len:
+            raise ValueError(f"PCM plane {ch_idx} byte length ({len(p)}) does not match plane 0 ({plane_len})")
+    total_samples = plane_len // 4
     if total_samples == 0:
         want = 0 if target_samples is None else max(0, int(target_samples))
         return [b"\x00" * (want * 4) for _ in range(channels)]
@@ -109,7 +119,7 @@ def retime_pcm_planes(
                 node.link_to(nxt)
                 node = nxt
         else:
-            scaled_sr = max(1, int(round(sr * rate)))
+            scaled_sr = max(1, round(sr * rate))
             asetrate = graph.add("asetrate", f"r={scaled_sr}")
             aresample = graph.add("aresample", str(sr))
             node.link_to(asetrate)

@@ -1,7 +1,7 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=6f1e9cdf8131';
+import * as model from './h3c_timeline_model.mjs?v=154145195084';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=0c194af629be';
@@ -228,7 +228,7 @@ function hasEditedBox(state, index) {
   const rendered = model.playedFrames(box.frames, box.exact, model.isFresh(state, index));
   if (Number.isInteger(box.trim_in) && box.trim_in > 0) return true;
   if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return true;
-  if (box.source_take || box.freeze) return true;
+  if (box.source_take || box.freeze || model.isClipRetimed(box)) return true;
   if ((box.patches ?? []).some((patch) => !patch?.bypass)) return true;
   if (box.layers?.length) return true;
   return model.droppedFrames(state, index) > 0;

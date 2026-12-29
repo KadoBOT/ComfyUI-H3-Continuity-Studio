@@ -373,7 +373,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
         payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
                                      source_take=parsed.source_take,
                                      audio_source_take=getattr(parsed, 'audio_source_take', ()),
-                                     freeze=parsed.freeze, patches=parsed.patches)
+                                     freeze=parsed.freeze, patches=parsed.patches,
+                                     speed=getattr(parsed, 'speed', ()),
+                                     reverse=getattr(parsed, 'reverse', ()),
+                                     audio_pitch_preserve=getattr(parsed, 'audio_pitch_preserve', ()))
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:

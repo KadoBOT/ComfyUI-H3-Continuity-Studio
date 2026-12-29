@@ -808,6 +808,7 @@ def _needs_compositing(timeline, index, has_layers, active_patches):
         _box_freeze(timeline, index) is not None
         or _box_source_take(timeline, index) is not None
         or _box_audio_source_take(timeline, index) is not None
+        or _is_retimed(timeline, index)
     ):
         return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
@@ -1008,33 +1009,53 @@ def restacker(timeline, count, partial=False):
     return lambda folder, manifest, crf, make=True: substitute(folder, timeline, manifest, count, crf, partial, make)[0]
 
 
-def _frames(path, picks, size, fmt):
+_NON_MONOTONIC_CACHE_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_BYTES):
     """The frames of the video at `path` at source numbers `picks` (repeats and arbitrary order allowed), at `size`.
     A pick past the end gets the last frame."""
     if not picks:
         return
     monotonic = all(picks[i] <= picks[i + 1] for i in range(len(picks) - 1))
     if not monotonic:
-        needed = set(picks)
-        max_pick = max(needed)
-        cached = {}
-        last = None
-        with av.open(path) as container:
-            for number, frame in enumerate(container.decode(video=0)):
-                if number > max_pick:
+        est_frame_bytes = max(1, int(size[0]) * int(size[1]) * 3)
+        max_cached_frames = max(1, int(max_cache_bytes) // est_frame_bytes)
+        pos = 0
+        total_picks = len(picks)
+        while pos < total_picks:
+            batch = []
+            batch_needed = set()
+            while pos < total_picks:
+                p = picks[pos]
+                if p not in batch_needed and len(batch_needed) >= max_cached_frames:
                     break
-                if number in needed:
-                    arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-                    cached[number] = arr
-                    last = arr
-                else:
-                    last = frame
-        if last is None:
-            raise ValueError(f"{os.path.basename(path)} has no frames")
-        if isinstance(last, av.VideoFrame):
-            last = last.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-        for pick in picks:
-            yield cached.get(pick, last)
+                batch.append(p)
+                batch_needed.add(p)
+                pos += 1
+            max_pick = max(batch_needed)
+            cached = {}
+            last_arr = None
+            last_frame = None
+            with av.open(path) as container:
+                for number, frame in enumerate(container.decode(video=0)):
+                    if number > max_pick:
+                        break
+                    if number in batch_needed:
+                        arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+                        cached[number] = arr
+                        last_arr = arr
+                        last_frame = None
+                    else:
+                        last_frame = frame
+                if last_frame is not None:
+                    last_arr = last_frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+                    last_frame = None
+            if last_arr is None:
+                raise ValueError(f"{os.path.basename(path)} has no frames")
+            for pick in batch:
+                yield cached.get(pick, last_arr)
+            cached.clear()
         return
     position, last = 0, None
     with av.open(path) as container:

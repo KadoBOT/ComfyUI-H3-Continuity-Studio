@@ -1193,15 +1193,18 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39, take_ind
             vid = cand_entry.get("video") if isinstance(cand_entry, dict) else None
             if isinstance(vid, dict) and vid.get("file") and os.path.isfile(os.path.join(cand_dir, vid["file"])):
                 base_dir, base_entry = cand_dir, cand_entry
-                trim_in = stacks._box_trim(parsed, first_idx)[0]
+                trim_in, trim_end, _ = stacks._box_trim(parsed, first_idx)
                 freeze = stacks._box_freeze(parsed, first_idx)
+                is_retimed = stacks._is_retimed(parsed, first_idx)
+                is_reversed = stacks._box_reverse(parsed, first_idx)
+                start_src_frame = max(trim_in, trim_end - 1) if is_reversed else trim_in
                 active_patches = stacks._active_patches(
                     folder, parsed, manifest, first_idx, base_entry, take_index=take_index
                 )
                 patches_at_start = [
                     (p, p_dir, p_entry)
                     for (p, p_dir, p_entry) in active_patches
-                    if p.get("kind") != "audio_patch" and p["in_frame"] <= trim_in < p["out_frame"]
+                    if p.get("kind") != "audio_patch" and p["in_frame"] <= start_src_frame < p["out_frame"]
                 ]
                 has_layers = bool(first_box.id in parsed.layers and parsed.layers[first_box.id])
                 layer_info = None
@@ -1228,7 +1231,12 @@ def _resolve_loop_source(folder, name, parsed, manifest, *, context=39, take_ind
                     ],
                     "layers": layer_info,
                 }
-                if trim_in == 0 and freeze is None and not patches_at_start and not has_layers and base_dir == folder:
+                if is_retimed:
+                    source_record["trim_end"] = int(trim_end)
+                    source_record["speed"] = stacks._box_speed(parsed, first_idx)
+                    source_record["reverse"] = is_reversed
+                    source_record["visible"] = int(rules.visible_frames(parsed, first_idx))
+                if trim_in == 0 and freeze is None and not is_retimed and not patches_at_start and not has_layers and base_dir == folder:
                     first_png = base_entry["stem"] + "_first.png"
                     first_guide = base_entry["stem"] + "_first_guide.png"
                     if os.path.isfile(os.path.join(folder, first_png)):
@@ -1579,7 +1587,8 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     _, base_entry = base_pair
     trim_in, trim_end, _ = stacks._box_trim(parsed, prev_index)
     freeze = stacks._box_freeze(parsed, prev_index)
-    tail_start = max(trim_in, trim_end - int(context))
+    is_retimed = stacks._is_retimed(parsed, prev_index)
+    tail_start = trim_in if is_retimed else max(trim_in, trim_end - int(context))
     active = stacks._active_patches(folder, parsed, manifest, prev_index, base_entry, take_index=take_index)
     tail_patches = []
     for p, _pdir, p_entry in active:
@@ -1605,6 +1614,13 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
         "layers": has_layers,
         "patches": tail_patches,
     }
+    if is_retimed:
+        payload["trim_in"] = int(trim_in)
+        payload["speed"] = stacks._box_speed(parsed, prev_index)
+        payload["reverse"] = stacks._box_reverse(parsed, prev_index)
+        payload["visible"] = int(rules.visible_frames(parsed, prev_index))
+        if carried_audio:
+            payload["audio_pitch_preserve"] = stacks._box_audio_pitch_preserve(parsed, prev_index)
     if carried_audio:
         audio_source_take = stacks._box_audio_source_take(parsed, prev_index)
         if audio_source_take is not None:
@@ -1641,15 +1657,16 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
 
     context = int(context)
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, previous_index)
-    visible = max(0, trim_end - trim_in)
+    is_retimed = stacks._is_retimed(parsed, previous_index)
+    visible = rules.visible_frames(parsed, previous_index) if is_retimed else max(0, trim_end - trim_in)
     freeze = stacks._box_freeze(parsed, previous_index)
     clip_id = parsed.boxes[previous_index].id
     has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
     active_patches = stacks._active_patches(folder, parsed, manifest, previous_index, base_entry)
 
-    if trim_in > 0 and visible < context:
+    if (trim_in > 0 or is_retimed) and visible < context:
         raise ValueError(
-            f"H3 Timeline: box {previous_index + 1} has only {visible} visible frames after trimming, "
+            f"H3 Timeline: box {previous_index + 1} has only {visible} visible frames after trimming/retiming, "
             f"fewer than the {context} carried"
         )
     if freeze is not None and visible < context:
@@ -1677,7 +1694,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     tail_window_start_clip = trim_end - context
 
     # Fast path 1 & 2: unedited or unpatched trimmed tail directly from base segment latents.
-    if freeze is None and not has_layers and not tail_patches and base_has_latents:
+    if freeze is None and not is_retimed and not has_layers and not tail_patches and base_has_latents:
         base_v, base_a = store.load_segment_latents(base_dir, base_entry)
         total_l = timing.frames_for_tokens(base_v.shape[2])
         if start_l < 0:
@@ -1711,7 +1728,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
             return tail_v, override_a, guide
 
     # Fast path 3: single unfaded active AI patch covering the entire closing `context` frames.
-    if freeze is None and not has_layers and len(tail_patches) == 1 and start_l >= 0:
+    if freeze is None and not is_retimed and not has_layers and len(tail_patches) == 1 and start_l >= 0:
         p, p_dir, p_entry = tail_patches[0]
         if (
             stacks.patch_raw_latent_eligible(p, tail_start_clip, trim_end)
@@ -1747,7 +1764,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     return tail_v, tail_a, guide
 
     # Fast path 3b: unedited imported clip -> encode ONLY the closing `context` frames directly (no stack@ build).
-    if freeze is None and not has_layers and not tail_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
+    if freeze is None and not is_retimed and not has_layers and not tail_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
         override_a = (
             _slice_audio_from_entry(audio_dir, audio_entry, tail_window_start_clip, context)
             if (has_audio_override and carry_audio)
@@ -1825,6 +1842,7 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     expected_ticks = timing.ticks_for_frames(context)
     audio_changed = (
         freeze is not None
+        or is_retimed
         or has_layers
         or any(
             stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original"
@@ -1917,7 +1935,8 @@ def _resolve_bridge_edge(
 
     edge_frames = int(edge_frames)
     trim_in, trim_end, _base_frames = stacks._box_trim(parsed, index)
-    visible = max(0, trim_end - trim_in)
+    is_retimed = stacks._is_retimed(parsed, index)
+    visible = rules.visible_frames(parsed, index) if is_retimed else max(0, trim_end - trim_in)
     if visible < edge_frames:
         raise ValueError(
             f"H3 Timeline: box {index + 1} plays only {visible} visible frames, fewer than the {edge_frames} needed"
@@ -1955,7 +1974,7 @@ def _resolve_bridge_edge(
     )
 
     # Fast path 1: exact on-grid unpatched/unlayered/non-freeze edge directly from base `.safetensors` (zero VAE).
-    if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0 and start_l % timing.GRID_STEP == 0:
+    if freeze is None and not is_retimed and not has_layers and not edge_patches and base_has_latents and start_l >= 0 and start_l % timing.GRID_STEP == 0:
         base_v, base_a = store.load_segment_latents(base_dir, base_entry)
         if start_l + edge_frames <= timing.frames_for_tokens(base_v.shape[2]):
             if not has_audio_override:
@@ -1971,7 +1990,7 @@ def _resolve_bridge_edge(
                 return edge_v, override_a, used_edited
 
     # Fast path 2: single active unfaded AI patch covering the entire edge on the 17-frame grid (zero VAE).
-    if freeze is None and not has_layers and len(edge_patches) == 1 and start_l >= 0:
+    if freeze is None and not is_retimed and not has_layers and len(edge_patches) == 1 and start_l >= 0:
         p, p_dir, p_entry = edge_patches[0]
         audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
         if (
@@ -2005,7 +2024,7 @@ def _resolve_bridge_edge(
                     return edge_v, edge_a, True
 
     # Fast path 2b: unedited imported clip -> encode ONLY the `edge_frames` edge window directly (no stack@ build).
-    if freeze is None and not has_layers and not edge_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
+    if freeze is None and not is_retimed and not has_layers and not edge_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
         override_a = (
             _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
             if (has_audio_override and carry_audio)
@@ -2029,7 +2048,7 @@ def _resolve_bridge_edge(
         )
     stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, index, crf=FULL_VIDEO_CRF)
     if stack_entry is None or not stack_entry.get("video"):
-        if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0:
+        if freeze is None and not is_retimed and not has_layers and not edge_patches and base_has_latents and start_l >= 0:
             base_v, base_a = store.load_segment_latents(base_dir, base_entry)
             edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames, vae=vae)
             if has_audio_override and carry_audio:
@@ -2082,6 +2101,7 @@ def _resolve_bridge_edge(
     expected_ticks = timing.ticks_for_frames(edge_frames)
     audio_changed = (
         freeze is not None
+        or is_retimed
         or has_layers
         or any(
             stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original"
@@ -2174,7 +2194,8 @@ def _extract_visible_frames_srgb(folder, parsed, manifest, clip_index, visible_i
         raise ValueError(f"H3 Timeline: clip {clip_index + 1} has no resolvable footage for bridge endpoint")
     base_dir, base_entry = base_pair
     trim_in, trim_end, _ = stacks._box_trim(parsed, clip_index)
-    visible = max(1, trim_end - trim_in)
+    is_retimed = stacks._is_retimed(parsed, clip_index)
+    visible = max(1, rules.visible_frames(parsed, clip_index) if is_retimed else (trim_end - trim_in))
     clamped_vis = [max(0, min(visible - 1, int(idx))) for idx in visible_indices]
 
     has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
@@ -2187,6 +2208,7 @@ def _extract_visible_frames_srgb(folder, parsed, manifest, clip_index, visible_i
     is_unedited_native = (
         not has_layers
         and freeze is None
+        and not is_retimed
         and not has_visual_patches
         and not base_entry.get("stack")
         and store.has_segment_latents(base_dir, base_entry)
@@ -2230,10 +2252,10 @@ def _extract_visible_frames_srgb(folder, parsed, manifest, clip_index, visible_i
                     if all(0 <= r < pixels.shape[0] for r in rel):
                         return _resize_frames_srgb(pixels[rel], width, height)
 
-    # Fallback path C: single-pass PyAV MP4 decode (imported, layered, patched, frozen, or no live VAE).
+    # Fallback path C: single-pass PyAV MP4 decode (imported, layered, patched, frozen, retimed, or no live VAE).
     video_path = None
     target_offset = trim_in
-    if has_layers or freeze is not None or has_visual_patches:
+    if has_layers or freeze is not None or has_visual_patches or is_retimed:
         stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, clip_index, crf=FULL_VIDEO_CRF)
         if stack_entry is not None and isinstance(stack_entry.get("video"), dict) and stack_entry["video"].get("file"):
             cand = os.path.join(folder, stack_entry["video"]["file"])
@@ -2292,7 +2314,8 @@ def _extract_edit_carry_clip(folder, parsed, manifest, clip_index, start_vis, wi
         raise ValueError(f"H3 Timeline: clip {clip_index + 1} has no resolvable footage for bridge carry")
     base_dir, base_entry = base_pair
     trim_in, trim_end, _ = stacks._box_trim(parsed, clip_index)
-    visible = max(1, trim_end - trim_in)
+    is_retimed = stacks._is_retimed(parsed, clip_index)
+    visible = max(1, rules.visible_frames(parsed, clip_index) if is_retimed else (trim_end - trim_in))
     indices = [max(0, min(visible - 1, int(start_vis) + i)) for i in range(ref_n)]
 
     has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
@@ -2305,6 +2328,7 @@ def _extract_edit_carry_clip(folder, parsed, manifest, clip_index, start_vis, wi
     is_unedited_native = (
         not has_layers
         and freeze is None
+        and not is_retimed
         and not has_visual_patches
         and not base_entry.get("stack")
         and store.has_segment_latents(base_dir, base_entry)
@@ -3464,12 +3488,27 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             stack_parsed = copy.copy(parsed)
             orig_ti = list(getattr(parsed, "trim_in", None) or ())
             orig_to = list(getattr(parsed, "trim_out", None) or ())
+            orig_spd = list(getattr(parsed, "speed", None) or ())
+            orig_rev = list(getattr(parsed, "reverse", None) or ())
+            orig_pitch = list(getattr(parsed, "audio_pitch_preserve", None) or ())
             stack_parsed.trim_in = [
                 orig_ti[i] if (i in stacked_indices and i < len(orig_ti)) else 0
                 for i in range(count)
             ]
             stack_parsed.trim_out = [
                 orig_to[i] if (i in stacked_indices and i < len(orig_to)) else None
+                for i in range(count)
+            ]
+            stack_parsed.speed = [
+                orig_spd[i] if (i in stacked_indices and i < len(orig_spd)) else 1.0
+                for i in range(count)
+            ]
+            stack_parsed.reverse = [
+                orig_rev[i] if (i in stacked_indices and i < len(orig_rev)) else False
+                for i in range(count)
+            ]
+            stack_parsed.audio_pitch_preserve = [
+                orig_pitch[i] if (i in stacked_indices and i < len(orig_pitch)) else True
                 for i in range(count)
             ]
             manifest, waiting = stacks.substitute(
@@ -5762,6 +5801,7 @@ class H3C_Timeline(io.ComfyNode):
             trim_in,
             active,
             freeze=stacks._box_freeze(parsed, index),
+            retimed=stacks._is_retimed(parsed, index),
             switch=stacks._switch(parsed, index, None),
             clip_id=box.id,
             require_base_latents=True,

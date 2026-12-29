@@ -750,15 +750,94 @@ def _validate_box_freeze_and_trims(box: dict[str, Any], label: str, *, fresh: bo
         if base_frames is not None and trim_out > base_frames:
             raise StudioError(f'{label} trim_out ({trim_out}) exceeds clip frames ({base_frames}).', code='invalid_arguments')
 
+    speed = box.get('speed')
+    if speed is not None:
+        if type(speed) is bool or not isinstance(speed, (int, float)) or not math.isfinite(float(speed)):
+            raise StudioError(f'{label} speed must be a finite number between 0.25 and 4.0.', code='invalid_arguments')
+        spd = float(speed)
+        if spd < 0.25 or spd > 4.0:
+            raise StudioError(f'{label} speed ({spd}) must be between 0.25 and 4.0.', code='invalid_arguments')
+        if freeze is not None and abs(spd - 1.0) > 1e-6:
+            raise StudioError(f'{label} cannot combine freeze with speed retiming.', code='invalid_arguments')
+
+    reverse = box.get('reverse')
+    if reverse is not None:
+        if type(reverse) is not bool:
+            raise StudioError(f'{label} reverse must be a boolean.', code='invalid_arguments')
+        if freeze is not None and reverse is True:
+            raise StudioError(f'{label} cannot combine freeze with reverse retiming.', code='invalid_arguments')
+
+    pitch_preserve = box.get('audio_pitch_preserve')
+    if pitch_preserve is not None:
+        if type(pitch_preserve) is not bool:
+            raise StudioError(f'{label} audio_pitch_preserve must be a boolean.', code='invalid_arguments')
+        if freeze is not None and pitch_preserve is False:
+            raise StudioError(f'{label} cannot combine freeze with audio_pitch_preserve=False.', code='invalid_arguments')
+
 
 def _box_has_clip_edits(box: dict[str, Any]) -> bool:
     patches = box.get('patches')
+    spd = box.get('speed')
+    is_retimed = (
+        (isinstance(spd, (int, float)) and type(spd) is not bool and abs(float(spd) - 1.0) > 1e-6)
+        or box.get('reverse') is True
+        or box.get('audio_pitch_preserve') is False
+    )
     return bool(
         (isinstance(patches, list) and len(patches) > 0)
         or box.get('trim_in') is not None
         or box.get('trim_out') is not None
         or box.get('freeze') is not None
+        or box.get('source_take') is not None
+        or box.get('audio_source_take') is not None
+        or is_retimed
     )
+
+
+def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
+    boxes = tl.get('boxes') or []
+    markers = tl.get('markers') or []
+    has_any = bool(markers) or any(isinstance(b, dict) and _box_has_clip_edits(b) for b in boxes)
+    if has_any:
+        _ensure_requires(tl, 'clip-edits-1')
+        return
+    reqs = tl.get('requires')
+    if isinstance(reqs, list) and 'clip-edits-1' in reqs:
+        reqs[:] = [r for r in reqs if r != 'clip-edits-1']
+        if not reqs:
+            tl.pop('requires', None)
+
+
+def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict) and type(freeze.get('frames')) is int and freeze['frames'] > 0:
+        rendered = freeze['frames']
+        t_in = int(box.get('trim_in') or 0)
+        t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
+        return max(1, t_out - t_in)
+    rendered = max(1, int(box.get('frames') or 1))
+    t_in = int(box.get('trim_in') or 0)
+    t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
+    trimmed = max(1, t_out - t_in)
+    spd = box.get('speed')
+    if isinstance(spd, (int, float)) and type(spd) is not bool and 0.25 <= float(spd) <= 4.0 and float(spd) != 1.0:
+        return max(1, math.floor(trimmed / float(spd) + 0.5))
+    return trimmed
+
+
+def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
+    if not _tracks_enabled(tl) or not track_id:
+        return
+    track_boxes = [
+        b for b in (tl.get('boxes') or [])
+        if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
+    ]
+    track_boxes.sort(key=lambda b: b['start'])
+    cursor = 0
+    for b in track_boxes:
+        if b['start'] < cursor:
+            b['start'] = cursor
+        cursor = b['start'] + _mcp_box_visible_frames(b)
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1645,16 +1724,17 @@ def apply_timeline_operations(
                     else:
                         box.pop('reverse', None)
                 if item.audio_pitch_preserve is not None:
-                    if item.audio_pitch_preserve is False:
+                    eff_spd = float(box.get('speed', 1.0) or 1.0)
+                    if item.audio_pitch_preserve is False and abs(eff_spd - 1.0) > 1e-6:
                         box['audio_pitch_preserve'] = False
                     else:
                         box.pop('audio_pitch_preserve', None)
-            if (
-                'speed' in box
-                or box.get('reverse') is True
-                or box.get('audio_pitch_preserve') is False
-            ):
-                _ensure_requires(tl, 'clip-edits-1')
+                if abs(float(box.get('speed', 1.0) or 1.0) - 1.0) <= 1e-6:
+                    box.pop('audio_pitch_preserve', None)
+            if _tracks_enabled(tl) and isinstance(box.get('track'), str):
+                _resolve_track_overlaps(tl, box.get('track'))
+            _cleanup_loop_flags(tl)
+            _sync_clip_edits_requires(tl)
             applied.append(f'retime_box:{item.box_id}')
 
         elif op == 'split_box':
@@ -1665,19 +1745,38 @@ def apply_timeline_operations(
             idx, left = _find_box(tl, item.box_id)
             was_loop_closing = bool(left.get('loop_to_start') is True) and idx == _last_clip_index(tl)
             old_trim_in = int(left.get('trim_in') or 0)
-            old_trim_out = left.get('trim_out')
-            split_at = old_trim_in + item.frame
-            if old_trim_out is not None and split_at >= int(old_trim_out):
-                raise StudioError('split frame exceeds box trim_out.', code='invalid_arguments')
+            rendered = _box_base_frames(left, fresh=_is_fresh(tl, idx)) or int(left.get('frames') or 0)
+            old_trim_out = int(left['trim_out']) if left.get('trim_out') is not None else rendered
+            is_freeze = left.get('freeze') is not None
+            spd = 1.0 if is_freeze else float(left.get('speed', 1.0) or 1.0)
+            rev = False if is_freeze else (left.get('reverse') is True)
+            scaled_offset = item.frame if spd == 1.0 else math.floor(item.frame * spd + 0.5)
+            split_at = (old_trim_out - scaled_offset) if rev else (old_trim_in + scaled_offset)
+            if split_at <= old_trim_in or (old_trim_out > 0 and split_at >= old_trim_out):
+                raise StudioError('split frame must lie strictly inside the clip visible range.', code='invalid_arguments')
             right = copy.deepcopy(left)
             right['id'] = item.new_box_id
-            right['trim_in'] = split_at
-            if _tracks_enabled(tl) and type(left.get('start')) is int:
-                right['start'] = left['start'] + item.frame
-            if old_trim_out is not None:
-                right['trim_out'] = old_trim_out
+            if rev:
+                left['trim_in'] = split_at
+                if left.get('trim_out') is not None:
+                    left['trim_out'] = old_trim_out
+                if old_trim_in > 0:
+                    right['trim_in'] = old_trim_in
+                else:
+                    right.pop('trim_in', None)
+                right['trim_out'] = split_at
+                left_src_len = max(1, old_trim_out - split_at)
             else:
-                right.pop('trim_out', None)
+                left['trim_out'] = split_at
+                right['trim_in'] = split_at
+                if left.get('trim_out') is not None and old_trim_out != rendered:
+                    right['trim_out'] = old_trim_out
+                elif 'trim_out' in right and old_trim_out == rendered:
+                    right.pop('trim_out', None)
+                left_src_len = max(1, split_at - old_trim_in)
+            left_vis = left_src_len if spd == 1.0 else max(1, math.floor(left_src_len / spd + 0.5))
+            if _tracks_enabled(tl) and type(left.get('start')) is int:
+                right['start'] = left['start'] + left_vis
             if item.seed is not None:
                 right['seed'] = parse_uint64_seed(item.seed)
             if item.source_take:
@@ -1689,8 +1788,9 @@ def apply_timeline_operations(
                 right['loop_to_start'] = True
             else:
                 right.pop('loop_to_start', None)
-            left['trim_out'] = split_at
             tl['boxes'].insert(idx + 1, right)
+            if _tracks_enabled(tl) and isinstance(left.get('track'), str):
+                _resolve_track_overlaps(tl, left.get('track'))
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'split_box:{item.box_id}->{item.new_box_id}')

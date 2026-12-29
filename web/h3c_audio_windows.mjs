@@ -233,10 +233,16 @@ export function equivalentWindows(left,right) {
 
 function visibleBoxFrames(box) {
   if (!box) return 0;
-  const rendered = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : (Number(box.frames) || 0);
+  const isFreeze = Boolean(box.freeze && Number.isInteger(box.freeze.frames));
+  const rendered = isFreeze ? box.freeze.frames : (Number(box.frames) || 0);
   const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-  return Math.max(0, trimOut - trimIn);
+  const trimmed = Math.max(0, trimOut - trimIn);
+  if (trimmed <= 0 || isFreeze) return trimmed;
+  const spd = typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0
+    ? box.speed
+    : 1.0;
+  return spd === 1.0 ? trimmed : Math.max(1, Math.floor(trimmed / spd + 0.5));
 }
 
 export function timelineAudioParts(state) {

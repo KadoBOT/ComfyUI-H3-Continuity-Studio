@@ -662,9 +662,13 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
         resolved = (folder, entry)
     base_dir, base_entry = resolved if resolved is not None else (folder, None)
     trim_in, trim_end, base_frames = stacks._box_trim(timeline, index)
-    visible = max(0, trim_end - trim_in)
+    is_retimed = stacks._is_retimed(timeline, index)
+    visible = rules.visible_frames(timeline, index) if is_retimed else max(0, trim_end - trim_in)
     win = max(1, int(window))
-    if side == "before":
+    if is_retimed:
+        edge_start = trim_in
+        edge_end = trim_end
+    elif side == "before":
         edge_start = max(trim_in, trim_end - win)
         edge_end = trim_end
     else:
@@ -725,6 +729,10 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
         "patches": edge_patches,
         "layers": layer_info,
     }
+    if is_retimed:
+        payload["speed"] = stacks._box_speed(timeline, index)
+        payload["reverse"] = stacks._box_reverse(timeline, index)
+        payload["audio_pitch_preserve"] = stacks._box_audio_pitch_preserve(timeline, index)
     if audio_source_take is not None:
         audio_pair = stacks._resolve_audio_base_entry(
             folder,

@@ -1,5 +1,5 @@
-"""Local Timeline audio files, sample-accurate reference windows, clip audio retiming (atempo / areverse / varispeed),
-and the soundtrack the full video plays instead of H3's audio."""
+"""Local Timeline audio files, sample-accurate reference windows, and the soundtrack the full video plays instead of
+H3's audio."""
 
 import hashlib
 import os
@@ -15,7 +15,6 @@ from . import timeline as rules
 from . import reference_replacements
 from . import audio_windows
 from . import delivery
-from .audio_retime import atempo_chain, retime_waveform
 from .timing import FPS, sample_at_frame
 
 MIX_KEYS = ("gain_db", "fade_in_sec", "fade_out_sec", "muted", "solo")

@@ -1,8 +1,8 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=6f1e9cdf8131';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=154145195084';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=43b18ba14a92';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
@@ -270,9 +270,13 @@ function buildAudioBoxSpans(state, trackIndex) {
     const p = trackIndex.placements[index];
     const vis = Math.max(0, p.end - p.start);
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const baseFrames = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
+    const isFreeze = Boolean(Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0);
+    const spd = (!isFreeze && typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0)
+      ? box.speed
+      : 1.0;
+    const baseFrames = isFreeze
       ? box.freeze.frames
-      : Math.max(vis + tIn, Number(box.frames) || vis);
+      : Math.max(vis + (spd === 1.0 ? tIn : 0), Number(box.frames) || vis);
     let insertedFrames = 0;
     if (cutBridges.length) {
       let lo = 0, hi = cutBridges.length;
@@ -799,9 +803,34 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const placement = trackIndex.placementById.get(piece.boxId);
       const {file, stacked} = boxFilesById.get(piece.boxId);
       const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-      const baseTrimIn = stacked ? 0 : tIn;
+      const rendered = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
+        ? box.freeze.frames
+        : (Number(box.frames) || frames);
+      const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+      const spd = (!box.freeze && typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0)
+        ? box.speed
+        : 1.0;
+      const rev = !box.freeze && box.reverse === true;
       const spanOffset = piece.start - placement.start;
-      const srcStart = baseTrimIn + spanOffset;
+      let srcStart;
+      let srcEnd;
+      if (stacked) {
+        srcStart = spanOffset;
+        srcEnd = spanOffset + frames;
+      } else if (spd !== 1.0 || rev) {
+        const scaledOffset = spd === 1.0 ? spanOffset : Math.floor(spanOffset * spd + 0.5);
+        const scaledDur = spd === 1.0 ? frames : Math.max(1, Math.floor(frames * spd + 0.5));
+        if (rev) {
+          srcEnd = Math.max(tIn + 1, Math.min(tOut, tOut - scaledOffset));
+          srcStart = Math.max(tIn, srcEnd - scaledDur);
+        } else {
+          srcStart = Math.max(tIn, Math.min(tOut - 1, tIn + scaledOffset));
+          srcEnd = Math.min(tOut, srcStart + scaledDur);
+        }
+      } else {
+        srcStart = tIn + spanOffset;
+        srcEnd = srcStart + frames;
+      }
       const seenCount = boxEmitSeen.get(piece.boxId) ?? 0;
       boxEmitSeen.set(piece.boxId, seenCount + 1);
       const multiSpan = (boxSpanCounts.get(piece.boxId) ?? 1) > 1;
@@ -812,12 +841,14 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         clipNumber: boxIdx + 1,
         url: toUrl(file),
         sourceStartSec: srcStart / FPS,
-        sourceEndSec: (srcStart + frames) / FPS,
+        sourceEndSec: srcEnd / FPS,
         outputStartSec: outputFrameCursor / FPS,
         outputEndSec: (outputFrameCursor + frames) / FPS,
         timelineStartFrame: piece.start,
         timelineFrames: frames,
         movesTimeline: true,
+        ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
+        ...(!stacked && rev ? { reverse: true } : {}),
       });
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});

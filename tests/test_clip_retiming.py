@@ -4,6 +4,7 @@
 - nle_interchange.py FCPXML 1.11 <timeMap> and CMX 3600 EDL M2 speed statements
 """
 
+import importlib.util
 import json
 import math
 import subprocess
@@ -14,93 +15,58 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-for _mod_name in (
-    "numpy",
-    "torch",
-    "torch.nn",
-    "torch.nn.functional",
-    "safetensors",
-    "safetensors.torch",
-    "folder_paths",
-    "comfy",
-    "comfy.nested_tensor",
-    "comfy_extras",
-    "comfy_extras.nodes_audio",
-    "comfy_execution",
-    "comfy_execution.graph_utils",
-    "comfy_api",
-    "comfy_api.latest",
-    "comfy_api.latest._input_impl",
-    "comfy_api.latest._input_impl.video_types",
-    "aiohttp",
-    "jsonschema",
-    "yaml",
-):
-    if _mod_name not in sys.modules:
-        try:
-            __import__(_mod_name)
-        except ImportError:
-            sys.modules[_mod_name] = types.ModuleType(_mod_name)
-if "comfy_extras" in sys.modules and "comfy_extras.nodes_audio" in sys.modules:
-    sys.modules["comfy_extras"].nodes_audio = sys.modules["comfy_extras.nodes_audio"]
-    if not hasattr(sys.modules["comfy_extras.nodes_audio"], "load"):
-        sys.modules["comfy_extras.nodes_audio"].load = None
-if "comfy_execution" in sys.modules and "comfy_execution.graph_utils" in sys.modules:
-    sys.modules["comfy_execution"].graph_utils = sys.modules["comfy_execution.graph_utils"]
-    if not hasattr(sys.modules["comfy_execution.graph_utils"], "ExecutionBlocker"):
-        sys.modules["comfy_execution.graph_utils"].ExecutionBlocker = object
-    if not hasattr(sys.modules["comfy_execution.graph_utils"], "is_link"):
-        sys.modules["comfy_execution.graph_utils"].is_link = lambda *a, **kw: False
-if "aiohttp" in sys.modules and not hasattr(sys.modules["aiohttp"], "web"):
-    sys.modules["aiohttp"].web = types.SimpleNamespace(Response=object, json_response=lambda *a, **kw: None)
-    sys.modules["aiohttp"].ClientError = Exception
-if "comfy" in sys.modules and "comfy.nested_tensor" in sys.modules:
-    sys.modules["comfy"].nested_tensor = sys.modules["comfy.nested_tensor"]
-if "comfy_api" in sys.modules and "comfy_api.latest" in sys.modules:
-    sys.modules["comfy_api"].latest = sys.modules["comfy_api.latest"]
-
-    class _AnyStub:
-        def __call__(self, *a, **kw):
-            return _AnyStub()
-
-        def __getattr__(self, _name):
-            return _AnyStub()
-
-    if not hasattr(sys.modules["comfy_api.latest"], "io"):
-        _io_stub = _AnyStub()
-        _io_stub.ComfyNode = object
-        _io_stub.NodeOutput = object
-        _io_stub.Schema = object
-        sys.modules["comfy_api.latest"].io = _io_stub
-    if not hasattr(sys.modules["comfy_api.latest"], "ui"):
-        sys.modules["comfy_api.latest"].ui = _AnyStub()
-    if "comfy_api.latest._input_impl.video_types" in sys.modules:
-        sys.modules["comfy_api.latest._input_impl.video_types"].set_video_color_properties = lambda *a, **kw: None
-        sys.modules["comfy_api.latest._input_impl.video_types"].video_stream_color_space = lambda *a, **kw: None
-if "server" not in sys.modules:
-    _srv = types.ModuleType("server")
-    _srv.PromptServer = types.SimpleNamespace(instance=None)
-    sys.modules["server"] = _srv
-if "numpy" in sys.modules and not hasattr(sys.modules["numpy"], "array"):
-    sys.modules["numpy"].array = lambda *a, **kw: None
-    sys.modules["numpy"].float32 = float
-    sys.modules["numpy"].ndarray = object
-if "torch" in sys.modules and not hasattr(sys.modules["torch"], "Tensor"):
-    sys.modules["torch"].Tensor = object
-    sys.modules["torch"].tensor = lambda *a, **kw: None
-    sys.modules["torch"].float32 = float
-    sys.modules["torch"].nn = sys.modules["torch.nn"]
-if "torch.nn" in sys.modules and "torch.nn.functional" in sys.modules and not hasattr(sys.modules["torch.nn"], "functional"):
-    sys.modules["torch.nn"].functional = sys.modules["torch.nn.functional"]
-if "safetensors" in sys.modules and not hasattr(sys.modules["safetensors"], "safe_open"):
-    sys.modules["safetensors"].safe_open = None
-    sys.modules["safetensors"].SafetensorError = Exception
-if "safetensors.torch" in sys.modules and not hasattr(sys.modules["safetensors.torch"], "save_file"):
-    sys.modules["safetensors.torch"].save_file = None
-
-from h3_continuity import audio_retime, nle_interchange, timeline
-
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_submodule(name: str, rel_path: str):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+if "h3_continuity" not in sys.modules:
+    _pkg = types.ModuleType("h3_continuity")
+    _pkg.__path__ = [str(ROOT / "h3_continuity")]
+    sys.modules["h3_continuity"] = _pkg
+
+if "h3_continuity.store" not in sys.modules:
+    _stub_store = types.ModuleType("h3_continuity.store")
+    _stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+    sys.modules["h3_continuity.store"] = _stub_store
+
+if "h3_continuity.reference_assets" not in sys.modules:
+    _stub_ref = types.ModuleType("h3_continuity.reference_assets")
+    _stub_ref.validate = lambda value: value
+    _stub_ref.native_prompt = lambda *a, **kw: ""
+    sys.modules["h3_continuity.reference_assets"] = _stub_ref
+
+for _mod_name, _rel_path in (
+    ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
+    ("h3_continuity.timing", "h3_continuity/timing.py"),
+    ("h3_continuity.tracks", "h3_continuity/tracks.py"),
+    ("h3_continuity.audio_windows", "h3_continuity/audio_windows.py"),
+    ("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py"),
+    ("h3_continuity.delivery", "h3_continuity/delivery.py"),
+    ("h3_continuity.timed_text", "h3_continuity/timed_text.py"),
+    ("h3_continuity.layers", "h3_continuity/layers.py"),
+    ("h3_continuity.patches", "h3_continuity/patches.py"),
+    ("h3_continuity.prompt_spec", "h3_continuity/prompt_spec.py"),
+    ("h3_continuity.scene_maps", "h3_continuity/scene_maps.py"),
+    ("h3_continuity.still_scene", "h3_continuity/still_scene.py"),
+    ("h3_continuity.dialogue", "h3_continuity/dialogue.py"),
+    ("h3_continuity.timeline", "h3_continuity/timeline.py"),
+    ("h3_continuity.audio_retime", "h3_continuity/audio_retime.py"),
+    ("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py"),
+):
+    _load_submodule(_mod_name, _rel_path)
+
+timeline = sys.modules["h3_continuity.timeline"]
+audio_retime = sys.modules["h3_continuity.audio_retime"]
+nle_interchange = sys.modules["h3_continuity.nle_interchange"]
 
 
 def _estimate_dominant_freq_hz(samples: list[float], sample_rate: int) -> float:
@@ -330,6 +296,452 @@ class ClipRetimingInterchangeTest(unittest.TestCase):
             self.assertEqual(len(m2_lines), 2)
             self.assertIn("012.0", m2_lines[0])   # 24 * 0.5 = 12.0 fps
             self.assertIn("-48.0", m2_lines[1])   # -24 * 2.0 = -48.0 fps
+
+    def test_fcpxml_note_precedes_timemap_and_reversed_slice_steps_backward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for fname in ("seg_001.mp4", "seg_002.mp4", "bridge_001.mp4"):
+                (folder / fname).write_bytes(b"fake-mp4")
+
+            # Item 8a: audio_crossfade > 0 + retimed clip emits <note> BEFORE <timeMap>
+            doc_xfade = {
+                "version": 1,
+                "requires": ["clip-edits-1", "cut-transitions-1"],
+                "boxes": [
+                    {"id": "b1", "frames": 48, "exact": True, "prompt": "First"},
+                    {"id": "b2", "frames": 48, "exact": True, "cut": True, "prompt": "Slow", "speed": 0.5},
+                ],
+                "cut_transitions": [
+                    {"before": "b2", "kind": "cut", "frames": 0, "audio_crossfade": 4},
+                ],
+            }
+            parsed_xfade = timeline.parse(json.dumps(doc_xfade))
+            manifest_xfade = {
+                "segments": [
+                    {"timeline": {"box": "b1"}, "played": 48, "audio_sample_rate": 48000, "video": {"file": "seg_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b2"}, "played": 48, "audio_sample_rate": 48000, "video": {"file": "seg_002.mp4", "fps": 24, "width": 1280, "height": 720}},
+                ]
+            }
+            xml_xfade, _ = nle_interchange.build_fcpxml(str(folder), "xfade_seq", parsed_xfade, manifest_xfade)
+            root_xfade = ET.fromstring(xml_xfade.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            clip1 = root_xfade.findall(".//spine/asset-clip")[1]
+            child_tags = [child.tag for child in list(clip1)]
+            self.assertIn("note", child_tags)
+            self.assertIn("timeMap", child_tags)
+            self.assertLess(child_tags.index("note"), child_tags.index("timeMap"))
+
+            # Item 8b: Reversed clip split by an inserted bridge steps backward from trim_in + src_dur
+            # Clip b_rev is trimmed [10, 58) (48 src frames), reversed at 1.0x on V2 spanning timeline [0, 48).
+            # V1 has b_a [0, 24) and b_b [24, 48) with a 12-frame inserted bridge before b_b (at timeline frame 24).
+            # That splits V2 clip b_rev into two slices: [0, 24) (24f) and [24, 48) (24f).
+            # For reversed b_rev ([10, 58)): slice 1 plays source [34, 58) reversed (start=34 -> 58..34),
+            # slice 2 plays source [10, 34) reversed (start=10 -> 34..10).
+            doc_rev_split = {
+                "version": 1,
+                "requires": ["clip-edits-1", "timeline-tracks-1"],
+                "tracks": [{"id": "t1", "name": "V1", "type": "video"}, {"id": "t2", "name": "V2", "type": "video"}],
+                "boxes": [
+                    {"id": "b_a", "track": "t1", "start": 0, "frames": 24, "exact": True, "prompt": "A"},
+                    {"id": "b_b", "track": "t1", "start": 24, "frames": 24, "exact": True, "cut": True, "prompt": "B"},
+                    {"id": "b_rev", "track": "t2", "start": 0, "frames": 72, "exact": True, "trim_in": 10, "trim_out": 58, "reverse": True, "prompt": "Rev"},
+                ],
+                "bridges": [{"before": "b_b", "frames": 12}],
+            }
+            parsed_rev = timeline.parse(json.dumps(doc_rev_split))
+            manifest_rev = {
+                "segments": [
+                    {"timeline": {"box": "b_a"}, "played": 24, "audio_sample_rate": 48000, "video": {"file": "seg_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b_b"}, "played": 24, "audio_sample_rate": 48000, "video": {"file": "seg_002.mp4", "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b_rev"}, "played": 72, "audio_sample_rate": 48000, "video": {"file": "seg_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [
+                    {"box": "b_b", "timeline": {"box": "b_b", "before": "b_b", "mode": "insert"}, "played": 12, "audio_sample_rate": 48000, "video": {"file": "bridge_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                ],
+            }
+            xml_rev, _ = nle_interchange.build_fcpxml(
+                str(folder), "rev_split", parsed_rev, manifest_rev, active_bridges=["b_b"]
+            )
+            root_rev = ET.fromstring(xml_rev.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            lane_clips = [c for c in root_rev.findall(".//asset-clip") if c.attrib.get("lane") == "1"]
+            self.assertEqual(len(lane_clips), 2)
+            # Slice 1 starts at frame 34 (3400/2400s), slice 2 starts at frame 10 (1000/2400s)
+            self.assertEqual(lane_clips[0].attrib["start"], "3400/2400s")
+            self.assertEqual(lane_clips[1].attrib["start"], "1000/2400s")
+
+
+def _exec_defs(rel_path: str, names: tuple[str, ...], extra_globals: dict | None = None) -> dict:
+    """Compile and execute selected top-level function/class definitions from a module in an isolated dict."""
+    import ast
+    src = (ROOT / rel_path).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    wanted = set(names)
+    selected = [
+        node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in wanted
+    ]
+    mod_ast = ast.Module(body=selected, type_ignores=[])
+    ns: dict = dict(extra_globals or {})
+    exec(compile(mod_ast, str(ROOT / rel_path), "exec"), ns)
+    return ns
+
+
+class ClipRetimingReviewRegressionTests(unittest.TestCase):
+    def test_item1_and_item9_stacks_needs_compositing_and_chunked_frames_decode(self):
+        open_calls = []
+
+        class _FakeArray:
+            def __init__(self, idx, nbytes):
+                self.idx = idx
+                self.nbytes = nbytes
+
+        class _FakeFrame:
+            def __init__(self, idx, container, nbytes):
+                self._idx = idx
+                self._container = container
+                self._nbytes = nbytes
+
+            def reformat(self, **_kw):
+                if self._container.closed:
+                    raise RuntimeError("VideoFrame accessed after av.open() closed")
+                return self
+
+            def to_ndarray(self):
+                if self._container.closed:
+                    raise RuntimeError("VideoFrame converted after av.open() closed")
+                return _FakeArray(self._idx, self._nbytes)
+
+        class _FakeContainer:
+            def __init__(self, n_frames, frame_bytes):
+                self.closed = False
+                self._n_frames = n_frames
+                self._frame_bytes = frame_bytes
+
+            def __enter__(self):
+                open_calls.append(1)
+                return self
+
+            def __exit__(self, *_exc):
+                self.closed = True
+
+            def decode(self, video=0):
+                for i in range(self._n_frames):
+                    yield _FakeFrame(i, self, self._frame_bytes)
+
+        frame_bytes = 64 * 64 * 3
+        n_frames = 8
+        fake_av = types.SimpleNamespace(open=lambda _path: _FakeContainer(n_frames, frame_bytes))
+
+        ns = _exec_defs(
+            "h3_continuity/stacks.py",
+            (
+                "_box_freeze",
+                "_box_source_take",
+                "_box_audio_source_take",
+                "_box_trim",
+                "_box_patches",
+                "_box_speed",
+                "_box_reverse",
+                "_is_retimed",
+                "_needs_compositing",
+                "_frames",
+            ),
+            {
+                "av": fake_av,
+                "rules": timeline,
+                "_NON_MONOTONIC_CACHE_MAX_BYTES": 256 * 1024 * 1024,
+            },
+        )
+
+        # Item 1: untrimmed clip with only speed=0.5 or reverse=True needs compositing
+        p_norm = timeline.parse(json.dumps({"version": 1, "boxes": [{"id": "b1", "frames": 48, "prompt": "A"}]}))
+        p_slow = timeline.parse(json.dumps({"version": 1, "requires": ["clip-edits-1"], "boxes": [{"id": "b1", "frames": 48, "prompt": "A", "speed": 0.5}]}))
+        p_rev = timeline.parse(json.dumps({"version": 1, "requires": ["clip-edits-1"], "boxes": [{"id": "b1", "frames": 48, "prompt": "A", "reverse": True}]}))
+        self.assertFalse(ns["_needs_compositing"](p_norm, 0, False, []))
+        self.assertTrue(ns["_needs_compositing"](p_slow, 0, False, []))
+        self.assertTrue(ns["_needs_compositing"](p_rev, 0, False, []))
+
+        # Item 9: reversed picks with 2-frame cache budget forces 4 bounded chunk passes and never touches closed frames
+        picks = list(reversed(range(n_frames)))
+        decoded = list(ns["_frames"]("/tmp/fake.mp4", picks, (64, 64), "rgb24", max_cache_bytes=frame_bytes * 2))
+        self.assertEqual([d.idx for d in decoded], picks)
+        self.assertEqual(len(open_calls), 4)
+
+        # Also verify out-of-range tail pick converts last_frame BEFORE container close
+        out_of_range = list(ns["_frames"]("/tmp/fake.mp4", [12, 0], (64, 64), "rgb24"))
+        self.assertEqual([d.idx for d in out_of_range], [n_frames - 1, 0])
+
+    def test_item2_flatten_invalidates_continuity_and_clears_loop_on_retimed(self):
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class FlattenContinuity:
+            out_ctx: int
+            incoming_video_intact: bool
+            incoming_audio_intact: bool
+            carried_from: str | None
+            audio_pin: dict | None
+            overlap_source: str | None
+            overlap_meta: dict | None
+
+        class _StubPatches:
+            GRID_BASE = 5
+
+        class _StubStacks:
+            @staticmethod
+            def _patch_origin_frame(_entry):
+                return 0
+
+            @staticmethod
+            def _is_retimed(tl, idx):
+                spds = getattr(tl, "speed", None) or ()
+                revs = getattr(tl, "reverse", None) or ()
+                spd = spds[idx] if idx < len(spds) else 1.0
+                rev = bool(revs[idx]) if idx < len(revs) else False
+                return rev or abs(float(spd) - 1.0) > 1e-6
+
+        class _StubStore:
+            @staticmethod
+            def has_segment_latents(_d, _e):
+                return True
+
+            @staticmethod
+            def has_overlap_video(_d, _e):
+                return True
+
+        ns = _exec_defs(
+            "h3_continuity/flatten.py",
+            ("_grid_frames_for", "resolve_flatten_continuity", "_apply_flattened_box_state"),
+            {
+                "math": math,
+                "FlattenContinuity": FlattenContinuity,
+                "GRID_STEP": 17,
+                "patches": _StubPatches,
+                "stacks": _StubStacks,
+                "store": _StubStore,
+                "layers": sys.modules["h3_continuity.layers"],
+                "rules": timeline,
+            },
+        )
+
+        base_entry = {"context_frames": 22, "created": "2026-01-01T00:00:00"}
+        c_normal = ns["resolve_flatten_continuity"](None, base_entry, None, 0, [], retimed=False)
+        c_retimed = ns["resolve_flatten_continuity"](None, base_entry, None, 0, [], retimed=True)
+        self.assertTrue(c_normal.incoming_video_intact)
+        self.assertEqual(c_normal.out_ctx, 22)
+        self.assertFalse(c_retimed.incoming_video_intact)
+        self.assertEqual(c_retimed.out_ctx, 0)
+
+        # _apply_flattened_box_state clears loop_to_start when was_retimed
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [{"id": "b1", "frames": 48, "prompt": "Loop", "loop_to_start": True, "reverse": True}],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        self.assertTrue(parsed.boxes[0].loop_to_start)
+        ns["_apply_flattened_box_state"](parsed, 0, 48, out_ctx=0)
+        self.assertFalse(parsed.boxes[0].loop_to_start)
+        self.assertEqual(parsed.speed[0], 1.0)
+        self.assertFalse(parsed.reverse[0])
+
+        # Verify H3C_Timeline.flatten passes retimed=stacks._is_retimed(...)
+        tn_src = (ROOT / "h3_continuity/timeline_node.py").read_text(encoding="utf-8")
+        self.assertIn("retimed=stacks._is_retimed(parsed, index)", tn_src)
+
+    def test_item3_carry_bridge_and_loop_digests_react_to_retiming(self):
+        bridges = _load_submodule("h3_continuity.bridges", "h3_continuity/bridges.py")
+        stacks_ns = _exec_defs(
+            "h3_continuity/stacks.py",
+            (
+                "_box_freeze",
+                "_box_source_take",
+                "_box_audio_source_take",
+                "_box_trim",
+                "_box_patches",
+                "_box_speed",
+                "_box_reverse",
+                "_box_audio_pitch_preserve",
+                "_is_retimed",
+            ),
+            {"rules": timeline},
+        )
+        stub_stacks = types.ModuleType("h3_continuity.stacks")
+        for k, v in stacks_ns.items():
+            setattr(stub_stacks, k, v)
+        stub_stacks.TakeIndex = lambda folder: None
+        stub_stacks._resolve_base_entry = lambda folder, tl, mf, idx, take_index=None: (folder, {"created": "T1"})
+        stub_stacks._active_patches = lambda *a, **kw: []
+        stub_stacks.patch_digest_record = lambda p, pe: p
+
+        prev_stacks = sys.modules.get("h3_continuity.stacks")
+        prev_has_lat = getattr(sys.modules["h3_continuity.store"], "has_segment_latents", None)
+        sys.modules["h3_continuity.stacks"] = stub_stacks
+        sys.modules["h3_continuity.store"].has_segment_latents = lambda _d, _e: False
+        try:
+            base = timeline.parse(json.dumps({
+                "version": 1,
+                "boxes": [
+                    {"id": "b1", "frames": 48, "exact": True, "prompt": "A"},
+                    {"id": "b2", "frames": 48, "exact": True, "prompt": "B", "cut": True},
+                ],
+            }))
+            slow = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "boxes": [
+                    {"id": "b1", "frames": 48, "exact": True, "prompt": "A", "speed": 0.5},
+                    {"id": "b2", "frames": 48, "exact": True, "prompt": "B", "cut": True},
+                ],
+            }))
+            rev = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "boxes": [
+                    {"id": "b1", "frames": 48, "exact": True, "prompt": "A", "reverse": True},
+                    {"id": "b2", "frames": 48, "exact": True, "prompt": "B", "cut": True},
+                ],
+            }))
+            varispeed = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "boxes": [
+                    {"id": "b1", "frames": 48, "exact": True, "prompt": "A", "speed": 0.5, "audio_pitch_preserve": False},
+                    {"id": "b2", "frames": 48, "exact": True, "prompt": "B", "cut": True},
+                ],
+            }))
+            entry = {"created": "T1", "timeline": {"box": "b1"}, "played": 48}
+            mf = {"segments": [entry]}
+            d_base = bridges.edge_digest("/tmp", base, 0, entry, "before", mf)
+            d_slow = bridges.edge_digest("/tmp", slow, 0, entry, "before", mf)
+            d_rev = bridges.edge_digest("/tmp", rev, 0, entry, "before", mf)
+            d_vari = bridges.edge_digest("/tmp", varispeed, 0, entry, "before", mf)
+            self.assertEqual(len({d_base, d_slow, d_rev, d_vari}), 4)
+        finally:
+            if prev_stacks is None:
+                sys.modules.pop("h3_continuity.stacks", None)
+            else:
+                sys.modules["h3_continuity.stacks"] = prev_stacks
+            if prev_has_lat is None:
+                delattr(sys.modules["h3_continuity.store"], "has_segment_latents")
+            else:
+                sys.modules["h3_continuity.store"].has_segment_latents = prev_has_lat
+
+        # Verify box_checks.py gates raw fast path on not stacks._is_retimed
+        bc_src = (ROOT / "h3_continuity/box_checks.py").read_text(encoding="utf-8")
+        self.assertIn("not stacks._is_retimed(parsed, prev_idx)", bc_src)
+
+    def test_item4_track_output_fingerprint_reacts_to_reverse_and_pitch(self):
+        class _StubMedia:
+            @staticmethod
+            def fingerprint(payload):
+                return json.dumps(payload, sort_keys=True)
+
+            @staticmethod
+            def delivery_fingerprint_key(*_a, **_kw):
+                return None
+
+        class _StubAudioTracks:
+            @staticmethod
+            def marked(*_a, **_kw):
+                return []
+
+            @staticmethod
+            def fingerprint_payload(*_a, **_kw):
+                return []
+
+            @staticmethod
+            def soundtrack_sources(*_a, **_kw):
+                return []
+
+        class _StubCutTransitions:
+            @staticmethod
+            def fingerprint_payload(*_a, **_kw):
+                return []
+
+        ns = _exec_defs(
+            "h3_continuity/track_output.py",
+            ("_entries", "fingerprint"),
+            {
+                "__package__": "h3_continuity",
+                "__name__": "h3_continuity.track_output",
+                "os": __import__("os"),
+                "tracks": sys.modules["h3_continuity.tracks"],
+                "rules": timeline,
+                "media": _StubMedia,
+                "store": sys.modules["h3_continuity.store"],
+                "audio_tracks": _StubAudioTracks,
+                "bridges": _load_submodule("h3_continuity.bridges", "h3_continuity/bridges.py"),
+                "cut_transitions": _StubCutTransitions,
+                "stacks": types.SimpleNamespace(
+                    has_clip_edits=lambda _tl, _i: True,
+                    TakeIndex=lambda _f: None,
+                    _resolve_base_entry=lambda *a, **kw: None,
+                    _resolve_audio_base_entry=lambda *a, **kw: None,
+                    _active_patches=lambda *a, **kw: [],
+                    _box_freeze=lambda *a: None,
+                    _box_source_take=lambda *a: None,
+                    _box_audio_source_take=lambda *a: None,
+                ),
+                "_stamp_entry_files": lambda *a, **kw: None,
+            },
+        )
+        doc1 = {"version": 1, "requires": ["clip-edits-1", "timeline-tracks-1"], "tracks": [{"id": "t1", "name": "V1", "type": "video"}],
+                "boxes": [{"id": "b1", "track": "t1", "start": 0, "frames": 48, "exact": True, "prompt": "A", "speed": 0.5}]}
+        doc2 = {"version": 1, "requires": ["clip-edits-1", "timeline-tracks-1"], "tracks": [{"id": "t1", "name": "V1", "type": "video"}],
+                "boxes": [{"id": "b1", "track": "t1", "start": 0, "frames": 48, "exact": True, "prompt": "A", "speed": 0.5, "reverse": True}]}
+        doc3 = {"version": 1, "requires": ["clip-edits-1", "timeline-tracks-1"], "tracks": [{"id": "t1", "name": "V1", "type": "video"}],
+                "boxes": [{"id": "b1", "track": "t1", "start": 0, "frames": 48, "exact": True, "prompt": "A", "speed": 0.5, "audio_pitch_preserve": False}]}
+        manifest = {"segments": [{"timeline": {"box": "b1"}, "played": 48, "video": {"file": "a.mp4"}}]}
+        fp1 = ns["fingerprint"]("/tmp", timeline.parse(json.dumps(doc1)), manifest, "video")
+        fp2 = ns["fingerprint"]("/tmp", timeline.parse(json.dumps(doc2)), manifest, "video")
+        fp3 = ns["fingerprint"]("/tmp", timeline.parse(json.dumps(doc3)), manifest, "video")
+        self.assertEqual(len({fp1, fp2, fp3}), 3)
+
+    def test_item7_no_global_comfy_or_folder_paths_stubs_in_sys_modules(self):
+        for forbidden in ("comfy", "comfy.model_management", "folder_paths"):
+            mod = sys.modules.get(forbidden)
+            if mod is not None:
+                self.assertTrue(getattr(mod, "__file__", None), f"{forbidden} must not be a synthetic stub")
+
+    def test_item13_batch_plan_simulate_post_commit_bakes_retimed_frames(self):
+        import dataclasses
+
+        ns = _exec_defs(
+            "h3_continuity/batch_plan.py",
+            ("_simulate_post_commit_parsed",),
+            {"dataclasses": dataclasses, "rules": timeline},
+        )
+        parsed = timeline.parse(json.dumps({
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [{"id": "b1", "frames": 48, "exact": True, "prompt": "Slow", "speed": 0.5, "reverse": True, "audio_pitch_preserve": False}],
+        }))
+        sim = ns["_simulate_post_commit_parsed"](parsed, 0, context=5)
+        self.assertEqual(sim.boxes[0].frames, 96)
+        self.assertEqual(sim.speed[0], 1.0)
+        self.assertFalse(sim.reverse[0])
+        self.assertTrue(sim.audio_pitch_preserve[0])
+
+    def test_item14_audio_retime_rejects_bool_speed_and_invalid_pcm_planes(self):
+        with self.assertRaises(TypeError):
+            audio_retime.atempo_chain(True)
+        with self.assertRaises(TypeError):
+            audio_retime.atempo_chain(False)
+        with self.assertRaises(TypeError):
+            audio_retime.retime_pcm_planes([b"\x00" * 16], 48000, speed=True)
+        with self.assertRaises(ValueError):
+            audio_retime.retime_pcm_planes([b"\x00" * 10], 48000, speed=0.5)
+        with self.assertRaises(ValueError):
+            audio_retime.retime_pcm_planes([b"\x00" * 16, b"\x00" * 20], 48000, speed=0.5)
+
+    def test_item5_interchange_export_resets_retiming_on_non_stacked_clips(self):
+        tn_src = (ROOT / "h3_continuity/timeline_node.py").read_text(encoding="utf-8")
+        # Verify stack_parsed resets speed, reverse, and audio_pitch_preserve on non-stacked indices
+        self.assertIn("stack_parsed.speed = [", tn_src)
+        self.assertIn("stack_parsed.reverse = [", tn_src)
+        self.assertIn("stack_parsed.audio_pitch_preserve = [", tn_src)
+        self.assertIn("orig_spd[i] if (i in stacked_indices and i < len(orig_spd)) else 1.0", tn_src)
+
 
 
 if __name__ == "__main__":

@@ -967,13 +967,17 @@ def _collect_interchange_model(
             left_trim = edit_left_trim.get(box.id, 0)
             right_trim = edit_right_trim.get(box.id, 0)
             speed = ba["speed"]
-            src_start = ba["trim_in"] + (math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim)
             dur_tl = max(1, ba["visible_frames"] - left_trim - right_trim)
-            src_dur = (
-                ba["source_duration"]
-                if left_trim == 0 and right_trim == 0
-                else max(1, math.floor(dur_tl * speed + 0.5))
-            )
+            full_span = left_trim == 0 and right_trim == 0
+            src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+            if full_span:
+                src_start = ba["trim_in"]
+            elif ba["reverse"]:
+                rel_src = math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim
+                src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                src_start = max(ba["trim_in"], src_end - src_dur)
+            else:
+                src_start = ba["trim_in"] + (math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim)
             item = {
                 "kind": "clip",
                 "id": box.id,
@@ -1157,9 +1161,16 @@ def _collect_interchange_model(
                 dur_tl = seg_end - seg_start
                 speed = ba["speed"]
                 seg_rel = seg_start - p["start"]
-                src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 full_span = seg_start == p["start"] and seg_end == p["end"]
                 src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+                if full_span:
+                    src_start = ba["trim_in"]
+                elif ba["reverse"]:
+                    rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
+                    src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                    src_start = max(ba["trim_in"], src_end - src_dur)
+                else:
+                    src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 raw_primary.append({
                     "kind": "clip",
                     "id": p["id"],
@@ -1284,9 +1295,16 @@ def _collect_interchange_model(
                 dur_tl = seg_end - seg_start
                 speed = ba["speed"]
                 seg_rel = seg_start - p["start"]
-                src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 full_span = seg_start == p["start"] and seg_end == p["end"]
                 src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+                if full_span:
+                    src_start = ba["trim_in"]
+                elif ba["reverse"]:
+                    rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
+                    src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                    src_start = max(ba["trim_in"], src_end - src_dur)
+                else:
+                    src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 connected_video.append({
                     "kind": "clip",
                     "id": p["id"],
@@ -1686,6 +1704,10 @@ def build_fcpxml(
                 attrs["audioStart"] = rational_time(_scale_frames(a_start_tl, fps), fps)
                 attrs["audioDuration"] = rational_time(_scale_frames(a_dur_tl, fps), fps)
             el = ET.SubElement(spine, "asset-clip", attrs)
+            # FCPXML 1.11 DTD requires <note> before <timeMap> inside <asset-clip>.
+            if axf > 0:
+                note_el = ET.SubElement(el, "note")
+                note_el.text = f"audio_crossfade={axf}f"
             item_speed = float(item.get("speed", 1.0) or 1.0)
             item_reverse = bool(item.get("reverse", False))
             if item_speed != 1.0 or item_reverse:
@@ -1698,9 +1720,6 @@ def build_fcpxml(
                 else:
                     ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(out_src_start, fps), "interp": "linear"})
                     ET.SubElement(tm, "timept", {"time": rational_time(out_dur, fps), "value": rational_time(src_end_out, fps), "interp": "linear"})
-            if axf > 0:
-                note_el = ET.SubElement(el, "note")
-                note_el.text = f"audio_crossfade={axf}f"
 
         # Attach connected clips anchored to this spine element BEFORE <marker> children
         # (FCPXML 1.11 DTD requires connected clips to precede marker elements).

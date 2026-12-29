@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6f1e9cdf8131';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6f1e9cdf8131';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=154145195084';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=43b18ba14a92';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=154145195084';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 export const FPS = 24;
@@ -4513,7 +4513,25 @@ function cloneClipMeta(box) {
     ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
     ...(box.imported === true ? { imported: true } : {}),
     ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
+    ...(!box.freeze && box.speed !== undefined && box.speed !== DEFAULT_CLIP_SPEED ? { speed: box.speed } : {}),
+    ...(!box.freeze && box.reverse === true ? { reverse: true } : {}),
+    ...(!box.freeze && box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
   };
+}
+
+export function timelineOffsetToSourceFrame(state, index, visOffset) {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  const rendered = renderedFrames(state, index);
+  const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const raw = Math.round(Number(visOffset) || 0);
+  if (box.freeze) return Math.max(tIn, Math.min(tOut, tIn + raw));
+  const spd = clipSpeed(box);
+  const rev = clipReverse(box);
+  const scaled = spd === DEFAULT_CLIP_SPEED ? raw : Math.floor(raw * spd + 0.5);
+  const src = rev ? (tOut - scaled) : (tIn + scaled);
+  return Math.max(tIn, Math.min(tOut, src));
 }
 
 function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set()) {
@@ -4547,13 +4565,21 @@ export function setClipRetime(state, index, { speed, reverse, audio_pitch_preser
       else delete box.reverse;
     }
     if (audio_pitch_preserve !== undefined) {
-      if (audio_pitch_preserve === false) box.audio_pitch_preserve = false;
-      else delete box.audio_pitch_preserve;
+      if (audio_pitch_preserve === false && clipSpeed(box) !== DEFAULT_CLIP_SPEED) {
+        box.audio_pitch_preserve = false;
+      } else {
+        delete box.audio_pitch_preserve;
+      }
+    }
+    if (clipSpeed(box) === DEFAULT_CLIP_SPEED) {
+      delete box.audio_pitch_preserve;
     }
   }
   if (tracks.enabled(state)) {
     tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
+  clearNonLastLoop(state);
   return {
     speed: clipSpeed(box),
     reverse: clipReverse(box),
@@ -4588,8 +4614,12 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
 
   if (tracks.enabled(state)) {
     const spans = tracks.placements(state, (item, i) => visibleFrames(state, i));
+    const spd = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+    const rev = box.freeze ? false : clipReverse(box);
+    const visFor = (trimmed) => (box.freeze ? trimmed : retimedFrames(trimmed, spd));
     const curStart = box.start;
-    const curEnd = curStart + (prevOut - prevIn);
+    const prevVis = visibleFrames(state, index);
+    const curEnd = curStart + prevVis;
     let minStart = 0;
     let maxEnd = Infinity;
     for (const p of spans) {
@@ -4597,12 +4627,46 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
       if (p.end <= curStart && p.end > minStart) minStart = p.end;
       if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
     }
-    const origin = curStart - prevIn;
-    const minIn = Math.max(0, minStart - origin);
-    const maxOut = Number.isFinite(maxEnd) ? Math.min(rendered, maxEnd - origin) : rendered;
-    nextIn = Math.max(minIn, Math.min(maxOut - 1, nextIn));
-    nextOut = Math.max(nextIn + 1, Math.min(maxOut, nextOut));
-    box.start = origin + nextIn;
+    if (spd === DEFAULT_CLIP_SPEED && !rev) {
+      const origin = curStart - prevIn;
+      const minIn = Math.max(0, minStart - origin);
+      const maxOut = Number.isFinite(maxEnd) ? Math.min(rendered, maxEnd - origin) : rendered;
+      nextIn = Math.max(minIn, Math.min(maxOut - 1, nextIn));
+      nextOut = Math.max(nextIn + 1, Math.min(maxOut, nextOut));
+      box.start = origin + nextIn;
+    } else {
+      const leftEdgeMoved = rev
+        ? (trim_out !== undefined && trim_in === undefined)
+        : (trim_in !== undefined && trim_out === undefined);
+      const rightEdgeMoved = rev
+        ? (trim_in !== undefined && trim_out === undefined)
+        : (trim_out !== undefined && trim_in === undefined);
+      if (leftEdgeMoved) {
+        const maxVis = Math.max(1, curEnd - minStart);
+        while (visFor(nextOut - nextIn) > maxVis && nextOut - nextIn > 1) {
+          if (rev) nextOut -= 1;
+          else nextIn += 1;
+        }
+        box.start = Math.max(minStart, curEnd - visFor(nextOut - nextIn));
+      } else if (rightEdgeMoved) {
+        const maxVis = Number.isFinite(maxEnd) ? Math.max(1, maxEnd - curStart) : Infinity;
+        while (visFor(nextOut - nextIn) > maxVis && nextOut - nextIn > 1) {
+          if (rev) nextIn += 1;
+          else nextOut -= 1;
+        }
+        box.start = curStart;
+      } else {
+        const maxVis = Number.isFinite(maxEnd) ? Math.max(1, maxEnd - minStart) : Infinity;
+        while (visFor(nextOut - nextIn) > maxVis && nextOut - nextIn > 1) {
+          nextOut -= 1;
+        }
+        const nextVis = visFor(nextOut - nextIn);
+        box.start = Math.max(
+          minStart,
+          Number.isFinite(maxEnd) ? Math.min(curStart, maxEnd - nextVis) : curStart,
+        );
+      }
+    }
   }
 
   setTrimFields(box, nextIn, nextOut, rendered);
@@ -4612,7 +4676,7 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
   return {
     trim_in: nextIn,
     trim_out: nextOut,
-    visible: nextOut - nextIn,
+    visible: visibleFrames(state, index),
     ...(tracks.enabled(state) ? { start: box.start } : {}),
   };
 }
@@ -4644,8 +4708,11 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const rightIn = Number.isInteger(right.trim_in) && right.trim_in > 0 ? right.trim_in : 0;
   const rightOut = Number.isInteger(right.trim_out) ? Math.min(rightRendered, right.trim_out) : rightRendered;
 
+  if (isClipRetimed(left) || isClipRetimed(right)) {
+    throw new Error('Slide seam is not supported on retimed clips; trim each clip edge individually.');
+  }
   if (tracks.enabled(state)) {
-    if (left.track !== right.track || left.start + (leftOut - leftIn) !== right.start) {
+    if (left.track !== right.track || left.start + visibleFrames(state, leftIndex) !== right.start) {
       throw new Error('Slide seam requires two adjacent clips on the same video track.');
     }
   } else if (rightIndex !== leftIndex + 1) {
@@ -4723,10 +4790,19 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   }
 
   if (pinnedTake) {
-    const { left: leftPatches, right: rightPatches } = splitPatchesAt(state, box.patches, f, patchCreatedById);
+    const rev = clipReverse(box);
+    const spd = clipSpeed(box);
+    const splitPatches = splitPatchesAt(state, box.patches, f, patchCreatedById);
+    const leftPatches = rev ? splitPatches.right : splitPatches.left;
+    const rightPatches = rev ? splitPatches.left : splitPatches.right;
+    const leftSrcStart = rev ? f : tIn;
+    const leftSrcEnd = rev ? tOut : f;
+    const rightSrcStart = rev ? tIn : f;
+    const rightSrcEnd = rev ? f : tOut;
+    const leftVis = retimedFrames(leftSrcEnd - leftSrcStart, spd);
     const rightId = newId(state);
     const rightBox = {
-      ...(tracks.enabled(state) ? { track: box.track, start: box.start + (f - tIn) } : {}),
+      ...(tracks.enabled(state) ? { track: box.track, start: box.start + leftVis } : {}),
       id: rightId,
       frames: rendered,
       ...cloneClipMeta(box),
@@ -4739,11 +4815,12 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       ...(rightPatches.length ? { patches: rightPatches } : {}),
     };
     if (wasLoopedLast) delete box.loop_to_start;
-    setTrimFields(box, tIn, f, rendered);
-    setTrimFields(rightBox, f, tOut, rendered);
+    setTrimFields(box, leftSrcStart, leftSrcEnd, rendered);
+    setTrimFields(rightBox, rightSrcStart, rightSrcEnd, rendered);
     if (leftPatches.length) box.patches = leftPatches;
     else delete box.patches;
-    splitWindows(state, box.id, box.id, rightId, f / FPS, { preserveOffset: true });
+    const splitWindowSec = (!rev && spd === DEFAULT_CLIP_SPEED ? f : leftVis) / FPS;
+    splitWindows(state, box.id, box.id, rightId, splitWindowSec, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -4754,9 +4831,12 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   }
 
   // Unrendered clip split: splits visible span `[tIn, tOut)` at `f` into two unrendered boxes and rebases patches.
+  const rev = clipReverse(box);
+  const spd = clipSpeed(box);
   const leftFresh = isFresh(state, index);
-  const leftFrames = f - tIn;
-  const rightFrames = tOut - f;
+  const leftFrames = rev ? (tOut - f) : (f - tIn);
+  const rightFrames = rev ? (f - tIn) : (tOut - f);
+  const leftVis = retimedFrames(leftFrames, spd);
   const leftPatches = [];
   const rightPatches = [];
   const allocated = new Set();
@@ -4779,7 +4859,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(leftCopy, lIn, lOut, tIn);
       rebaseVisualBoxes(leftCopy, lIn, lOut, tIn);
-      leftPatches.push(leftCopy);
+      (rev ? rightPatches : leftPatches).push(leftCopy);
     }
     if (hasRight) {
       const rightCopy = structuredClone(raw);
@@ -4797,12 +4877,12 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(rightCopy, rIn, rOut, f);
       rebaseVisualBoxes(rightCopy, rIn, rOut, f);
-      rightPatches.push(rightCopy);
+      (rev ? leftPatches : rightPatches).push(rightCopy);
     }
   }
   const rightId = newId(state);
   const rightBox = {
-    ...(tracks.enabled(state) ? { track: box.track, start: box.start + leftFrames } : {}),
+    ...(tracks.enabled(state) ? { track: box.track, start: box.start + leftVis } : {}),
     id: rightId,
     frames: rightFrames,
     ...cloneClipMeta(box),
@@ -4820,7 +4900,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   delete box.trim_in;
   delete box.trim_out;
   if (tIn > 0) splitWindows(state, box.id, null, box.id, tIn / FPS);
-  splitWindows(state, box.id, box.id, rightId, (f - tIn) / FPS);
+  splitWindows(state, box.id, box.id, rightId, leftVis / FPS);
   state.boxes.splice(index + 1, 0, rightBox);
   if (tracks.enabled(state)) {
     tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -4847,8 +4927,11 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
 
   const ctx = Number.isInteger(contextFrames) && contextFrames >= 0 ? contextFrames : 0;
   const savedCtx = isFresh(state, index) ? 0 : ctx;
+  const retimed = isClipRetimed(box);
+  const rev = clipReverse(box);
+  const spd = clipSpeed(box);
   let branchFrame = rawFrame;
-  if (!exact) {
+  if (!exact && !retimed) {
     const fL = savedCtx + rawFrame;
     if (fL >= GRID_BASE) {
       const snappedL = Math.floor((fL - GRID_BASE) / GRID) * GRID + GRID_BASE;
@@ -4857,7 +4940,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     }
   }
 
-  const oldVisibleEnd = tracks.enabled(state) ? box.start + (tOut - tIn) : 0;
+  const oldVisibleEnd = tracks.enabled(state) ? box.start + visibleFrames(state, index) : 0;
   const pinnedTake = (typeof activeTakeCreated === 'string' && activeTakeCreated.trim())
     ? activeTakeCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
@@ -4865,12 +4948,14 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     ? box.audio_source_take
     : null;
 
+  const hasTail = rev ? (branchFrame > tIn) : (branchFrame < tOut);
   let tailPatches = [];
-  if (archiveTail && branchFrame < tOut && box.patches?.length) {
+  if (archiveTail && hasTail && box.patches?.length) {
     const existingIds = new Set(box.patches.map((p) => p.id));
     const split = splitPatchesAt(state, box.patches, branchFrame, patchCreatedById);
-    const allocated = new Set(split.right.map((p) => p.id));
-    tailPatches = split.right.map((patch) => {
+    const chosen = rev ? split.left : split.right;
+    const allocated = new Set(chosen.map((p) => p.id));
+    tailPatches = chosen.map((patch) => {
       if (!existingIds.has(patch.id)) return patch;
       const copy = structuredClone(patch);
       const nextId = newPatchId(state, allocated);
@@ -4882,13 +4967,18 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     });
   }
 
-  setTrimFields(box, tIn, branchFrame, rendered);
+  if (rev) {
+    setTrimFields(box, branchFrame, tOut, rendered);
+  } else {
+    setTrimFields(box, tIn, branchFrame, rendered);
+  }
 
   const branchFrames = frames != null
     ? snapFrames(frames, false, ctx, maxFrames(state))
     : defaultFrames(false, ctx);
   const branchId = newId(state);
-  const branchStart = tracks.enabled(state) ? box.start + (branchFrame - tIn) : undefined;
+  const keptVis = visibleFrames(state, index);
+  const branchStart = tracks.enabled(state) ? box.start + keptVis : undefined;
   const branchBox = {
     ...(tracks.enabled(state) ? { track: box.track, start: branchStart } : {}),
     id: branchId,
@@ -4902,7 +4992,8 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   };
 
   let tailBox = null;
-  if (archiveTail && branchFrame < tOut) {
+  let tailVis = 0;
+  if (archiveTail && hasTail) {
     const tailId = newId({ ...state, boxes: [...state.boxes, branchBox] });
     const tailExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
     tailBox = {
@@ -4917,11 +5008,17 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
       source_box: box.source_box ?? box.id,
       ...(tailPatches.length ? { patches: tailPatches } : {}),
     };
-    setTrimFields(tailBox, branchFrame, tOut, rendered);
+    if (rev) {
+      setTrimFields(tailBox, tIn, branchFrame, rendered);
+      tailVis = retimedFrames(branchFrame - tIn, spd);
+    } else {
+      setTrimFields(tailBox, branchFrame, tOut, rendered);
+      tailVis = retimedFrames(tOut - branchFrame, spd);
+    }
   }
 
   if (tracks.enabled(state)) {
-    const insertedEnd = branchStart + branchFrames + (tailBox ? (tOut - branchFrame) : 0);
+    const insertedEnd = branchStart + branchFrames + tailVis;
     const later = state.boxes.filter((b) => b.track === box.track && b.id !== box.id && b.start >= oldVisibleEnd);
     const minLater = later.length ? Math.min(...later.map((b) => b.start)) : Infinity;
     if (insertedEnd > minLater) {
@@ -4985,9 +5082,10 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     source_box: rootSourceBox,
   });
 
+  const rev = !box.freeze && clipReverse(box);
   if (f > tIn && f < tOut) {
     const split = splitClipAt(state, index, f, pinnedTake, options?.patchCreatedById ?? null);
-    const freezeStart = tracks.enabled(state) ? box.start + (f - tIn) : undefined;
+    const freezeStart = tracks.enabled(state) ? box.start + visibleFrames(state, index) : undefined;
     const freezeBox = makeFreezeBox(freezeStart);
     if (tracks.enabled(state)) {
       shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
@@ -5007,7 +5105,8 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     };
   }
 
-  if (f === tIn) {
+  const atTimelineStart = rev ? (f === tOut) : (f === tIn);
+  if (atTimelineStart) {
     const freezeStart = tracks.enabled(state) ? box.start : undefined;
     const freezeBox = makeFreezeBox(freezeStart);
     if (tracks.enabled(state)) {
@@ -5021,7 +5120,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
 
-  const freezeStart = tracks.enabled(state) ? box.start + (tOut - tIn) : undefined;
+  const freezeStart = tracks.enabled(state) ? box.start + visibleFrames(state, index) : undefined;
   const freezeBox = makeFreezeBox(freezeStart);
   if (tracks.enabled(state)) {
     shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
