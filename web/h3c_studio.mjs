@@ -1,4 +1,4 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
 import {LibraryManager} from './h3c_library_manager.mjs?v=bc7f92fed91c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
@@ -21,7 +21,7 @@ import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
@@ -32,6 +32,23 @@ import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
+import {
+  SHORTCUT_MODE_OPTIONS,
+  STUDIO_SHORTCUTS,
+  formatShortcutItemKeys,
+  isEditableTarget,
+  isPlaybackScrubber,
+  loadShortcutPrefs,
+  matchesCharacterShortcut,
+  normalizeShortcutMode,
+  saveShortcutPrefs,
+  shortcutModeAnnouncement,
+  shortcutsButtonLabel,
+  shortcutsDialogNote,
+  shouldNativeSpacePassThrough,
+} from './h3c_shortcuts.mjs?v=7b94f0ed74a9';
+
+export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -47,86 +64,6 @@ function findActiveNestedDialog(studio) {
   }
   return null;
 }
-
-// Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
-export function isEditableTarget(node) {
-  let cur = node;
-  while (cur && typeof cur === 'object') {
-    const tag = String(cur.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (cur.isContentEditable === true) return true;
-    const ce = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
-    if (ce != null && String(ce).toLowerCase() !== 'false') return true;
-    cur = cur.parentNode;
-  }
-  return false;
-}
-
-// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, or buttons inside dialogs/forms.
-export function shouldNativeSpacePassThrough(node) {
-  if (!node || typeof node !== 'object') return false;
-  const tag = String(node.tagName || '').toUpperCase();
-  if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
-  if (tag === 'INPUT') return true;
-  if (tag === 'BUTTON') {
-    if (node.closest?.('dialog, form')) return true;
-    return false;
-  }
-  const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : null;
-  if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
-  return false;
-}
-
-// Single source of truth for keyboard shortcuts handled by Studio.key().
-export const STUDIO_SHORTCUTS = Object.freeze([
-  Object.freeze({
-    category: 'Playback and Shuttle',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['Space']), description: 'Play or pause timeline playback' }),
-      Object.freeze({ keys: Object.freeze(['J']), description: 'Shuttle backward (tap repeatedly to speed up)' }),
-      Object.freeze({ keys: Object.freeze(['K']), description: 'Stop or pause shuttle playback' }),
-      Object.freeze({ keys: Object.freeze(['L']), description: 'Shuttle forward (tap repeatedly to speed up)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Navigation and 17-Frame Stepping',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['←']), description: 'Step backward 1 frame' }),
-      Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
-      Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
-      Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Editing and Marking',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['I']), description: 'Mark In point at playhead' }),
-      Object.freeze({ keys: Object.freeze(['O']), description: 'Mark Out point at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
-      Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
-      Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'M']), description: 'Jump to previous marker' }),
-      Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
-      Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'History and Workspace',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
-      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Help',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['?']), description: 'Open or close keyboard shortcuts' }),
-    ]),
-  }),
-]);
 
 const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
@@ -644,22 +581,40 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3cx-shortcuts { width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
+.h3cx-shortcuts { box-sizing:border-box; width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-shortcuts::backdrop { background:#0009; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
-.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
+  margin:10px 0 8px; padding:10px 12px; border:1px solid #2e3440; border-radius:6px; background:#161920; }
+.h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-mode-group { display:inline-flex; flex-wrap:wrap; gap:6px; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn { min-height:30px; padding:4px 10px;
+  border:1px solid #495264; border-radius:5px; background:#252a34; color:#d3d8e2; font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn:hover:not(:disabled) { border-color:#729cdd; color:#eef2f8; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
+  background:#293e60; border-color:#729cdd; color:#eef2f8; }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:18px 26px; margin-top:14px; }
 .h3cx-shortcuts-section { min-width:0; }
 .h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
   letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
 .h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
 .h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
 .h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
   border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
   font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
+.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
+  color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
 .h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
 .h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
+@media(max-width:480px) {
+ .h3cx-shortcuts { padding:14px 12px; }
+ .h3cx-shortcuts-row { flex-direction:column; align-items:flex-start; gap:4px; }
+ .h3cx-shortcuts-desc { flex:0 1 auto; width:100%; text-align:left; }
+}
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1320px) {
@@ -811,7 +766,6 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-ai-check input[type="checkbox"] { margin:0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -1050,6 +1004,7 @@ export class Studio {
     this.playbackRate = 1;
     this._reverseTimer = null;
     this.layout = this.loadLayout();
+    this.shortcutPrefs = loadShortcutPrefs();
     this.build();
     this.mobileMedia.addEventListener('change', () => this.layoutChanged());
     this.narrowMedia.addEventListener('change', () => this.layoutChanged());
@@ -1075,7 +1030,9 @@ export class Studio {
       inertSiblingsOf: () => this.root,
       initialFocus: () => this.root,
     });
-    rememberDisclosures(root);
+    let disclosureStorage = null;
+    try { disclosureStorage = typeof localStorage !== 'undefined' ? localStorage : null; } catch { disclosureStorage = null; }
+    rememberDisclosures(root, disclosureStorage);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
@@ -1311,7 +1268,8 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
-    this.shortcutsButton = button('Keyboard shortcuts', 'Keyboard shortcuts (?)', () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
+    const shortcutsLabel = shortcutsButtonLabel(this.shortcutMode());
+    this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
@@ -1329,7 +1287,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help','Keyboard shortcuts (?)'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
@@ -3679,6 +3637,66 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  shortcutMode() {
+    return normalizeShortcutMode(this.shortcutPrefs?.mode);
+  }
+
+  setShortcutMode(mode, { announce = true } = {}) {
+    const prev = this.shortcutMode();
+    const next = normalizeShortcutMode(mode);
+    this.shortcutPrefs = saveShortcutPrefs({ mode: next });
+    this._shortcutsModeRadio?.sync?.(next);
+    this._renderShortcutsDialogContent();
+    if (this.shortcutsButton) {
+      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
+    }
+    if (announce && next !== prev) {
+      this.announcer?.announce?.(shortcutModeAnnouncement(next));
+    }
+    return next;
+  }
+
+  _renderShortcutsDialogContent() {
+    const mode = this.shortcutMode();
+    if (this._shortcutsNote) {
+      setText(this._shortcutsNote, shortcutsDialogNote(mode));
+    }
+    const grid = this._shortcutsGrid;
+    if (!grid) return;
+    const appendKeySeq = (container, seq) => {
+      seq.forEach((keyLabel, index) => {
+        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        container.append(el('kbd', null, keyLabel));
+      });
+    };
+    const sections = [];
+    for (const group of STUDIO_SHORTCUTS) {
+      const section = el('section', 'h3cx-shortcuts-section');
+      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
+      const list = el('dl', 'h3cx-shortcuts-list');
+      for (const item of group.items) {
+        const formatted = formatShortcutItemKeys(item, mode);
+        const row = el('div', formatted.disabled ? 'h3cx-shortcuts-row is-disabled' : 'h3cx-shortcuts-row');
+        const dt = el('dt', 'h3cx-shortcuts-keys');
+        if (formatted.disabled) {
+          dt.append(el('span', 'h3cx-shortcuts-off', 'Off'));
+        } else {
+          appendKeySeq(dt, formatted.keys);
+          if (formatted.altKeys?.length) {
+            dt.append(el('span', 'h3cx-shortcuts-or', '/'));
+            appendKeySeq(dt, formatted.altKeys);
+          }
+        }
+        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
+        row.append(dt, dd);
+        list.append(row);
+      }
+      section.append(list);
+      sections.push(section);
+    }
+    grid.replaceChildren(...sections);
+  }
+
   buildShortcutsDialog() {
     const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
     dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
@@ -3688,42 +3706,38 @@ export class Studio {
     const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
     head.append(title, closeBtn);
 
-    const note = el('p', 'h3cx-note', 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.');
-    const grid = el('div', 'h3cx-shortcuts-grid');
-    const appendKeySeq = (container, seq) => {
-      seq.forEach((keyLabel, index) => {
-        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
-        container.append(el('kbd', null, keyLabel));
-      });
-    };
-    for (const group of STUDIO_SHORTCUTS) {
-      const section = el('section', 'h3cx-shortcuts-section');
-      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
-      const list = el('dl', 'h3cx-shortcuts-list');
-      for (const item of group.items) {
-        const row = el('div', 'h3cx-shortcuts-row');
-        const dt = el('dt', 'h3cx-shortcuts-keys');
-        appendKeySeq(dt, item.keys);
-        if (item.altKeys?.length) {
-          dt.append(el('span', 'h3cx-shortcuts-or', '/'));
-          appendKeySeq(dt, item.altKeys);
-        }
-        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
-        row.append(dt, dd);
-        list.append(row);
-      }
-      section.append(list);
-      grid.append(section);
+    const modeBar = el('div', 'h3cx-shortcuts-mode');
+    const modeLabel = el('span', 'h3cx-shortcuts-mode-label', 'Character shortcuts');
+    modeLabel.id = 'h3cx-shortcuts-mode-label';
+    const modeGroup = this._shortcutsModeGroup = el('div', 'h3cx-shortcuts-mode-group');
+    const modeButtons = [];
+    for (const option of SHORTCUT_MODE_OPTIONS) {
+      const modeBtn = button(option.label, option.description, () => this.setShortcutMode(option.id), 'h3cx-shortcuts-mode-btn');
+      modeBtn.dataset.shortcutMode = option.id;
+      modeGroup.append(modeBtn);
+      modeButtons.push({ key: option.id, radio: modeBtn });
     }
+    this._shortcutsModeRadio = wireRadioGroup({
+      container: modeGroup,
+      items: modeButtons,
+      activeKey: this.shortcutMode(),
+      onSelect: (nextMode) => this.setShortcutMode(nextMode),
+    });
+    modeGroup.setAttribute('aria-labelledby', modeLabel.id);
+    modeBar.append(modeLabel, modeGroup);
 
-    dialog.append(head, note, grid);
+    const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
+    const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
+    this._renderShortcutsDialogContent();
+
+    dialog.append(head, modeBar, note, grid);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
       this.closeShortcutsDialog();
     });
     dialog.addEventListener?.('keydown', (event) => {
       event.stopPropagation?.();
-      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
         event.preventDefault?.();
         this.closeShortcutsDialog();
       }
@@ -3748,6 +3762,8 @@ export class Studio {
   openShortcutsDialog() {
     const dialog = this.shortcutsDialog;
     if (!dialog || dialog.open) return;
+    this._shortcutsModeRadio?.sync?.(this.shortcutMode());
+    this._renderShortcutsDialogContent();
     const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
@@ -7067,9 +7083,12 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    const shortcutMode = typeof this.shortcutMode === 'function'
+      ? this.shortcutMode()
+      : normalizeShortcutMode(this.shortcutPrefs?.mode);
     if (this.shortcutsDialog?.open) {
       event.stopPropagation();
-      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', shortcutMode)) {
         event.preventDefault();
         this.closeShortcutsDialog();
       }
@@ -7105,7 +7124,14 @@ export class Studio {
       return;
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
+    const targetEditable = isEditableTarget(event.target);
+    const activeEditable = isEditableTarget(activeEl);
+    const targetIsScrubber = isPlaybackScrubber(event.target);
+    const activeIsScrubber = isPlaybackScrubber(activeEl);
+    const editable = targetEditable || activeEditable;
+    const onPlaybackScrubber = (targetIsScrubber || activeIsScrubber)
+      && (!targetEditable || targetIsScrubber)
+      && (!activeEditable || activeIsScrubber);
     const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || this.host?.editor?.markerPopover || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
@@ -7167,22 +7193,43 @@ export class Studio {
       }
     }
 
+    if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePlayback();
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(-1);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(0);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(1);
+        return;
+      }
+    }
+
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+      if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
         event.preventDefault();
         event.stopPropagation();
         this.toggleShortcutsDialog();
         return;
       }
       if (!this.focusPage) {
-        if (!event.ctrlKey && !event.metaKey && !event.altKey
-          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.togglePlayback();
-          return;
-        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
@@ -7192,72 +7239,54 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
+        if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'markOut', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.splitAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.addOrEditMarkerAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(-1);
+          return;
+        }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || event.code === 'KeyM') && !event.repeat) {
+          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
           return;
         }
         if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (lower === 'j' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(-1);
-            return;
-          }
-          if (lower === 'k' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(0);
-            return;
-          }
-          if (lower === 'l' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(1);
-            return;
-          }
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
             event.stopPropagation();
             const dir = event.key === 'ArrowRight' ? 1 : -1;
             this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if (lower === 'i' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 'o' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 's' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.splitAtPlayhead();
-            return;
-          }
-          if (lower === 'm' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.addOrEditMarkerAtPlayhead();
-            return;
-          }
-          if ((lower === 'm' || event.code === 'KeyM') && event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToMarker(-1);
             return;
           }
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
