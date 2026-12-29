@@ -894,10 +894,12 @@ def ensure_clip_stack(folder, timeline, manifest, index, crf=16, partial=True):
     return main_entry if base_dir == folder else None
 
 
-def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
+def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None, indices=None):
     """Return `(view, waiting_notes, needs_build)` for the first `count` clips without mutating `manifest`."""
     limit = min(count, len(timeline.boxes))
-    any_edits = any(has_clip_edits(timeline, i) for i in range(limit))
+    scoped = set(indices) if indices is not None else None
+    check_indices = range(limit) if scoped is None else (i for i in scoped if 0 <= i < limit)
+    any_edits = any(has_clip_edits(timeline, i) for i in check_indices)
     if not timeline.layers and not any_edits:
         return manifest, [], False
     positions = {clip.id: index for index, clip in enumerate(timeline.boxes[:limit])}
@@ -908,6 +910,9 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
         clip_id = store.box_of(entry)
         index = positions.get(clip_id)
         if index is None or entry.get("index") != index + 1:
+            segments.append(entry)
+            continue
+        if scoped is not None and index not in scoped:
             segments.append(entry)
             continue
         if "stack" in entry:
@@ -943,6 +948,8 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
     # Synthesize stack entries for boxes without a placed native segment (e.g., split right-half or freeze hold).
     synthesized = []
     for index in range(limit):
+        if scoped is not None and index not in scoped:
+            continue
         if index in handled:
             continue
         if _box_source_take(timeline, index) is None and _box_freeze(timeline, index) is None:
@@ -976,7 +983,7 @@ def _substitute(folder, timeline, manifest, count, crf=16, partial=False, make=T
                 adjusted.append(entry)
         segments = sorted(adjusted + synthesized, key=lambda e: e.get("index", 0))
 
-    return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count), needs_build
+    return {**manifest, "segments": segments}, waiting(folder, timeline, manifest, count, indices=scoped), needs_build
 
 
 def inspect(folder, timeline, manifest, count, partial=False, take_index=None):
@@ -988,7 +995,7 @@ def inspect(folder, timeline, manifest, count, partial=False, take_index=None):
     return _substitute(folder, timeline, manifest, count, partial=partial, make=False, take_index=take_index)
 
 
-def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None):
+def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=True, take_index=None, indices=None):
     """(`manifest` with each stacked or edited clip among the first `count` replaced by its stack,
     the notes of `waiting`).
 
@@ -996,7 +1003,7 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
     intentionally have no duplicate native entry in `manifest['segments']`. With `make` False, only a saved stack
     that is still current is used. Never mutates `manifest` in place."""
     view, notes, _ = _substitute(
-        folder, timeline, manifest, count, crf=crf, partial=partial, make=make, take_index=take_index
+        folder, timeline, manifest, count, crf=crf, partial=partial, make=make, take_index=take_index, indices=indices
     )
     return view, notes
 
