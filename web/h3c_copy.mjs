@@ -26,15 +26,130 @@ export function describeBridgeMode(mode) {
   return BRIDGE_MODE_LABELS[key] ?? key;
 }
 
+export const BRIDGE_MODE_BADGES = Object.freeze({
+  edit: 'Edit',
+  flf2va: 'First-Last',
+  insert: 'Insert',
+  replace: 'Legacy',
+});
+
+export function describeBridgeBadge(mode) {
+  const key = String(mode ?? '').trim();
+  return BRIDGE_MODE_BADGES[key] ?? describeBridgeMode(key);
+}
+
+export const BRIDGE_COPY = Object.freeze({
+  modeSelectTooltip: `${BRIDGE_MODE_LABELS.edit} keeps total duration unchanged; ${BRIDGE_MODE_LABELS.flf2va} and ${BRIDGE_MODE_LABELS.insert} add frames at the cut`,
+  migrateTooltip: `Convert this disabled legacy replacement bridge into an active ${BRIDGE_MODE_LABELS.edit} bridge`,
+  migrateNotice: `Legacy replacement bridge (unavailable) — switch to ${BRIDGE_MODE_LABELS.edit} or remove.`,
+  bypassedBelow: 'Bridge bypassed below',
+  bridgeBelow(mode) {
+    return `${describeBridgeMode(mode)} bridge below`;
+  },
+  bridgeBeforeClip(mode, clipNumber, bypassed = false) {
+    return `${describeBridgeMode(mode)} bridge before Clip ${clipNumber}${bypassed ? ' (Bypassed)' : ''}`;
+  },
+  flfInsertedSummary(frames) {
+    return `inserts ${frames}f first-to-last across the cut`;
+  },
+  flfInsertedState(frames) {
+    return `${frames}f first-to-last inserted`;
+  },
+});
+
 export const PROMPT_MODE_LABELS = Object.freeze({
   structured: 'Structured Prompt',
   raw: 'Raw Text',
+  singleField: 'Single prompt',
+  singleFieldTooltip: 'Switch back to a single prompt field',
   convertToStructured: 'Convert to Structured Prompt',
   convertTooltip: 'Convert legacy raw text into a Structured Prompt',
   detachToRaw: 'Detach to raw text',
   detachTooltip: 'Unlock raw text editing and drop Structured Prompt fields',
   detachConfirm: 'Detach this clip from Structured Prompt and unlock raw text editing? You can convert back later.',
   cameraCombineHint: '2-axis combining is available after converting this clip to Structured Prompt.',
+});
+
+export const CACHED_REF_COPY = Object.freeze({
+  sectionTitle(count = 0) {
+    return `Cached references${count ? ` (${count})` : ''}`;
+  },
+  addButtonLabel: '+ Cached reference',
+  addButtonActionLabel: 'Add cached reference',
+  addButtonTooltip: 'Assign a saved cached reference to an unused reference slot',
+  refreshTooltip: 'Read saved cached references and descriptions',
+  sectionHint: 'Assign cached references to unconnected slots. Story reads their saved descriptions automatically.',
+  slotAriaLabel: 'Cached reference slot',
+  selectAriaLabel(slot) {
+    return `Cached reference for @${slot}`;
+  },
+  removeTooltip(slot) {
+    return `Remove cached reference @${slot}`;
+  },
+  thumbnailAlt(slot) {
+    return `Cached reference @${slot}`;
+  },
+  rawVideoBlocked(slotList) {
+    return `${slotList}: raw video cannot be converted to a cached reference here. Create a cached video reference with RefForge, assign it under Cached references, and mention that slot instead.`;
+  },
+  stillReferenceGuidedFallback:
+    'This clip still runs as Reference-guided video even with First & Last Frame + Cached References on.',
+  videoRefReplaceProblem: 'Replace a cached video reference with a matching cached video reference.',
+  lockedAudioAliasProblem: 'Clip-locked audio cannot use an aliased cached audio reference; unlock it first.',
+  lockedAudioAliasConflict: 'Clip-locked audio cannot use an aliased cached audio reference; restore or switch its source before locking.',
+  chooseVideoRefTooltip: 'Choose a matching cached video reference from the reference sources.',
+  cardKindLabel: 'Cached ref',
+  cardTitlePrefix: 'Cached reference',
+  historyLabel: 'cached references',
+  timelineAudioConflict(slot) {
+    return `@${slot} has both a Timeline audio clip and a cached reference.`;
+  },
+  voiceClipConflict(slot) {
+    return `@${slot} has both a voice clip and a cached reference.`;
+  },
+  audioInputConflict(slot) {
+    return `@${slot} has both an audio input and a cached reference.`;
+  },
+  studioPictureConflict(slot) {
+    return `@${slot} has both a Studio picture and a cached reference.`;
+  },
+  imageInputConflict(slot) {
+    return `@${slot} has both an image input and a cached reference.`;
+  },
+  endpointNeedsImage(what) {
+    return `${what} needs an image input, not a cached reference.`;
+  },
+  routeUnavailableError: 'The cached references route is unavailable. Restart ComfyUI, then refresh the library.',
+  loadLibraryError(status) {
+    return `Could not read the cached references library (HTTP ${status}).`;
+  },
+  invalidLibraryError: 'ComfyUI returned an invalid cached references library.',
+});
+
+export const CHAIN_GUIDE_COPY = Object.freeze({
+  onOption: 'On',
+  autoOption: 'Auto (moving reference-guided exits unguided)',
+  offOption: 'Off',
+  fieldTooltip:
+    "Guides a continuing clip's first new frame with the previous clip's last frame so the opening frame keeps sharp contrast and pose. On is recommended; Auto skips moving reference-guided exits.",
+});
+
+export const DIALOGUE_CUE_COPY = Object.freeze({
+  waitingForStatus: "Waiting for the Timeline's status.",
+  changed(slot) {
+    return `@${slot} has a different file than this cue was written for: play it, fix the words and times, then `
+      + 'tick Checked to bind the cue to it, or remove the cue.';
+  },
+  missing(slot) {
+    return `@${slot} isn't in the Timeline or is turned off, so no clip speaks this cue.`;
+  },
+  outsideWindow(checkedLabel) {
+    return `${checkedLabel} · outside the clip window, so no clip speaks it.`;
+  },
+  playsInVideo(checkedLabel, spanText, cut) {
+    return `${checkedLabel} · plays ${spanText} in the video`
+      + (cut ? ' · cut by the clip window: extend the clip or edit the words.' : '.');
+  },
 });
 
 export const FLF_REFMODS_COPY = Object.freeze({
@@ -256,12 +371,17 @@ const HTTP_STATUS_MESSAGES = Object.freeze({
 export function sanitizeUserCopy(text) {
   let out = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!out) return '';
-  // Replace leaked backend "Box"/"box"/"Boxes"/"boxes" terminology with "Clip"/"clip"/"Clips"/"clips",
-  // avoiding snake_case identifiers like box_windows or box_id.
-  out = out.replace(/(?<![a-zA-Z0-9_])Boxes(?![a-zA-Z0-9_])/g, 'Clips');
-  out = out.replace(/(?<![a-zA-Z0-9_])boxes(?![a-zA-Z0-9_])/g, 'clips');
-  out = out.replace(/(?<![a-zA-Z0-9_])Box(?![a-zA-Z0-9_])/g, 'Clip');
-  out = out.replace(/(?<![a-zA-Z0-9_])box(?![a-zA-Z0-9_])/g, 'clip');
+  // Normalize leaked backend clip-ID tokens and standalone "Box"/"box"/"Boxes"/"boxes" terminology
+  // while leaving unrelated snake_case or hyphenated identifiers like box_windows / box-audio-windows-1 intact.
+  const isSentenceStart = (str, offset) => offset === 0 || /[.!?]\s+$/.test(str.slice(0, offset));
+  out = out.replace(/(?<![a-zA-Z0-9_-])from_box_id(?![a-zA-Z0-9_-])/g, (_, offset, str) =>
+    (isSentenceStart(str, offset) ? 'Starting clip ID' : 'starting clip ID'));
+  out = out.replace(/(?<![a-zA-Z0-9_-])box_id(?![a-zA-Z0-9_-])/g, (_, offset, str) =>
+    (isSentenceStart(str, offset) ? 'Clip ID' : 'clip ID'));
+  out = out.replace(/(?<![a-zA-Z0-9_-])Boxes(?![a-zA-Z0-9_-])/g, 'Clips');
+  out = out.replace(/(?<![a-zA-Z0-9_-])boxes(?![a-zA-Z0-9_-])/g, 'clips');
+  out = out.replace(/(?<![a-zA-Z0-9_-])Box(?![a-zA-Z0-9_-])/g, 'Clip');
+  out = out.replace(/(?<![a-zA-Z0-9_-])box(?![a-zA-Z0-9_-])/g, 'clip');
   // Replace leaked transport/backend jargon with plain creator language.
   out = out.replace(/\brequires a live Studio backend\b/gi, 'requires a running ComfyUI server');
   out = out.replace(/\blive Studio backend\b/gi, 'running ComfyUI server');

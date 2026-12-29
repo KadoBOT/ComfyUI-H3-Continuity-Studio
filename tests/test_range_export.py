@@ -958,9 +958,10 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 authorize_sequence=lambda *a, **kw: None
             )
 
-            orig_export_stems = delivery.export_audio_stems
+            delivery_mod = sys.modules.get("h3_continuity.delivery", delivery)
+            orig_export_stems = delivery_mod.export_audio_stems
             try:
-                delivery.export_audio_stems = lambda folder, name, *, generated, soundtrack_slots, mixed, stem_format: [
+                delivery_mod.export_audio_stems = lambda folder, name, *, generated, soundtrack_slots, mixed, stem_format: [
                     {"role": "generated", "file": f"{name}_stem_generated.{stem_format}", "samples": generated, "sample_rate": 48000, "channels": 2, "format": stem_format},
                     {"role": "mix", "file": f"{name}_stem_mix.{stem_format}", "samples": mixed, "sample_rate": 48000, "channels": 2, "format": stem_format},
                 ]
@@ -1047,7 +1048,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 self.assertIn("exceeds timeline length", oob["error"])
                 self.assertEqual(len(assembled_calls), 4)
             finally:
-                delivery.export_audio_stems = orig_export_stems
+                delivery_mod.export_audio_stems = orig_export_stems
 
     def test_request_export_interchange_coordinates_range_with_bundled_stems(self):
         import copy as _copy
@@ -1194,12 +1195,13 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 def __enter__(self): return None
                 def __exit__(self, *a): return False
 
-            orig_export_stems = delivery.export_audio_stems
+            delivery_mod = sys.modules.get("h3_continuity.delivery", delivery)
+            orig_export_stems = delivery_mod.export_audio_stems
             try:
                 def _fake_export_stems(folder, name, **kw):
                     return [{"role": "mix", "format": "wav", "file": f"{name}_stem_mix.wav", "samples": 24 * 2000}]
 
-                delivery.export_audio_stems = _fake_export_stems
+                delivery_mod.export_audio_stems = _fake_export_stems
 
                 def _fake_assemble_audio(folder, name, timeline, mf, crf, **kw):
                     assemble_calls.append(dict(kw))
@@ -1282,7 +1284,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 self.assertIn("exceeds timeline length", oob["error"])
                 self.assertEqual(len(assemble_calls), 1)
             finally:
-                delivery.export_audio_stems = orig_export_stems
+                delivery_mod.export_audio_stems = orig_export_stems
 
     def test_multitrack_request_export_interchange_includes_occluded_v1_and_ignores_unrendered_bridge(self):
         import copy as _copy
