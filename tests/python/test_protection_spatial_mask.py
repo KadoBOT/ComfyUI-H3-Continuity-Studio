@@ -712,6 +712,109 @@ class ProtectionSpatialMaskTest(unittest.TestCase):
                     self.assertIsNotNone(originals)
                     self.assertIn("noise_mask", prepared)
 
+    def test_static_t1_spatial_mask_broadcasts_across_tokens(self):
+        """A static [1, 1, 1, H, W] mask broadcasts cleanly across T in _spatial_bool_mask, compute_phase_stats, and _stabilize_video."""
+        torch.manual_seed(1101)
+        t_len, h_lat, w_lat = 10, 8, 8
+        base = torch.randn(1, 24, t_len, h_lat, w_lat) * 0.4 + 0.5
+        base[:, :, :, 2:6, 2:6] = torch.randn(1, 24, t_len, 4, 4) * 0.35 - 1.1
+        mask_t1 = torch.zeros((1, 1, 1, h_lat, w_lat), dtype=torch.float32)
+        mask_t1[:, :, :, 2:6, 2:6] = 1.0
+        mask_full = mask_t1.expand(-1, -1, t_len, -1, -1).clone()
+
+        self.assertEqual(tuple(protection._spatial_bool_mask(mask_t1, base).shape), (1, 1, t_len, h_lat, w_lat))
+        self.assertTrue(torch.equal(protection._spatial_bool_mask(mask_t1, base), protection._spatial_bool_mask(mask_full, base)))
+
+        flat_t1 = protection._flat_mask_from_smooth(base, spatial_mask=mask_t1)
+        flat_full = protection._flat_mask_from_smooth(base, spatial_mask=mask_full)
+        self.assertTrue(torch.equal(flat_t1, flat_full))
+
+        stats_t1 = protection.compute_phase_stats(base, abs_offset=10, spatial_mask=mask_t1)
+        stats_full = protection.compute_phase_stats(base, abs_offset=10, spatial_mask=mask_full)
+        for key in (0, 1, "all"):
+            for a, b in zip(stats_t1[key], stats_full[key]):
+                if a is None or b is None:
+                    self.assertIs(a, b)
+                else:
+                    self.assertTrue(torch.equal(a, b))
+
+        drifted = base + 0.5 * mask_full
+        for mode in protection.MODES:
+            with self.subTest(mode=mode):
+                out_t1 = protection._stabilize_video(
+                    drifted, stats_t1, abs_offset=10, strength=0.80, mean_strength=0.80,
+                    match_mean=(mode == "full"), photometric=(mode == "photometric"),
+                    local_mean=True, phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                    spatial_mask=mask_t1, spatial_base=base,
+                )
+                out_full = protection._stabilize_video(
+                    drifted, stats_full, abs_offset=10, strength=0.80, mean_strength=0.80,
+                    match_mean=(mode == "full"), photometric=(mode == "photometric"),
+                    local_mean=True, phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                    spatial_mask=mask_full, spatial_base=base,
+                )
+                self.assertTrue(torch.equal(out_t1, out_full))
+
+    def test_flat_mask_from_smooth_vectorized_nanmedian_matches_reference(self):
+        """Vectorized nanmedian in _flat_mask_from_smooth matches active-only per-(b, t) median including empty & single-pixel tokens."""
+        torch.manual_seed(1202)
+        smooth = torch.randn(2, 24, 4, 8, 8)
+        mask = torch.zeros((2, 1, 4, 8, 8), dtype=torch.float32)
+        # t=0: empty; t=1: single pixel; t=2: <50% box; t=3: full frame
+        mask[:, :, 1, 3, 4] = 1.0
+        mask[:, :, 2, 1:4, 2:5] = 1.0
+        mask[:, :, 3, :, :] = 1.0
+
+        actual = protection._flat_mask_from_smooth(smooth, spatial_mask=mask)
+        self.assertTrue(bool(torch.isfinite(actual).all()))
+
+        gx = torch.nn.functional.pad(smooth[:, :, :, :, 1:] - smooth[:, :, :, :, :-1], (0, 1))
+        gy = torch.nn.functional.pad(smooth[:, :, :, 1:, :] - smooth[:, :, :, :-1, :], (0, 0, 0, 1))
+        grad = torch.sqrt((gx * gx + gy * gy).mean(dim=1, keepdim=True) + 1e-8)
+        ref_med = torch.full((2, 1, 4, 1, 1), 1e-4, dtype=smooth.dtype)
+        m_bool = mask > 0.5
+        for bi in range(2):
+            for ti in range(4):
+                vals = grad[bi, 0, ti][m_bool[bi, 0, ti]]
+                if vals.numel() > 0:
+                    ref_med[bi, 0, ti, 0, 0] = vals.median().clamp_min(1e-4)
+        expected = 0.25 + 0.75 * torch.exp(-1.0 * (grad / ref_med - 1.25).clamp_min(0.0))
+        self.assertLess((actual - expected).abs().max().item(), 1e-6)
+
+    def test_photometric_mode_caches_per_token_targets_across_sampling_steps(self):
+        """In photometric mode, per-token host-base photometric targets are precomputed once and reused across all steps."""
+        latent, plan, front, base_video, ctx_tok, gen_end = make_spatial_patch(
+            ending=True, has_spatial_mask=True, mask_pattern="half"
+        )
+        base = patcher()
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+        anchor_clip = torch.randn(1, 24, 12, 4, 4) * 0.35 + 0.2
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+            mock.patch.object(protection, "_current_source"),
+            mock.patch.object(
+                protection,
+                "_compute_per_token_rgb_photometric_targets",
+                wraps=protection._compute_per_token_rgb_photometric_targets,
+            ) as spy_photo,
+        ):
+            model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                base, latent, plan, enabled=True, strength=0.75, mode="photometric"
+            ).args
+            # Precomputed once per active phase during execute() (<= 2 calls).
+            self.assertGreater(spy_photo.call_count, 0)
+            self.assertLessEqual(spy_photo.call_count, 2)
+            spy_photo.reset_mock()
+
+            (normal, denoised), _ = run(model, prepared, steps=4)
+            # Zero recomputations across all sampling steps.
+            self.assertEqual(spy_photo.call_count, 0)
+            self.assertTrue(owned.protection_receipt.complete)
+            self.assertGreaterEqual(owned.protection_receipt.post_cfg_calls, 4)
+            for output in (normal, denoised):
+                self.assertTrue(bool(torch.isfinite(output["samples"].tensors[0]).all()))
+
 
 if __name__ == "__main__":
     unittest.main()

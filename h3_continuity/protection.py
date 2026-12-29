@@ -539,12 +539,11 @@ def _flat_mask_from_smooth(smooth, spatial_mask=None):
         g_med = grad.flatten(3).median(dim=-1).values.view(b, 1, t, 1, 1).clamp_min(1e-4)
     else:
         m = _spatial_bool_mask(spatial_mask, smooth)
-        g_med = torch.full((b, 1, t, 1, 1), 1e-4, device=smooth.device, dtype=smooth.dtype)
-        for bi in range(b):
-            for ti in range(t):
-                vals = grad[bi, 0, ti][m[bi, 0, ti]]
-                if vals.numel() > 0:
-                    g_med[bi, 0, ti, 0, 0] = vals.median().clamp_min(1e-4)
+        masked_grad = torch.where(m, grad, torch.full_like(grad, float('nan')))
+        g_med = torch.nan_to_num(
+            masked_grad.flatten(3).nanmedian(dim=-1).values,
+            nan=1e-4,
+        ).view(b, 1, t, 1, 1).clamp_min(1e-4)
     return 0.25 + 0.75 * torch.exp(-1.0 * (grad / g_med - 1.25).clamp_min(0.0))
 
 
@@ -555,6 +554,8 @@ def _spatial_bool_mask(spatial_mask, target):
         m = m.any(dim=1, keepdim=True)
     if m.shape[0] == 1 and target.shape[0] > 1:
         m = m.expand(target.shape[0], -1, -1, -1, -1)
+    if m.shape[2] == 1 and target.shape[2] > 1:
+        m = m.expand(-1, -1, target.shape[2], -1, -1)
     return m
 
 
@@ -646,6 +647,26 @@ def _compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
         mid_k = (yk >= qsk[1] - 1e-6) & (yk <= qsk[2] + 1e-6)
         rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
     return rgb_mid, y_p15
+
+
+def _compute_phase_rgb_photometric_targets(video, spatial_mask, abs_offset=0):
+    """Precompute per-phase (rgb_mid, y_p15) photometric targets strictly inside `spatial_mask`."""
+    if video is None or video.ndim != 5 or int(video.shape[1]) != 24 or video.shape[2] == 0:
+        return {}
+    z = video.float()
+    m = _spatial_bool_mask(spatial_mask, z)
+    t = z.shape[2]
+    p0 = [k for k in range(t) if (abs_offset + k) % 5 == 0]
+    p1 = [k for k in range(t) if (abs_offset + k) % 5 != 0]
+    targets = {}
+    for phase, idx in ((0, p0), (1, p1)):
+        if not idx:
+            continue
+        cur_active = m[:, :, idx]
+        if not bool(cur_active.any()):
+            continue
+        targets[phase] = _compute_per_token_rgb_photometric_targets(z[:, :, idx], cur_active)
+    return targets
 
 
 def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
@@ -868,15 +889,7 @@ def compute_phase_stats(video, abs_offset=0, spatial_mask=None):
     }
 
 
-def _slice_spatial_mask(spatial_mask, target):
-    """Align a 5D spatial mask (`T=1` or matching `T`) to `target`."""
-    m = _spatial_bool_mask(spatial_mask, target)
-    if m.shape[2] == 1 and target.shape[2] > 1:
-        m = m.expand(-1, -1, target.shape[2], -1, -1)
-    return m
-
-
-def compute_carried_tail_stats(carried_video, spatial_mask=None):
+def compute_carried_tail_stats(carried_video):
     """Phase-0 / phase-1 stats at the immediate exit of `carried_video` ([B, C, T_ctx, H, W]).
 
     Uses the final token of each phase within the trailing 5-token cycle (`CARRIED_TAIL_TOKENS`) so
@@ -889,29 +902,15 @@ def compute_carried_tail_stats(carried_video, spatial_mask=None):
     t_tail = tail.shape[2]
     p0 = [k for k in range(t_tail) if (start + k) % 5 == 0]
     p1 = [k for k in range(t_tail) if (start + k) % 5 != 0]
-    if spatial_mask is None:
-        last_stats = _tensor_stats(tail[:, :, -1:])
-        return {
-            0: _tensor_stats(tail[:, :, p0[-1:]]) if p0 else last_stats,
-            1: _tensor_stats(tail[:, :, p1[-1:]]) if p1 else last_stats,
-            'all': _tensor_stats(tail),
-        }
-    m_full = _slice_spatial_mask(spatial_mask[:1], z)
-    m_tail = m_full[:, :, start:]
-    all_stats = _tensor_stats(tail, spatial_mask=m_tail)
-    if all_stats is None:
-        all_stats = _tensor_stats(tail)
-    last_stats = _tensor_stats(tail[:, :, -1:], spatial_mask=m_tail[:, :, -1:]) or all_stats
-    p0_stats = _tensor_stats(tail[:, :, p0[-1:]], spatial_mask=m_tail[:, :, p0[-1:]]) if p0 else None
-    p1_stats = _tensor_stats(tail[:, :, p1[-1:]], spatial_mask=m_tail[:, :, p1[-1:]]) if p1 else None
+    last_stats = _tensor_stats(tail[:, :, -1:])
     return {
-        0: p0_stats if p0_stats is not None else last_stats,
-        1: p1_stats if p1_stats is not None else last_stats,
-        'all': all_stats,
+        0: _tensor_stats(tail[:, :, p0[-1:]]) if p0 else last_stats,
+        1: _tensor_stats(tail[:, :, p1[-1:]]) if p1 else last_stats,
+        'all': _tensor_stats(tail),
     }
 
 
-def compute_ending_head_stats(ending_video, abs_offset=0, spatial_mask=None):
+def compute_ending_head_stats(ending_video, abs_offset=0):
     """Phase-0 / phase-1 stats at the immediate entry of `ending_video` ([B, C, T_end, H, W]).
 
     Uses the first token of each phase within the leading 5-token cycle (`CARRIED_TAIL_TOKENS`)
@@ -923,25 +922,11 @@ def compute_ending_head_stats(ending_video, abs_offset=0, spatial_mask=None):
     t_head = head.shape[2]
     p0 = [k for k in range(t_head) if (abs_offset + k) % 5 == 0]
     p1 = [k for k in range(t_head) if (abs_offset + k) % 5 != 0]
-    if spatial_mask is None:
-        first_stats = _tensor_stats(head[:, :, :1])
-        return {
-            0: _tensor_stats(head[:, :, p0[:1]]) if p0 else first_stats,
-            1: _tensor_stats(head[:, :, p1[:1]]) if p1 else first_stats,
-            'all': _tensor_stats(head),
-        }
-    m_full = _slice_spatial_mask(spatial_mask[:1], z)
-    m_head = m_full[:, :, :CARRIED_TAIL_TOKENS]
-    all_stats = _tensor_stats(head, spatial_mask=m_head)
-    if all_stats is None:
-        all_stats = _tensor_stats(head)
-    first_stats = _tensor_stats(head[:, :, :1], spatial_mask=m_head[:, :, :1]) or all_stats
-    p0_stats = _tensor_stats(head[:, :, p0[:1]], spatial_mask=m_head[:, :, p0[:1]]) if p0 else None
-    p1_stats = _tensor_stats(head[:, :, p1[:1]], spatial_mask=m_head[:, :, p1[:1]]) if p1 else None
+    first_stats = _tensor_stats(head[:, :, :1])
     return {
-        0: p0_stats if p0_stats is not None else first_stats,
-        1: p1_stats if p1_stats is not None else first_stats,
-        'all': all_stats,
+        0: _tensor_stats(head[:, :, p0[:1]]) if p0 else first_stats,
+        1: _tensor_stats(head[:, :, p1[:1]]) if p1 else first_stats,
+        'all': _tensor_stats(head),
     }
 
 
@@ -989,7 +974,7 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                      mean_strength=None, tail_stats=None, end_stats=None, same_shot=True,
                      seam_feather=0, end_feather=0, seam_ramp=0, end_ramp=0,
                      local_mean=False, phase1_std_headroom=1.0, photometric=False,
-                     spatial_mask=None, spatial_base=None):
+                     spatial_mask=None, spatial_base=None, spatial_photo_targets=None):
     """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
@@ -1248,7 +1233,10 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                     t_y15 = end_y15 if end_y15 is not None else root_y15
                 photo_ramp = open_ramp
             elif base_cur is not None and cur_active is not None:
-                t_mid, t_y15 = _compute_per_token_rgb_photometric_targets(base_cur, cur_active)
+                if spatial_photo_targets is not None and phase in spatial_photo_targets:
+                    t_mid, t_y15 = spatial_photo_targets[phase]
+                else:
+                    t_mid, t_y15 = _compute_per_token_rgb_photometric_targets(base_cur, cur_active)
                 photo_ramp = torch.ones_like(idx_t)
             else:
                 t_mid = root_mid
@@ -1600,20 +1588,29 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
     spatial_base_edit_in = None
     spatial_anc_stats = None
+    spatial_photo_targets = None
     if (spatial_video_mask is not None and spatial_base_video is not None
             and spatial_edit_has_active and _ctx_tok < _gen_end):
         spatial_base_edit_in = core.latent_format.process_in(
             spatial_base_video[:1, :, _ctx_tok:_gen_end].float()
-        ).detach().contiguous()
+        ).detach().cpu().contiguous()
+        edit_mask_init = spatial_video_mask[:1, :, _ctx_tok:_gen_end]
         spatial_anc_stats = compute_phase_stats(
             spatial_base_edit_in,
             abs_offset=_ctx_tok,
-            spatial_mask=spatial_video_mask[:1, :, _ctx_tok:_gen_end],
+            spatial_mask=edit_mask_init,
         )
+        if photometric:
+            spatial_photo_targets = _compute_phase_rgb_photometric_targets(
+                spatial_base_edit_in,
+                edit_mask_init,
+                abs_offset=_ctx_tok,
+            )
     same_shot = bool((segment.protection_source or {}).get('same_shot', True))
     dev_stats_cache = {}
     dev_spatial_stats_cache = {}
     dev_spatial_base_cache = {}
+    dev_spatial_photo_cache = {}
     dev_tail_cache = {}
     dev_end_cache = {}
     ref_cache = {}
@@ -1667,11 +1664,24 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                         device=video_x0.device, dtype=torch.float32
                     )
                 dev_spatial_base = dev_spatial_base_cache[dev_key]
+                if photometric and spatial_photo_targets is not None:
+                    if dev_key not in dev_spatial_photo_cache:
+                        dev_spatial_photo_cache[dev_key] = {
+                            p: (
+                                tm.to(device=video_x0.device, dtype=torch.float32),
+                                ty.to(device=video_x0.device, dtype=torch.float32),
+                            )
+                            for p, (tm, ty) in spatial_photo_targets.items()
+                        }
+                    dev_spatial_photo = dev_spatial_photo_cache[dev_key]
+                else:
+                    dev_spatial_photo = None
                 dev_tail = None
                 dev_end = None
             else:
                 dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
                 dev_spatial_base = None
+                dev_spatial_photo = None
                 dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
                 dev_end = _stats_on_device(end_stats, video_x0.device, dev_end_cache) if end_stats is not None else None
             gen = _stabilize_video(
@@ -1685,6 +1695,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
                 photometric=photometric, spatial_mask=edit_spatial_mask,
                 spatial_base=dev_spatial_base,
+                spatial_photo_targets=dev_spatial_photo,
             )
             parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
                 [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
@@ -1779,6 +1790,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         dev_stats_cache.clear()
         dev_spatial_stats_cache.clear()
         dev_spatial_base_cache.clear()
+        dev_spatial_photo_cache.clear()
         dev_tail_cache.clear()
         dev_end_cache.clear()
         last_restored = None
@@ -1879,6 +1891,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             dev_stats_cache.clear()
             dev_spatial_stats_cache.clear()
             dev_spatial_base_cache.clear()
+            dev_spatial_photo_cache.clear()
             dev_tail_cache.clear()
             dev_end_cache.clear()
             receipt.lock.release()
