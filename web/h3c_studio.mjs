@@ -2160,7 +2160,11 @@ export class Studio {
           }
           this._syncExpandedLivePreview?.(this.host?.watch?.() ?? null);
         } else {
-          if (wasEffective) this._stopReverseShuttle?.();
+          if (wasEffective) {
+            this._stopReverseShuttle?.();
+            this.shuttleSpeed = 0;
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
+          }
           editor.expandedTimeline?.setLivePreview?.(null);
           editor.expandedTimeline?.setActive?.(false);
           if (wasEffective) {
@@ -2173,6 +2177,7 @@ export class Studio {
               this._inspectorDirty = false;
               this.refresh();
             }
+            this.syncTransport?.();
           }
         }
       }

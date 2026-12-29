@@ -2589,4 +2589,74 @@ test('Studio.shuttle handles J/K/L directly in Expanded Timeline without collaps
   }
 });
 
+test('Minimizing Expanded Timeline during active forward shuttle (2x/4x) resets shuttleSpeed, clears compact Viewer badge, and resets next L press to 1x', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  try {
+    studio.setPlaybackRate(1.5);
+
+    // Ramp forward shuttle in Expanded Timeline to 2x
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.isTimelineExpanded(), true);
+    assert.equal(et.isInlinePlaying(), true);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'true');
+
+    // Minimize Expanded Timeline while at 2x forward shuttle
+    studio.setTimelineExpanded(false);
+    assert.equal(studio.isTimelineExpanded(), false);
+    assert.equal(et.isInlinePlaying(), false, 'collapsing stops inline playback');
+    assert.equal(studio.shuttleSpeed, 0, 'collapsing during forward shuttle resets shuttleSpeed to 0');
+    assert.equal(et.playbackRate, 1.5, 'base playbackRate is preserved');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true, 'compact Viewer fwd badge is cleared');
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false', 'compact Viewer fwdButton aria-pressed is false');
+
+    // Next single L press in compact Viewer starts at 1x, NOT 4x
+    const compactVid = {
+      paused: true,
+      currentTime: 0,
+      duration: 10,
+      defaultPlaybackRate: 1,
+      playbackRate: 1,
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { this.paused = true; },
+    };
+    studio.activePlayer = () => ({ kind: 'video', video: compactVid });
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 1, 'next single L press in compact Viewer starts at 1x rather than jumping to 4x');
+    assert.equal(compactVid.playbackRate, 1);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // Also verify collapsing from 4x forward shuttle and re-expanding
+    studio.shuttle(0);
+    studio.setTimelineExpanded(true);
+    studio.shuttle(1);
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '4×');
+    studio.setTimelineExpanded(false);
+    assert.equal(studio.shuttleSpeed, 0, 'collapsing from 4x forward shuttle resets shuttleSpeed to 0');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
+
 
