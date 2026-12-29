@@ -16,7 +16,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=37397cb14b9d';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=e1047eeb86b2';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=005de156faf4';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=ee26f1e267f7';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
@@ -7927,16 +7927,112 @@ export class Studio {
     const editor = this.host?.editor;
     if (editor?.host?.projectAttached === true) return 'Take activation is disabled while a project is attached';
     if (editor?.readOnly?.length) return 'This Timeline is read-only';
+    if (editor?.stale || editor?.status?.ok !== true || editor?.status?.unavailable) {
+      return 'Wait for the Timeline’s status to catch up before promoting a take';
+    }
     const found = this._findComparedTakeRecord(chosen);
     if (found && !found.take.usable) return `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
-    if (chosen?.usable === false) return 'This take can’t be promoted to active';
+    if (chosen?.usable === false) return chosen.unusableReason || 'This take can’t be promoted to active';
     return 'Promote Take B to be the active take';
   }
 
-  useComparedTake() {
-    if (!this._canUseComparedTake(this.chosen)) return false;
-    const found = this._findComparedTakeRecord(this.chosen);
-    if (!found) return false;
+  _notifyCompare(message) {
+    const text = String(message ?? '').trim();
+    if (!text) return;
+    this._lastCompareNotice = text;
+    if (this.syncNoticeBanner) this.showSyncNotice?.(text);
+  }
+
+  _syncCompareUseButton(chosen = this.chosen) {
+    if (!this.comparePlayer || !chosen) return;
+    this.comparePlayer.updateSources({
+      canUseB: this._canUseComparedTake(chosen),
+      useBTitle: this._useComparedTakeTitle(chosen),
+    });
+  }
+
+  async useComparedTake() {
+    const chosen = this.chosen;
+    const editor = this.host?.editor;
+    if (!chosen || !editor || this._promotingComparedTake) return false;
+    if (!this._canUseComparedTake(chosen)) {
+      this._syncCompareUseButton(chosen);
+      this._notifyCompare(this._useComparedTakeTitle(chosen));
+      return false;
+    }
+
+    let found = this._findComparedTakeRecord(chosen);
+    if (!found) {
+      const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+      const canHydrate = chosen.patch
+        ? typeof panel?.askPatch === 'function'
+        : typeof panel?.ask === 'function';
+      if (!panel || !canHydrate) {
+        chosen.usable = false;
+        chosen.unusableReason = 'Take list is unavailable for this clip';
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare('Can’t promote Take B: take list is unavailable.');
+        return false;
+      }
+
+      this._promotingComparedTake = true;
+      this.comparePlayer?.setUseBusy?.(true);
+      let fetchError = null;
+      try {
+        if (chosen.patch) await panel.askPatch(chosen.box, chosen.patch);
+        else await panel.ask(chosen.box);
+      } catch (err) {
+        fetchError = err?.message ?? String(err);
+      } finally {
+        this._promotingComparedTake = false;
+        this.comparePlayer?.setUseBusy?.(false);
+      }
+
+      if (this.chosen !== chosen) return false;
+      if (fetchError) {
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare(`Couldn’t load takes to promote Take B: ${fetchError}`);
+        return false;
+      }
+      if (editor.readOnly?.length || editor.host?.projectAttached === true
+        || editor.stale || editor.status?.ok !== true || editor.status?.unavailable) {
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare(this._useComparedTakeTitle(chosen));
+        return false;
+      }
+
+      found = this._findComparedTakeRecord(chosen);
+      if (!found) {
+        const list = panel.list;
+        const listMatches = chosen.patch
+          ? list?.patch === chosen.patch
+          : list?.box === chosen.box;
+        const listFailed = !listMatches || list?.found?.ok === false || Boolean(list?.found?.busy);
+        if (listFailed) {
+          const reason = list?.found?.error
+            ? `Couldn’t load take list: ${list.found.error}`
+            : 'Take list is still updating — try Use Take B again in a moment.';
+          this._syncCompareUseButton(chosen);
+          this._notifyCompare(reason);
+          return false;
+        }
+        chosen.usable = false;
+        chosen.unusableReason = 'Take B is no longer available on disk';
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare('Can’t promote Take B: this take is no longer available on disk.');
+        return false;
+      }
+    }
+
+    if (!found.take.usable) {
+      const reason = `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
+      chosen.usable = false;
+      chosen.unusableReason = reason;
+      this._syncCompareUseButton(chosen);
+      this._notifyCompare(`Can’t promote Take B: ${found.take.why ?? 'incompatible take'}.`);
+      return false;
+    }
+
     const {panel, section, take} = found;
     panel.askUse(section, take);
     if (section.confirm) {
@@ -8318,9 +8414,11 @@ export class Studio {
         dataset,
         onTimeChange: () => this.syncPlayhead(player),
         onStateChange: () => {
-          const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
-          if (player.paused && (this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
-          if (player.paused && wasShuttle) player.playbackRate = this._effectivePlaybackRate();
+          const wasShuttle = (this.shuttleSpeed ?? 0) > 0;
+          if (player.paused && wasShuttle) {
+            this.shuttleSpeed = 0;
+            player.playbackRate = this._effectivePlaybackRate();
+          }
           this.syncTransport?.();
         },
         onUseTakeB: () => this.useComparedTake(),
@@ -8337,7 +8435,10 @@ export class Studio {
       player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
     }
     this.syncVideoLoop(player);
-    player.playbackRate = this._effectivePlaybackRate();
+    const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) > 1;
+    if (!preservingForwardShuttle) {
+      player.playbackRate = this._effectivePlaybackRate();
+    }
     if (resume) {
       player.seek(Number.isFinite(resume.time) ? resume.time : 0);
       if (resume.playing) player.play();

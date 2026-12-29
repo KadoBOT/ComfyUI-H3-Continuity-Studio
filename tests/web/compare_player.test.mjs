@@ -93,7 +93,7 @@ function makeMediaDom() {
   };
 }
 
-const { ComparePlayer, DRIFT_THRESHOLD_SEC } = await import('../../web/h3c_compare_player.mjs');
+const { ComparePlayer, DRIFT_THRESHOLD_SEC, COMPARE_FPS, formatCompareTimecode } = await import('../../web/h3c_compare_player.mjs');
 const { TakesPanel } = await import('../../web/h3c_takes.mjs');
 const { Studio } = await import('../../web/h3c_studio.mjs');
 const { idleWatch } = await import('../../web/h3c_render_watch.mjs');
@@ -460,6 +460,400 @@ test('Studio compare view integrates activePlayer(), StageTransport, switchButto
     assert.equal(studio.comparePlayer, null);
     assert.ok(studio.activeVideo(), 'single-take activeVideo() works cleanly after exiting compare');
     assert.equal(studio.activeVideo().currentTime, 0.5);
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer renders embedded scrubber above controls and syncs pointer/keyboard seeks in Wipe and Side by Side', () => {
+  const media = makeMediaDom();
+  try {
+    const timeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onTimeChange: (t) => timeChanges.push(t),
+    });
+
+    // Scrubber bar is directly above .h3ccmp-controls
+    assert.equal(player.root.children[0], player.stage);
+    assert.equal(player.root.children[1], player.scrubberBar);
+    assert.equal(player.root.children[2], player.controls);
+
+    // Frame-stepped range input with accessible ARIA labels
+    assert.equal(player.scrubber.type, 'range');
+    assert.equal(player.scrubber.step, String(1 / COMPARE_FPS));
+    assert.equal(player.scrubber.getAttribute('aria-label'), 'Seek comparison playback');
+    assert.equal(player.scrubber.disabled, false);
+
+    // Set durations (Take A 5.0s, Take B 3.0s) and fire loadedmetadata
+    player.videoA.duration = 5.0;
+    player.videoB.duration = 3.0;
+    player.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player.scrubber.max, '5');
+    assert.equal(player.timeCurrentEl.textContent, '00:00.00 · f0');
+    assert.equal(player.timeDurationEl.textContent, '00:05.00 · f120');
+    assert.equal(formatCompareTimecode(2.5), '00:02.12 · f60');
+
+    // Dragging/inputting scrubber seeks videoA & videoB in sync, clamping videoB to its duration
+    player.scrubber.value = '4.0';
+    player.scrubber.dispatchEvent(new CustomEvent('input', { bubbles: true }));
+    assert.equal(player.videoA.currentTime, 4.0);
+    assert.equal(player.videoB.currentTime, 3.0);
+    assert.equal(player.timeCurrentEl.textContent, '00:04.00 · f96');
+    assert.equal(timeChanges.at(-1), 4.0);
+
+    // Keyboard navigation on scrubber works in Wipe mode without moving split-wipe divider
+    const dispatchKey = (target, key, shiftKey = false) => {
+      let prevented = false;
+      let stopped = false;
+      const ev = new CustomEvent('keydown', { bubbles: true, cancelable: true });
+      ev.key = key;
+      ev.shiftKey = shiftKey;
+      ev.preventDefault = () => { prevented = true; };
+      ev.stopPropagation = () => { stopped = true; };
+      target.dispatchEvent(ev);
+      return { prevented, stopped };
+    };
+
+    const wipeBefore = player.wipe;
+    player.seek(2.0);
+    let res = dispatchKey(player.scrubber, 'ArrowRight');
+    assert.equal(res.prevented, true);
+    assert.equal(res.stopped, true);
+    assert.ok(Math.abs(player.videoA.currentTime - (2.0 + 1 / 24)) < 1e-6);
+    assert.ok(Math.abs(player.videoB.currentTime - (2.0 + 1 / 24)) < 1e-6);
+    assert.equal(player.wipe, wipeBefore, 'scrubber keys do not move split-wipe divider');
+
+    res = dispatchKey(player.scrubber, 'ArrowLeft');
+    assert.ok(Math.abs(player.videoA.currentTime - 2.0) < 1e-6);
+
+    res = dispatchKey(player.scrubber, 'ArrowRight', true); // Shift jump (+1s)
+    assert.ok(Math.abs(player.videoA.currentTime - 3.0) < 1e-6);
+
+    dispatchKey(player.scrubber, 'Home');
+    assert.equal(player.videoA.currentTime, 0);
+    assert.equal(player.timeCurrentEl.textContent, '00:00.00 · f0');
+
+    dispatchKey(player.scrubber, 'End');
+    assert.equal(player.videoA.currentTime, 5.0);
+    assert.equal(player.videoB.currentTime, 3.0);
+    assert.equal(player.timeCurrentEl.textContent, '00:05.00 · f120');
+
+    // Keyboard scrubbing also works in Side by Side layout
+    player.setLayout('side-by-side');
+    assert.equal(player.layout, 'side-by-side');
+    dispatchKey(player.scrubber, 'Home');
+    assert.equal(player.videoA.currentTime, 0);
+    dispatchKey(player.scrubber, 'ArrowRight', true);
+    assert.ok(Math.abs(player.videoA.currentTime - 1.0) < 1e-6);
+    assert.ok(Math.abs(player.videoB.currentTime - 1.0) < 1e-6);
+    assert.equal(player.timeCurrentEl.textContent, '00:01.00 · f24');
+
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('Studio.useComparedTake lazily hydrates unloaded take list, handles deleted/incompatible takes, and respects guardrails', async () => {
+  const media = makeMediaDom();
+  try {
+    const buildStudio = ({
+      hydrateTakes = [],
+      readOnly = [],
+      projectAttached = false,
+      stale = false,
+      patchId = null,
+    } = {}) => {
+      const studio = Object.create(Studio.prototype);
+      for (const name of [
+        'screen', 'badge', 'hint', 'fullButton', 'takeButton', 'switchButton',
+        'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload', 'pinButton',
+        'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+        'syncNoticeBanner', 'syncNoticeText',
+      ]) {
+        studio[name] = document.createElement('div');
+      }
+      studio.syncNoticeBanner.hidden = true;
+      studio.view = 'compare';
+      studio.comparePlayer = null;
+      studio.sequencePlayer = null;
+      studio._compareLayout = 'wipe';
+      studio._compareWipe = 50;
+      studio._compareAudio = 'a';
+      studio._compareSwapped = false;
+      studio.refresh = () => studio.refreshPlayer(idleWatch());
+
+      const askedUse = [];
+      let resolveAsk = null;
+      let askCalls = 0;
+      const activeFile = output('active.mp4');
+      const takesPanel = {
+        list: null, // Unloaded (simulates restored snapshot directly into compare mode)
+        boxSection: { kind: 'box', confirm: null },
+        patchSection: { kind: 'patch', confirm: null },
+        ask(boxId) {
+          askCalls += 1;
+          return new Promise((resolve) => {
+            resolveAsk = () => {
+              this.list = {
+                box: boxId,
+                found: { ok: true, box: { in_use: { video: activeFile }, takes: hydrateTakes } },
+              };
+              resolve();
+            };
+          });
+        },
+        askPatch(boxId, pId) {
+          askCalls += 1;
+          return new Promise((resolve) => {
+            resolveAsk = () => {
+              this.list = {
+                box: boxId,
+                patch: pId,
+                found: { ok: true, patch: { in_use: { video: activeFile }, takes: hydrateTakes } },
+              };
+              resolve();
+            };
+          });
+        },
+        askUse(section, take) { askedUse.push({ section, take }); },
+      };
+
+      const editor = {
+        selected: 0,
+        playheadFrame: 0,
+        stale,
+        readOnly,
+        state: {
+          boxes: [{
+            id: 'a',
+            frames: 96,
+            trim_in: 0,
+            trim_out: 96,
+            ...(patchId ? { patches: [{ id: patchId }] } : {}),
+          }],
+        },
+        status: { ok: true, boxes: [{ id: 'a', status: 'done', video: { file: activeFile } }] },
+        fullLink: Object.assign(document.createElement('a'), { hidden: true }),
+        cast: { pinTargets: () => [] },
+        takes: takesPanel,
+        host: { projectAttached },
+        box() { return this.state.boxes[this.selected]; },
+        statusOf(box) { return this.status.boxes.find((b) => b.id === box?.id) ?? null; },
+        setPlayhead(f) { this.playheadFrame = f; },
+      };
+      studio.patchInspector = patchId ? { takesPanel } : null;
+      studio.host = {
+        editor,
+        runningBox: () => null,
+        viewUrl: (file) => `/view/${file.filename}`,
+      };
+      studio.chosen = {
+        box: 'a',
+        bridge: false,
+        ...(patchId ? { patch: patchId } : {}),
+        take: 'takes/t1',
+        created: '2026-12-19T10:01:00',
+        seed: 101,
+        usable: true,
+        video: output('t1.mp4'),
+        inUseVideo: activeFile,
+        label: 'Box 1 · take rendered 12-19 10:01 · seed 101',
+        inUseLabel: 'A · Active',
+      };
+      studio.refresh();
+      return {
+        studio,
+        editor,
+        askedUse,
+        getAskCalls: () => askCalls,
+        finishAsk: () => resolveAsk?.(),
+      };
+    };
+
+    // 1. Happy path: unloaded takes hydrate lazily with busy indicator, then promote via panel.askUse
+    const savedTake = {
+      folder: 'takes/t1', created: '2026-12-19T10:01:00', seed: 101, usable: true,
+      video: output('t1.mp4'),
+    };
+    const okCase = buildStudio({ hydrateTakes: [savedTake] });
+    const cmp1 = okCase.studio.comparePlayer;
+    assert.equal(cmp1.useBButton.disabled, false);
+
+    const promotePromise = okCase.studio.useComparedTake();
+    assert.equal(okCase.getAskCalls(), 1);
+    assert.equal(cmp1.useBButton.disabled, true, 'Use Take B disabled while loading takes');
+    assert.equal(cmp1.useBButton.getAttribute('aria-busy'), 'true');
+    assert.equal(cmp1.useBButton.textContent, 'Loading takes…');
+
+    okCase.finishAsk();
+    const promoted = await promotePromise;
+    assert.equal(promoted, true);
+    assert.equal(cmp1.useBButton.getAttribute('aria-busy'), 'false');
+    assert.equal(cmp1.useBButton.textContent, 'Use Take B');
+    assert.equal(okCase.askedUse.length, 1);
+    assert.equal(okCase.askedUse[0].take, savedTake);
+
+    // 2. Deleted take after hydration: Use Take B becomes disabled with tooltip + user-visible notice
+    const deletedCase = buildStudio({ hydrateTakes: [] });
+    const delPromise = deletedCase.studio.useComparedTake();
+    deletedCase.finishAsk();
+    const delResult = await delPromise;
+    assert.equal(delResult, false);
+    assert.equal(deletedCase.askedUse.length, 0);
+    assert.equal(deletedCase.studio.comparePlayer.useBButton.disabled, true);
+    assert.match(deletedCase.studio.comparePlayer.useBButton.title, /no longer available/i);
+    assert.equal(deletedCase.studio.syncNoticeBanner.hidden, false);
+    assert.match(deletedCase.studio.syncNoticeText.textContent, /no longer available/i);
+
+    // 3. Incompatible take after hydration: Use Take B disabled with reason tooltip + notice
+    const badTake = {
+      folder: 'takes/t1', created: '2026-12-19T10:01:00', seed: 101, usable: false,
+      why: 'different frame count', video: output('t1.mp4'),
+    };
+    const badCase = buildStudio({ hydrateTakes: [badTake] });
+    const badPromise = badCase.studio.useComparedTake();
+    badCase.finishAsk();
+    const badResult = await badPromise;
+    assert.equal(badResult, false);
+    assert.equal(badCase.askedUse.length, 0);
+    assert.equal(badCase.studio.comparePlayer.useBButton.disabled, true);
+    assert.match(badCase.studio.comparePlayer.useBButton.title, /different frame count/i);
+    assert.equal(badCase.studio.syncNoticeBanner.hidden, false);
+    assert.match(badCase.studio.syncNoticeText.textContent, /different frame count/i);
+
+    // 4. Patch take hydration uses askPatch
+    const patchCase = buildStudio({ hydrateTakes: [savedTake], patchId: 'p-1' });
+    const patchPromise = patchCase.studio.useComparedTake();
+    assert.equal(patchCase.getAskCalls(), 1);
+    patchCase.finishAsk();
+    assert.equal(await patchPromise, true);
+    assert.equal(patchCase.askedUse.length, 1);
+
+    // 5. Guardrails: read-only, attached project, and stale status block hydration/promotion
+    for (const opts of [
+      { readOnly: ['unknown-feature'] },
+      { projectAttached: true },
+      { stale: true },
+    ]) {
+      const blocked = buildStudio({ hydrateTakes: [savedTake], ...opts });
+      assert.equal(blocked.studio.comparePlayer.useBButton.disabled, true);
+      assert.equal(await blocked.studio.useComparedTake(), false);
+      assert.equal(blocked.getAskCalls(), 0);
+      assert.equal(blocked.askedUse.length, 0);
+    }
+  } finally {
+    media.restore();
+  }
+});
+
+test('Studio preserves active forward L-shuttle playbackRate across refresh() in compare mode and resets on pause/K', () => {
+  const media = makeMediaDom();
+  try {
+    const studio = Object.create(Studio.prototype);
+    for (const name of [
+      'screen', 'badge', 'hint', 'fullButton', 'takeButton', 'switchButton',
+      'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload', 'pinButton',
+      'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+    ]) {
+      studio[name] = document.createElement('div');
+    }
+    studio.view = 'compare';
+    studio.comparePlayer = null;
+    studio.sequencePlayer = null;
+    studio.playbackRate = 1;
+    studio.shuttleSpeed = 0;
+    studio._compareLayout = 'wipe';
+    studio._compareWipe = 50;
+    studio._compareAudio = 'a';
+    studio._compareSwapped = false;
+    studio.refresh = () => studio.refreshPlayer(idleWatch());
+
+    const activeFile = output('active.mp4');
+    const savedFile = output('t1.mp4');
+    const editor = {
+      selected: 0,
+      playheadFrame: 0,
+      state: { boxes: [{ id: 'a', frames: 120, trim_in: 0, trim_out: 120 }] },
+      status: { ok: true, boxes: [{ id: 'a', status: 'done', video: { file: activeFile } }] },
+      fullLink: Object.assign(document.createElement('a'), { hidden: true }),
+      cast: { pinTargets: () => [] },
+      takes: { list: null },
+      box() { return this.state.boxes[this.selected]; },
+      statusOf(box) { return this.status.boxes.find((b) => b.id === box?.id) ?? null; },
+      setPlayhead(f) { this.playheadFrame = f; },
+    };
+    studio.host = {
+      editor,
+      runningBox: () => null,
+      viewUrl: (file) => `/view/${file.filename}`,
+    };
+    studio.chosen = {
+      box: 'a', bridge: false, take: 'takes/t1', created: '2026-12-19T10:01:00',
+      seed: 101, usable: true, video: savedFile, inUseVideo: activeFile,
+      label: 'Box 1 · take 1', inUseLabel: 'A · Active',
+    };
+
+    // Initial mount applies base playback rate (1x)
+    studio.refresh();
+    const cmp = studio.comparePlayer;
+    assert.ok(cmp);
+    assert.equal(cmp.playbackRate, 1);
+
+    // Press L twice -> 2x shuttle
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(cmp.playbackRate, 2);
+    assert.equal(cmp.videoA.playbackRate, 2);
+    assert.equal(cmp.videoB.playbackRate, 2);
+    assert.equal(cmp.paused, false);
+
+    // Background Studio refresh preserves 2x shuttle speed and playbackRate
+    studio.refresh();
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(cmp.playbackRate, 2);
+    assert.equal(cmp.videoA.playbackRate, 2);
+    assert.equal(cmp.videoB.playbackRate, 2);
+
+    // Press L again -> 4x shuttle, also preserved across refresh
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(cmp.playbackRate, 4);
+    studio.refresh();
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(cmp.playbackRate, 4);
+
+    // Pressing K (shuttle(0)) pauses and resets both shuttleSpeed and playbackRate to base rate
+    studio.shuttle(0);
+    assert.equal(cmp.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(cmp.playbackRate, 1);
+    assert.equal(cmp.videoA.playbackRate, 1);
+    assert.equal(cmp.videoB.playbackRate, 1);
+
+    // Direct pause() during 2x shuttle with 0.75x base rate resets to 0.75x
+    studio.setPlaybackRate(0.75);
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(cmp.playbackRate, 2);
+    cmp.pause();
+    assert.equal(cmp.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(cmp.playbackRate, 0.75);
+    assert.equal(cmp.videoA.playbackRate, 0.75);
+    assert.equal(cmp.videoB.playbackRate, 0.75);
+
+    // Scrubber input updates Studio timeline playhead in sync
+    cmp.videoA.duration = 5.0;
+    cmp.videoB.duration = 5.0;
+    cmp.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    cmp.scrubber.value = '2.5';
+    cmp.scrubber.dispatchEvent(new CustomEvent('input', { bubbles: true }));
+    assert.equal(editor.playheadFrame, 60);
   } finally {
     media.restore();
   }
