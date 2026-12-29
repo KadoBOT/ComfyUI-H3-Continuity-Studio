@@ -5797,6 +5797,16 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "vae_calibrator_strength",
+          "name": "vae_calibrator_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "vae_calibrator_strength"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5828,7 +5838,8 @@
         40,
         false,
         "auto",
-        "auto"
+        "auto",
+        0.0
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5842,7 +5853,8 @@
         "audio_halo_ticks": 40,
         "loop_trim": false,
         "container": "auto",
-        "audio_format": "auto"
+        "audio_format": "auto",
+        "vae_calibrator_strength": 0.0
       }
     },
     {
