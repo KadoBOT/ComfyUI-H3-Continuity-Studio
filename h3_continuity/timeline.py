@@ -171,6 +171,7 @@ class Timeline:
     context_noise: bool = False
     audio_feather: int = 0
     audio_continuation: str = "freeze"
+    vae_calibrator_strength: float = 0.0
     # Reference video slots each box receives only its own time of, as audio clips are cut by Timeline time.
     video_slices: list = field(default_factory=list)
     # The other videos of the clips that hold several, and their switch plans, by clip id; see layers.py.
@@ -564,6 +565,11 @@ def parse(text):
     parsed.audio_continuation = data.get("audio_continuation", "freeze")
     if not isinstance(parsed.audio_continuation, str) or parsed.audio_continuation not in AUDIO_CONTINUATION_MODES:
         raise _error("audio_continuation must be 'freeze' or 'guide'")
+    raw_cal = data.get("vae_calibrator_strength", 0.0)
+    if (type(raw_cal) is bool or not isinstance(raw_cal, (int, float))
+            or not math.isfinite(float(raw_cal)) or not 0.0 <= float(raw_cal) <= 1.0):
+        raise _error("vae_calibrator_strength must be a finite number from 0.0 to 1.0")
+    parsed.vae_calibrator_strength = float(raw_cal)
     parsed.video_slices = data.get("video_slices", [])
     if (not isinstance(parsed.video_slices, list) or len(set(map(str, parsed.video_slices))) != len(parsed.video_slices)
             or any(slot not in VIDEO_SLOTS for slot in parsed.video_slices)):

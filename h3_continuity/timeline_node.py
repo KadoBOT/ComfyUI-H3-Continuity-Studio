@@ -4,6 +4,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 
@@ -3688,6 +3689,17 @@ class H3C_Timeline(io.ComfyNode):
         owner_job = authorize_sequence(name, sequence_owner(cls), "conditioning")
         norm_triggers = rules.normalize_trigger_words(trigger_words)
         parsed = rules.parse(timeline)
+        raw_vae = vae
+        if vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+            raw_vae = vae._vae
+        elif vae is not None and parsed.vae_calibrator_strength > 0.0:
+            from . import learned_continuity
+            if isinstance(vae, learned_continuity.CalibratedVAEWrapper):
+                raw_vae = vae._vae
+            else:
+                vae = learned_continuity.wrap_vae_with_calibrator(
+                    vae, strength=parsed.vae_calibrator_strength
+                )
         raw_timeline = json.loads(timeline or "{}")
         if not isinstance(raw_timeline, dict):
             raw_timeline = {}
@@ -3733,10 +3745,21 @@ class H3C_Timeline(io.ComfyNode):
 
             opt_profile = _opt_delivery_str("profile")
             opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
+            raw_export_cal = opts.get("vae_calibrator_strength")
+            if raw_export_cal is None or raw_export_cal == "":
+                export_cal_strength = parsed.vae_calibrator_strength
+            else:
+                if (isinstance(raw_export_cal, bool) or not isinstance(raw_export_cal, (int, float))
+                        or not math.isfinite(float(raw_export_cal))
+                        or not 0.0 <= float(raw_export_cal) <= 1.0):
+                    raise ValueError(
+                        "H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0."
+                    )
+                export_cal_strength = float(raw_export_cal)
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
-                vae,
+                raw_vae,
                 audio_vae=audio_vae,
                 crf=int(opts["crf"]) if opts.get("crf") is not None else 16,
                 codec=opt_codec,
@@ -3751,6 +3774,7 @@ class H3C_Timeline(io.ComfyNode):
                 video_bitrate=_opt_delivery_int("video_bitrate"),
                 audio_bitrate=_opt_delivery_int("audio_bitrate"),
                 timeline=parsed,
+                vae_calibrator_strength=export_cal_strength,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
@@ -4161,7 +4185,7 @@ class H3C_Timeline(io.ComfyNode):
         positive = shot_preview.add_guides(positive, latent, vae, internal_guides)
         latent, positive, negative, segment, _ = continuity.prepare_segment(
             sequence, latent, context, effective_carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
-            noise_vae=vae if parsed.context_noise else None, audio_feather=parsed.audio_feather,
+            noise_vae=raw_vae if parsed.context_noise else None, audio_feather=parsed.audio_feather,
             audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery

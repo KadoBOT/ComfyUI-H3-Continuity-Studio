@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import threading
@@ -979,9 +980,20 @@ def export_continuous_latent(
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
     timeline: str | dict | rules.Timeline | None = None,
+    vae_calibrator_strength: float = 0.0,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM."""
+    if (isinstance(vae_calibrator_strength, bool)
+            or not isinstance(vae_calibrator_strength, (int, float))
+            or not math.isfinite(float(vae_calibrator_strength))
+            or not 0.0 <= float(vae_calibrator_strength) <= 1.0):
+        raise ValueError(
+            f"H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0, got {vae_calibrator_strength!r}."
+        )
+    cal_strength = float(vae_calibrator_strength)
+    if type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+        vae = vae._vae
     norm_profile = _normalize_auto(profile)
     norm_codec = _normalize_auto(codec)
     if norm_codec is None and norm_profile is None:
@@ -1070,6 +1082,10 @@ def export_continuous_latent(
     decoder_modes: list[str] = []
     scene_waves: list[torch.Tensor] = []
     loop_extra_tail: torch.Tensor | None = None
+    calibrator = None
+    if cal_strength > 0.0:
+        from . import learned_continuity
+        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
 
     try:
         with av.open(tmp_path, mode="w") as container_out:
@@ -1174,6 +1190,10 @@ def export_continuous_latent(
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
+
+                if calibrator is not None:
+                    with torch.no_grad():
+                        scene_video = calibrator(scene_video, strength=cal_strength, preserve_prefix_tokens=0)
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(vae, scene_video, check_cancel=check_cancel)
                 if dec_mode not in decoder_modes:
@@ -1354,6 +1374,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                tooltip="Output container format (auto chooses default container for the selected codec)."),
                 io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
                                tooltip="Audio stream codec (auto chooses default audio format for the container)."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default export output unchanged)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -1368,6 +1392,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         first_segment=1,
         last_segment=0,
         output_suffix="_continuous",
+        vae_calibrator_strength=0.0,
         **kwargs,
     ):
         if (
@@ -1375,11 +1400,16 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             or first_segment is None
             or last_segment is None
             or output_suffix is None
+            or vae_calibrator_strength is None
             or isinstance(first_segment, bool)
             or isinstance(last_segment, bool)
+            or isinstance(vae_calibrator_strength, bool)
         ):
             return float("nan")
         try:
+            cal_strength = float(vae_calibrator_strength)
+            if not math.isfinite(cal_strength):
+                return float("nan")
             folder = store.sequence_dir(sequences_root(), name)
             safe_suffix = _sanitize_suffix(output_suffix)
             manifest_fp = store.manifest_fingerprint(folder)
@@ -1401,7 +1431,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength)
 
     @classmethod
     def validate_inputs(
@@ -1417,6 +1447,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         audio_halo_ticks=None,
         container=None,
         audio_format=None,
+        vae_calibrator_strength=None,
         **kwargs,
     ):
         checks = [
@@ -1435,6 +1466,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                        node="H3 Export Continuous Latent"),
             validation.validate_choice(audio_format, ("auto", *media.AUDIO_FORMATS.keys()), label="audio_format",
                                        node="H3 Export Continuous Latent"),
+            validation.validate_float_range(
+                vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
+                node="H3 Export Continuous Latent",
+            ),
         ]
         if name is not None:
             if not isinstance(name, str):
@@ -1492,6 +1527,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         audio_core_ticks=audio_halo.DEFAULT_CORE_TICKS,
         audio_halo_ticks=audio_halo.DEFAULT_HALO_TICKS,
         loop_trim=False,
+        vae_calibrator_strength=0.0,
     ) -> io.NodeOutput:
         folder = store.sequence_dir(sequences_root(), name)
         seq_name = os.path.basename(folder)
@@ -1511,6 +1547,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
+            vae_calibrator_strength=vae_calibrator_strength,
             check_cancel=check_interrupted,
         )
         return io.NodeOutput(video_path, info, ui=ui.PreviewText(info))

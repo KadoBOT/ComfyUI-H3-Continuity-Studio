@@ -978,6 +978,8 @@ def wrap_vae_with_calibrator(
     path: str | Path | None = None,
 ) -> CalibratedVAEWrapper:
     """Wrap any ComfyUI Video VAE with the Colab-trained round-trip inverse calibrator."""
+    if isinstance(vae, CalibratedVAEWrapper):
+        return vae
     _, calibrator = load_vae_roundtrip_calibrator(path=path)
     return CalibratedVAEWrapper(vae, calibrator, strength=strength, abs_offset=abs_offset)
 
