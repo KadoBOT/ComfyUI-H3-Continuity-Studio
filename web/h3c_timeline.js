@@ -35,16 +35,16 @@ import {
 } from './h3c_batch_client.mjs?v=8826ea740e21';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=54efcab9b7d6';
+import { studio } from './h3c_studio.mjs?v=8fb8deeba899';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=41d5c60500b9';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=29481bede3e7';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=5e48e597e60c';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=0319bbed9099';
 import { pictureRefs } from './h3c_pictures.mjs?v=0bcf2cf33722';
 import { voiceRefs } from './h3c_voices.mjs?v=91f458aa5d19';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=580201efc1ea';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=01e848c850fc';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=ed9f6c926759';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=573299f362e2';
@@ -487,6 +487,20 @@ export class TimelineHost {
       readBoundary:(boxId,options)=>this.readBoundary(boxId,options),
       pinGuide:async file=>{const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       writeState:(state,options)=>this.writeStillState(state,options),
+      interruptPrompt:async promptId=>{
+        if(!promptId)return null;
+        try{
+          return await stopScopedRuns({
+            ownPromptIds:[promptId],
+            fetchImpl:this._batchFetch(),
+            directOnly:true,
+          });
+        }catch(error){
+          this.feedMessage=`Could not interrupt still: ${error?.message??error}`;
+          this.showProgress();
+          throw error;
+        }
+      },
       undoStep:recordStep,
       ready:async()=>{
         await this.saved.ready;
@@ -860,14 +874,30 @@ export class TimelineHost {
   async retrySingleClipFailure() {
     if (!this.canRetrySingleClipFailure()) return null;
     const saved = this._lastDirectRender;
-    this.lastEndedPromptId = null;
+    const prevEndedPromptId = this.lastEndedPromptId;
     this.feedMessage = null;
     this.showProgress();
-    if (saved.kind === 'steps') {
-      return this.queueSteps(cloneJSON(saved.steps));
+    try {
+      let result;
+      if (saved.kind === 'steps') {
+        result = await this.queueSteps(cloneJSON(saved.steps));
+      } else {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        result = await this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
+      }
+      if (this.lastEndedPromptId === prevEndedPromptId) {
+        this.lastEndedPromptId = null;
+      }
+      this.showProgress();
+      return result;
+    } catch (error) {
+      if (this.lastEndedPromptId == null) {
+        this.lastEndedPromptId = prevEndedPromptId;
+      }
+      this.feedMessage = `Could not retry render: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
     }
-    const [count, box, bridge, receipt, layer, patch, options] = saved.args;
-    return this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
   }
 
   modelPreflightState() {
@@ -894,33 +924,40 @@ export class TimelineHost {
 
   async recheckModelPreflight({ retry = false } = {}) {
     const pendingAction = this._pendingPreflightAction;
+    let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
       const snapshot = await app.graphToPrompt();
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
-      const report = runModelPreflight({
+      report = runModelPreflight({
         promptOutput: prompt.output,
         workflow: prompt.workflow,
         objectInfoMeta: meta,
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
-      if (!report.ok) {
-        this._setModelPreflight(report, pendingAction);
-        return report;
-      }
-      this.feedMessage = null;
-      this._setModelPreflight(null, null);
-      if (retry && typeof pendingAction === 'function') {
-        await pendingAction({ skipPreflight: true });
-      }
-      return report;
     } catch (error) {
-      const report = createUnavailablePreflight(error?.message ?? String(error));
+      const unavailable = createUnavailablePreflight(error?.message ?? String(error));
+      this._setModelPreflight(unavailable, pendingAction);
+      return unavailable;
+    }
+    if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
     }
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (retry && typeof pendingAction === 'function') {
+      try {
+        await pendingAction({ skipPreflight: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return report;
   }
 
   async proceedWithoutModelPreflight() {
@@ -928,7 +965,13 @@ export class TimelineHost {
     this.feedMessage = null;
     this._setModelPreflight(null, null);
     if (typeof pendingAction === 'function') {
-      return pendingAction({ skipIfUnavailable: true });
+      try {
+        return await pendingAction({ skipIfUnavailable: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
     }
     return null;
   }

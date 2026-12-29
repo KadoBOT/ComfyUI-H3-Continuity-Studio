@@ -768,7 +768,10 @@ test('TimelineHost stillBatchClient onChange guards FrameImages.renderGenerateCo
             apiURL(path) { return path; },
             addEventListener() {},
             removeEventListener() {},
-            async fetchApi() { return {ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}'}; },
+            async fetchApi(url, init) {
+              (globalThis.__H3C_BATCH_FETCH_CALLS__ ??= []).push({url, init});
+              return {ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}'};
+            },
           };`,
         };
       }
@@ -888,6 +891,18 @@ test('TimelineHost stillBatchClient onChange guards FrameImages.renderGenerateCo
     assert.equal(typeof host.editor.host.retryStillBatch, 'function');
     assert.equal(typeof host.editor.host.skipStillBatchItem, 'function');
     assert.equal(typeof host.editor.host.cancelStillBatch, 'function');
+
+    // 8. Cancelling a running still batch interrupts currentPromptId via scoped stopScopedRuns (/queue delete + /interrupt with prompt_id).
+    globalThis.__H3C_BATCH_FETCH_CALLS__ = [];
+    host.cancelStillBatch();
+    await new Promise((r) => setTimeout(r, 0));
+    const queueCall = globalThis.__H3C_BATCH_FETCH_CALLS__.find((c) => c.url === '/queue');
+    const interruptCall = globalThis.__H3C_BATCH_FETCH_CALLS__.find((c) => c.url === '/interrupt');
+    assert.ok(queueCall, 'scoped cancel must delete prompt from /queue');
+    assert.deepEqual(JSON.parse(queueCall.init.body), {delete: ['still-batch-pid']});
+    assert.ok(interruptCall, 'scoped cancel must interrupt prompt via /interrupt');
+    assert.deepEqual(JSON.parse(interruptCall.init.body), {prompt_id: 'still-batch-pid'});
+
     host.stillBatchClient.batch.state = 'paused';
     const cancelOutcome = host.cancelStillBatch();
     assert.equal(cancelOutcome.state, 'cancelled');
@@ -1120,4 +1135,243 @@ test('still batch skips looped last clip Last target in collection, run(), and a
   );
   assert.equal(auto.accepted, false);
   assert.match(auto.warning, /Loop to start/);
+});
+
+test('StillBatchClient pauses with missing_receipt after bounded consecutive missing polls and preserves completed candidates', async () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+  let recoverCalls = 0;
+  let seq = 0;
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-miss',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 1,
+    maxMissingReceiptPolls: 3,
+    generateStill: async (req) => {
+      seq += 1;
+      if (seq === 1) {
+        return {
+          prompt_id: 'pm-1',
+          request_id: 'rm-1',
+          state: 'complete',
+          images: [{file: {filename: 'done1.png', subfolder: 'h3_previews', type: 'output'}}],
+        };
+      }
+      // Second receipt is queued, then pruned/missing from state.still_requests.
+      return {
+        prompt_id: 'pm-2',
+        request_id: 'rm-2',
+        box: req.box,
+        target: structuredClone(req.target),
+        state: 'queued',
+      };
+    },
+    recoverStills: async () => {
+      recoverCalls += 1;
+      state.still_requests = [];
+    },
+  });
+
+  const keepAlive = setInterval(() => {}, 10);
+  let outcome;
+  try {
+    outcome = await client.run([
+      {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+      {boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+    ]);
+  } finally {
+    clearInterval(keepAlive);
+  }
+  assert.equal(outcome.state, 'paused');
+  assert.equal(outcome.completed, 1, 'earlier completed candidate count must be preserved');
+  assert.equal(outcome.failedLabel, 'Clip 2 · First');
+  assert.match(outcome.error, /receipt disappeared/i);
+  assert.equal(recoverCalls, 3, 'must bound consecutive missing-receipt polls instead of spinning forever');
+  assert.equal(client.paused, true);
+  assert.equal(client.batch.errorState, 'missing_receipt');
+
+  const cancelled = client.cancel();
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(cancelled.completed, 1);
+  assert.equal(client.batch, null);
+});
+
+test('StillBatchClient.cancel() interrupts active currentPromptId via scoped callback and keeps completed candidates', async () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+  const interrupted = [];
+  let seq = 0;
+  let client;
+  client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-cancel',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: async (req) => {
+      seq += 1;
+      if (seq === 1) {
+        return {
+          prompt_id: 'pc-1',
+          request_id: 'rc-1',
+          state: 'complete',
+          images: [{file: {filename: 'c1.png', subfolder: 'h3_previews', type: 'output'}}],
+        };
+      }
+      const receipt = {
+        prompt_id: 'pc-2',
+        request_id: 'rc-2',
+        box: req.box,
+        target: structuredClone(req.target),
+        state: 'queued',
+      };
+      state.still_requests = [receipt];
+      setTimeout(() => client.cancel(), 5);
+      return structuredClone(receipt);
+    },
+    interruptPrompt: async (promptId) => {
+      interrupted.push(promptId);
+      const row = state.still_requests.find((r) => r.prompt_id === promptId);
+      if (row) row.state = 'cancelled';
+    },
+    recoverStills: async () => 0,
+  });
+
+  const outcome = await client.run([
+    {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    {boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+  ]);
+  assert.deepEqual(interrupted, ['pc-2']);
+  assert.equal(outcome.state, 'stopped');
+  assert.equal(outcome.completed, 1, 'completed candidates must be preserved on cancel');
+  assert.equal(client.batch, null);
+});
+
+test('Studio._syncStillBatchActivity keeps Cancel visible when batch.stop is true and guards Retry/Skip with shared lock and error surfacing', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  const prevClick = proto.click;
+  globalThis.window = globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({type: 'click', target: this, currentTarget: this, bubbles: true, preventDefault() {}, stopPropagation() {}});
+    }
+  };
+
+  try {
+    const studio = new Studio();
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+
+    let cancelCalls = 0;
+    let retryCalls = 0;
+    let skipCalls = 0;
+    let rejectRetry = null;
+    let rejectSkip = null;
+    let activeBatch = {
+      state: 'running',
+      completed: 1,
+      total: 4,
+      current: {label: 'Clip 2 · First'},
+      currentPromptId: 'sb-active-1',
+      stop: true,
+    };
+
+    const host = {
+      stillBatch: () => activeBatch,
+      cancelStillBatch: () => { cancelCalls += 1; },
+      stopStillBatch: () => {},
+      retryStillBatch: () => {
+        retryCalls += 1;
+        return new Promise((_res, rej) => { rejectRetry = rej; });
+      },
+      skipStillBatchItem: () => {
+        skipCalls += 1;
+        return new Promise((_res, rej) => { rejectSkip = rej; });
+      },
+    };
+    studio.host = host;
+
+    // 1) Even when batch.stop is true, activityStopBtn stays visible and triggers immediate cancelStillBatch().
+    studio._syncStillBatchActivity(host);
+    assert.equal(studio.activityStopBtn.hidden, false);
+    studio.activityStopBtn.click();
+    assert.equal(cancelCalls, 1);
+
+    // 2) Paused batch: Retry locks Retry/Skip/Cancel via shared lock and surfaces rejection in activity bar.
+    activeBatch = {
+      state: 'paused',
+      completed: 1,
+      total: 4,
+      skipped: 0,
+      failedItem: {label: 'Clip 2 · First'},
+      error: 'OOM',
+    };
+    studio._syncStillBatchActivity(host);
+    assert.equal(studio.stillBatchRetryBtn.hidden, false);
+    assert.equal(studio.stillBatchSkipBtn.hidden, false);
+
+    studio.stillBatchRetryBtn.click();
+    studio.stillBatchRetryBtn.click();
+    studio.stillBatchSkipBtn.click();
+    assert.equal(retryCalls, 1);
+    assert.equal(skipCalls, 0);
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+    assert.equal(studio.stillBatchRetryBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(studio.stillBatchSkipBtn.disabled, true);
+    assert.equal(studio.stillBatchCancelBtn.disabled, true);
+
+    rejectRetry(new Error('Recover endpoint 503'));
+    await flush();
+    assert.equal(studio.stillBatchRetryBtn.disabled, false);
+    assert.equal(studio.stillBatchRetryBtn.getAttribute('aria-busy'), null);
+    assert.equal(studio.stillBatchSkipBtn.disabled, false);
+    assert.equal(studio.stillBatchCancelBtn.disabled, false);
+    assert.match(studio.writerMessage.textContent, /Could not retry still: Recover endpoint 503/);
+    assert.equal(studio.activity.classList.contains('is-error'), true);
+
+    // 3) Skip also locks via shared lock and surfaces rejection in activity bar.
+    studio.stillBatchSkipBtn.click();
+    studio.stillBatchRetryBtn.click();
+    assert.equal(skipCalls, 1);
+    assert.equal(retryCalls, 1);
+    assert.equal(studio.stillBatchSkipBtn.disabled, true);
+    assert.equal(studio.stillBatchSkipBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+
+    rejectSkip(new Error('Timeline locked'));
+    await flush();
+    assert.equal(studio.stillBatchSkipBtn.disabled, false);
+    assert.equal(studio.stillBatchSkipBtn.getAttribute('aria-busy'), null);
+    assert.equal(studio.stillBatchRetryBtn.disabled, false);
+    assert.match(studio.writerMessage.textContent, /Could not skip still: Timeline locked/);
+    assert.equal(studio.activity.classList.contains('is-error'), true);
+
+    studio.close();
+  } finally {
+    proto.click = prevClick;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+  }
 });
