@@ -4278,6 +4278,19 @@ async def ripple_downstream(
                 total=len(target_indices),
             )
 
+        if job is not None and story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            if updated:
+                job.result = {
+                    "timeline": working,
+                    "updated": updated,
+                    "expanded_box_ids": list(updated),
+                    "skipped": skipped,
+                    "failed": failed,
+                    "notes": notes,
+                    "cast_changes": cast_changes,
+                }
+            raise story_vram.TurnInterruptedError()
+
         try:
             res = await expand_clip(
                 working,
@@ -4291,6 +4304,18 @@ async def ripple_downstream(
             updated.append(bid)
             _merge_cast_changes(cast_changes, res.get("cast_changes"))
             notes.extend(res.get("notes") or [])
+        except story_vram.TurnInterruptedError:
+            if job is not None and updated:
+                job.result = {
+                    "timeline": working,
+                    "updated": updated,
+                    "expanded_box_ids": list(updated),
+                    "skipped": skipped,
+                    "failed": failed,
+                    "notes": notes,
+                    "cast_changes": cast_changes,
+                }
+            raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -4392,6 +4417,18 @@ async def write_story(
                 current=step,
                 total=total_targets,
             )
+        if job is not None and story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            if expanded_box_ids or clean_scope == "full":
+                job.result = {
+                    "timeline": working,
+                    "title": str((working.get("story") or {}).get("title") or ""),
+                    "notes": notes,
+                    "suggestions": suggestions,
+                    "cast_changes": cast_changes,
+                    "expanded_box_ids": expanded_box_ids,
+                    "failed": failed,
+                }
+            raise story_vram.TurnInterruptedError()
         try:
             res = await expand_clip(
                 working,
@@ -4405,6 +4442,18 @@ async def write_story(
             expanded_box_ids.append(bid)
             _merge_cast_changes(cast_changes, res.get("cast_changes"))
             notes.extend(res.get("notes") or [])
+        except story_vram.TurnInterruptedError:
+            if job is not None and (expanded_box_ids or clean_scope == "full"):
+                job.result = {
+                    "timeline": working,
+                    "title": str((working.get("story") or {}).get("title") or ""),
+                    "notes": notes,
+                    "suggestions": suggestions,
+                    "cast_changes": cast_changes,
+                    "expanded_box_ids": expanded_box_ids,
+                    "failed": failed,
+                }
+            raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -6168,6 +6217,11 @@ class WriterJobs:
                 job.state = "cancelled"
                 job.progress = "Cancelled."
                 job.message = "Cancelled."
+            except story_vram.TurnInterruptedError:
+                job.state = "failed"
+                job.error = story_vram.ENDED
+                job.progress = "Stopped."
+                job.message = story_vram.ENDED
             except ValueError as err:
                 job.state = "failed"
                 job.error = str(err)
