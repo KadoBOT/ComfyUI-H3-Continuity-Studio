@@ -35,7 +35,7 @@ import {
 } from './h3c_batch_client.mjs?v=8826ea740e21';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=54efcab9b7d6';
+import { studio } from './h3c_studio.mjs?v=f7d1c9bf381b';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=41d5c60500b9';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=29481bede3e7';
@@ -367,6 +367,7 @@ export class TimelineHost {
       timelineSize: () => this.timelineSize(),
       setSize: (width, height) => this.setSize(width, height),
       importGuide: file => this.importGuide(file),
+      recordManualGuide: file => this.recordManualGuide(file),
       extractPatchFrame: body => this.extractPatchFrame(body),
       pinGuide: async file => {const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       referenceState:()=>this.referenceState(),referenceContext:()=>this.referenceContext(),
@@ -3429,15 +3430,22 @@ export class TimelineHost {
     return result;
   }
 
+  recordManualGuide(file) {
+    if (!file || typeof file !== 'object') return null;
+    this.node.properties ??= {};
+    const guides = this.node.properties.h3c_manual_guides ??= [];
+    if (!guides.some((guide) => JSON.stringify(guide) === JSON.stringify(file))) {
+      guides.push(structuredClone(file));
+    }
+    return file;
+  }
+
   async importGuide(file) {
     const body = new FormData();body.append('image',file);
     const response = await api.fetchApi('/h3c/stills/import',{method:'POST',body});
     const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.error ?? 'Could not import the guide.');
-    this.node.properties??={};
-    const guides=this.node.properties.h3c_manual_guides??=[];
-    if(!guides.some(guide=>JSON.stringify(guide)===JSON.stringify(result.file)))guides.push(structuredClone(result.file));
-    return result.file;
+    return this.recordManualGuide(result.file);
   }
 
   awaitWithSignal(promise, signal) {

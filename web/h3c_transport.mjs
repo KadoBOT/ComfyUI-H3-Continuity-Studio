@@ -41,6 +41,18 @@ const CSS = `
 .h3c-tr-sep { width: 1px; height: 18px; background: #2c313c; margin: 0 3px; flex: 0 0 1px; }
 .h3c-tr-extra { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3c-tr-extra:empty { display: none; }
+.h3c-tr-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+.h3c-tr-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 60; min-width: 170px;
+  padding: 4px; border-radius: 6px; background: #181c24; border: 1px solid #3a4252;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; gap: 2px; }
+.h3c-tr-menu[hidden] { display: none !important; }
+.h3cx-studio .h3c-transport .h3c-tr-menu-item, .h3c-transport .h3c-tr-menu-item {
+  width: 100%; justify-content: flex-start; text-align: left; padding: 5px 8px; border-radius: 4px;
+  border-color: transparent; background: transparent; color: #dfe3ea; font-size: 12px; }
+.h3cx-studio .h3c-transport .h3c-tr-menu-item:hover:not(:disabled),
+.h3c-transport .h3c-tr-menu-item:hover:not(:disabled) { background: #272d3a; border-color: #3a4457; color: #fff; }
+.h3cx-studio .h3c-transport .h3c-tr-menu-item:focus-visible,
+.h3c-transport .h3c-tr-menu-item:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3c-transport .h3ct-button, .h3c-transport .h3ct-button { min-height: 26px; padding: 2px 8px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
 .h3cx-studio .h3c-transport .h3ci-button:has(>.h3ci-sr), .h3c-transport .h3ci-button:has(>.h3ci-sr) { min-width: 26px; min-height: 26px; padding: 4px !important; }
 .h3c-transport .h3ci-button svg { width: 15px; height: 15px; flex: 0 0 15px; }
@@ -335,8 +347,8 @@ export class StageTransport {
     };
   }
 
-  // Clean extension point for Milestone 2 quick-create buttons (e.g. `Audio`, `Fix frame`).
-  registerAction({ id, label, icon: iconName = '', title = '', className = '', onClick = null, event = null, isEnabled = null } = {}) {
+  // Clean extension point for Milestone 2 quick-create buttons (e.g. `Audio`, `Fix frame`, `Grab frame`).
+  registerAction({ id, label, icon: iconName = '', title = '', className = '', onClick = null, event = null, isEnabled = null, getTitle = null, menu = null } = {}) {
     if (!id) throw new Error('StageTransport.registerAction requires a nonempty id.');
     this.unregisterAction(id);
     const textLabel = label ?? id;
@@ -350,17 +362,28 @@ export class StageTransport {
       if (typeof onClick === 'function') onClick(detail, ev);
       if (event) this.root.dispatchEvent(new CustomEvent(event, { bubbles: true, detail }));
     });
-    this.extraActions.set(id, { button: node, isEnabled });
-    this.extraActionsSlot.append(node);
-    if (typeof isEnabled === 'function') node.disabled = !isEnabled(this.snapshot());
+    let wrap = null;
+    if (menu) {
+      wrap = el('span', 'h3c-tr-menu-wrap');
+      node.setAttribute('aria-haspopup', 'menu');
+      node.setAttribute('aria-expanded', 'false');
+      wrap.append(node, menu);
+      this.extraActionsSlot.append(wrap);
+    } else {
+      this.extraActionsSlot.append(node);
+    }
+    this.extraActions.set(id, { button: node, wrap, isEnabled, getTitle });
+    const snap = this.snapshot();
+    if (typeof isEnabled === 'function') node.disabled = !isEnabled(snap);
     else node.disabled = this.readOnly;
+    if (typeof getTitle === 'function') node.title = getTitle(snap);
     return node;
   }
 
   unregisterAction(id) {
     const existing = this.extraActions.get(id);
     if (!existing) return false;
-    existing.button.remove();
+    (existing.wrap ?? existing.button).remove();
     this.extraActions.delete(id);
     return true;
   }
@@ -431,8 +454,9 @@ export class StageTransport {
     this.editChunkButton.disabled = locked || !hasClip;
 
     const snap = this.snapshot();
-    for (const { button, isEnabled } of this.extraActions.values()) {
+    for (const { button, isEnabled, getTitle } of this.extraActions.values()) {
       button.disabled = typeof isEnabled === 'function' ? !isEnabled(snap) : (locked || !hasClip);
+      if (typeof getTitle === 'function') button.title = getTitle(snap);
     }
   }
 }
