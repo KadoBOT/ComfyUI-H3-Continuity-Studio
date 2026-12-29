@@ -5,6 +5,7 @@
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatUserError} from './h3c_copy.mjs?v=bd1175723300';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=df5b20570761';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {
   BUILTIN_PROMPT_PRESETS,
@@ -101,15 +102,20 @@ export class PromptPresetsBar {
     this._scope = 'all';
     this._query = '';
     this._error = '';
+    this._errorKind = null;
     this._lastPresetTitle = '';
     this._listSig = '';
     this._videoId = undefined;
     this._destroyed = false;
-    this._refreshSeq = 0;
     this._mutationSeq = 0;
     this._saveSession = 0;
     this._saving = false;
     this._deletingIds = new Set();
+    this._presetsResource = createAsyncResource({
+      isAvailable: () => Boolean(this._presetFetch()),
+      fallbackError: 'Could not load workspace presets.',
+      load: async () => fetchPromptPresets(this._presetFetch()),
+    });
     this._opener = null;
     this._outsideHandler = null;
     this._escapeHandler = null;
@@ -276,7 +282,6 @@ export class PromptPresetsBar {
     saveForm.append(titleLabel, catLabel, descLabel, checksWrap, saveStatus, saveActions);
 
     const statusEl = el('p', 'h3pf-preset-status', '');
-    statusEl.setAttribute('role', 'status');
     statusEl.hidden = true;
 
     popover.append(browseWrap, saveForm, statusEl);
@@ -336,26 +341,37 @@ export class PromptPresetsBar {
     if (this._loaded && !force) return;
     const fetchImpl = this._presetFetch();
     if (!fetchImpl) {
+      this._presetsResource.reset();
       this._loaded = true;
+      this._loading = false;
+      this._error = '';
+      this._errorKind = null;
       this._renderPopover();
       return;
     }
-    const reqSeq = ++this._refreshSeq;
     const mutSeqAtStart = this._mutationSeq;
     this._loading = true;
+    this._error = '';
+    this._errorKind = null;
+    this._renderPopover();
+    const pending = this._presetsResource.load(undefined, {force: true});
+    const reqGen = this._presetsResource.generation;
     try {
-      const data = await fetchPromptPresets(fetchImpl);
-      if (this._destroyed || reqSeq !== this._refreshSeq || this._mutationSeq !== mutSeqAtStart) return;
-      if (Array.isArray(data?.presets)) {
-        this._presets = data.presets;
+      const data = await pending;
+      if (this._destroyed || !this._presetsResource.isCurrent(reqGen) || this._mutationSeq !== mutSeqAtStart) return;
+      if (this._presetsResource.status === 'error') {
+        this._error = this._presetsResource.errorMessage || 'Could not load workspace presets.';
+        this._errorKind = 'load';
+      } else {
+        if (Array.isArray(data?.presets)) {
+          this._presets = data.presets;
+        }
+        this._loaded = true;
+        this._error = '';
+        this._errorKind = null;
       }
-      this._loaded = true;
-      this._error = '';
-    } catch (err) {
-      if (this._destroyed || reqSeq !== this._refreshSeq || this._mutationSeq !== mutSeqAtStart) return;
-      this._error = formatUserError(err, 'Could not load workspace presets.');
     } finally {
-      if (reqSeq === this._refreshSeq) {
+      if (this._presetsResource.isCurrent(reqGen)) {
         this._loading = false;
         if (!this._destroyed) this._renderPopover();
       }
@@ -369,6 +385,7 @@ export class PromptPresetsBar {
     this._open = true;
     this._mode = mode;
     this._error = '';
+    this._errorKind = null;
     this._saveSession++;
     this._bindDocumentListeners();
     if (mode === 'save') {
@@ -382,11 +399,12 @@ export class PromptPresetsBar {
       for (const [gKey, chk] of bar.groupChecks.entries()) {
         chk.checked = hasAny ? Boolean(extracted[gKey]) : true;
       }
+      bar.saveStatus.setAttribute('role', 'status');
       setText(bar.saveStatus, '');
       bar.saveStatus.hidden = true;
     }
-    this._renderPopover();
     this.refresh({force: mode === 'browse'});
+    this._renderPopover();
     if (mode === 'save') this.els.titleInput.focus?.();
     else this.els.searchInput.focus?.();
   }
@@ -396,6 +414,7 @@ export class PromptPresetsBar {
     const opener = this._opener || this.els?.trigger;
     this._open = false;
     this._error = '';
+    this._errorKind = null;
     this._saveSession++;
     this._unbindDocumentListeners();
     if (!this._destroyed) this._renderPopover();
@@ -442,8 +461,19 @@ export class PromptPresetsBar {
     bar.browseWrap.hidden = isSave;
     bar.saveForm.hidden = !isSave;
     bar.confirmSaveBtn.disabled = readOnly || this._saving;
-    setText(bar.statusEl, this._error);
-    bar.statusEl.hidden = !this._error;
+    if (!isSave && this._loading) {
+      renderAsyncStatus(bar.statusEl, {message: 'Loading presets…', showRetry: false});
+    } else if (!isSave && this._error) {
+      const isLoadError = this._errorKind === 'load' && this._presetsResource.status === 'error';
+      renderAsyncStatus(bar.statusEl, {
+        message: this._error,
+        showRetry: isLoadError,
+        role: this._errorKind === 'delete' ? 'alert' : 'status',
+        onRetry: isLoadError ? () => this.refresh({force: true}) : null,
+      });
+    } else {
+      renderAsyncStatus(bar.statusEl, {message: ''});
+    }
 
     this._scopeTablist?.sync?.(this._scope);
     if (!isSave) this._renderList();
@@ -455,6 +485,7 @@ export class PromptPresetsBar {
     const items = filterPresets(this._presets, {q: this._query, scope: this._scope});
     const sig = JSON.stringify([
       readOnly,
+      Boolean(this._loading),
       items.map(p => [
         p.id, p.title, p.description ?? '', Boolean(p.builtin), p.updated ?? 0,
         p.fields ?? null, presetFieldBadges(p.fields), this._deletingIds.has(p.id),
@@ -463,6 +494,12 @@ export class PromptPresetsBar {
     if (sig === this._listSig && (bar.listEl.childNodes?.length ?? 0) > 0) return;
     this._listSig = sig;
     bar.listEl.replaceChildren();
+    if (this._loading && !items.length) {
+      const loadingEl = el('p', 'h3pf-preset-empty h3pf-preset-loading', 'Loading presets…');
+      loadingEl.setAttribute('aria-hidden', 'true');
+      bar.listEl.append(loadingEl);
+      return;
+    }
     if (!items.length) {
       bar.listEl.append(el('p', 'h3pf-preset-empty', 'No matching presets.'));
       return;
@@ -489,11 +526,12 @@ export class PromptPresetsBar {
 
       if (!preset.builtin) {
         const deleting = this._deletingIds.has(preset.id);
-        const delBtn = button('Delete', (event) => {
+        const delBtn = button(deleting ? 'Deleting…' : 'Delete', (event) => {
           const viaKeyboard = !(Number(event?.detail) > 0);
-          this.deletePreset(livePreset(), {viaKeyboard});
+          this.deletePreset(livePreset(), {viaKeyboard, buttonEl: delBtn});
         });
         delBtn.disabled = readOnly || deleting;
+        if (deleting) delBtn.setAttribute('aria-busy', 'true');
         delBtn.title = readOnly ? 'Timeline is read-only' : `Delete workspace preset "${preset.title}"`;
         actions.append(delBtn);
       }
@@ -547,6 +585,7 @@ export class PromptPresetsBar {
       this._lastPresetTitle = preset.title || '';
       this._open = false;
       this._error = '';
+      this._errorKind = null;
       this._saveSession++;
       this._unbindDocumentListeners();
       if (typeof this.editor.renderPrompt === 'function') {
@@ -569,6 +608,7 @@ export class PromptPresetsBar {
     if (!bar || !video || this._isReadOnly()) return false;
     const title = bar.titleInput.value.trim();
     if (!title) {
+      bar.saveStatus.setAttribute('role', 'alert');
       setText(bar.saveStatus, 'Enter a preset name.');
       bar.saveStatus.hidden = false;
       bar.titleInput.focus?.();
@@ -580,6 +620,7 @@ export class PromptPresetsBar {
       const msg = this._hasSpec(video)
         ? 'Fill in at least one selected Style, Lighting, Camera, or Framing field on this clip first.'
         : 'No extractable Style, Lighting, Camera, or Framing cues found in this raw prompt. Add cue lines (for example Style: or Lighting:) first.';
+      bar.saveStatus.setAttribute('role', 'alert');
       setText(bar.saveStatus, msg);
       bar.saveStatus.hidden = false;
       return false;
@@ -590,6 +631,8 @@ export class PromptPresetsBar {
     const saveSession = this._saveSession;
     this._saving = true;
     bar.confirmSaveBtn.disabled = true;
+    bar.confirmSaveBtn.setAttribute?.('aria-busy', 'true');
+    bar.saveStatus.setAttribute('role', 'status');
     setText(bar.saveStatus, '');
     bar.saveStatus.hidden = true;
     try {
@@ -609,6 +652,7 @@ export class PromptPresetsBar {
           this._scope = 'all';
         }
         this._error = '';
+        this._errorKind = null;
         this._renderPopover();
         if (switchedToBrowse && this._open) {
           this.els.searchInput?.focus?.();
@@ -620,6 +664,7 @@ export class PromptPresetsBar {
     } catch (err) {
       if (this._destroyed) return false;
       if (this._videoId === videoId && this._saveSession === saveSession) {
+        bar.saveStatus.setAttribute('role', 'alert');
         setText(bar.saveStatus, formatUserError(err, 'Could not save prompt preset.'));
         bar.saveStatus.hidden = false;
       }
@@ -627,46 +672,52 @@ export class PromptPresetsBar {
     } finally {
       this._saving = false;
       if (!this._destroyed && this.els?.confirmSaveBtn) {
+        this.els.confirmSaveBtn.removeAttribute?.('aria-busy');
         this.els.confirmSaveBtn.disabled = this._isReadOnly() || this._saving;
       }
     }
   }
 
-  async deletePreset(preset, {viaKeyboard = false} = {}) {
+  async deletePreset(preset, {viaKeyboard = false, buttonEl = null} = {}) {
     if (this._destroyed || !preset || preset.builtin || this._isReadOnly()) return false;
     if (this._deletingIds.has(preset.id)) return false;
     const rowsBefore = [...(this.els?.listEl?.childNodes ?? [])].filter(n => n?.dataset?.presetId);
     const prevIdx = rowsBefore.findIndex(r => r.dataset.presetId === preset.id);
-    this._deletingIds.add(preset.id);
-    if (this._open && this._mode !== 'save') this._renderList();
-    try {
-      await deletePromptPreset(this._presetFetch(), preset.id);
-      this._deletingIds.delete(preset.id);
-      if (this._destroyed) return false;
-      this._mutationSeq++;
-      this._presets = this._presets.filter(p => p.id !== preset.id);
-      if (this._lastPresetTitle === preset.title) this._lastPresetTitle = '';
-      this._error = '';
-      this._renderPopover();
-      if (viaKeyboard && this._open && this._mode === 'browse') {
-        const rowsAfter = [...(this.els?.listEl?.childNodes ?? [])].filter(n => n?.dataset?.presetId);
-        if (rowsAfter.length) {
-          const nextRow = rowsAfter[Math.min(Math.max(0, prevIdx), rowsAfter.length - 1)];
-          const actionBtns = [...(nextRow?.childNodes?.[1]?.childNodes ?? [])].filter(b => !b.disabled);
-          const focusTarget = actionBtns[1] || actionBtns[0] || this.els.searchInput;
-          focusTarget?.focus?.();
-        } else {
-          this.els.searchInput?.focus?.();
+    const result = await runAsyncAction({button: buttonEl, busyLabel: 'Deleting…'}, async () => {
+      this._deletingIds.add(preset.id);
+      if (this._open && this._mode !== 'save') this._renderList();
+      try {
+        await deletePromptPreset(this._presetFetch(), preset.id);
+        this._deletingIds.delete(preset.id);
+        if (this._destroyed) return false;
+        this._mutationSeq++;
+        this._presets = this._presets.filter(p => p.id !== preset.id);
+        if (this._lastPresetTitle === preset.title) this._lastPresetTitle = '';
+        this._error = '';
+        this._errorKind = null;
+        this._renderPopover();
+        if (viaKeyboard && this._open && this._mode === 'browse') {
+          const rowsAfter = [...(this.els?.listEl?.childNodes ?? [])].filter(n => n?.dataset?.presetId);
+          if (rowsAfter.length) {
+            const nextRow = rowsAfter[Math.min(Math.max(0, prevIdx), rowsAfter.length - 1)];
+            const actionBtns = [...(nextRow?.childNodes?.[1]?.childNodes ?? [])].filter(b => !b.disabled);
+            const focusTarget = actionBtns[1] || actionBtns[0] || this.els.searchInput;
+            focusTarget?.focus?.();
+          } else {
+            this.els.searchInput?.focus?.();
+          }
         }
+        return true;
+      } catch (err) {
+        this._deletingIds.delete(preset.id);
+        if (this._destroyed) return false;
+        this._error = formatUserError(err, 'Could not delete prompt preset.');
+        this._errorKind = 'delete';
+        this._renderPopover();
+        return false;
       }
-      return true;
-    } catch (err) {
-      this._deletingIds.delete(preset.id);
-      if (this._destroyed) return false;
-      this._error = formatUserError(err, 'Could not delete prompt preset.');
-      this._renderPopover();
-      return false;
-    }
+    });
+    return Boolean(result);
   }
 
   destroy() {
@@ -676,8 +727,12 @@ export class PromptPresetsBar {
     this._scopeTablist = null;
     this._open = false;
     this._loading = false;
+    this._error = '';
+    this._errorKind = null;
     this._saving = false;
     this._deletingIds.clear();
+    this._presetsResource?.reset?.();
+    this._presetsResource?.destroy?.();
     this._saveSession++;
     this._listSig = '';
   }
