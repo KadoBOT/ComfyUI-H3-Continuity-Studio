@@ -500,9 +500,24 @@ def main():
             assert m.get('borderWidth', 0) >= 1, f'{toggle_key} missing visible border: {m}'
             assert_contrast(report, toggle_key, m, 3.0)
 
+        # Hovering a pressed icon-only toggle must preserve its active border contrast (>= 3.0:1)
+        page.locator('.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]').first.hover()
+        page.wait_for_timeout(160)
+        m_toggle_hover = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3cx-library-toggle[aria-pressed=\"true\"]')")
+        assert m_toggle_hover.get('borderWidth', 0) >= 1, f'nontext_library_toggle_pressed_hover missing border: {m_toggle_hover}'
+        assert_contrast(report, 'nontext_library_toggle_pressed_hover', m_toggle_hover, 3.0)
+
         m_rate = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3c-transport .h3c-tr-rate')")
         assert m_rate.get('borderWidth', 0) >= 1, f'nontext_transport_rate_select missing border: {m_rate}'
         assert_contrast(report, 'nontext_transport_rate_select', m_rate, 3.0)
+
+        # Hovering .h3c-tr-rate must keep border contrast >= 3.0:1
+        page.locator('.h3cx-studio .h3c-transport .h3c-tr-rate').first.hover()
+        page.wait_for_timeout(160)
+        m_rate_hover = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3c-transport .h3c-tr-rate')")
+        assert m_rate_hover.get('borderWidth', 0) >= 1, f'nontext_transport_rate_select_hover missing border: {m_rate_hover}'
+        assert_contrast(report, 'nontext_transport_rate_select_hover', m_rate_hover, 3.0)
+        page.mouse.move(0, 0)
 
         # 2. View: studio_viewer_prompt (unselected empty tab, hovered empty tab, selected empty tab)
         page.locator('.h3cx-inspector [role=tab]').filter(has_text='Clip').first.click()
@@ -634,18 +649,22 @@ def main():
         assert_contrast(report, 'nontext_h3ct_select', m_h3ct_select, 3.0)
 
         # Verify :focus-visible outline remains unobstructed (>= 2px) on updated Studio input and pressed toggle
-        page.locator('.h3cx-inspector .h3ct-select:not(.h3ctk-count)').first.focus()
-        page.keyboard.press('Tab')
-        page.keyboard.press('Shift+Tab')
-        focus_info = page.evaluate('''() => {
-          const el = document.activeElement;
-          if (!el) return null;
-          const s = getComputedStyle(el);
-          return { tag: el.tagName, outlineStyle: s.outlineStyle, outlineWidth: parseFloat(s.outlineWidth || '0') };
-        }''')
-        assert focus_info and focus_info['outlineStyle'] != 'none' and focus_info['outlineWidth'] >= 2, (
-            f'Expected visible >=2px :focus-visible outline on Studio control: {focus_info}'
-        )
+        for focus_label, focus_sel in [
+            ('Studio select', '.h3cx-inspector .h3ct-select:not(.h3ctk-count)'),
+            ('pressed pane toggle', '.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]'),
+        ]:
+            page.locator(focus_sel).first.focus()
+            page.keyboard.press('Tab')
+            page.keyboard.press('Shift+Tab')
+            focus_info = page.evaluate('''() => {
+              const el = document.activeElement;
+              if (!el) return null;
+              const s = getComputedStyle(el);
+              return { tag: el.tagName, cls: el.className, pressed: el.getAttribute('aria-pressed'), outlineStyle: s.outlineStyle, outlineWidth: parseFloat(s.outlineWidth || '0') };
+            }''')
+            assert focus_info and focus_info['outlineStyle'] != 'none' and focus_info['outlineWidth'] >= 2, (
+                f'Expected visible >=2px :focus-visible outline on {focus_label}: {focus_info}'
+            )
 
         # Verify compact timeline dark input placeholders (.h3ct-text, .h3ct-number, .h3ct-note)
         for ph_key, ph_sel in [
@@ -664,6 +683,13 @@ def main():
             v_nav = run_axe_contrast(page, axe_source, key)
             report['axe_violations'][key] = v_nav
             assert not v_nav, f'axe-core color-contrast violations in {key}: {json.dumps(v_nav, indent=2)}'
+            if nav_name == 'Story':
+                m_story_field = page.evaluate(
+                    "() => window.__measureBorderContrast('.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type=\"text\"], .h3cx-field input[type=\"number\"]')"
+                )
+                if m_story_field.get('found'):
+                    assert m_story_field.get('borderWidth', 0) >= 1, f'nontext_story_field missing border: {m_story_field}'
+                    assert_contrast(report, 'nontext_story_field', m_story_field, 3.0)
 
         page.evaluate('studio.setPage("viewer"); studio.backToViewer?.()')
         page.wait_for_timeout(120)
@@ -940,19 +966,29 @@ def main():
             page.screenshot(path=str(screenshot_dir / '06-still-batch-dialog.png'), animations='disabled')
         page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => { n.close?.(); n.remove(); })")
 
-        # 10. Verify forced-colors: active media override maps --h3c-placeholder to GrayText and --h3c-action-muted to ButtonText
+        # 10. Verify forced-colors: active media override maps tokens to system colors on both :root and .h3cx-studio
         page.emulate_media(forced_colors='active')
         page.wait_for_timeout(80)
         forced_tokens = page.evaluate('''() => {
           const rs = getComputedStyle(document.documentElement);
+          const studioEl = document.querySelector('.h3cx-studio');
+          const ss = studioEl ? getComputedStyle(studioEl) : null;
           return {
             placeholder: rs.getPropertyValue('--h3c-placeholder').trim(),
             actionMuted: rs.getPropertyValue('--h3c-action-muted').trim(),
+            rootBorderControl: rs.getPropertyValue('--h3c-border-control').trim(),
+            rootStateActiveBorder: rs.getPropertyValue('--h3c-state-active-border').trim(),
+            studioBorderControl: ss ? ss.getPropertyValue('--h3c-border-control').trim() : '',
+            studioStateActiveBorder: ss ? ss.getPropertyValue('--h3c-state-active-border').trim() : '',
           };
         }''')
         report['forced_colors_tokens'] = forced_tokens
         assert forced_tokens['placeholder'].lower() == 'graytext', f'forced-colors --h3c-placeholder mismatch: {forced_tokens}'
         assert forced_tokens['actionMuted'].lower() == 'buttontext', f'forced-colors --h3c-action-muted mismatch: {forced_tokens}'
+        assert forced_tokens['rootBorderControl'].lower() == 'buttonborder', f'forced-colors :root --h3c-border-control mismatch: {forced_tokens}'
+        assert forced_tokens['rootStateActiveBorder'].lower() == 'highlight', f'forced-colors :root --h3c-state-active-border mismatch: {forced_tokens}'
+        assert forced_tokens['studioBorderControl'].lower() == 'buttonborder', f'forced-colors .h3cx-studio --h3c-border-control mismatch: {forced_tokens}'
+        assert forced_tokens['studioStateActiveBorder'].lower() == 'highlight', f'forced-colors .h3cx-studio --h3c-state-active-border mismatch: {forced_tokens}'
         page.emulate_media(forced_colors='none')
 
         # 11. View: Feature Wizard inputs (.h3w-input, .h3w-select) in light and slate themes (>= 3.0:1 border contrast)

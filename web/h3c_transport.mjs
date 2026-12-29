@@ -58,7 +58,7 @@ const CSS = `
   background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
   font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:hover:not(:disabled), .h3c-transport .h3c-tr-rate:hover:not(:disabled) {
-  border-color: #526078; background: #1a1e27; }
+  border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:focus-visible, .h3c-transport .h3c-tr-rate:focus-visible {
   outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:disabled, .h3c-transport .h3c-tr-rate:disabled {

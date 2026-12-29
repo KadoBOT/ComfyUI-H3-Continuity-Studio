@@ -274,6 +274,12 @@ export const THEME_CSS = `
   background: var(--h3b-accent-hover);
   border-color: var(--h3b-accent-hover-line);
 }
+@media (forced-colors: active) {
+  :root {
+    --h3c-border-control: ButtonBorder;
+    --h3c-state-active-border: Highlight;
+  }
+}
 `;
 
 export function ensureThemeStyle() {

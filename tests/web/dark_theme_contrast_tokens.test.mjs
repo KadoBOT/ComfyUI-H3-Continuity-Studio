@@ -73,7 +73,7 @@ test('shared non-text contrast tokens satisfy WCAG 2.2 SC 1.4.11 (>= 3.0:1) agai
   }
 
   const activeBorder = '#5b84c9';
-  for (const bg of ['#1d2027', '#2a303b', '#2a3a55', '#14161b']) {
+  for (const bg of ['#1d2027', '#2a303b', '#2a3a55', '#14161b', '#1a1e27', '#161920']) {
     const ratio = contrastRatio(activeBorder, bg);
     assert.ok(ratio >= 3.0, `--h3c-state-active-border (${activeBorder}) on ${bg} must be >= 3.0:1, got ${ratio.toFixed(2)}`);
   }
@@ -89,6 +89,20 @@ test('shared non-text contrast tokens satisfy WCAG 2.2 SC 1.4.11 (>= 3.0:1) agai
     const ratio = contrastRatio(wizardSlateBorder, bg);
     assert.ok(ratio >= 3.0, `Slate --h3w-border-control (${wizardSlateBorder}) on ${bg} must be >= 3.0:1, got ${ratio.toFixed(2)}`);
   }
+});
+
+test('forced-colors: active maps non-text contrast border tokens to system colors in theme and studio CSS', () => {
+  const themeCss = readWeb('h3c_theme.mjs');
+  const themeForced = /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?:root\s*\{([^}]+)\}/.exec(themeCss);
+  assert.ok(themeForced, 'Expected @media (forced-colors: active) :root override in web/h3c_theme.mjs');
+  assert.match(themeForced[1], /--h3c-border-control\s*:\s*ButtonBorder/i);
+  assert.match(themeForced[1], /--h3c-state-active-border\s*:\s*Highlight/i);
+
+  const studioCss = readWeb('h3c_studio.mjs');
+  const studioForced = /@media\s*\(forced-colors:\s*active\)\s*\{:root,\s*\.h3cx-studio\s*\{([^}]+)\}/.exec(studioCss);
+  assert.ok(studioForced, 'Expected @media (forced-colors: active) :root, .h3cx-studio override in web/h3c_studio.mjs');
+  assert.match(studioForced[1], /--h3c-border-control\s*:\s*ButtonBorder/i);
+  assert.match(studioForced[1], /--h3c-state-active-border\s*:\s*Highlight/i);
 });
 
 test('Studio and Feature Wizard inputs and active toggles consume non-text contrast tokens with fallbacks', () => {
@@ -115,17 +129,41 @@ test('Studio and Feature Wizard inputs and active toggles consume non-text contr
   const studio = readWeb('h3c_studio.mjs');
   assert.match(
     studio,
+    /\.h3cx-studio\s+\.h3ci-button:not\(\[role=tab\]\):has\(>\.h3ci-sr\):not\(\[aria-pressed=true\]\):not\(\[aria-expanded=true\]\):hover:not\(:disabled\)\{[^}]*border-color\s*:\s*transparent/i,
+  );
+  assert.match(
+    studio,
     /\.h3cx-studio\s+\.h3ci-button:not\(\[role=tab\]\):has\(>\.h3ci-sr\):is\(\[aria-pressed=true\],\[aria-expanded=true\]\)\{[^}]*border-color\s*:\s*var\(--h3c-state-active-border\s*,\s*#5b84c9\)/i,
   );
   assert.match(
     studio,
     /\.h3cx-story-section\s+\.h3cx-inputs>:is\(select,input\[type="text"\],input\[type="password"\],input\[type="number"\]\)\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
   );
+  assert.match(
+    studio,
+    /\.h3cx-beat-card\s+textarea\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
+  assert.match(
+    studio,
+    /\.h3cx-story-pane>\.h3cs-library\s+select\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
+  assert.match(
+    studio,
+    /\.h3cx-export-field\s+select,\s*\.h3cx-export-field\s+input\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
+  assert.match(
+    studio,
+    /\.h3cx-field\s+textarea,\s*\.h3cx-field\s+select,\s*\.h3cx-field\s+input\[type="number"\],\s*\.h3cx-field\s+input\[type="text"\],\s*\.h3cx-field\s+input\[type="password"\]\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
 
   const transport = readWeb('h3c_transport.mjs');
   assert.match(
     transport,
     /\.h3c-transport\s+\.h3c-tr-rate\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
+  assert.match(
+    transport,
+    /\.h3c-transport\s+\.h3c-tr-rate:hover:not\(:disabled\)\s*\{[^}]*border-color\s*:\s*var\(--h3c-state-active-border\s*,\s*#5b84c9\)/i,
   );
 
   const expanded = readWeb('h3c_expanded_timeline.mjs');
