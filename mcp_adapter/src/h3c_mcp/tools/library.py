@@ -25,8 +25,9 @@ class LibraryTools(ToolGroup):
         sort: Literal['updated', 'created', 'title', 'clips', 'size'] = 'updated',
         direction: Literal['asc', 'desc'] = 'desc',
         include_projects: bool = True,
+        compute_total: bool = False,
     ) -> dict[str, Any]:
-        """Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort including disk size, per-project disk_bytes, deduplicated total_disk_bytes, or folder/count summary with include_projects=False)."""
+        """Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort including disk size, per-project disk_bytes, deduplicated total_disk_bytes, compute_total warm-up, or folder/count summary with include_projects=False)."""
         params = {
             'q': q,
             'view': view,
@@ -35,6 +36,8 @@ class LibraryTools(ToolGroup):
             'dir': direction,
             'include_projects': '1' if include_projects else '0',
         }
+        if compute_total:
+            params['compute_total'] = '1'
         return self.client.json('/h3c/library/projects?' + urlencode(params))
 
     @studio_tool(

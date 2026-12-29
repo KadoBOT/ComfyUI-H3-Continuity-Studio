@@ -1844,7 +1844,8 @@ async def library_projects_list(request):
     try:
         query = request.query
         include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
-        executor = _SEQUENCE_EXECUTOR if include_projects else _FAST_EXECUTOR
+        compute_total = str(query.get("compute_total", "0")).strip().lower() in ("1", "true", "yes")
+        executor = _SEQUENCE_EXECUTOR if (include_projects or compute_total) else _FAST_EXECUTOR
         result = await _run(
             executor,
             library_service.list_projects,
@@ -1854,6 +1855,7 @@ async def library_projects_list(request):
             sort=query.get("sort", "updated"),
             direction=query.get("dir", "desc"),
             include_projects=include_projects,
+            compute_total=compute_total,
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:

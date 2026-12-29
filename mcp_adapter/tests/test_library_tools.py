@@ -46,6 +46,24 @@ class LibraryAndFolderToolsTest(unittest.TestCase):
         self.assertEqual(res["projects"], [])
         self.assertEqual(res["default_folder"], "General")
 
+    def test_library_search_compute_total_encodes_flag(self):
+        self.route(
+            "GET",
+            "/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc&include_projects=0&compute_total=1",
+            {
+                "ok": True,
+                "projects": [],
+                "folders": [{"name": "General", "count": 2, "total": 2}],
+                "counts": {"active": 2, "all": 2},
+                "default_folder": "General",
+                "total_disk_bytes": 8192,
+            },
+        )
+        res = self.tools.h3_library_search(include_projects=False, compute_total=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["projects"], [])
+        self.assertEqual(res["total_disk_bytes"], 8192)
+
     def test_library_folders_delete_sends_move_to(self):
         self.route(
             "POST",

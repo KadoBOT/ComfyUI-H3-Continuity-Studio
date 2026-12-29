@@ -429,6 +429,8 @@ export class LibraryManager {
     this.projects = [];
     this.folders = [];
     this.totalDiskBytes = null;
+    this._totalDiskSeq = 0;
+    this._totalDiskInFlight = false;
     this.counts = {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0};
     this.selected = new Set();
     this.focusedIndex = 0;
@@ -733,6 +735,8 @@ export class LibraryManager {
   }
 
   close() {
+    this._totalDiskSeq += 1;
+    this._totalDiskInFlight = false;
     this.datasetExportDialog?.close?.();
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
@@ -817,6 +821,27 @@ export class LibraryManager {
     }
     this.storageTotalEl.hidden = false;
     this.storageTotalEl.textContent = `Storage: ${formatDiskBytes(this.totalDiskBytes)}`;
+  }
+
+  _hydrateWorkspaceStorageTotal() {
+    if (!this.isOpen || this._totalDiskInFlight) return;
+    this._totalDiskInFlight = true;
+    const token = ++this._totalDiskSeq;
+    Promise.resolve()
+      .then(() => this.adapter.request('/h3c/library/projects?include_projects=0&compute_total=1'))
+      .then((data) => {
+        if (token !== this._totalDiskSeq || !this.isOpen) return;
+        if (data && data.ok !== false && Number.isFinite(data.total_disk_bytes)) {
+          this.totalDiskBytes = data.total_disk_bytes;
+          this.renderStorageTotal();
+        }
+      })
+      .catch(() => {
+        // Best-effort background warm-up; keep storage badge hidden on error.
+      })
+      .finally(() => {
+        if (token === this._totalDiskSeq) this._totalDiskInFlight = false;
+      });
   }
 
   renderViews() {
@@ -1109,7 +1134,13 @@ export class LibraryManager {
         this.defaultFolder = data.default_folder.trim();
       }
       this.folders = Array.isArray(data?.folders) ? data.folders : [];
-      this.totalDiskBytes = Number.isFinite(data?.total_disk_bytes) ? data.total_disk_bytes : null;
+      if (Number.isFinite(data?.total_disk_bytes)) {
+        this.totalDiskBytes = data.total_disk_bytes;
+        this._totalDiskSeq += 1;
+        this._totalDiskInFlight = false;
+      } else {
+        this.totalDiskBytes = null;
+      }
       if (data?.counts && typeof data.counts === 'object') {
         this.counts = {...this.counts, ...data.counts};
       }
@@ -1137,6 +1168,9 @@ export class LibraryManager {
       }
       this.renderHintBanner();
       this.renderStorageTotal();
+      if (data?.total_disk_bytes === null && this.counts.all > 0) {
+        this._hydrateWorkspaceStorageTotal();
+      }
       this.renderViews();
       this.renderFolders();
       this.renderList();

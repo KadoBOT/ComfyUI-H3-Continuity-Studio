@@ -1044,6 +1044,53 @@ class LibraryServiceTest(unittest.TestCase):
             library_service._get_item(p_b)
             self.assertEqual(len(library_service._DISK_BYTES_CACHE), 1)
 
+        # Opt-in compute_total=True warms cache across all folders/views (including archived) without returning projects.
+        library_service.update_meta(p_b, archived=True)
+        library_service.invalidate_disk_bytes_cache()
+        expected_a_now = sum(
+            p.stat().st_size for p in dir_a.rglob("*") if p.is_file() and not p.is_symlink()
+        )
+        warmed = library_service.list_projects(view="active", include_projects=False, compute_total=True)
+        self.assertTrue(warmed["ok"])
+        self.assertEqual(warmed["projects"], [])
+        self.assertEqual(warmed["total_disk_bytes"], expected_a_now + expected_b)
+
+        # Subsequent fast summary serves the warmed total without walking disk.
+        with mock.patch.object(
+            library_service,
+            "_dir_disk_bytes",
+            side_effect=AssertionError("warm summary after compute_total=True must not walk disk"),
+        ):
+            fast_after = library_service.list_projects(view="active", include_projects=False)
+        self.assertEqual(fast_after["total_disk_bytes"], expected_a_now + expected_b)
+
+        # HTTP route routes include_projects=0&compute_total=1 to _SEQUENCE_EXECUTOR and plain include_projects=0 to _FAST_EXECUTOR.
+        class _FakeReq:
+            def __init__(self, query):
+                self.query = query
+
+        used_executors = []
+        orig_run = routes._run
+
+        async def _capture_run(executor, fn, *args, **kwargs):
+            used_executors.append(executor)
+            return await orig_run(executor, fn, *args, **kwargs)
+
+        async def _check_route():
+            with mock.patch.object(routes, "_run", side_effect=_capture_run):
+                resp_fast = await routes.library_projects_list(_FakeReq({"include_projects": "0"}))
+                self.assertEqual(resp_fast.status, 200)
+                resp_warm = await routes.library_projects_list(
+                    _FakeReq({"include_projects": "0", "compute_total": "1"})
+                )
+                self.assertEqual(resp_warm.status, 200)
+                warm_data = json.loads(resp_warm.text)
+                self.assertEqual(warm_data["projects"], [])
+                self.assertEqual(warm_data["total_disk_bytes"], expected_a_now + expected_b)
+
+        asyncio.run(_check_route())
+        self.assertEqual(used_executors, [routes._FAST_EXECUTOR, routes._SEQUENCE_EXECUTOR])
+
 
 if __name__ == "__main__":
     unittest.main()

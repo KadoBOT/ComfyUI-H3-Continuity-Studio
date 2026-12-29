@@ -594,6 +594,7 @@ def list_projects(
     sort: str = "updated",
     direction: str = "desc",
     include_projects: bool = True,
+    compute_total: bool = False,
 ) -> dict[str, Any]:
     view_norm = (view or "active").strip().lower()
     if view_norm not in VALID_VIEWS:
@@ -620,13 +621,18 @@ def list_projects(
     folders = _folders_summary(all_items, view=view_norm)
 
     if not include_projects:
+        summary_total = (
+            _populate_disk_bytes(all_items)
+            if compute_total
+            else _cached_total_disk_bytes(all_items)
+        )
         return {
             "ok": True,
             "projects": [],
             "folders": folders,
             "counts": counts,
             "default_folder": studio_db.DEFAULT_FOLDER,
-            "total_disk_bytes": _cached_total_disk_bytes(all_items),
+            "total_disk_bytes": summary_total,
         }
 
     filtered = _filter_by_view(all_items, view_norm)
@@ -644,13 +650,16 @@ def list_projects(
         if item["rendered"] is None:
             item["rendered"] = _rendered(item["sequence"], rendered_cache)
 
-    cached_workspace_total = _cached_total_disk_bytes(all_items)
-    if cached_workspace_total is not None:
-        total_disk_bytes: int | None = cached_workspace_total
-    elif view_norm == "all" and not folder_norm and not q_text:
-        total_disk_bytes = filtered_disk_bytes
+    if compute_total:
+        total_disk_bytes: int | None = _populate_disk_bytes(all_items)
     else:
-        total_disk_bytes = None
+        cached_workspace_total = _cached_total_disk_bytes(all_items)
+        if cached_workspace_total is not None:
+            total_disk_bytes = cached_workspace_total
+        elif view_norm == "all" and not folder_norm and not q_text:
+            total_disk_bytes = filtered_disk_bytes
+        else:
+            total_disk_bytes = None
 
     return {
         "ok": True,
