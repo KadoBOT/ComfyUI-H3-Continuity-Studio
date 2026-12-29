@@ -199,6 +199,7 @@ test('loop_to_start links last clip Last marker/panel to Clip 1 non-destructivel
     changed() {},
   };
   const ed = new TimelineEditor(host);
+  ed.setTab('box');
   try {
     // On Clip 1 (not last), Loop to start section is hidden.
     assert.equal(ed.loopSection.hidden, true);
@@ -283,6 +284,7 @@ test('loop_to_start links last clip Last marker/panel to Clip 1 non-destructivel
 
     // Turning Loop to start OFF restores preserved box.last and saved Last guide.
     ed.select(1);
+    ed.setTab('box');
     assert.equal(ed.setLoopToStart(false), true);
     assert.equal(ed.state.boxes[1].loop_to_start, undefined);
     assert.equal(ed.state.boxes[1].last, 'image18');

@@ -1,13 +1,13 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=102036620ab7';
-import {LibraryManager} from './h3c_library_manager.mjs?v=353ffa6a846b';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bdc90e659a29';
+import {LibraryManager} from './h3c_library_manager.mjs?v=1c5e242a8769';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=55556a0d8337';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2ef0e1e24fd7';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -15,19 +15,19 @@ import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankT
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e7e53de1d63';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ddd7e1ef75dc';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=100ac6c8f526';
+import {StageTransport} from './h3c_transport.mjs?v=176ce20860d8';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6d2d582a5383';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
@@ -1655,10 +1655,18 @@ export class Studio {
       }, 'h3cx-export-interchange-btn h3cx-export-menu-item');
     this.exportInterchangeButton.setAttribute('role', 'menuitem');
     this.exportInterchangeButton.hidden = true;
+    this.exportSubtitlesButton = button('Export Subtitles (SRT / VTT)…',
+      'Export sequence-aligned SRT or WebVTT sidecar subtitles or burn captions into video',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'subtitles'});
+      }, 'h3cx-export-subtitles-btn h3cx-export-menu-item');
+    this.exportSubtitlesButton.setAttribute('role', 'menuitem');
+    this.exportSubtitlesButton.hidden = true;
     this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
     this.exportMenuWrap.hidden = true;
     this.exportMenuButton = button('Export ▾',
-      'Export master MP4, Continuous Export, delivery presets, audio stems, or FCPXML / EDL interchange',
+      'Export master MP4, Continuous Export, delivery presets, audio stems, FCPXML / EDL, or SRT / WebVTT subtitles',
       () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
     this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
     this.exportMenuButton.setAttribute('aria-expanded', 'false');
@@ -1675,7 +1683,7 @@ export class Studio {
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
         .filter((item) => item && !item.hidden && !item.disabled);
       if (!items.length) return;
       event.preventDefault();
@@ -1685,7 +1693,7 @@ export class Studio {
         : items[(idx - 1 + items.length) % items.length];
       next?.focus?.();
     });
-    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton);
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton);
     this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
@@ -4331,7 +4339,7 @@ export class Studio {
       };
       document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
     }
-    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
       .find((item) => item && !item.hidden && !item.disabled);
     firstItem?.focus?.();
   }
@@ -4558,6 +4566,16 @@ export class Studio {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
     };
+    const defaultLoudnessPresets = {
+      off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
+      streaming_14: {id: 'streaming_14', label: 'Streaming / YouTube (-14 LUFS)', target_lufs: -14},
+      podcast_16: {id: 'podcast_16', label: 'Podcast / Mobile (-16 LUFS)', target_lufs: -16},
+      broadcast_24: {id: 'broadcast_24', label: 'Broadcast EBU R128 (-24 LUFS)', target_lufs: -24},
+    };
+    const defaultSubtitleFormats = {
+      srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
+      vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -4577,6 +4595,10 @@ export class Studio {
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
     const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
+    const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
+    const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
+    const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -4698,6 +4720,17 @@ export class Studio {
     stemFormatSelect.setAttribute('data-export-field', 'stem_format');
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
+    const loudnessSelect = el('select');
+    loudnessSelect.setAttribute('data-export-field', 'loudness_preset');
+    addOptions(loudnessSelect, Object.entries(loudnessPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    loudnessSelect.value = Object.prototype.hasOwnProperty.call(loudnessPresets, 'off')
+      ? 'off'
+      : (Object.keys(loudnessPresets)[0] || 'off');
+
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
@@ -4741,8 +4774,14 @@ export class Studio {
       makeField('Stem format', stemFormatSelect),
       makeField('Generated gain (dB)', genGainInput),
       makeField('Soundtrack gain (dB)', stGainInput),
+      makeField('Loudness normalization', loudnessSelect, 'h3cx-export-field-wide'),
     );
-    audioSection.append(audioGrid, stemsRow);
+    const loudnessScopeNote = el(
+      'p',
+      'h3cx-note',
+      'Loudness normalization (ITU-R BS.1770-4, -1.0 dBTP 4x true-peak ceiling) applies to the combined mix stem; individual generated and soundtrack stems remain un-normalized for DAW mixing.',
+    );
+    audioSection.append(audioGrid, stemsRow, loudnessScopeNote);
 
     const interchangeFormatSelect = el('select');
     interchangeFormatSelect.setAttribute('data-export-field', 'format');
@@ -4783,6 +4822,64 @@ export class Studio {
     );
     interchangeSection.append(interchangeGrid, includeStemsRow);
 
+    const subtitleFormatSelect = el('select');
+    subtitleFormatSelect.setAttribute('data-export-field', 'subtitle_format');
+    addOptions(subtitleFormatSelect, Object.entries(subtitleFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    subtitleFormatSelect.value = Object.keys(subtitleFormats)[0] || 'srt';
+
+    const subtitleSourceSelect = el('select');
+    subtitleSourceSelect.setAttribute('data-export-field', 'subtitle_source');
+    addOptions(subtitleSourceSelect, [
+      ['both', 'Dialogue + Timed text'],
+      ['dialogue', 'Dialogue cues only'],
+      ['timed_text', 'Timed text only'],
+    ]);
+    subtitleSourceSelect.value = 'both';
+
+    const subtitleSpeakersCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    subtitleSpeakersCheckbox.setAttribute('data-export-field', 'subtitle_include_speakers');
+    const subtitleSpeakersRow = el('label', 'h3cx-autosave-row');
+    subtitleSpeakersRow.append(subtitleSpeakersCheckbox, el('span', null, 'Include speaker labels on dialogue cues'));
+
+    const exportSubtitlesCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    exportSubtitlesCheckbox.setAttribute('data-export-field', 'export_subtitles');
+    const exportSubtitlesRow = el('label', 'h3cx-autosave-row');
+    exportSubtitlesRow.append(exportSubtitlesCheckbox, el('span', null, 'Also export subtitle sidecar alongside video'));
+
+    const burnInAvailable = caps?.caption_burn_in !== false;
+    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false, disabled: !burnInAvailable});
+    burnInCaptionsCheckbox.setAttribute('data-export-field', 'burn_in_captions');
+    const burnInCaptionsRow = el('label', 'h3cx-autosave-row');
+    burnInCaptionsRow.append(burnInCaptionsCheckbox, el('span', null, 'Burn in open captions onto exported video frames'));
+    if (!burnInAvailable) {
+      const tip = 'Caption burn-in requires Pillow (PIL) on the ComfyUI server.';
+      burnInCaptionsRow.classList.add('is-disabled');
+      burnInCaptionsRow.title = tip;
+      burnInCaptionsCheckbox.title = tip;
+    }
+
+    const subtitleCueNote = el('p', 'h3cx-note h3cx-export-subtitle-note');
+    subtitleCueNote.setAttribute('data-export-subtitle-note', '');
+
+    const subtitlesSection = el('div', 'h3cx-export-section');
+    subtitlesSection.append(el('h3', null, 'Subtitles & Captions (SRT / WebVTT)'));
+    const subtitlesGrid = el('div', 'h3cx-export-grid');
+    subtitlesGrid.append(
+      makeField('Subtitle format', subtitleFormatSelect),
+      makeField('Cue source', subtitleSourceSelect),
+    );
+    subtitlesSection.append(
+      subtitlesGrid,
+      subtitleSpeakersRow,
+      exportSubtitlesRow,
+      burnInCaptionsRow,
+      subtitleCueNote,
+    );
+
     const footer = el('div', 'h3cx-export-footer');
     const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
     statusLine.setAttribute('role', 'status');
@@ -4806,6 +4903,33 @@ export class Studio {
       statusLine.classList.toggle('is-error', Boolean(error));
     };
 
+    const renderLoudnessSummary = (loudness) => {
+      if (!loudness || typeof loudness !== 'object') return;
+      const note = el('p', 'h3cx-note h3cx-export-loudness');
+      if (loudness.applied && Number.isFinite(Number(loudness.output_lufs))) {
+        const outStr = `${Number(loudness.output_lufs).toFixed(1)} LUFS`;
+        const inStr = Number.isFinite(Number(loudness.input_lufs))
+          ? `${Number(loudness.input_lufs).toFixed(1)} LUFS`
+          : 'n/a';
+        const gainVal = Number(loudness.gain_db);
+        const gainStr = Number.isFinite(gainVal)
+          ? `${gainVal >= 0 ? '+' : ''}${gainVal.toFixed(1)} dB`
+          : '0.0 dB';
+        const peakPart = Number.isFinite(Number(loudness.peak_dbfs))
+          ? `, peak ${Number(loudness.peak_dbfs).toFixed(1)} dBFS`
+          : '';
+        note.textContent = `Loudness: ${outStr} (input ${inStr}, ${gainStr}${peakPart})`;
+      } else if (loudness.applied === false) {
+        const tgt = Number.isFinite(Number(loudness.target_lufs))
+          ? `${Number(loudness.target_lufs).toFixed(1)} LUFS`
+          : 'target';
+        note.textContent = `Loudness: ${tgt} skipped (silent / below -70 LUFS gate, 0.0 dB)`;
+      } else {
+        return;
+      }
+      resultsBox.append(note);
+    };
+
     const renderDeliveryResults = (dv) => {
       resultsBox.textContent = '';
       if (dv?.file) {
@@ -4818,6 +4942,39 @@ export class Studio {
           if (sa) resultsBox.append(sa);
         }
       }
+      for (const sub of dv?.subtitles || []) {
+        if (sub?.view) {
+          const fmtTag = String(sub.format || 'srt').toUpperCase();
+          const subLink = renderLink(`Subtitles (${fmtTag}): ${sub.file || sub.filename}`, sub.view, sub.file || sub.filename);
+          if (subLink) resultsBox.append(subLink);
+        }
+      }
+      renderLoudnessSummary(dv?.loudness);
+    };
+
+    const resolveSubtitleCueCounts = (status) => {
+      const fromStatus = status?.subtitle_cues;
+      if (fromStatus && typeof fromStatus === 'object') {
+        const dialogueCount = Math.max(0, Number(fromStatus.dialogue) || 0);
+        const timedTextCount = Math.max(0, Number(fromStatus.timed_text) || 0);
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      const doc = editor?.state ?? editor?.doc ?? editor?.timeline ?? null;
+      if (doc && typeof doc === 'object') {
+        const dialogueCount = Array.isArray(doc.dialogue?.cues) ? doc.dialogue.cues.length : 0;
+        let timedTextCount = 0;
+        if (Array.isArray(doc.text_lanes) && doc.text_lanes.length) {
+          for (const lane of doc.text_lanes) {
+            if (lane?.attachment?.enabled && Array.isArray(lane.attachment.cues)) {
+              timedTextCount += lane.attachment.cues.length;
+            }
+          }
+        } else if (doc.timed_text?.enabled && Array.isArray(doc.timed_text.cues)) {
+          timedTextCount = doc.timed_text.cues.length;
+        }
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      return {dialogue: 0, timed_text: 0, total: 0};
     };
 
     const collectOptions = () => {
@@ -4829,9 +4986,21 @@ export class Studio {
         audio_routing: routingSelect.value,
         generated_gain_db: Number(genGainInput.value) || 0,
         soundtrack_gain_db: Number(stGainInput.value) || 0,
+        loudness_preset: loudnessSelect.value || 'off',
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
+      if (exportSubtitlesCheckbox.checked) {
+        opts.export_subtitles = true;
+        opts.subtitle_format = subtitleFormatSelect.value;
+      }
+      if (burnInCaptionsCheckbox.checked) {
+        opts.burn_in_captions = true;
+      }
+      if (exportSubtitlesCheckbox.checked || burnInCaptionsCheckbox.checked) {
+        opts.subtitle_source = subtitleSourceSelect.value;
+        opts.subtitle_include_speakers = Boolean(subtitleSpeakersCheckbox.checked);
+      }
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
       }
@@ -4846,21 +5015,51 @@ export class Studio {
     let pendingDelivery = false;
     let hasStemsOnlyResult = false;
     let hasInterchangeResult = false;
+    let hasSubtitlesResult = false;
     let lastRenderedDeliverySig = '';
+    let latestCueCounts = resolveSubtitleCueCounts(editor.status);
 
     const deliverySignature = (dv) => {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}`;
+      const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
+      const lufs = dv.loudness?.output_lufs ?? '';
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
     };
 
     let exportVideoBtn;
     let exportStemsBtn;
     let exportInterchangeBtn;
+    let exportSubtitlesBtn;
 
     const isSelectedInterchangeAvailable = () => {
       const spec = interchangeFormats[interchangeFormatSelect.value];
       return spec ? spec.available !== false : false;
+    };
+
+    const activeSubtitleCueCount = () => {
+      const src = subtitleSourceSelect.value;
+      if (src === 'dialogue') return latestCueCounts.dialogue;
+      if (src === 'timed_text') return latestCueCounts.timed_text;
+      return latestCueCounts.total;
+    };
+
+    const syncSubtitleState = () => {
+      const count = activeSubtitleCueCount();
+      const src = subtitleSourceSelect.value;
+      if (count <= 0) {
+        const msg = src === 'dialogue'
+          ? 'No bound dialogue cues available for subtitle export.'
+          : src === 'timed_text'
+            ? 'No enabled timed text cues available for subtitle export.'
+            : 'No dialogue or timed text cues available for subtitle export.';
+        setText(subtitleCueNote, msg);
+        subtitleCueNote.classList.add('is-warning');
+      } else {
+        setText(subtitleCueNote, `${count} subtitle cue${count === 1 ? '' : 's'} ready for export.`);
+        subtitleCueNote.classList.remove('is-warning');
+      }
+      updateBusyState();
     };
 
     const updateBusyState = () => {
@@ -4877,8 +5076,14 @@ export class Studio {
         exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
         exportInterchangeBtn.setAttribute('aria-busy', String(locked));
       }
+      if (exportSubtitlesBtn) {
+        exportSubtitlesBtn.disabled = locked || activeSubtitleCueCount() <= 0;
+        exportSubtitlesBtn.setAttribute('aria-busy', String(locked));
+      }
       progressEl.hidden = !locked;
     };
+
+    subtitleSourceSelect.addEventListener('change', syncSubtitleState);
 
     const syncInterchangeState = () => {
       const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
@@ -4889,6 +5094,8 @@ export class Studio {
     interchangeFormatSelect.addEventListener('change', syncInterchangeState);
 
     const syncFromStatus = (status, {initial = false} = {}) => {
+      latestCueCounts = resolveSubtitleCueCounts(status);
+      syncSubtitleState();
       if (requestActive) return;
       const dv = status?.delivery_video ?? null;
       const sig = deliverySignature(dv);
@@ -4896,6 +5103,7 @@ export class Studio {
         pendingDelivery = true;
         hasStemsOnlyResult = false;
         hasInterchangeResult = false;
+        hasSubtitlesResult = false;
         lastRenderedDeliverySig = sig;
         setStatusText('Encoding delivery video in background…');
         if (dv.file) renderDeliveryResults(dv);
@@ -4913,7 +5121,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && !hasSubtitlesResult && sig !== lastRenderedDeliverySig);
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -5006,6 +5214,7 @@ export class Studio {
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
+          loudness_preset: loudnessSelect.value || 'off',
         });
         if (!res || res.ok === false) {
           setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
@@ -5021,6 +5230,7 @@ export class Studio {
             if (a) resultsBox.append(a);
           }
         }
+        renderLoudnessSummary(res?.loudness);
       } catch (error) {
         setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
@@ -5057,6 +5267,7 @@ export class Studio {
         }
         hasInterchangeResult = true;
         hasStemsOnlyResult = false;
+        hasSubtitlesResult = false;
         const clipCount = Number(res.clips ?? 0);
         const trackCount = Number(res.tracks ?? 0);
         const formatLabel = String(res.format || fmt).toUpperCase();
@@ -5077,11 +5288,55 @@ export class Studio {
       }
     });
 
+    exportSubtitlesBtn = button('Export SRT / VTT', 'Export UTF-8 SRT or WebVTT sidecar subtitles without re-encoding video', async () => {
+      if (requestActive || pendingDelivery || activeSubtitleCueCount() <= 0) return;
+      requestActive = true;
+      setStatusText('Exporting subtitles…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = subtitleFormatSelect.value;
+        const payload = {
+          format: fmt,
+          source: subtitleSourceSelect.value,
+          include_speakers: Boolean(subtitleSpeakersCheckbox.checked),
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportSubtitles?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(formatUserError(res?.error, 'Subtitle export failed.'), {error: true});
+          return;
+        }
+        hasSubtitlesResult = true;
+        hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
+        const cueCount = Number(res.cues ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${cueCount} cue${cueCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `subtitles.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(formatUserError(error, 'Subtitle export failed.'), {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportVideoBtn);
+    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportSubtitlesBtn, exportVideoBtn);
 
-    body.append(videoGrid, audioSection, interchangeSection, actions, footer);
+    body.append(videoGrid, audioSection, subtitlesSection, interchangeSection, actions, footer);
     dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
@@ -5101,7 +5356,11 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
-    const initialFocusTarget = options?.focusSection === 'interchange' ? interchangeFormatSelect : profileSelect;
+    const initialFocusTarget = options?.focusSection === 'interchange'
+      ? interchangeFormatSelect
+      : options?.focusSection === 'subtitles'
+        ? subtitleFormatSelect
+        : profileSelect;
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,
@@ -5116,6 +5375,7 @@ export class Studio {
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
     if (options?.focusSection === 'interchange') interchangeSection.scrollIntoView?.({block: 'nearest'});
+    if (options?.focusSection === 'subtitles') subtitlesSection.scrollIntoView?.({block: 'nearest'});
     focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
   }
@@ -7559,6 +7819,9 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    if (!playing) {
+      this.transport.updateAudioLevel?.(null);
+    }
   }
 
   // Player
@@ -7897,11 +8160,17 @@ export class Studio {
       this.exportInterchangeButton.hidden = !showInterchangeBtn;
       this.exportInterchangeButton.disabled = !showInterchangeBtn;
     }
+    if (this.exportSubtitlesButton) {
+      const showSubtitlesBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportSubtitlesButton.hidden = !showSubtitlesBtn;
+      this.exportSubtitlesButton.disabled = !showSubtitlesBtn;
+    }
     const anyExportVisible = Boolean(
       (this.exportMasterButton && !this.exportMasterButton.hidden)
       || (this.continuousExportButton && !this.continuousExportButton.hidden)
       || (this.exportDialogButton && !this.exportDialogButton.hidden)
-      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden),
+      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden)
+      || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
     const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
@@ -8339,7 +8608,7 @@ export class Studio {
     if (detail.action === 'delete') {
       if (detail.scope === 'take') return detail.take ? this._chosenMatchesTake(detail.take) : true;
       if (detail.scope === 'other') return sameOwner;
-      if (detail.scope === 'unusable') return true;
+      if (detail.scope === 'unusable' || detail.scope === 'unused') return true;
       if (detail.scope === 'current') return false;
       return true;
     }
@@ -8353,7 +8622,7 @@ export class Studio {
     const active = this.activePlayer();
     if (!active) return false;
     const mutatesSavedOnly = detail.action === 'delete'
-      && ['take', 'other', 'unusable'].includes(detail.scope);
+      && ['take', 'other', 'unusable', 'unused'].includes(detail.scope);
     if (active.kind === 'sequence') return !mutatesSavedOnly;
     if (active.kind === 'compare') {
       if (this._takeChangeAffectsChosen(detail)) return true;
@@ -8415,6 +8684,7 @@ export class Studio {
       }
       this.screen.replaceChildren(...nodes);
     }
+    this.transport?.setAudioMeterAvailable?.(Boolean(keepSequence));
     if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
@@ -8592,6 +8862,9 @@ export class Studio {
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
+        },
+        onAudioLevel: (level) => {
+          this.transport?.updateAudioLevel?.(level);
         },
         onPlayStateChange: (playing) => {
           if (!playing) {

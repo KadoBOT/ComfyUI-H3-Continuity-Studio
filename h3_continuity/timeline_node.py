@@ -546,8 +546,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         status["delivery_capabilities"] = _delivery.probe_capabilities()
+        status["subtitle_cues"] = _subtitles.count_cues(
+            parsed,
+            active_bridges={e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+        )
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
         if track_mode and not delivery_state.get("building"):
@@ -567,9 +571,16 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if has_delivery_file:
                 delivery_payload["file"] = _view(name, delivery_rec["file"], delivery_rec.get("sources", ""))
                 delivery_payload["delivery"] = delivery_rec.get("delivery")
+                if delivery_rec.get("loudness"):
+                    delivery_payload["loudness"] = delivery_rec.get("loudness")
                 delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
+                    if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
+                ]
+                delivery_payload["subtitles"] = [
+                    {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
+                    for s in (delivery_rec.get("subtitles") or [])
                     if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
                 ]
             status["delivery_video"] = delivery_payload
@@ -3029,8 +3040,12 @@ def expected_video_export(body, manifest, delivery_spec):
     soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
     sources = audio_tracks.soundtrack_sources(soundtrack)
     loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
-    from . import cut_transitions as ct
+    from . import cut_transitions as ct, subtitles as _subtitles
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+    delivery_spec = _subtitles.attach_subtitle_digest(
+        delivery_spec, parsed, active_bridges=active_bridge_ids
+    )
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
@@ -3061,7 +3076,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
@@ -3158,9 +3173,12 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        delivery_spec = _subtitles.attach_subtitle_digest(
+            delivery_spec, parsed, active_bridges=active_bridge_ids
+        )
         sync_error = ""
         if track_mode:
-            active_bridge_ids = {e['box'] for e in spliced}
             mode = 'full' if (has_range or (complete and not waiting)) else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
@@ -3229,6 +3247,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         if sync_error:
             return {"ok": False, "error": sync_error}
+        _invalidate_disk_bytes_cache(folder)
         with continuity.sequence_read_lock(folder):
             _check_cancelled(cancelled)
             latest_manifest = store.load_manifest(folder)
@@ -3244,6 +3263,14 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+
+
+def _invalidate_disk_bytes_cache(folder):
+    try:
+        from . import library_service
+        library_service.invalidate_disk_bytes_cache(folder)
+    except Exception:
+        pass
 
 
 def _prune_standalone_stems(folder, name, keep_files=()):
@@ -3322,6 +3349,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
 
         # Run stacks.substitute(..., make=True) and audio encoding outside sequence_lock
         _check_cancelled(cancelled)
+        loudness_report = {}
         if track_mode:
             active_bridge_ids = {e["box"] for e in spliced}
             final_audio, gen_audio, slot_audios = track_output.assemble_audio(
@@ -3333,6 +3361,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 mode="full",
                 active_bridges=active_bridge_ids,
                 delivery=spec,
+                loudness_report=loudness_report,
             )
         else:
             view = manifest
@@ -3352,6 +3381,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 manifest=joined,
                 timeline=parsed,
                 delivery=spec,
+                loudness_report=loudness_report,
             )
         stems = _delivery.export_audio_stems(
             folder,
@@ -3363,6 +3393,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
         )
         written_files = {s["file"] for s in stems if isinstance(s, dict) and s.get("file")}
         _prune_standalone_stems(folder, name, keep_files=written_files)
+        _invalidate_disk_bytes_cache(folder)
         items = [
             {
                 **{k: v for k, v in s.items() if k != "path"},
@@ -3370,7 +3401,10 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             }
             for s in stems
         ]
-        return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+        out = {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+        if loudness_report:
+            out["loudness"] = loudness_report
+        return out
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -3439,6 +3473,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             start_tc_frames=int(body.get("start_tc_frames") or 0),
             media_path_mode=media_path_mode,
         )
+        _invalidate_disk_bytes_cache(folder)
         return {
             "ok": True,
             "format": result["format"],
@@ -3452,6 +3487,67 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             "transitions": result["transitions"],
             "size": result["size"],
             "view": _view(name, result["filename"], str(result["size"])),
+        }
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
+    """Export sequence-aligned SRT or WebVTT sidecar subtitles without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the subtitle export request must be a JSON object"}
+    try:
+        from . import subtitles as _subtitles
+        fmt = _subtitles.normalize_format(body.get("format"))
+        source = _subtitles.normalize_source(body.get("source"))
+        include_speakers = bool(body.get("include_speakers", False))
+        in_frame = body.get("in_frame")
+        out_frame = body.get("out_frame")
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        _check_cancelled(cancelled)
+        os.makedirs(folder, exist_ok=True)
+        result = _subtitles.export_subtitles(
+            folder,
+            name,
+            parsed,
+            fmt=fmt,
+            source=source,
+            include_speakers=include_speakers,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            active_bridges=active_bridge_ids,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "source": result["source"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "cues": result["cues"],
+            "size": result["size"],
+            "include_speakers": result["include_speakers"],
+            "in_frame": result["in_frame"],
+            "out_frame": result["out_frame"],
+            "view": _view(name, result["filename"], result["digest"]),
         }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}

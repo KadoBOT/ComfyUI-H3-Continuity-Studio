@@ -249,6 +249,7 @@ export class FrameImages {
       if (this.endingEl.firstChild) this.endingEl.replaceChildren();
       this.lastSourcesKey=null;
       const saved=this.location().box.previews?.find(item=>key(itemTarget(item))===key(target));
+      this.controlLoad=null;this.controlsLoading=false;
       this.recipeAvailable=undefined;this.seedEdited=false;this.seedEl.value=saved?.still_seed==null?'':String(saved.still_seed);
       this.note('');
       for(const details of this.root.querySelectorAll(':scope > details')) details.open=false;
@@ -258,7 +259,7 @@ export class FrameImages {
     }
     this.render();
     if (!active) return;
-    if (moved||this.pendingControls) {
+    if (moved||this.pendingControls||(this.recipeAvailable===undefined&&!this.controlsLoading)) {
       this.pendingControls=false;
       this.refreshControls();
     }
@@ -280,7 +281,7 @@ export class FrameImages {
     const box=this.editor.state.boxes.find(b=>b.id===this.boxId);
     if (!box) return;
     this.host.touchStills?.();
-    if (this.pendingControls||this.recipeAvailable===undefined) {
+    if (this.pendingControls||(this.recipeAvailable===undefined&&!this.controlsLoading)) {
       this.pendingControls=false;
       this.refreshControls();
     }
@@ -312,10 +313,12 @@ export class FrameImages {
     if(!this.host.stillControls) return;
     const boxId=this.boxId,stamp=key(this.target);
     const generation=this.host.referenceContext?.(),load=this.controlLoad={};
+    this.controlsLoading=true;
     this.controlsFailed=false;
     let controls;
     try {controls=await this.host.stillControls();}
     catch(error) {if(this.controlLoad===load&&generation===this.host.referenceContext?.()&&boxId===this.boxId&&stamp===key(this.target)) this.controlsFailed=true;throw error;}
+    finally {if(this.controlLoad===load) this.controlsLoading=false;}
     if(this.controlLoad!==load||generation!==this.host.referenceContext?.()||boxId!==this.boxId||stamp!==key(this.target)) return;
     this.recipeAvailable=!!controls;
     this.generatorLabel=controls?.label;this.adapter=controls?.adapter;this.referenceLabel=controls?.referenceLabel;this.seedScope=controls?.seedScope;

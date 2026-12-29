@@ -151,6 +151,7 @@ test('Studio inspector seeds first LoRA on async first enable, preserves focus o
     changed() {},
   };
   const editor = new TimelineEditor(host);
+  editor.setTab('box');
   assert.equal(editor.loraSection.hidden, false);
 
   // Toggle Clip LoRAs on -> triggers async listLoras and auto-seeds the first LoRA upon resolution.
@@ -248,6 +249,7 @@ test('Missing router banner renders Insert H3 Clip LoRA Router button and flips 
     changed() {},
   };
   const editor = new TimelineEditor(host);
+  editor.setTab('box');
   editor.setClipLorasEnabled(true);
   await new Promise((r) => setTimeout(r, 0));
 
