@@ -1441,21 +1441,16 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     for p, _pdir, p_entry in active:
         if p["out_frame"] <= tail_start or p["in_frame"] >= trim_end:
             continue
-        kind = p.get("kind")
-        amode = stacks.normalize_audio_mode(p.get("audio_mode"))
-        if kind == "audio_patch" and not carried_audio:
+        if p.get("kind") == "audio_patch" and not carried_audio:
             continue
-        tail_patches.append({
-            "id": p.get("id"),
-            "kind": kind,
-            "in": p["in_frame"],
-            "out": p["out_frame"],
-            "fade_in": int(p.get("fade_in") or 0),
-            "fade_out": int(p.get("fade_out") or 0),
-            "audio_mode": amode,
-            "gain_db": p.get("gain_db"),
-            "created": (p_entry or {}).get("created"),
-        })
+        tail_patches.append(
+            stacks.patch_digest_record(
+                p,
+                p_entry,
+                bound_keys=("in", "out"),
+                include_source_take=False,
+            )
+        )
     clip_id = parsed.boxes[prev_index].id
     has_layers = bool(clip_id in parsed.layers and parsed.layers[clip_id])
     payload = {
@@ -1574,16 +1569,8 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     # Fast path 3: single unfaded active AI patch covering the entire closing `context` frames.
     if freeze is None and not has_layers and len(tail_patches) == 1 and start_l >= 0:
         p, p_dir, p_entry = tail_patches[0]
-        fade_in = int(p.get("fade_in") or 0)
-        fade_out = int(p.get("fade_out") or 0)
-        covers_tail = p["in_frame"] <= tail_start_clip and p["out_frame"] >= trim_end
-        fade_clear = (fade_in == 0 or p["in_frame"] + fade_in <= tail_start_clip) and (
-            fade_out == 0 or p["out_frame"] - fade_out >= trim_end
-        )
         if (
-            p.get("kind") in ("ai_chunk", "keyframe_chunk")
-            and covers_tail
-            and fade_clear
+            stacks.patch_raw_latent_eligible(p, tail_start_clip, trim_end)
             and p_entry is not None
             and store.has_segment_latents(p_dir, p_entry)
         ):
@@ -1842,18 +1829,14 @@ def _resolve_bridge_edge(
     # Fast path 2: single active unfaded AI patch covering the entire edge on the 17-frame grid (zero VAE).
     if freeze is None and not has_layers and len(edge_patches) == 1 and start_l >= 0:
         p, p_dir, p_entry = edge_patches[0]
-        fade_in = int(p.get("fade_in") or 0)
-        fade_out = int(p.get("fade_out") or 0)
-        covers_edge = p["in_frame"] <= edge_start_clip and p["out_frame"] >= edge_end_clip
-        fade_clear = (fade_in == 0 or p["in_frame"] + fade_in <= edge_start_clip) and (
-            fade_out == 0 or p["out_frame"] - fade_out >= edge_end_clip
-        )
         audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
         if (
-            p.get("kind") in ("ai_chunk", "keyframe_chunk")
-            and audio_mode in ("keep_original", "regenerate")
-            and covers_edge
-            and fade_clear
+            stacks.patch_raw_latent_eligible(
+                p,
+                edge_start_clip,
+                edge_end_clip,
+                allowed_audio_modes=("keep_original", "regenerate"),
+            )
             and p_entry is not None
             and store.has_segment_latents(p_dir, p_entry)
         ):

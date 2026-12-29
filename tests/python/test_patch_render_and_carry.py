@@ -1488,6 +1488,145 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertEqual(prompt, "In <Video 1>, show <Picture 1> while <Audio 1> speaks softly.")
         self.assertEqual([item["type"] for item in clip.calls[0]["ref_items"]], ["image", "video", "audio"])
 
+    def test_spatial_mask_tail_patch_skips_fast_path_3_and_invalidates_tail_carry_digest(self):
+        from PIL import Image
+        import folder_paths
+        from h3_continuity import shot_preview
+
+        t_a = "2026-11-30T01:00:01"
+        t_p = "2026-11-30T01:01:00"
+        base_v, base_a = _make_latents(124, fill_v=0.1, fill_a=0.2)
+        patch_v, patch_a = _make_latents(124, fill_v=0.9, fill_a=0.8)
+        seg_a = _write_segment(
+            self.folder, "seg_0001", coded(124, 0, SIZE), 0.2, created=t_a, index=1, box_id="a",
+            video_latent=base_v, audio_latent=base_a,
+        )
+        patch_entry = _write_segment(
+            self.folder, "patch@p1", coded(124, 2, SIZE), 0.8, created=t_p, box_id="a",
+            patch_id="p1", base_take=t_a, video_latent=patch_v, audio_latent=patch_a,
+            extra={"patch_window": {"is_full_clip": True, "context_frames": 0, "output_start_l": 0, "output_end_l": 124}},
+        )
+        manifest = {"version": 1, "name": "seq_p", "segments": [seg_a], "patches": [patch_entry], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        mask_out = os.path.join(self.folder, "_mask_out")
+        mask_dir = os.path.join(mask_out, "h3_previews")
+        os.makedirs(mask_dir, exist_ok=True)
+        base_mask_path = os.path.join(mask_dir, "tail_mask_base.png")
+        kf_mask_path = os.path.join(mask_dir, "tail_mask_kf.png")
+        Image.new("L", (SIZE, SIZE), 255).save(base_mask_path)
+        Image.new("L", (SIZE, SIZE), 128).save(kf_mask_path)
+        base_file = {"filename": "tail_mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        kf_file = {"filename": "tail_mask_kf.png", "subfolder": "h3_previews", "type": "output"}
+
+        base_patch = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 39,
+            "out_frame": 124,
+            "exit_mode": "continue_to_end",
+            "prompt": "Fix ending.",
+            "audio_mode": "keep_original",
+            "fade_in": 0,
+            "fade_out": 0,
+            "bypass": False,
+        }
+        sm_base = {
+            "file": base_file,
+            "feather_px": 4,
+            "dilation_px": 2,
+            "invert": False,
+            "keyframes": [
+                {"frame": 85, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": kf_file},
+            ],
+        }
+
+        with mock.patch.object(folder_paths, "get_directory_by_type", side_effect=lambda t: mask_out), \
+                mock.patch.object(folder_paths, "get_output_directory", return_value=mask_out):
+            # 1. Both ai_chunk and keyframe_chunk with spatial_mask must skip Fast Path 3, invoke ensure_clip_stack, and VAE-encode
+            for kind in ("ai_chunk", "keyframe_chunk"):
+                p_masked = {**base_patch, "kind": kind, "spatial_mask": copy.deepcopy(sm_base)}
+                if kind == "keyframe_chunk":
+                    p_masked["guide_frame"] = 85
+                parsed_m = rules.parse(json.dumps(document(
+                    [box("a", 124, "A.", cut=True, patches=[p_masked]), box("b", 85, "B.", cut=False)],
+                    requires=[patches.FEATURE],
+                )))
+                # Disconnected VAE preserves existing composited-clip ValueError
+                with self.assertRaisesRegex(ValueError, "connect vae to continue from composited clip 1"):
+                    timeline_node._resolve_tail_carry(self.folder, parsed_m, 0, seg_a, 39, True, None, None)
+
+                fake_vae = FakeVideoVAE(fill=0.61)
+                with mock.patch.object(stacks, "ensure_clip_stack", wraps=stacks.ensure_clip_stack) as spy_stack:
+                    tv, ta, guide = timeline_node._resolve_tail_carry(
+                        self.folder, parsed_m, 0, seg_a, 39, True, fake_vae, None
+                    )
+                self.assertEqual(spy_stack.call_count, 1)
+                self.assertEqual(fake_vae.encode_calls, 1)
+                self.assertTrue(torch.allclose(tv, torch.full_like(tv, 0.61)))
+                self.assertTrue(torch.equal(ta, base_a[..., 142:207]))
+                self.assertIsNotNone(guide)
+
+            # 2. _tail_carry_digest preserves exact legacy digest when spatial_mask is None
+            parsed_unmasked = rules.parse(json.dumps(document(
+                [box("a", 124, "A.", cut=True, patches=[base_patch]), box("b", 85, "B.", cut=False)],
+                requires=[patches.FEATURE],
+            )))
+            d_unmasked = timeline_node._tail_carry_digest(
+                self.folder, parsed_unmasked, 0, seg_a, manifest, 39, carried_audio=True
+            )
+            legacy_payload = {
+                "base": t_a,
+                "end": 124,
+                "context": 39,
+                "freeze": None,
+                "layers": False,
+                "patches": [{
+                    "id": "p1",
+                    "kind": "ai_chunk",
+                    "in": 39,
+                    "out": 124,
+                    "fade_in": 0,
+                    "fade_out": 0,
+                    "audio_mode": "keep_original",
+                    "gain_db": None,
+                    "created": t_p,
+                }],
+            }
+            self.assertEqual(d_unmasked, rules._digest(legacy_payload))
+
+            # 3. Editing mask settings or overwriting base/keyframe PNG files invalidates _tail_carry_digest
+            def _digest_for(sm):
+                parsed = rules.parse(json.dumps(document(
+                    [box("a", 124, "A.", cut=True, patches=[{**base_patch, "spatial_mask": sm}]), box("b", 85, "B.", cut=False)],
+                    requires=[patches.FEATURE],
+                )))
+                return timeline_node._tail_carry_digest(self.folder, parsed, 0, seg_a, manifest, 39, carried_audio=True)
+
+            d_masked = _digest_for(copy.deepcopy(sm_base))
+            self.assertNotEqual(d_masked, d_unmasked)
+            self.assertNotEqual(_digest_for({**copy.deepcopy(sm_base), "feather_px": 12}), d_masked)
+            self.assertNotEqual(_digest_for({**copy.deepcopy(sm_base), "dilation_px": 8}), d_masked)
+            self.assertNotEqual(_digest_for({**copy.deepcopy(sm_base), "invert": True}), d_masked)
+            sm_kf_changed = copy.deepcopy(sm_base)
+            sm_kf_changed["keyframes"][0]["tx"] = 10.0
+            self.assertNotEqual(_digest_for(sm_kf_changed), d_masked)
+
+            # Overwrite base mask PNG
+            self.assertEqual(shot_preview.resolve_patch_mask_path(base_file), base_mask_path)
+            st_before = os.stat(base_mask_path)
+            Image.new("L", (SIZE, SIZE), 64).save(base_mask_path)
+            os.utime(base_mask_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000_000))
+            d_after_base_png = _digest_for(copy.deepcopy(sm_base))
+            self.assertNotEqual(d_after_base_png, d_masked)
+
+            # Overwrite keyframe mask PNG
+            st_kf_before = os.stat(kf_mask_path)
+            Image.new("L", (SIZE, SIZE), 32).save(kf_mask_path)
+            os.utime(kf_mask_path, ns=(st_kf_before.st_atime_ns, st_kf_before.st_mtime_ns + 1_000_000_000))
+            d_after_kf_png = _digest_for(copy.deepcopy(sm_base))
+            self.assertNotEqual(d_after_kf_png, d_after_base_png)
+
 
 if __name__ == "__main__":
     unittest.main()

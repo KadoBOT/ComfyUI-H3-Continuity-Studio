@@ -927,6 +927,19 @@ console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: tr
                     ],
                 },
             },
+            {
+                "name": "explicit_null_transforms_and_invalid_file",
+                "keep_in": 20,
+                "keep_out": 40,
+                "shift": 10,
+                "mask": {
+                    "file": base_file,
+                    "keyframes": [
+                        {"frame": 10, "tx": None, "sx": None, "file": "invalid"},
+                        {"frame": 30, "tx": 20, "ty": -10, "sx": 1.4, "sy": 0.8, "rot_deg": 20},
+                    ],
+                },
+            },
         ]
 
         repo_root = Path(__file__).resolve().parents[2]
@@ -954,6 +967,115 @@ console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: tr
                 py_patch = {"id": sc["name"], "spatial_mask": sc["mask"]}
                 patches.rebase_spatial_mask_keyframes(py_patch, sc["keep_in"], sc["keep_out"], sc["shift"])
                 self.assertEqual(py_patch["spatial_mask"], js_mask)
+
+        # Direct resolve_spatial_mask_at_frame check on explicit None transforms and non-dict file
+        resolved_null = patches.resolve_spatial_mask_at_frame(
+            {"file": base_file, "keyframes": [{"frame": 10, "tx": None, "sx": None, "file": "invalid"}]},
+            10,
+        )
+        self.assertEqual(
+            resolved_null,
+            {"file": base_file, "tx": 0.0, "ty": 0.0, "sx": 1.0, "sy": 1.0, "rot_deg": 0.0},
+        )
+
+    def test_patch_raw_latent_eligible_shared_predicate(self):
+        base = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 34,
+            "out_frame": 90,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "spatial_mask": None,
+        }
+        self.assertTrue(stacks.patch_raw_latent_eligible(base, 51, 90))
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "kind": "keyframe_chunk"}, 51, 90))
+        # Non-null spatial_mask always disqualifies raw latent substitution
+        sm = {"file": {"filename": "m.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 4}
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "spatial_mask": sm}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "kind": "keyframe_chunk", "spatial_mask": sm}, 51, 90))
+        # Overlapping fades disqualify; non-overlapping fades remain eligible
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "fade_in": 17}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "fade_in": 18}, 51, 90))
+        self.assertTrue(stacks.patch_raw_latent_eligible({**base, "out_frame": 100, "fade_out": 10}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "out_frame": 100, "fade_out": 11}, 51, 90))
+        # Incomplete span coverage disqualifies
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "in_frame": 52}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "out_frame": 89}, 51, 90))
+        self.assertFalse(stacks.patch_raw_latent_eligible(base, 90, 90))
+        # Disallowed kinds and audio_modes disqualify
+        self.assertFalse(stacks.patch_raw_latent_eligible({**base, "kind": "audio_patch"}, 51, 90))
+        self.assertTrue(
+            stacks.patch_raw_latent_eligible(
+                base, 51, 90, allowed_audio_modes=("keep_original", "regenerate")
+            )
+        )
+        self.assertFalse(
+            stacks.patch_raw_latent_eligible(
+                {**base, "audio_mode": "ai_audio_only"},
+                51,
+                90,
+                allowed_audio_modes=("keep_original", "regenerate"),
+            )
+        )
+
+    def test_patch_digest_record_preserves_unmasked_keys_and_stamps_mask(self):
+        patch = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 34,
+            "out_frame": 90,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "gain_db": -1.5,
+            "source_take": "2026-11-30T01:00:00",
+            "spatial_mask": None,
+        }
+        entry = {"created": "2026-11-30T01:05:00"}
+
+        edge_rec = stacks.patch_digest_record(patch, entry)
+        self.assertNotIn("spatial_mask", edge_rec)
+        self.assertEqual(
+            edge_rec,
+            {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in_frame": 34,
+                "out_frame": 90,
+                "fade_in": 0,
+                "fade_out": 0,
+                "audio_mode": "keep_original",
+                "gain_db": -1.5,
+                "source_take": "2026-11-30T01:00:00",
+                "created": "2026-11-30T01:05:00",
+            },
+        )
+
+        tail_rec = stacks.patch_digest_record(patch, entry, bound_keys=("in", "out"), include_source_take=False)
+        self.assertNotIn("spatial_mask", tail_rec)
+        self.assertNotIn("source_take", tail_rec)
+        self.assertEqual(
+            tail_rec,
+            {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in": 34,
+                "out": 90,
+                "fade_in": 0,
+                "fade_out": 0,
+                "audio_mode": "keep_original",
+                "gain_db": -1.5,
+                "created": "2026-11-30T01:05:00",
+            },
+        )
+
+        mask_desc = stills.import_mask(_png_bytes(Image.new("L", (32, 32), 255)))
+        sm = {"file": mask_desc, "feather_px": 6, "dilation_px": 2, "invert": False}
+        masked_rec = stacks.patch_digest_record({**patch, "spatial_mask": sm}, entry)
+        self.assertIn("spatial_mask", masked_rec)
+        self.assertEqual(masked_rec["spatial_mask"], stacks._spatial_mask_stamp(sm))
 
 
 if __name__ == "__main__":

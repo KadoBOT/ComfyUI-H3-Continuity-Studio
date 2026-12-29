@@ -596,10 +596,14 @@ def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None
     ordered = sorted(keyframes, key=lambda kf: kf["frame"])
     f = float(ordered[0]["frame"]) if frame is None else float(frame)
 
+    def _kf_num(kf: dict, field: str, default: float) -> float:
+        raw = kf.get(field)
+        return float(raw) if _is_number(raw) else default
+
     def _active_file_up_to(idx: int) -> dict:
         for i in range(idx, -1, -1):
             override = ordered[i].get("file")
-            if override is not None:
+            if isinstance(override, dict):
                 return override
         return base_file
 
@@ -607,22 +611,22 @@ def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None
         kf = ordered[0]
         return {
             "file": _active_file_up_to(0),
-            "tx": float(kf.get("tx", 0.0)),
-            "ty": float(kf.get("ty", 0.0)),
-            "sx": float(kf.get("sx", 1.0)),
-            "sy": float(kf.get("sy", 1.0)),
-            "rot_deg": float(kf.get("rot_deg", 0.0)),
+            "tx": _kf_num(kf, "tx", 0.0),
+            "ty": _kf_num(kf, "ty", 0.0),
+            "sx": _kf_num(kf, "sx", 1.0),
+            "sy": _kf_num(kf, "sy", 1.0),
+            "rot_deg": _kf_num(kf, "rot_deg", 0.0),
         }
     if f >= float(ordered[-1]["frame"]):
         last_idx = len(ordered) - 1
         kf = ordered[last_idx]
         return {
             "file": _active_file_up_to(last_idx),
-            "tx": float(kf.get("tx", 0.0)),
-            "ty": float(kf.get("ty", 0.0)),
-            "sx": float(kf.get("sx", 1.0)),
-            "sy": float(kf.get("sy", 1.0)),
-            "rot_deg": float(kf.get("rot_deg", 0.0)),
+            "tx": _kf_num(kf, "tx", 0.0),
+            "ty": _kf_num(kf, "ty", 0.0),
+            "sx": _kf_num(kf, "sx", 1.0),
+            "sy": _kf_num(kf, "sy", 1.0),
+            "rot_deg": _kf_num(kf, "rot_deg", 0.0),
         }
 
     for i in range(len(ordered) - 1):
@@ -634,21 +638,26 @@ def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None
             if f == fb:
                 return {
                     "file": _active_file_up_to(i + 1),
-                    "tx": float(kf_b.get("tx", 0.0)),
-                    "ty": float(kf_b.get("ty", 0.0)),
-                    "sx": float(kf_b.get("sx", 1.0)),
-                    "sy": float(kf_b.get("sy", 1.0)),
-                    "rot_deg": float(kf_b.get("rot_deg", 0.0)),
+                    "tx": _kf_num(kf_b, "tx", 0.0),
+                    "ty": _kf_num(kf_b, "ty", 0.0),
+                    "sx": _kf_num(kf_b, "sx", 1.0),
+                    "sy": _kf_num(kf_b, "sy", 1.0),
+                    "rot_deg": _kf_num(kf_b, "rot_deg", 0.0),
                 }
             span = fb - fa
             t = 0.0 if span <= 0.0 else (f - fa) / span
+            tx_a, tx_b = _kf_num(kf_a, "tx", 0.0), _kf_num(kf_b, "tx", 0.0)
+            ty_a, ty_b = _kf_num(kf_a, "ty", 0.0), _kf_num(kf_b, "ty", 0.0)
+            sx_a, sx_b = _kf_num(kf_a, "sx", 1.0), _kf_num(kf_b, "sx", 1.0)
+            sy_a, sy_b = _kf_num(kf_a, "sy", 1.0), _kf_num(kf_b, "sy", 1.0)
+            rot_a, rot_b = _kf_num(kf_a, "rot_deg", 0.0), _kf_num(kf_b, "rot_deg", 0.0)
             return {
                 "file": _active_file_up_to(i),
-                "tx": float(kf_a.get("tx", 0.0)) + t * (float(kf_b.get("tx", 0.0)) - float(kf_a.get("tx", 0.0))),
-                "ty": float(kf_a.get("ty", 0.0)) + t * (float(kf_b.get("ty", 0.0)) - float(kf_a.get("ty", 0.0))),
-                "sx": float(kf_a.get("sx", 1.0)) + t * (float(kf_b.get("sx", 1.0)) - float(kf_a.get("sx", 1.0))),
-                "sy": float(kf_a.get("sy", 1.0)) + t * (float(kf_b.get("sy", 1.0)) - float(kf_a.get("sy", 1.0))),
-                "rot_deg": float(kf_a.get("rot_deg", 0.0)) + t * (float(kf_b.get("rot_deg", 0.0)) - float(kf_a.get("rot_deg", 0.0))),
+                "tx": tx_a + t * (tx_b - tx_a),
+                "ty": ty_a + t * (ty_b - ty_a),
+                "sx": sx_a + t * (sx_b - sx_a),
+                "sy": sy_a + t * (sy_b - sy_a),
+                "rot_deg": rot_a + t * (rot_b - rot_a),
             }
 
     return {
