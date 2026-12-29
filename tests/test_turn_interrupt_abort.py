@@ -316,7 +316,16 @@ class TurnInterruptAbortTests(unittest.TestCase):
                     self.assertGreater(story_vram._ACTIVE_AI_CALLS, 0)
                     self.assertFalse(story_vram._AI_IDLE.is_set())
 
-                    # Start a release in the background; it must wait on _AI_IDLE until abort drains it.
+                    # Launch release while gen_task is still in flight holding _AI_IDLE;
+                    # it must block on _AI_IDLE until turn interruption drains the active call.
+                    story_vram.mark_resident(base_url, "qwen3-local")
+                    release_task = asyncio.create_task(
+                        story_vram._perform_release("next GPU prompt", interruptible=False)
+                    )
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(release_task.done(), "_perform_release should wait while _AI_IDLE is unset")
+                    self.assertFalse(unload_called.is_set())
+
                     t0 = time.monotonic()
                     turn.interrupted.set()
 
@@ -331,16 +340,101 @@ class TurnInterruptAbortTests(unittest.TestCase):
                     self.assertEqual(len(ended_ids), 1)
                     self.assertEqual(story_vram.TURNS, {})
 
-                    # Release gate can now proceed immediately without waiting for REQUEST_SECONDS.
-                    released = await asyncio.wait_for(
-                        story_vram._perform_release("next GPU prompt", interruptible=False),
-                        timeout=1.0,
-                    )
+                    # Concurrent release task now unblocks and completes unload immediately.
+                    released = await asyncio.wait_for(release_task, timeout=1.0)
                     self.assertTrue(released)
                     self.assertTrue(unload_called.is_set())
                     self.assertIsNone(story_vram.get_resident())
             finally:
                 await runner.cleanup()
+
+        asyncio.run(scenario())
+
+    def test_generate_via_http_aborts_real_socket_before_response_headers_within_250ms(self):
+        """Interrupting during prompt prefill (before HTTP response headers arrive) aborts < 250 ms and closes TCP."""
+
+        async def scenario():
+            request_started = asyncio.Event()
+            client_disconnected = asyncio.Event()
+
+            async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+                try:
+                    header_bytes = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=2.0)
+                    content_length = 0
+                    for line in header_bytes.decode("latin1").split("\r\n"):
+                        if line.lower().startswith("content-length:"):
+                            content_length = int(line.split(":", 1)[1].strip())
+                            break
+                    if content_length > 0:
+                        await asyncio.wait_for(reader.readexactly(content_length), timeout=2.0)
+                    request_started.set()
+                    # Stall before sending any HTTP response headers (simulating prompt prefill);
+                    # wait until the client tears down the TCP socket.
+                    while True:
+                        chunk = await reader.read(1)
+                        if not chunk:
+                            break
+                except (ConnectionResetError, asyncio.CancelledError, OSError):
+                    pass
+                finally:
+                    client_disconnected.set()
+                    writer.close()
+                    with contextlib.suppress(Exception):
+                        await writer.wait_closed()
+
+            server = await asyncio.start_server(handle_client, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            base_url = f"http://127.0.0.1:{port}/v1"
+
+            turn = story_vram.Turn()
+            turn.ready.set()
+            turn.owns_gpu.set()
+            ended_ids = []
+
+            async def fake_take_turn(comfy, write_id, report):
+                story_vram.TURNS[write_id] = turn
+                return turn
+
+            def fake_end_turn(comfy, write_id):
+                ended_ids.append(write_id)
+                story_vram.TURNS.pop(write_id, None)
+                turn.over.set()
+
+            settings = {
+                "base_url": base_url,
+                "model": "qwen3-local",
+                "pictures": False,
+                "thinking": "off",
+                "preferred_backend": "http",
+            }
+            try:
+                with (
+                    mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn),
+                    mock.patch.object(story_vram, "end_turn", side_effect=fake_end_turn),
+                ):
+                    gen_task = asyncio.create_task(
+                        story_backend.generate_text("sys", "usr", settings=settings, comfy=_FakeComfy())
+                    )
+                    await asyncio.wait_for(request_started.wait(), timeout=2.0)
+                    self.assertGreater(story_vram._ACTIVE_AI_CALLS, 0)
+                    self.assertFalse(story_vram._AI_IDLE.is_set())
+
+                    t0 = time.monotonic()
+                    turn.interrupted.set()
+
+                    with self.assertRaises(story_vram.TurnInterruptedError):
+                        await gen_task
+                    elapsed = time.monotonic() - t0
+
+                    self.assertLess(elapsed, 0.25, f"Pre-header abort took {elapsed:.3f}s, expected < 0.25s")
+                    await asyncio.wait_for(client_disconnected.wait(), timeout=1.0)
+                    self.assertEqual(story_vram._ACTIVE_AI_CALLS, 0)
+                    self.assertTrue(story_vram._AI_IDLE.is_set())
+                    self.assertEqual(len(ended_ids), 1)
+                    self.assertEqual(story_vram.TURNS, {})
+            finally:
+                server.close()
+                await server.wait_closed()
 
         asyncio.run(scenario())
 
@@ -424,6 +518,26 @@ class TurnInterruptAbortTests(unittest.TestCase):
             self.assertIsNone(story_vram.get_resident())
             self.assertEqual(story_vram._ACTIVE_AI_CALLS, 0)
             self.assertTrue(story_vram._AI_IDLE.is_set())
+
+            # Case 4: pre-connect ValueError / OSError in llm.complete must not mark _RESIDENT.
+            for exc in (ValueError("Invalid outbound URL"), OSError("Connection refused")):
+                _reset_story_vram()
+                turn_err = story_vram.Turn()
+
+                async def fake_take_turn_err(comfy, write_id, report, _turn=turn_err):
+                    story_vram.TURNS[write_id] = _turn
+                    return _turn
+
+                with (
+                    mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn_err),
+                    mock.patch.object(llm, "complete", side_effect=exc),
+                ):
+                    with self.assertRaises(type(exc)):
+                        await story_backend.generate_text("sys", "usr", settings=settings, comfy=_FakeComfy())
+
+                self.assertIsNone(story_vram.get_resident())
+                self.assertEqual(story_vram._ACTIVE_AI_CALLS, 0)
+                self.assertTrue(story_vram._AI_IDLE.is_set())
 
         asyncio.run(scenario())
 
@@ -687,6 +801,44 @@ class TurnInterruptAbortTests(unittest.TestCase):
             self.assertTrue(job.stopped)
             self.assertEqual(job.state, "failed")
             self.assertEqual(job.error, story_check.ENDED)
+
+        asyncio.run(scenario())
+
+    def test_image_descriptions_handle_returns_clean_json_note_on_turn_interrupt(self):
+        """image_descriptions.handle catches TurnInterruptedError and returns a clean JSON response with a note."""
+
+        async def scenario():
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
+                fh.write(_png_bytes())
+                img_path = fh.name
+            try:
+                body = {"purpose": image_descriptions.IDENTITY, "force": True, "settings": {}}
+                save_mock = mock.MagicMock()
+                with (
+                    mock.patch.object(
+                        image_descriptions,
+                        "source_file",
+                        return_value=(img_path, "sha256:test-image", None),
+                    ),
+                    mock.patch.object(image_descriptions, "lookup", return_value=None),
+                    mock.patch.object(image_descriptions, "save", new=save_mock),
+                    mock.patch.object(story_backend, "resolve_backend", return_value="http"),
+                    mock.patch.object(
+                        story_backend,
+                        "generate_text",
+                        new=mock.AsyncMock(side_effect=story_vram.TurnInterruptedError()),
+                    ),
+                ):
+                    result = await image_descriptions.handle(body)
+
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["description"]["source"], "sha256:test-image")
+                self.assertEqual(result["description"]["text"], "")
+                self.assertTrue(any(story_vram.ENDED in note for note in result["notes"]))
+                save_mock.assert_not_called()
+            finally:
+                if os.path.exists(img_path):
+                    os.unlink(img_path)
 
         asyncio.run(scenario())
 

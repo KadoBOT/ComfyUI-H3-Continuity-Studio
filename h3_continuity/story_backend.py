@@ -1131,6 +1131,9 @@ async def _generate_via_http(
                     changed = True
                 if not changed:
                     raise
+            except (ValueError, OSError):
+                reached = prev_reached
+                raise
     finally:
         if is_local:
             if reached:

@@ -20,7 +20,7 @@ import aiohttp
 import folder_paths
 from PIL import Image, ImageOps
 
-from . import llm, project_store, story_backend, story_keys, studio_db
+from . import llm, project_store, story_backend, story_keys, story_vram, studio_db
 
 _log = logging.getLogger(__name__)
 
@@ -302,7 +302,7 @@ async def handle(body):
             if current_source != source:
                 text = ""
                 raise ValueError("The image changed while it was being described; try again.")
-        except (llm.ChatError, ValueError, OSError) as error:
+        except (llm.ChatError, story_vram.TurnInterruptedError, ValueError, OSError) as error:
             notes.append(f"Could not describe the image: {error}")
         finally:
             if temp_copy and os.path.exists(temp_copy):
@@ -877,11 +877,12 @@ async def describe_continuity(
     """Extract structured camera-invariant continuity facts + conflicting preamble phrases from ready sources.
 
     Tries external `H3C_Story` vision providers first, then falls back to local ComfyUI `TextGenerateV2`
-    with an installed `qwen3.5_*` VL model. Always returns `{'facts': str, 'conflicting_phrases': list[str]}`.
+    with an installed `qwen3.5_*` VL model. Returns `{'facts': str, 'conflicting_phrases': list[str]}`
+    except when the active `H3C_StoryTurn` is interrupted, in which case `story_vram.TurnInterruptedError`
+    propagates immediately without trying fallbacks.
     """
     if not sources or not has_continuity_vision(workflow):
         return _empty_continuity()
-    from . import story_vram
     try:
         from . import still_continuity
         selected = list(sources[:2])
