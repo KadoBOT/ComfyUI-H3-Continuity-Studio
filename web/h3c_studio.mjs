@@ -717,7 +717,7 @@ const CSS = `
  .h3cx-bar .h3cx-library-nav { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
- .h3cx-references-slots-btn { display:none; }
+ .h3cx-studio .h3cx-references-bar .h3cx-references-slots-btn { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
@@ -3921,16 +3921,17 @@ export class Studio {
       editor.audioLanes.selectText();
       this.inspectorTarget = {kind:'text'};
     } else this.inspectorTarget = fallback;
-    this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
     const rawFocus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) || ['prepare', 'pictures', 'refmods'].includes(snapshot.page) ? snapshot.page : null);
     const focusRefTab = ['prepare', 'pictures', 'refmods'].includes(rawFocus) ? rawFocus : null;
     const focus = focusRefTab ? 'assets' : rawFocus;
+    const targetRefTab = focusRefTab ?? (['prepare', 'pictures', 'refmods'].includes(snapshot.referencesTab) ? snapshot.referencesTab : 'prepare');
+    this.referencesTab = targetRefTab;
+    this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
     if (FOCUS.includes(focus)) {
-      this.openFocus(focusRefTab ?? focus, {link, refreshCast: false});
-      if (focus === 'assets' && !focusRefTab) this.setReferencesTab(snapshot.referencesTab ?? 'prepare');
+      this.openFocus(focus === 'assets' ? targetRefTab : focus, {link, refreshCast: false});
     } else {
-      this.setReferencesTab(snapshot.referencesTab ?? 'prepare');
       this.backToViewer();
+      this.setReferencesTab(targetRefTab);
     }
     this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
@@ -6805,12 +6806,12 @@ export class Studio {
     this.restore(this.borrowed);
     this.borrowed = [];
     if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = false;
-    this.setReferencesTab('prepare');
     this.endLive();
     this.setScreen();
     const editor = this.host?.editor;
     editor?.setLaneView();
     this.host = null;
+    this.setReferencesTab('prepare');
     this.emptyImportMismatch = null;
     this.closeExportMenu?.();
     this.closeGrabFrameMenu?.();

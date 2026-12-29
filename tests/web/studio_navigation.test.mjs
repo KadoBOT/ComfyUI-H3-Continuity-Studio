@@ -1063,6 +1063,7 @@ test('Studio borrows and restores ReferencePreparationPanel with real TimelineEd
     prompt: '',
     boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1}],
   });
+  let catalogCalls = 0;
   const host = {
     read: () => stored,
     write: (text) => { stored = text; },
@@ -1079,7 +1080,7 @@ test('Studio borrows and restores ReferencePreparationPanel with real TimelineEd
     node: {id: 1, widgets: [], inputs: []},
     hasVideo: () => true,
     sequenceName: () => 'test',
-    referenceCatalog: async () => [],
+    referenceCatalog: async () => { catalogCalls += 1; return []; },
     referenceContext: () => 'fixture',
     history: {endGroup() {}},
   };
@@ -1108,6 +1109,8 @@ test('Studio borrows and restores ReferencePreparationPanel with real TimelineEd
   const snap = studio.snapshot();
   assert.equal(snap.focusPage, 'assets');
   assert.equal(snap.referencesTab, 'refmods');
+  assert.equal(prepRoot.open, false, 'Opening refmods does not expand preparation.root');
+  assert.equal(catalogCalls, 0, 'Opening refmods does not invoke referenceCatalog');
 
   studio.close();
   assert.equal(prepRoot.parentNode, editor.root, 'Studio.close() restores referencePreparation back to editor.root');
@@ -1116,10 +1119,25 @@ test('Studio borrows and restores ReferencePreparationPanel with real TimelineEd
     true,
     'Studio.close() restores referencePreparation in its original DOM position before pictures.root',
   );
+  assert.equal(prepRoot.open, false, 'Studio.close() from refmods does not expand preparation.root on the restored node');
+  assert.equal(catalogCalls, 0, 'Studio.close() from refmods does not trigger a spurious referenceCatalog() fetch');
+  assert.equal(studio._boundCastPrepRoot, null, 'Studio.close() detaches _boundCastPrepRoot listener');
   assert.equal(studio.referencesPrepareEmpty.hidden, false, 'Empty fallback note is restored on giveBack()');
   assert.equal(studio.referencesTab, 'prepare', 'referencesTab resets to prepare on giveBack()');
 
   studio.open(host);
+  studio.restoreSnapshot(snap);
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'refmods');
+  assert.equal(prepRoot.open, false, 'Restoring a saved refmods snapshot does not spuriously expand preparation.root');
+  assert.equal(catalogCalls, 0, 'Restoring a saved refmods snapshot does not trigger referenceCatalog()');
+
+  studio.restoreSnapshot({libraryPage: 'assets', focusPage: 'assets', referencesTab: 'pictures'});
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'pictures');
+  assert.equal(prepRoot.open, false, 'Restoring a saved pictures snapshot does not spuriously expand preparation.root');
+  assert.equal(catalogCalls, 0, 'Restoring a saved pictures snapshot does not trigger referenceCatalog()');
+
   studio.restoreSnapshot({focusPage: 'prepare'});
   assert.equal(studio.focusPage, 'assets');
   assert.equal(studio.referencesTab, 'prepare');
@@ -1147,8 +1165,8 @@ test('References CSS hides nested details chrome, bindTablist skips disabled tab
   assert.match(css, /\.h3cx-page\[data-page=assets\]\s+\.h3cx-page\s*>\s*details\s*>\s*summary\s*\{\s*display:\s*none\s*\}/);
   assert.doesNotMatch(css, /\.h3cx-page\[data-page=assets\]\s*>\s*\.h3cx-page\s*>\s*details/);
 
-  // 2. Mobile media query hides .h3cx-references-slots-btn
-  assert.match(css, /@media\s+\(max-width:600px\),\s*\(max-width:1100px\)\s+and\s+\(max-height:500px\)\s*\{[\s\S]*?\.h3cx-references-slots-btn\s*\{\s*display:\s*none;\s*\}/);
+  // 2. Mobile media query hides .h3cx-references-slots-btn with (0,3,0) specificity
+  assert.match(css, /@media\s+\(max-width:600px\),\s*\(max-width:1100px\)\s+and\s+\(max-height:500px\)\s*\{[\s\S]*?\.h3cx-studio\s+\.h3cx-references-bar\s+\.h3cx-references-slots-btn\s*\{\s*display:\s*none;\s*\}/);
 
   // 3. bindTablist keyboard nav stops propagation and skips disabled tabs
   studio.referencesTabButtons.pictures.disabled = true;
