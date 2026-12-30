@@ -1,8 +1,11 @@
 """Unit and regression tests for the shared stat-keyed asset SHA-256 LRU cache."""
 
 import hashlib
+import importlib
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +14,26 @@ from h3_continuity.timeline_api import assets as assets_mod
 from h3_continuity.timeline_api import service as service_mod
 from h3_continuity.timeline_api.contracts import APIError, canonical
 from h3_continuity.timeline_api.records import Records
+
+
+def _register_artifact(records, rec_root, payload, *, ext=".mp4", artifact_id=None):
+    checksum = hashlib.sha256(payload).hexdigest()
+    blob = rec_root / "artifacts" / f"{checksum}{ext}"
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(payload)
+
+    identifier = artifact_id or ("artifact_" + checksum[:16])
+    record = {
+        "api_version": 1,
+        "id": identifier,
+        "sha256": checksum,
+        "size": len(payload),
+        "filename": f"clip{ext}",
+        "blob": f"artifacts/{checksum}{ext}",
+        "download_url": f"/h3c/api/v1/artifacts/{identifier}/download",
+    }
+    records.put_immutable_blob_record("artifact", record)
+    return identifier, blob
 
 
 def _register_audio_asset(records, rec_root, inp_root, payload):
@@ -60,6 +83,47 @@ class AssetHashCacheTest(unittest.TestCase):
     def tearDown(self):
         with assets_mod._FILE_HASH_LOCK:
             assets_mod._FILE_HASH_CACHE.clear()
+
+    def _load_artifacts(self):
+        existing = sys.modules.get("h3_continuity.timeline_api.artifacts")
+        if existing is not None:
+            return existing, existing.Artifacts(self.records, self.out_root)
+
+        import h3_continuity
+        import h3_continuity.timeline_api as timeline_api_pkg
+
+        before_modules = set(sys.modules)
+        before_h3_attrs = dict(h3_continuity.__dict__)
+        before_tapi_attrs = dict(timeline_api_pkg.__dict__)
+
+        stubbed = {}
+        for mod_name in ("h3_continuity.audio_tracks", "h3_continuity.nodes", "h3_continuity.store"):
+            if mod_name not in sys.modules:
+                stubbed[mod_name] = types.ModuleType(mod_name)
+        if "h3_continuity.timeline_api.planning" not in sys.modules:
+            planning_stub = types.ModuleType("h3_continuity.timeline_api.planning")
+            planning_stub.media_units = lambda *a, **kw: []
+            planning_stub.native_status = lambda *a, **kw: {}
+            stubbed["h3_continuity.timeline_api.planning"] = planning_stub
+
+        def _restore():
+            for mod_name in set(sys.modules) - before_modules:
+                if mod_name == "h3_continuity" or mod_name.startswith("h3_continuity."):
+                    sys.modules.pop(mod_name, None)
+            for pkg, before_attrs in (
+                (h3_continuity, before_h3_attrs),
+                (timeline_api_pkg, before_tapi_attrs),
+            ):
+                for attr in set(pkg.__dict__) - set(before_attrs):
+                    delattr(pkg, attr)
+                for attr, val in before_attrs.items():
+                    if pkg.__dict__.get(attr) is not val:
+                        setattr(pkg, attr, val)
+
+        self.addCleanup(_restore)
+        sys.modules.update(stubbed)
+        mod = importlib.import_module("h3_continuity.timeline_api.artifacts")
+        return mod, mod.Artifacts(self.records, self.out_root)
 
     def test_repeated_path_and_resolve_hash_each_file_once(self):
         asset_id, orig, _native = _register_audio_asset(
@@ -236,6 +300,87 @@ class AssetHashCacheTest(unittest.TestCase):
             installed = self.assets._install(source, self.inp_root, Path("h3_api/audio") / f"{checksum}.wav", checksum)
             self.assertEqual(installed, dest.resolve())
             self.assertEqual(spy.call_count, 1)
+
+    def test_repeated_artifact_path_hashes_file_once(self):
+        artifacts_mod, artifacts = self._load_artifacts()
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"stable-artifact-payload" * 256
+        )
+
+        with mock.patch.object(assets_mod, "file_hash", wraps=assets_mod.file_hash) as assets_spy, \
+             mock.patch.object(artifacts_mod, "file_hash", wraps=artifacts_mod.file_hash) as artifacts_spy:
+            self.assertEqual(artifacts.path(artifact_id), blob.resolve())
+            self.assertEqual(assets_spy.call_count, 1)
+            self.assertEqual(artifacts_spy.call_count, 0)
+
+            # Subsequent Artifacts.path calls hit the shared stat-keyed cache.
+            for _ in range(5):
+                self.assertEqual(artifacts.path(artifact_id), blob.resolve())
+            self.assertEqual(assets_spy.call_count, 1)
+            self.assertEqual(artifacts_spy.call_count, 0)
+
+    def test_modified_artifact_bytes_raise_artifact_corrupt(self):
+        _artifacts_mod, artifacts = self._load_artifacts()
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"original-artifact-bytes-v1"
+        )
+
+        # Prime cache.
+        self.assertEqual(artifacts.path(artifact_id), blob.resolve())
+
+        # Tamper with artifact bytes and bump mtime_ns.
+        blob.write_bytes(b"tampered-artifact-bytes-v2")
+        st = os.stat(blob)
+        os.utime(blob, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        with self.assertRaises(APIError) as ctx:
+            artifacts.path(artifact_id)
+        self.assertEqual(ctx.exception.code, "artifact_corrupt")
+        self.assertEqual(ctx.exception.status, 500)
+
+    def test_deleted_artifact_file_raises_artifact_corrupt(self):
+        _artifacts_mod, artifacts = self._load_artifacts()
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"deletable-artifact-bytes"
+        )
+
+        # Prime cache.
+        self.assertEqual(artifacts.path(artifact_id), blob.resolve())
+
+        # Deleting artifact file must still raise artifact_corrupt (500).
+        blob.unlink()
+        with self.assertRaises(APIError) as ctx:
+            artifacts.path(artifact_id)
+        self.assertEqual(ctx.exception.code, "artifact_corrupt")
+        self.assertEqual(ctx.exception.status, 500)
+
+    def test_snapshot_collision_check_remains_uncached(self):
+        artifacts_mod, artifacts = self._load_artifacts()
+        payload = b"TITLE: Test Sequence\n001  AX       V     C        00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00\n"
+        checksum = hashlib.sha256(payload).hexdigest()
+
+        source = self.out_root / "export.edl"
+        source.write_bytes(payload)
+        dest = self.rec_root / "artifacts" / f"{checksum}.edl"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+
+        # Prime the shared cache for both source and colliding destination blob.
+        self.assertEqual(assets_mod.cached_file_hash(source), checksum)
+        self.assertEqual(assets_mod.cached_file_hash(dest), checksum)
+
+        project = {"id": "proj_1", "revision": 1, "profile_sha256": "a" * 64}
+        job = {"id": "job_1", "created": "2026-12-30T00:00:00Z"}
+        descriptor = {"type": "output", "subfolder": "", "filename": "export.edl"}
+
+        # Artifacts.snapshot must call uncached file_hash on source and destination collision.
+        with mock.patch.object(artifacts_mod, "file_hash", wraps=artifacts_mod.file_hash) as file_hash_spy, \
+             mock.patch.object(artifacts_mod, "cached_file_hash", wraps=artifacts_mod.cached_file_hash) as cached_spy:
+            record = artifacts.snapshot(project, job, descriptor, expected_frames=24, kind="edl")
+            self.assertEqual(record["sha256"], checksum)
+            self.assertEqual(cached_spy.call_count, 0)
+            self.assertEqual(file_hash_spy.call_count, 2)
+            called_paths = [Path(call.args[0]).resolve() for call in file_hash_spy.call_args_list]
+            self.assertEqual(called_paths, [source.resolve(), dest.resolve()])
 
 
 if __name__ == "__main__":

@@ -7147,17 +7147,25 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 (prune_dir / f"step_{s:04d}.state.pt").write_bytes(b"s")
             (prune_dir / "step_0099.safetensors").write_bytes(b"orphan")
             (prune_dir / "best.safetensors").write_bytes(b"best")
+            (prune_dir / "best_step_0008.safetensors").write_bytes(b"best8")
+            (prune_dir / "best_step_0016.safetensors").write_bytes(b"best16")
+            (prune_dir / "best_step_0099.safetensors").write_bytes(b"future_best")
 
-            kept = train_mod._prune_step_checkpoints(prune_dir, keep_recent=2, current_step=16)
+            kept = train_mod._prune_step_checkpoints(
+                prune_dir, keep_recent=2, current_step=16, committed_best_step=16
+            )
             self.assertEqual(kept, [8, 16])
             self.assertFalse((prune_dir / "step_0048.safetensors").exists())
             self.assertFalse((prune_dir / "step_0064.state.pt").exists())
             self.assertFalse((prune_dir / "step_0099.safetensors").exists())
+            self.assertFalse((prune_dir / "best_step_0008.safetensors").exists())
+            self.assertFalse((prune_dir / "best_step_0099.safetensors").exists())
             self.assertTrue((prune_dir / "step_0008.safetensors").is_file())
             self.assertTrue((prune_dir / "step_0016.state.pt").is_file())
             self.assertTrue((prune_dir / "best.safetensors").is_file())
+            self.assertTrue((prune_dir / "best_step_0016.safetensors").is_file())
 
-            # 2) Fresh re-run in an existing output_dir clears stale step_0048/0064/best.safetensors/latest.json
+            # 2) Fresh re-run in an existing output_dir clears stale step_0048/0064/best.safetensors/best_step_*/latest.json
             ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
             recipe = self._make_fast_dit_recipe(steps=2, checkpoint_every=1, eval_every=2)
             plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
@@ -7171,6 +7179,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 (ckpt_dir / f"step_{s:04d}.state.pt").write_bytes(b"stale_s")
             (ckpt_dir / "step_0099.safetensors").write_bytes(b"orphan")
             (ckpt_dir / "best.safetensors").write_bytes(b"stale_best")
+            (ckpt_dir / "best_step_0048.safetensors").write_bytes(b"stale_best_step")
             (ckpt_dir / "latest.json").write_text('{"step": 64}\n', encoding="utf-8")
 
             orig_check = train_mod._check_dit_lora_regression
@@ -7204,6 +7213,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertIsNone(summary["best_step"])
             self.assertIsNone(summary["best_checkpoint"])
             self.assertFalse((ckpt_dir / "best.safetensors").exists())
+            self.assertFalse((ckpt_dir / "best_step_0048.safetensors").exists())
             self.assertFalse((ckpt_dir / "step_0048.safetensors").exists())
             self.assertFalse((ckpt_dir / "step_0064.safetensors").exists())
             latest_meta = json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))
@@ -7452,9 +7462,13 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Cannot resume checkpoint at step 2"):
                     train_mod.train_dit_lora(recipe_1, plan, ds_path, dir_a, resume="latest")
 
-            # 4) Mismatched best.safetensors metadata clears restored best_step and removes stale file
+            # 4) Mismatched best checkpoint metadata clears restored best_step and removes stale file
             dir_c = tmp_dir / "dir_c"
+            src_best_step = dir_a / "checkpoints" / "best_step_0002.safetensors"
             save_file({"dummy": torch.zeros(1)}, str(src_best), metadata={"recipe": "wrong_recipe", "best_step": "2"})
+            save_file(
+                {"dummy": torch.zeros(1)}, str(src_best_step), metadata={"recipe": "wrong_recipe", "best_step": "2"}
+            )
             with (
                 contextlib.redirect_stderr(io.StringIO()),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
@@ -7479,7 +7493,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertEqual(metrics_c["_checkpoint_summary"]["exported_source"], "final")
             self.assertFalse((dir_c / "checkpoints" / "best.safetensors").exists())
 
-            # 5) Changed eval geometry on resume discards prior best_step/best_metrics
+            # 5) Changed eval geometry on resume discards prior best_step/best_metrics and clears eval_history
             dir_d = tmp_dir / "dir_d"
             recipe_geom = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
             recipe_geom.evaluation["eval_sigmas"] = [0.25, 0.75]
@@ -7504,6 +7518,309 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 )
             self.assertIsNone(metrics_d["_checkpoint_summary"]["best_step"])
             self.assertEqual(metrics_d["_checkpoint_summary"]["exported_source"], "final")
+            self.assertEqual(
+                [e["step"] for e in metrics_d["_checkpoint_summary"]["eval_history"]],
+                [4],
+            )
+
+    def test_preemption_between_new_best_and_checkpoint_recovers_committed_best_and_prunes_obsolete(self) -> None:
+        import contextlib
+        import io
+        from safetensors import safe_open
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=1)
+            plan = train_cfg.resolve_runtime_plan(recipe_4, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_4.model["target_blocks"]]
+            orig_check = train_mod._check_dit_lora_regression
+
+            # 1) Step 2 commits best_step=2; step 3 writes a new better best_step_0003 and overwrites best.safetensors,
+            #    then preempts before step 4 checkpoint.
+            out_preempt = tmp_dir / "preempt_out"
+            eval_calls = {"n": 0}
+            orig_atomic_copy = train_mod._atomic_copy_file
+
+            def _scripted_preempt_check(b, a):
+                eval_calls["n"] += 1
+                if eval_calls["n"] == 1:
+                    # Step 1: regress (no best yet)
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = float(b[k]) + 0.5
+                elif eval_calls["n"] == 2:
+                    # Step 2: improve (commits best_step=2 at step 2 checkpoint)
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = max(0.0, float(b[k]) - 0.1)
+                elif eval_calls["n"] == 3:
+                    # Step 3: improve further -> writes best_step_0003 and overwrites best.safetensors
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = max(0.0, float(b[k]) - 0.2)
+                return orig_check(b, a)
+
+            def _crash_after_step3_best_copy(src: Path, dst: Path) -> None:
+                orig_atomic_copy(src, dst)
+                if src.name == "best_step_0003.safetensors" and dst.name == "best.safetensors":
+                    raise RuntimeError("simulated preemption after step 3 best snapshot")
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_scripted_preempt_check),
+                mock.patch.object(train_mod, "_atomic_copy_file", side_effect=_crash_after_step3_best_copy),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated preemption after step 3"):
+                    train_mod.train_dit_lora(
+                        recipe_4, plan, ds_path, out_preempt, checkpoint_every=2, eval_every=1
+                    )
+
+            ckpt_dir = out_preempt / "checkpoints"
+            best2_path = ckpt_dir / "best_step_0002.safetensors"
+            best3_path = ckpt_dir / "best_step_0003.safetensors"
+            best_path = ckpt_dir / "best.safetensors"
+            self.assertTrue(best2_path.is_file())
+            self.assertTrue(best3_path.is_file())
+            self.assertTrue(best_path.is_file())
+            with safe_open(str(best_path), framework="pt", device="cpu") as fh:
+                self.assertEqual((fh.metadata() or {}).get("best_step"), "3")
+            step2_best_bytes = best2_path.read_bytes()
+
+            # Resume from latest (step 2) while steps 3..4 regress -> recovers step 2 best and removes uncommitted step 3
+            def _regress_all(b, a):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = float(b[k]) + 0.5
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                res_out, res_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, out_preempt, checkpoint_every=2, eval_every=1, resume="latest"
+                )
+
+            self.assertEqual(res_metrics["_checkpoint_summary"]["best_step"], 2)
+            self.assertEqual(res_metrics["_checkpoint_summary"]["exported_source"], "best")
+            self.assertTrue(best2_path.is_file())
+            self.assertFalse(best3_path.exists())
+            self.assertEqual(best_path.read_bytes(), step2_best_bytes)
+            self.assertEqual(res_out.read_bytes(), step2_best_bytes)
+
+            # 2) Committing a newer best at step 4 prunes obsolete best_step_0002.safetensors
+            out_prune = tmp_dir / "prune_best_out"
+            prune_eval_calls = {"n": 0}
+
+            def _improve_each_eval(b, a):
+                prune_eval_calls["n"] += 1
+                delta = 0.05 * prune_eval_calls["n"]
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = max(0.0, float(b[k]) - delta)
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_improve_each_eval),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, prune_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, out_prune, checkpoint_every=2, eval_every=2
+                )
+
+            self.assertEqual(prune_metrics["_checkpoint_summary"]["best_step"], 4)
+            self.assertFalse((out_prune / "checkpoints" / "best_step_0002.safetensors").exists())
+            self.assertTrue((out_prune / "checkpoints" / "best_step_0004.safetensors").is_file())
+
+            # 3) Legacy checkpoint directory (only best.safetensors, no best_step_0002.safetensors) remains resumable
+            legacy_dir = tmp_dir / "legacy_out"
+            shutil.copytree(out_preempt / "checkpoints", legacy_dir / "checkpoints")
+            (legacy_dir / "checkpoints" / "best_step_0002.safetensors").unlink()
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                legacy_out, legacy_metrics = train_mod.train_dit_lora(
+                    recipe_4,
+                    plan,
+                    ds_path,
+                    legacy_dir,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume=str(legacy_dir / "checkpoints" / "step_0002.state.pt"),
+                )
+            self.assertEqual(legacy_metrics["_checkpoint_summary"]["best_step"], 2)
+            self.assertEqual(legacy_metrics["_checkpoint_summary"]["exported_source"], "best")
+            self.assertEqual(legacy_out.read_bytes(), step2_best_bytes)
+
+            # 4) Resuming with ckpt_best_step=None cleans up future uncommitted best_step_*.safetensors without failing
+            none_best_dir = tmp_dir / "none_best_out"
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, none_best_dir, checkpoint_every=2, eval_every=2)
+            future_uncommitted = none_best_dir / "checkpoints" / "best_step_0003.safetensors"
+            future_uncommitted.write_bytes(b"uncommitted_future_best")
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, none_best_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, none_best_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertIsNone(none_best_metrics["_checkpoint_summary"]["best_step"])
+            self.assertFalse(future_uncommitted.exists())
+
+    def test_resume_eval_geometry_change_clears_incompatible_eval_history(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            out_dir = tmp_dir / "geom_out"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m1 = train_mod.train_dit_lora(recipe_2, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
+            self.assertEqual([e["step"] for e in m1["_checkpoint_summary"]["eval_history"]], [2])
+
+            recipe_4_new_geom = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_4_new_geom.evaluation["eval_sigmas"] = [0.25, 0.75]
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m2 = train_mod.train_dit_lora(
+                    recipe_4_new_geom, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertEqual([e["step"] for e in m2["_checkpoint_summary"]["eval_history"]], [4])
+
+    def test_checkpoint_load_and_resume_reject_lora_alpha_mismatch(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            recipe = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+            target_projs = [str(p) for p in recipe.model["target_projections"]]
+            rank = int(recipe.model["lora_rank"])
+            alpha = float(recipe.model.get("lora_alpha", rank))
+
+            # 1) Direct _load_dit_lora_checkpoint rejects mismatched lora_alpha
+            weights_path = tmp_dir / "step_0002.safetensors"
+            state_path = tmp_dir / "step_0002.state.pt"
+            modules = {
+                (b, p): (torch.randn(rank, 24), torch.randn(24, rank), alpha)
+                for b in target_blocks
+                for p in target_projs
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules, dtype="float32"), str(weights_path))
+            torch.save(
+                {
+                    "format": "h3_dit_lora_checkpoint_v1",
+                    "recipe_name": recipe.name,
+                    "target_blocks": target_blocks,
+                    "target_projections": target_projs,
+                    "lora_rank": rank,
+                    "lora_alpha": alpha * 2.0,
+                },
+                str(state_path),
+            )
+            with self.assertRaisesRegex(ValueError, "lora_alpha mismatch"):
+                train_mod._load_dit_lora_checkpoint(
+                    weights_path,
+                    state_path,
+                    recipe=recipe,
+                    target_blocks=target_blocks,
+                    target_projs=target_projs,
+                    rank=rank,
+                    alpha=alpha,
+                )
+
+            # 2) End-to-end resume rejects a checkpoint saved with a different lora_alpha
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            out_dir = tmp_dir / "alpha_out"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
+
+            recipe_diff_alpha = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_diff_alpha.model["lora_alpha"] = alpha * 2.0
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "lora_alpha mismatch"):
+                    train_mod.train_dit_lora(
+                        recipe_diff_alpha, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                    )
 
     def test_empty_validation_split_fails_gate_with_explicit_reason(self) -> None:
         import contextlib
@@ -7670,6 +7987,516 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("failed regression gate", pkg_stderr.getvalue())
             self.assertFalse(manifest_path.exists())
+
+
+class SafetensorsDirectSlicingTests(unittest.TestCase):
+    @staticmethod
+    def _assert_non_negative_slice_item(item) -> None:
+        parts = item if isinstance(item, tuple) else (item,)
+        for part in parts:
+            if isinstance(part, int):
+                if part < 0:
+                    raise AssertionError(f"Negative int index {part} passed to PySafeSlice: {item!r}")
+            elif isinstance(part, slice):
+                for bound in (part.start, part.stop, part.step):
+                    if bound is not None and bound < 0:
+                        raise AssertionError(f"Negative slice bound {bound} passed to PySafeSlice: {item!r}")
+
+    def test_h3c_bundle_and_raw_sequence_use_get_slice_never_get_tensor_and_match_baseline(self) -> None:
+        from collections import Counter
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        get_slice_calls: list[tuple[str, str]] = []
+        get_tensor_calls: list[tuple[str, str]] = []
+        slice_reads: list[tuple[str, str]] = []
+        assert_non_neg = self._assert_non_negative_slice_item
+
+        class _SpySlice:
+            def __init__(self, inner, path: str, key: str) -> None:
+                self._inner = inner
+                self._path = path
+                self._key = key
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                assert_non_neg(item)
+                slice_reads.append((self._path, self._key))
+                return self._inner[item]
+
+        class _SpySafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._filename = str(filename)
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                get_slice_calls.append((self._filename, key))
+                return _SpySlice(self._handle.get_slice(key), self._filename, key)
+
+            def get_tensor(self, key: str):
+                get_tensor_calls.append((self._filename, key))
+                return self._handle.get_tensor(key)
+
+        real_build_pair = train_ds._build_continuation_pair
+        seen_pair_sample_keys: list[set[str]] = []
+
+        def _spy_build_pair(**kwargs):
+            seen_pair_sample_keys.append(set(kwargs["prev_sample"].keys()))
+            seen_pair_sample_keys.append(set(kwargs["curr_sample"].keys()))
+            return real_build_pair(**kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) H3C bundle covering used lineage_parent (batch>1, fp32), unused lineage_parent
+            #    (Pass 1 metadata only, rejected in Pass 2 by spatial mismatch -> 0 slice_reads),
+            #    win_end <= t_keep (fp16), win_end > t_keep (bf16), and missing "video" key.
+            bundle_dir = tmp_path / "h3c_bundle"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True)
+
+            torch.manual_seed(1234)
+            t_parent = torch.randn(2, 24, 27, 32, 48, dtype=torch.float32)
+            t_unused_parent = torch.randn(1, 24, 27, 32, 32, dtype=torch.float16)
+            t_curr1 = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
+            t_curr2 = torch.randn(1, 24, 32, 32, 48, dtype=torch.bfloat16)
+            t_curr_mismatch = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
+
+            p_parent = samples_dir / "0000_parent.safetensors"
+            p_unused_parent = samples_dir / "0000b_unused_parent.safetensors"
+            p_curr1 = samples_dir / "0001_seg_0001.safetensors"
+            p_curr2 = samples_dir / "0002_seg_0002.safetensors"
+            p_curr_mismatch = samples_dir / "0002b_seg_mismatch.safetensors"
+            p_missing = samples_dir / "0003_no_video.safetensors"
+
+            save_file({"video": t_parent}, str(p_parent))
+            save_file({"video": t_unused_parent}, str(p_unused_parent))
+            save_file({"video": t_curr1}, str(p_curr1))
+            save_file({"video": t_curr2}, str(p_curr2))
+            save_file({"video": t_curr_mismatch}, str(p_curr_mismatch))
+            save_file({"other": torch.zeros(1, 4)}, str(p_missing))
+
+            manifest_records = [
+                {
+                    "sample_id": "0000_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000",
+                    "created": "2026-08-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0000b_unused_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000b",
+                    "created": "2026-08-01T10:00:30Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000b_unused_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0001_seg_0001",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "created": "2026-08-01T10:01:00Z",
+                    "carried_from": "2026-08-01T10:00:00Z",
+                    "context_frames": 22,  # ctx_tok=7, win_end=17 <= t_keep(17)
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0001_seg_0001.safetensors"},
+                },
+                {
+                    "sample_id": "0002_seg_0002",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "created": "2026-08-01T10:02:00Z",
+                    "carried_from": "2026-08-01T10:01:00Z",
+                    "context_frames": 40,  # ctx_tok=13, win_end=22 > t_keep(17)
+                    "frames": 107,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002_seg_0002.safetensors"},
+                },
+                {
+                    "sample_id": "0002b_seg_mismatch",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 3,
+                    "stem": "seg_0002b",
+                    "created": "2026-08-01T10:02:30Z",
+                    "carried_from": "2026-08-01T10:00:30Z",  # spatial mismatch with 0000b_unused_parent
+                    "context_frames": 22,
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002b_seg_mismatch.safetensors"},
+                },
+                {
+                    "sample_id": "0003_no_video",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 4,
+                    "stem": "seg_0003",
+                    "created": "2026-08-01T10:03:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "rating": 5,
+                    "files": {"latent": "samples/0003_no_video.safetensors"},
+                },
+            ]
+            (bundle_dir / "manifest.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in manifest_records) + "\n",
+                encoding="utf-8",
+            )
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "p_slice", "title": "slice_seq", "sequence": "slice_seq", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 2) Raw sequence directory covering batch>1 fp32 + fp16 continuation pair + missing "video"
+            raw_root = tmp_path / "raw_sequences"
+            raw_seq = raw_root / "raw_seq_01"
+            raw_seq.mkdir(parents=True)
+            p_raw1 = raw_seq / "seg_0001.safetensors"
+            p_raw2 = raw_seq / "seg_0002.safetensors"
+            p_raw3 = raw_seq / "seg_0003.safetensors"
+            save_file({"video": t_parent}, str(p_raw1))
+            save_file({"video": t_curr1}, str(p_raw2))
+            save_file({"other": torch.zeros(1, 2)}, str(p_raw3))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_0001", "frames": 90, "context_frames": 0},
+                            {"index": 2, "stem": "seg_0002", "frames": 90, "context_frames": 22},
+                            {"index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(safetensors, "safe_open", side_effect=_SpySafeOpen),
+                mock.patch.object(train_ds, "_build_continuation_pair", side_effect=_spy_build_pair),
+            ):
+                h3c_bundle = train_ds.build_dataset_bundle(
+                    bundle_dir, crop_h=16, crop_w=24, max_tokens=17
+                )
+                h3c_slice_counts = Counter(path for path, _ in get_slice_calls)
+                h3c_read_counts = Counter(path for path, _ in slice_reads)
+                get_slice_calls.clear()
+                slice_reads.clear()
+
+                raw_bundle = train_ds.build_dataset_bundle(
+                    raw_root, crop_h=16, crop_w=24, max_tokens=17
+                )
+                raw_read_counts = Counter(path for path, _ in slice_reads)
+
+                h3c_splits = train_mod._load_dataset_splits(bundle_dir)
+                raw_splits = train_mod._load_dataset_splits(raw_root)
+
+            # Must use get_slice("video") and NEVER get_tensor
+            self.assertGreater(len(get_slice_calls), 0)
+            self.assertTrue(all(key == "video" for _, key in get_slice_calls))
+            self.assertEqual(get_tensor_calls, [], f"get_tensor must never be called, got {get_tensor_calls}")
+
+            # Enforce per-file slice_reads counts:
+            # - unused lineage_parent: 1 metadata get_slice, 0 slice_reads
+            # - used lineage_parent: 0 reads in Pass 1 + 1 prev_tail read in Pass 2 = 1
+            # - curr1 (win_end <= t_keep): 1 crop read + 0 curr_window (reused v_crop) + 1 prev_tail for curr2 = 2
+            # - curr2 (win_end > t_keep): 1 crop read + 1 disk fallback curr_window read = 2
+            # - curr_mismatch: 1 crop read + 0 pair reads = 1
+            # - missing "video": 0 reads
+            self.assertEqual(h3c_slice_counts[str(p_unused_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_unused_parent.resolve())], 0)
+            self.assertEqual(h3c_read_counts[str(p_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_curr1.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr2.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr_mismatch.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_missing.resolve())], 0)
+
+            # Raw sequence per-file slice_reads counts:
+            # - seg_0001: 1 crop + 1 prev_tail = 2
+            # - seg_0002 (win_end <= t_keep): 1 crop + 0 curr_window (reused v_crop) = 1
+            # - seg_0003 (missing "video"): 0
+            self.assertEqual(raw_read_counts[str(p_raw1)], 2)
+            self.assertEqual(raw_read_counts[str(p_raw2)], 1)
+            self.assertEqual(raw_read_counts[str(p_raw3)], 0)
+
+            # Must never retain "video_full" in seq_samples
+            self.assertGreater(len(seen_pair_sample_keys), 0)
+            for keys in seen_pair_sample_keys:
+                self.assertNotIn("video_full", keys)
+
+            # Verify bit-exact equivalence against full-tensor reference slicing
+            ref_parent = t_parent[:1].to(torch.float16).contiguous()
+            ref_curr1 = t_curr1[:1].to(torch.float16).contiguous()
+            ref_curr2 = t_curr2[:1].to(torch.float16).contiguous()
+            y0, x0, ch, cw = 8, 12, 16, 24
+
+            self.assertEqual(len(h3c_bundle["clips"]), 3)
+            self.assertEqual(h3c_bundle["clips"][0]["full_shape"], (1, 24, 27, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][1]["full_shape"], (1, 24, 32, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][0]["video"].dtype, torch.float16)
+            self.assertTrue(h3c_bundle["clips"][0]["video"].is_contiguous())
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][0]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][1]["video"],
+                    ref_curr2[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            self.assertEqual(len(h3c_bundle["continuation_pairs"]), 2)
+            pair1, pair2 = h3c_bundle["continuation_pairs"]
+            # Pair 1: parent -> curr1 (ctx_tok=7, win_end=17 <= t_keep=17)
+            self.assertEqual(pair1["prev_tail"].dtype, torch.float16)
+            self.assertEqual(pair1["curr_window"].dtype, torch.float16)
+            self.assertTrue(pair1["prev_tail"].is_contiguous())
+            self.assertTrue(pair1["curr_window"].is_contiguous())
+            self.assertNotEqual(
+                pair1["curr_window"].data_ptr(),
+                h3c_bundle["clips"][0]["video"].data_ptr(),
+                "curr_window must be cloned so it does not alias clip['video']",
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            # Pair 2: curr1 -> curr2 (ctx_tok=13, win_end=22 > t_keep=17 -> disk slice)
+            ctx_tok2 = train_ds.tokens_for_frames(40)
+            self.assertEqual(pair2["ctx_tok"], ctx_tok2)
+            self.assertEqual(pair2["curr_window"].shape, (1, 24, 22, 16, 24))
+            self.assertTrue(
+                torch.equal(
+                    pair2["prev_tail"],
+                    ref_curr1[:, :, -(ctx_tok2 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair2["curr_window"],
+                    ref_curr2[:, :, :22, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify raw sequences match baseline bit-for-bit
+            self.assertEqual(len(raw_bundle["clips"]), 2)
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][0]["video"],
+                    ref_parent[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][1]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertEqual(len(raw_bundle["continuation_pairs"]), 1)
+            raw_pair = raw_bundle["continuation_pairs"][0]
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify _load_dataset_splits preserves float32 clips and pairs
+            self.assertEqual(len(h3c_splits[0]) + len(h3c_splits[1]), 3)
+            self.assertEqual(h3c_splits[0][0]["video"].dtype, torch.float32)
+            self.assertEqual(len(raw_splits[0]) + len(raw_splits[1]), 2)
+            self.assertEqual(raw_splits[0][0]["video"].dtype, torch.float32)
+
+    def test_detached_storage_malformed_shapes_and_negative_slice_normalization(self) -> None:
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        assert_non_neg = self._assert_non_negative_slice_item
+
+        class _NonNegSlice:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                assert_non_neg(item)
+                return self._inner[item]
+
+        class _NonNegSafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                return _NonNegSlice(self._handle.get_slice(key))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Uncropped batch=2 fp16 tensor must return detached storage (exact nbytes, not 2x)
+            #    and allow overwriting/truncating the safetensors file while tensors remain alive.
+            torch.manual_seed(42)
+            t_b2 = torch.randn(2, 24, 17, 16, 24, dtype=torch.float16)
+            p_b2 = tmp_path / "batch2_fp16.safetensors"
+            save_file({"video": t_b2}, str(p_b2))
+
+            with mock.patch.object(safetensors, "safe_open", side_effect=_NonNegSafeOpen):
+                loaded = train_ds._read_video_latent_crop(p_b2, crop_h=16, crop_w=24, max_tokens=17)
+                self.assertIsNotNone(loaded)
+                v_crop, full_shape, *_ = loaded
+                self.assertEqual(full_shape, (1, 24, 17, 16, 24))
+                self.assertEqual(v_crop.dtype, torch.float16)
+                self.assertTrue(v_crop.is_contiguous())
+                self.assertEqual(
+                    v_crop.untyped_storage().nbytes(),
+                    v_crop.nbytes,
+                    "Uncropped batch=2 fp16 slice must be copied into exact-sized detached storage",
+                )
+
+                win_pos = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(0, 17), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_pos)
+                self.assertEqual(win_pos.untyped_storage().nbytes(), win_pos.nbytes)
+
+                # Direct negative t_slice must be normalized before indexing PySafeSlice
+                win_neg = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(-12, None), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_neg)
+                self.assertEqual(win_neg.untyped_storage().nbytes(), win_neg.nbytes)
+
+            expected_crop = t_b2[:1].clone()
+            expected_tail = t_b2[:1, :, -12:].clone()
+            # Overwrite and truncate the backing file while v_crop/win_pos/win_neg are live
+            p_b2.write_bytes(b"\x00" * 64)
+            p_b2.write_bytes(b"")
+            self.assertTrue(torch.equal(v_crop, expected_crop))
+            self.assertTrue(torch.equal(win_pos, expected_crop))
+            self.assertTrue(torch.equal(win_neg, expected_tail))
+
+            # 2) Malformed shapes: non-5D (4D, 6D), batch==0, and empty spatial crop (lh==1 -> ch==0)
+            p_4d = tmp_path / "bad_4d.safetensors"
+            p_6d = tmp_path / "bad_6d.safetensors"
+            p_b0 = tmp_path / "bad_b0.safetensors"
+            p_empty_crop = tmp_path / "bad_empty_crop.safetensors"
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(p_4d))
+            save_file({"video": torch.zeros(1, 24, 17, 16, 24, 1, dtype=torch.float16)}, str(p_6d))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(p_b0))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(p_empty_crop))
+
+            for bad_path in (p_4d, p_6d, p_b0, p_empty_crop):
+                self.assertIsNone(
+                    train_ds._read_video_latent_crop(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_crop for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_metadata(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_metadata for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_window(
+                        bad_path, t_slice=slice(0, 10), crop_box=(0, 0, 16, 24)
+                    ),
+                    f"Expected None from _read_video_latent_window for {bad_path.name}",
+                )
+
+            # End-to-end raw sequence skipping malformed files while loading valid clip
+            raw_root = tmp_path / "malformed_raw"
+            raw_seq = raw_root / "seq_bad"
+            raw_seq.mkdir(parents=True)
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(raw_seq / "seg_1.safetensors"))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(raw_seq / "seg_2.safetensors"))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(raw_seq / "seg_3.safetensors"))
+            save_file({"video": t_b2}, str(raw_seq / "seg_4.safetensors"))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_1", "frames": 56, "context_frames": 0},
+                            {"index": 2, "stem": "seg_2", "frames": 56, "context_frames": 0},
+                            {"index": 3, "stem": "seg_3", "frames": 56, "context_frames": 0},
+                            {"index": 4, "stem": "seg_4", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bundle = train_ds.build_dataset_bundle(raw_root, crop_h=16, crop_w=24, max_tokens=17)
+            self.assertEqual(len(bundle["clips"]), 1)
+            self.assertEqual(bundle["clips"][0]["stem"], "seg_4")
+            self.assertEqual(bundle["clips"][0]["full_shape"], (1, 24, 17, 16, 24))
+            self.assertEqual(
+                bundle["clips"][0]["video"].untyped_storage().nbytes(),
+                bundle["clips"][0]["video"].nbytes,
+            )
 
 
 if __name__ == "__main__":
