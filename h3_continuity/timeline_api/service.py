@@ -25,7 +25,7 @@ def _fallback_output_frames(project, rec, parsed):
     fps = project.get("profile_snapshot", {}).get("output_fps", 24)
     if isinstance(rec, dict) and isinstance(rec.get("frames"), int) and rec["frames"] > 0:
         return round(int(rec["frames"]) * fps / 24)
-    if parsed.tracks is not None:
+    if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         total_tl = rules.total_timeline_frames(parsed)
         if rules.is_loop_trim_active(parsed) and total_tl > 1:
             total_tl -= 1
@@ -58,7 +58,7 @@ def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, par
         return timeline_node.expected_video_export(req, manifest, spec)
     is_default_mp4 = bool(spec.get("is_default_mp4", True))
     effective_crf = spec["crf"] if spec.get("crf") is not None else getattr(timeline_node, "FULL_VIDEO_CRF", 16)
-    track_mode = parsed.tracks is not None
+    track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
     if track_mode:
         if not is_default_mp4:
             fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality=quality, delivery=spec)

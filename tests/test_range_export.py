@@ -278,7 +278,7 @@ class MultiTrackRangeSlicingTest(unittest.TestCase):
         }
         cls.funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "_active_inserting_bridges", "edit_list"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"],
             ns,
         )
 
@@ -315,7 +315,7 @@ class RangeScopeReadinessTest(unittest.TestCase):
             "store": _FakeStore,
             "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
         }
-        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_trim_offset", "_entries", "_active_inserting_bridges", "edit_list"], track_ns)
+        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"], track_ns)
         fake_track_output = types.SimpleNamespace(
             edit_list=track_funcs["edit_list"],
             _entries=track_funcs["_entries"],
@@ -655,7 +655,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
             ns,
         )
         manifest = {
@@ -795,7 +795,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         to_funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
             to_ns,
         )
         full_rows = to_funcs["edit_list"](parsed, {"segments": [], "bridges": []})
@@ -1289,7 +1289,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
                 }
                 track_funcs = _extract_functions(
-                    "h3_continuity/track_output.py", ["_trim_offset", "_entries", "_active_inserting_bridges", "edit_list"], track_ns
+                    "h3_continuity/track_output.py", ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"], track_ns
                 )
                 ns = {
                     "os": os,

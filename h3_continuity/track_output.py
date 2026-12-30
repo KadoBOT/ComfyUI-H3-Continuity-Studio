@@ -35,6 +35,20 @@ def _trim_offset(parsed, entries, box_id, box_idx_by_id=None):
     return 0
 
 
+def _clip_disabled(parsed, index):
+    fn = getattr(rules, "clip_disabled", None)
+    if callable(fn):
+        return bool(fn(parsed, index))
+    flags = getattr(parsed, "disabled", None) or ()
+    return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def _placements_by_id(parsed):
+    if parsed.placements:
+        return parsed.placements
+    return {p['id']: p for p in tracks.placements(tracks.document(parsed))}
+
+
 def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None, placements=None, placement_by_id=None, priority=None):
     """Return validated, non-occluded `insert`/`flf2va` bridge IDs for multi-track output."""
     if data is None:
@@ -44,7 +58,8 @@ def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None
     if placement_by_id is None:
         placement_by_id = {p['id']: p for p in placements}
     if priority is None:
-        priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+        priority = {t['id']: i for i, t in enumerate(data['tracks'])}
+    disabled_ids = {b['id'] for b in data.get('boxes', []) if b.get('disabled') is True}
     active_set = set(active_bridges) if active_bridges is not None else None
     result = set()
     for br in parsed.bridges:
@@ -53,6 +68,8 @@ def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None
             continue
         bid = br['before']
         if active_set is not None and bid not in active_set:
+            continue
+        if disabled_ids and (bid in disabled_ids or tracks.predecessor(data, bid) in disabled_ids):
             continue
         b_entry = entries.get('bridge:' + bid)
         if b_entry is None:
@@ -71,7 +88,7 @@ def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None
         cut = after_p['start']
         bridge_priority = priority.get(after_p['track'], -1)
         if any(
-            p['start'] <= cut < p['end'] and priority.get(p['track'], -1) > bridge_priority
+            p['id'] not in disabled_ids and p['start'] <= cut < p['end'] and priority.get(p['track'], -1) > bridge_priority
             for p in placements
         ):
             continue
@@ -86,7 +103,7 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
     box_idx_by_id = {b.id: i for i, b in enumerate(parsed.boxes)}
     entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
     trim_offset_by_id = {b.id: _trim_offset(parsed, entries, b.id, box_idx_by_id) for b in parsed.boxes}
-    priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+    priority = {t['id']: i for i, t in enumerate(data['tracks'])}
     edit_bridges = []
     for br in parsed.bridges:
         if br.get('mode', 'insert') != 'edit' or br.get('bypass') is True:
@@ -111,6 +128,8 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
         after_idx = box_idx_by_id.get(bid)
         before_idx = rules.previous_index(parsed, after_idx) if after_idx is not None else None
         if after_p is None or before_idx is None:
+            continue
+        if _clip_disabled(parsed, after_idx) or _clip_disabled(parsed, before_idx):
             continue
         before_id = parsed.boxes[before_idx].id
         cut = after_p['start']
@@ -139,7 +158,11 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
                 return
         result.append(row)
 
-    sorted_placements = [p for p in sorted(placements, key=lambda p: priority[p['track']]) if p['end'] > p['start']]
+    sorted_placements = [
+        p for p in sorted(placements, key=lambda p: priority[p['track']])
+        if p['end'] > p['start']
+        and not (p['id'] in box_idx_by_id and _clip_disabled(parsed, box_idx_by_id[p['id']]))
+    ]
     n_placements = len(sorted_placements)
     by_start = sorted(range(n_placements), key=lambda i: sorted_placements[i]['start'])
     by_end = sorted(range(n_placements), key=lambda i: sorted_placements[i]['end'])
@@ -430,6 +453,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
                                      speed=getattr(parsed, 'speed', ()),
                                      reverse=getattr(parsed, 'reverse', ()),
                                      audio_pitch_preserve=getattr(parsed, 'audio_pitch_preserve', ()))
+    disabled_flags = [_clip_disabled(parsed, i) for i in range(len(parsed.boxes))]
+    if any(disabled_flags):
+        payload['disabled'] = disabled_flags
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:
@@ -455,7 +481,7 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
 def _missing(folder, parsed, row, entries):
     needs = [(s['id'], s['first']) for s in row['sources']]
     if row['sound'] and row['sound'] not in [n for n, _ in needs]:
-        p = parsed.placements.get(row['sound'])
+        p = _placements_by_id(parsed).get(row['sound'])
         needs.append((row['sound'], _trim_offset(parsed, entries, row['sound'])+row['start']-p['start'] if p else 0))
     count = row['outputEnd']-row['outputStart']
     for identity, first in needs:
@@ -571,9 +597,12 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         if isinstance(bridge, dict) and bridge.get('bypass') is not True
     }
     waveform_cache = {}
+    placements_by_id = _placements_by_id(parsed)
     for row in rows:
         count = row['outputEnd'] - row['outputStart']
         sound_id = row['sound']
+        if sound_id in box_index and _clip_disabled(parsed, box_index[sound_id]):
+            sound_id = None
         entry = entries.get(sound_id)
         if entry and entry.get('audio_sample_rate'):
             if sound_id not in waveform_cache:
@@ -581,31 +610,31 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             wave = waveform_cache[sound_id]
         else:
             wave = None
-        p = parsed.placements.get(row['sound'])
+        p = placements_by_id.get(sound_id)
         if p:
-            first = _trim_offset(parsed, entries, row['sound']) + row['start'] - p['start']
-        elif row['sources'] and row['sources'][0]['id'] == row['sound']:
+            first = _trim_offset(parsed, entries, sound_id) + row['start'] - p['start']
+        elif row['sources'] and row['sources'][0]['id'] == sound_id:
             first = row['sources'][0]['first']
         else:
             first = 0
         rate = entry.get('audio_sample_rate') if wave is not None else None
-        is_source = row['sound'] == 'source' and source_sound
+        is_source = sound_id == 'source' and source_sound
         if is_source:
             wave, rate = source_sound
             first = row['start']
-        is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        is_bridge_sound = bool(sound_id and str(sound_id).startswith('bridge:'))
         is_bridge_row = bool(row.get('bridgeId') or is_bridge_sound)
         break_seam = bool(is_bridge_sound or is_source or entry is None)
-        continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
-                          and not parsed.boxes[box_index[row['sound']]].cut
-                          and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
+        continues_prev = (not break_seam and prev_sound_id in box_index and sound_id in box_index
+                          and not parsed.boxes[box_index[sound_id]].cut
+                          and rules.previous_index(parsed, box_index[sound_id]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         ca = None
         if (not break_seam and not is_bridge_row and not prev_was_bridge
-                and prev_sound_id in box_index and row['sound'] in box_index
-                and row['sound'] not in active_bridge_boxes
-                and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
-            tr = tr_by_box.get(row['sound'])
+                and prev_sound_id in box_index and sound_id in box_index
+                and sound_id not in active_bridge_boxes
+                and rules.previous_index(parsed, box_index[sound_id]) == box_index[prev_sound_id]):
+            tr = tr_by_box.get(sound_id)
             if cut_transitions.is_audio_active(tr):
                 ca = {
                     'offset_frames': int(tr.get('audio_offset') or 0),
@@ -615,7 +644,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         sound_cut_audio.append(ca)
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
-        prev_sound_id = None if break_seam else row['sound']
+        prev_sound_id = None if break_seam else sound_id
         prev_was_bridge = is_bridge_row
     generated_sound = media.assemble_entry_audio(
         sound_items,
@@ -636,7 +665,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc, active_bridges=active_inserting) if s['bridgeId']}
         if has_range:
             movie_offset = tracks.timeline_frame(doc, in_frame, active_bridges=active_inserting)['frame']
-        priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
+        priority = {t['id']: i for i, t in enumerate(doc['tracks'])}
 
         def _rows_to_coverage(row_list, own_list=None):
             cov_parts = []
@@ -647,14 +676,14 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                 if is_inserting:
                     cov = []
                 elif row['bridgeId']:
-                    owner_id = row['sound'] if row['sound'] in parsed.placements else None
+                    owner_id = row['sound'] if row['sound'] in placements_by_id else None
                     if owner_id is None:
                         active_p = sorted(
-                            (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
+                            (pl for pl in placements_by_id.values() if pl['start'] <= row['start'] < pl['end']),
                             key=lambda pl: priority[pl['track']],
                         )
                         owner_id = active_p[-1]['id'] if active_p else None
-                    owner_p = parsed.placements.get(owner_id) if owner_id else None
+                    owner_p = placements_by_id.get(owner_id) if owner_id else None
                     if owner_p is not None:
                         owner_entry = entries.get(owner_id) or {}
                         owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
@@ -760,13 +789,36 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         return None, note
     source = manifest.get('source')
     used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
+    if not used and parsed.boxes and all(_clip_disabled(parsed, i) for i in range(len(parsed.boxes))):
+        return None, 'All clips are disabled.'
     sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
-    target_space = color.target_space([sig_by_id[identity][5] for identity in used])
+    fallback_sigs = []
+    if not sig_by_id:
+        for entry in entries.values():
+            vfile = (entry.get('video') or {}).get('file') if isinstance(entry, dict) else None
+            if vfile and os.path.isfile(os.path.join(folder, vfile)):
+                try:
+                    fallback_sigs.append(media._signature(os.path.join(folder, vfile)))
+                except (OSError, ValueError):
+                    pass
+        if not fallback_sigs and isinstance(source, dict) and source.get('file'):
+            spath = os.path.join(folder, source['file'])
+            if os.path.isfile(spath):
+                try:
+                    fallback_sigs.append(media._signature(spath))
+                except (OSError, ValueError):
+                    pass
+    all_sigs = list(sig_by_id.values()) or fallback_sigs
+    target_space = color.target_space([s[5] for s in all_sigs]) if all_sigs else color.target_space([])
     hdr = target_space in color.HDR_SPACES
-    codec = media.CODEC_OF_STREAM.get(sig_by_id[used[0]][0], 'H.264') if used else 'H.264'
-    width, height = min((s[2:4] for s in sig_by_id.values()), key=lambda p: p[0] * p[1], default=(256, 144))
+    codec = media.CODEC_OF_STREAM.get(all_sigs[0][0], 'H.264') if all_sigs else 'H.264'
+    width, height = min((s[2:4] for s in all_sigs), key=lambda p: p[0] * p[1], default=(256, 144))
     out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
-                   for s in used if s in entries and entries[s].get('video')), default=float(FPS))
+                   for s in used if s in entries and entries[s].get('video')), default=0.0)
+    if out_fps <= 0:
+        out_fps = max((float((entry.get('video') or {}).get('fps') or FPS)
+                       for entry in entries.values() if isinstance(entry, dict) and entry.get('video')),
+                      default=float(FPS))
     out_rate = Fraction(FPS) if abs(out_fps - FPS) < 1e-3 else Fraction(str(round(out_fps, 6)))
     k_mult = media._fps_multiplier(out_fps)
     decay_len = max(1, round(media.OVERLAP_EXPOSURE_DECAY_SECONDS * out_fps))
