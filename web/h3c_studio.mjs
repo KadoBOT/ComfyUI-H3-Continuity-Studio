@@ -1,39 +1,39 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=913c5beeec5e';
-import {LibraryManager} from './h3c_library_manager.mjs?v=05bc24cd1388';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c9165e7c5d62';
+import {LibraryManager} from './h3c_library_manager.mjs?v=0c61de4ec5f6';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5816127654f8';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2e324a767048';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=f39273944992';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1d4cfa6434ed';
-import { addPictures } from './h3c_pictures.mjs?v=18bfbfabd966';
+import { addPictures } from './h3c_pictures.mjs?v=1b0e3e8f6dce';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=9e181a8323ea';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=178b4d2784fd';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=9a1037a4002a';
-import {historyShortcut} from './h3c_history.mjs?v=2b83b1dc4104';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=450e96b920ca';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
+import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
-import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=a0f2b3b923b5';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=1b543713702e';
+import {StageTransport} from './h3c_transport.mjs?v=37b34ed96d73';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=89efe36511eb';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=d8ac993b1a50';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=af3c906a0a23';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=abd44ce391f1';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=9d6017d8ffba';
-import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=66f16a6efd3d';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=ebff26f6b471';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
@@ -2878,10 +2878,13 @@ export class Studio {
     const starterField = el('div', 'h3cx-field');
     const starterSelectId = 'h3cx-new-project-starter';
     const starterLabel = el('label', 'h3cx-label', 'Starter template');
-    starterLabel.setAttribute('for', starterSelectId);
     const starterSelect = el('select', 'h3cx-new-project-starter');
     starterSelect.id = starterSelectId;
-    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    bindLabeledControl({
+      label: starterLabel,
+      control: starterSelect,
+      description: 'Starter sequence template',
+    });
     const blankOpt = el('option', null, 'Blank project (0 clips)');
     blankOpt.value = '';
     starterSelect.append(blankOpt);
@@ -8308,17 +8311,19 @@ export class Studio {
     const visualStyleInput = el('textarea');
     visualStyleInput.rows = 2;
     visualStyleInput.placeholder = 'Shared look synced with Cast (medium, light, palette — avoid unsolicited film grain/vignette)';
-    visualStyleInput.setAttribute('aria-label', 'Visual style');
     visualStyleInput.value = host.editor.state.bible?.style?.look ?? '';
     visualStyleInput.addEventListener('input', () => this._updateBibleStyle(visualStyleInput.value, {typing: true}));
     visualStyleInput.addEventListener('change', () => this._updateBibleStyle(visualStyleInput.value));
+
+    const visualStyleField = makeField('Visual style (synced with Cast)', visualStyleInput);
+    bindLabeledControl({label: visualStyleField, control: visualStyleInput});
 
     const premiseSection = makeSection(
       'Premise & creative direction',
       makeField('Title', titleInput),
       makeField('Premise', premiseInput),
       formatWrap,
-      makeField('Visual style (synced with Cast)', visualStyleInput),
+      visualStyleField,
     );
 
     // Section 2: Duration, Pacing & Detail
@@ -8358,7 +8363,6 @@ export class Studio {
       step: '1',
       value: String(story.clip_count ?? 0),
     });
-    clipCountInput.setAttribute('aria-label', 'Target clips');
     clipCountInput.title = 'Optional exact number of clips to plan (0 = Auto)';
 
     const existingModeSelect = el('select');
@@ -8377,9 +8381,12 @@ export class Studio {
     promptDetailSelect.value = story.prompt_detail;
 
     const autoCastInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
-    autoCastInput.setAttribute('aria-label', 'Auto-create and update Cast');
     const autoCastRow = el('label', 'h3cx-ai-check');
     autoCastRow.append(autoCastInput, el('span', null, 'Auto-create & update Cast'));
+    bindLabeledControl({
+      label: autoCastRow,
+      control: autoCastInput,
+    });
 
     const syncDurationUI = () => {
       const sec = Math.min(600, Math.max(0, Math.round(Number(durationInput.value) || 0)));
@@ -8426,10 +8433,12 @@ export class Studio {
     durationRow.append(durationInput, durationPills);
     durationWrap.append(el('span', 'h3cx-label', 'Target duration (s)'), durationRow, durationEstimateEl);
 
+    const clipCountField = makeField('Target clips (0 = Auto)', clipCountInput);
+    bindLabeledControl({label: clipCountField, control: clipCountInput, description: clipCountInput.title});
     const pacingGrid = el('div', 'h3cx-story-grid');
     pacingGrid.append(
       makeField('Pacing', pacingSelect),
-      makeField('Target clips (0 = Auto)', clipCountInput),
+      clipCountField,
       makeField('Existing clips', existingModeSelect),
       makeField('Prompt detail', promptDetailSelect),
     );
@@ -8458,15 +8467,16 @@ export class Studio {
       value: story.audio_mood,
       placeholder: 'e.g. rain ambience, tense low synth',
     });
-    audioMoodInput.setAttribute('aria-label', 'Audio and music mood');
     audioMoodInput.addEventListener('input', () => this._updateStoryField('audio_mood', audioMoodInput.value, {typing: true}));
     audioMoodInput.addEventListener('change', () => this._updateStoryField('audio_mood', audioMoodInput.value));
 
+    const audioMoodField = makeField('Audio / music mood', audioMoodInput);
+    bindLabeledControl({label: audioMoodField, control: audioMoodInput});
     const audioGrid = el('div', 'h3cx-story-grid-3');
     audioGrid.append(
       makeField('Dialogue', dialogueModeSelect),
       makeField('Language', dialogueLangInput),
-      makeField('Audio / music mood', audioMoodInput),
+      audioMoodField,
     );
 
     const rulesInput = el('textarea');
@@ -8613,13 +8623,13 @@ export class Studio {
     aiOptions.append(picCheck, thinkingField);
 
     const chunkMediaModeSelect = el('select');
-    chunkMediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
     for (const [val, lbl] of CHUNK_MEDIA_MODES) {
       chunkMediaModeSelect.append(Object.assign(el('option', null, lbl), {value: val}));
     }
     chunkMediaModeSelect.value = 'auto';
     const chunkMediaField = el('label', 'h3cx-field');
     chunkMediaField.append(el('span', 'h3cx-label', 'Chunk AI media mode'), chunkMediaModeSelect);
+    bindLabeledControl({label: chunkMediaField, control: chunkMediaModeSelect, description: 'Chunk media mode'});
     const chunkMediaRouteCaption = el('p', 'h3cx-note h3cx-chunk-media-route', formatMediaRouteCaption(null, 'auto'));
 
     const applyAiResponse = (res) => {
