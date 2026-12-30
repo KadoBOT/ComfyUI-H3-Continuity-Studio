@@ -6291,6 +6291,7 @@ class H3C_Timeline(io.ComfyNode):
         incoming_video_intact = cont.incoming_video_intact
         incoming_audio_intact = cont.incoming_audio_intact
         carried_from = cont.carried_from
+        audio_carried_from = cont.audio_carried_from
         audio_pin = cont.audio_pin
         overlap_source = cont.overlap_source
         overlap_meta = cont.overlap_meta
@@ -6321,6 +6322,7 @@ class H3C_Timeline(io.ComfyNode):
                 incoming_video_intact = False
                 incoming_audio_intact = False
                 carried_from = None
+                audio_carried_from = None
                 audio_pin = None
                 overlap_source = None
                 overlap_meta = None
@@ -6502,6 +6504,7 @@ class H3C_Timeline(io.ComfyNode):
                     "context_frames": out_ctx,
                     "carried_audio": bool(out_ctx > 0 and incoming_audio_intact),
                     "carried_from": carried_from,
+                    "audio_carried_from": audio_carried_from,
                     "audio_pin": copy.deepcopy(audio_pin) if audio_pin is not None else None,
                     "overlap_source": overlap_source,
                     "overlap_meta": copy.deepcopy(overlap_meta) if isinstance(overlap_meta, dict) else None,

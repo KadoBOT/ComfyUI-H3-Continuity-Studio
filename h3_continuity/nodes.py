@@ -1922,6 +1922,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 }
                 if out_ctx > 0 and flatten_meta.get("carried_from"):
                     entry["carried_from"] = flatten_meta["carried_from"]
+                if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
+                    entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
                 if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
                     entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
                 if "played" in record and record["played"] is not None:
