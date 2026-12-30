@@ -1498,6 +1498,303 @@ class ProfilesClipLorasTest(unittest.TestCase):
         self.assertEqual(ctx_no_root.exception.status, 422)
         self.assertEqual(ctx_no_root.exception.path, "/settings/lora_overrides")
 
+    def test_inject_lora_overrides_prefers_video_chain_sigma_shift_over_earlier_secondary_branch(self):
+        # Modeled on examples/h3c_reference_all_nodes_studio.json with secondary-branch MiniMaxH3SigmaShift #72
+        # and disconnected H3C_ClipLoraRouter #73 listed BEFORE video-chain MiniMaxH3SigmaShift #35.
+        workflow = {
+            "timeline_node": "31",
+            "api": {
+                "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "8": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "31": {"class_type": "H3C_Timeline", "inputs": {"clip": ["5", 0]}},
+                # Secondary FaceRefiner branch listed first in api dict order.
+                "72": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["8", 0]}},
+                "55": {"class_type": "BasicGuider", "inputs": {"model": ["72", 0]}},
+                "57": {"class_type": "SamplerCustomAdvanced", "inputs": {"guider": ["55", 0]}},
+                "59": {"class_type": "H3FaceAtlasStitch", "inputs": {"images": ["57", 0]}},
+                # Disconnected H3C_ClipLoraRouter (no downstream consumer).
+                "73": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {"model": ["8", 0], "segment": ["31", 3], "clip": ["5", 0]},
+                },
+                # Active video chain downstream of H3C_ContinuationModel #32.
+                "32": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["8", 0], "segment": ["31", 3]},
+                },
+                "34": {"class_type": "H3C_ContinuityProtection", "inputs": {"model": ["32", 0]}},
+                "35": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["34", 0]}},
+                "36": {"class_type": "BasicGuider", "inputs": {"model": ["35", 0], "conditioning": ["31", 0]}},
+                "37": {"class_type": "BasicScheduler", "inputs": {"model": ["35", 0]}},
+                "62": {
+                    "class_type": "H3C_SaveSegment",
+                    "inputs": {"segment": ["31", 3], "images": ["59", 0], "latent": ["36", 0]},
+                },
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(workflow),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.75, "enabled": True}],
+            has_box_loras=True,
+        )
+        api = updated["api"]
+        # Secondary-branch MiniMaxH3SigmaShift #72 must remain untouched.
+        self.assertEqual(api["72"]["inputs"]["model"], ["8", 0])
+        # Video-chain MiniMaxH3SigmaShift #35 must receive a newly injected connected H3C_ClipLoraRouter.
+        new_router_id = api["35"]["inputs"]["model"][0]
+        self.assertNotEqual(new_router_id, "73")
+        self.assertEqual(api[new_router_id]["class_type"], "H3C_ClipLoraRouter")
+        self.assertEqual(api[new_router_id]["inputs"]["segment"], ["31", 3])
+        lora_id = api[new_router_id]["inputs"]["model"][0]
+        self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(api[lora_id]["inputs"]["model"], ["34", 0])
+
+        # Without H3C_ContinuationModel, active save subgraph scoping still excludes an off-save branch listed first.
+        save_scoped_workflow = {
+            "timeline_node": "20",
+            "save_node": "30",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "still.safetensors"}},
+                "2": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["1", 0]}},
+                "3": {"class_type": "PreviewImage", "inputs": {"images": ["2", 0]}},
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["10", 0]}},
+                "22": {"class_type": "BasicGuider", "inputs": {"model": ["21", 0], "conditioning": ["20", 0]}},
+                "30": {"class_type": "H3C_SaveSegment", "inputs": {"segment": ["20", 3], "latent": ["22", 0]}},
+            },
+        }
+        updated_save = profiles._inject_lora_overrides(
+            copy.deepcopy(save_scoped_workflow),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.6, "enabled": True}],
+            has_box_loras=False,
+        )
+        self.assertEqual(updated_save["api"]["2"]["inputs"]["model"], ["1", 0])
+        injected_lora_id = updated_save["api"]["21"]["inputs"]["model"][0]
+        self.assertEqual(updated_save["api"][injected_lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(updated_save["api"][injected_lora_id]["inputs"]["model"], ["10", 0])
+
+    def test_inject_lora_overrides_prefers_post_continuation_consumer_over_upstream_sigma_shift(self):
+        # MiniMaxH3SigmaShift sits upstream of H3C_ContinuationModel on the clip-1 branch only;
+        # BasicGuider sits downstream of H3C_ContinuationModel so both clip 1 and clip 2+ receive LoRAs.
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "10": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["1", 0]}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["10", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "22": {"class_type": "BasicGuider", "inputs": {"model": ["21", 0], "conditioning": ["20", 0]}},
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(workflow),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.8, "enabled": True}],
+            has_box_loras=True,
+        )
+        api = updated["api"]
+        # Upstream MiniMaxH3SigmaShift must remain untouched.
+        self.assertEqual(api["10"]["inputs"]["model"], ["1", 0])
+        # Downstream BasicGuider must receive router <- LoraLoaderModelOnly <- H3C_ContinuationModel.
+        router_id = api["22"]["inputs"]["model"][0]
+        self.assertEqual(api[router_id]["class_type"], "H3C_ClipLoraRouter")
+        self.assertEqual(api[router_id]["inputs"]["segment"], ["20", 3])
+        lora_id = api[router_id]["inputs"]["model"][0]
+        self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(api[lora_id]["inputs"]["model"], ["21", 0])
+
+    def test_inject_lora_overrides_router_connectivity_and_deduplication(self):
+        # 1. Disconnected router does not suppress router injection.
+        disconnected_wf = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "video.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["1", 0]}},
+                "22": {"class_type": "BasicGuider", "inputs": {"model": ["21", 0], "conditioning": ["20", 0]}},
+                "99": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["20", 3]}},
+            },
+        }
+        updated_disc = profiles._inject_lora_overrides(
+            copy.deepcopy(disconnected_wf),
+            settings_loras=[],
+            has_box_loras=True,
+        )
+        injected_router = updated_disc["api"]["21"]["inputs"]["model"][0]
+        self.assertNotEqual(injected_router, "99")
+        self.assertEqual(updated_disc["api"][injected_router]["class_type"], "H3C_ClipLoraRouter")
+        self.assertEqual(updated_disc["api"][injected_router]["inputs"]["segment"], ["20", 3])
+
+        # 2. Upstream router with wrong segment slot does not suppress router injection.
+        wrong_slot_wf = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "video.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "15": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["20", 0]}},
+                "21": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["15", 0]}},
+                "22": {"class_type": "BasicGuider", "inputs": {"model": ["21", 0], "conditioning": ["20", 0]}},
+            },
+        }
+        updated_wrong = profiles._inject_lora_overrides(
+            copy.deepcopy(wrong_slot_wf),
+            settings_loras=[],
+            has_box_loras=True,
+        )
+        routers_wrong = [
+            nid for nid, n in updated_wrong["api"].items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+        ]
+        self.assertEqual(len(routers_wrong), 2)
+        new_router = updated_wrong["api"]["21"]["inputs"]["model"][0]
+        self.assertEqual(updated_wrong["api"][new_router]["inputs"]["segment"], ["20", 3])
+
+        # 3. Router upstream of only one branch of H3C_ContinuationModel does not suppress post-continuation router injection.
+        one_branch_router_wf = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "15": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["20", 3]}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["15", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "22": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["21", 0]}},
+            },
+        }
+        updated_one_branch = profiles._inject_lora_overrides(
+            copy.deepcopy(one_branch_router_wf),
+            settings_loras=[],
+            has_box_loras=True,
+        )
+        post_router = updated_one_branch["api"]["22"]["inputs"]["model"][0]
+        self.assertNotEqual(post_router, "15")
+        self.assertEqual(updated_one_branch["api"][post_router]["class_type"], "H3C_ClipLoraRouter")
+        self.assertEqual(updated_one_branch["api"][post_router]["inputs"]["model"], ["21", 0])
+
+        # 4. Already connected H3C_ClipLoraRouter upstream of the active consumer does NOT receive a duplicate router.
+        connected_wf = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["1", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "22": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["21", 0], "segment": ["20", 3]}},
+                "23": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["22", 0]}},
+            },
+        }
+        updated_conn = profiles._inject_lora_overrides(
+            copy.deepcopy(connected_wf),
+            settings_loras=[],
+            has_box_loras=True,
+        )
+        routers_conn = [
+            nid for nid, n in updated_conn["api"].items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+        ]
+        self.assertEqual(routers_conn, ["22"])
+        self.assertEqual(updated_conn["api"]["23"]["inputs"]["model"], ["22", 0])
+
+        # Connected router + settings LoRA still injects LoraLoaderModelOnly without duplicating the router.
+        updated_conn_settings = profiles._inject_lora_overrides(
+            copy.deepcopy(connected_wf),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=True,
+        )
+        routers_conn_settings = [
+            nid
+            for nid, n in updated_conn_settings["api"].items()
+            if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+        ]
+        self.assertEqual(routers_conn_settings, ["22"])
+        lora_id = updated_conn_settings["api"]["23"]["inputs"]["model"][0]
+        self.assertEqual(updated_conn_settings["api"][lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(updated_conn_settings["api"][lora_id]["inputs"]["model"], ["22", 0])
+
+    def test_inject_lora_overrides_rejects_when_no_consumer_after_continuation_model(self):
+        # Every recognized model consumer sits upstream of H3C_ContinuationModel.
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "10": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["1", 0]}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["10", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "22": {
+                    "class_type": "CustomUnrecognizedSampler",
+                    "inputs": {"model": ["21", 0], "positive": ["20", 0]},
+                },
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_settings:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(workflow),
+                settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_settings.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_settings.exception.status, 422)
+        self.assertEqual(ctx_settings.exception.path, "/settings/lora_overrides")
+
+        with self.assertRaises(profiles.APIError) as ctx_box:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(workflow),
+                settings_loras=[],
+                has_box_loras=True,
+            )
+        self.assertEqual(ctx_box.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_box.exception.status, 422)
+        self.assertEqual(ctx_box.exception.path, "/timeline")
+
+    def test_inject_lora_overrides_breaks_ties_deterministically_independent_of_dict_order(self):
+        def make_workflow(order):
+            nodes = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["1", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "30": {"class_type": "H3C_ContinuityProtection", "inputs": {"model": ["21", 0]}},
+                "31": {"class_type": "H3C_ContinuityProtection", "inputs": {"model": ["21", 0]}},
+            }
+            branch_nodes = {
+                "35": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["30", 0]}},
+                "40": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["31", 0]}},
+            }
+            for key in order:
+                nodes[key] = branch_nodes[key]
+            return {"timeline_node": "20", "api": nodes}
+
+        res_a = profiles._inject_lora_overrides(
+            make_workflow(("35", "40")),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=False,
+        )
+        res_b = profiles._inject_lora_overrides(
+            make_workflow(("40", "35")),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=False,
+        )
+        # Both insertion orders deterministically target node "35" and leave "40" untouched.
+        self.assertEqual(res_a["api"][res_a["api"]["35"]["inputs"]["model"][0]]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(res_b["api"][res_b["api"]["35"]["inputs"]["model"][0]]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(res_a["api"]["40"]["inputs"]["model"], ["31", 0])
+        self.assertEqual(res_b["api"]["40"]["inputs"]["model"], ["31", 0])
+
 
 class VramFitClipLorasTest(unittest.TestCase):
     def setUp(self):
