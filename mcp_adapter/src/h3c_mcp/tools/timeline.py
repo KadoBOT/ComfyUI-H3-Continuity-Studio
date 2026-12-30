@@ -17,12 +17,15 @@ from ..context import (
     parse_uint64_seed,
 )
 from ..jobs import (
+    _box_base_frames,
     _box_visible_frames,
+    _is_finite_number,
     _is_fresh,
     _is_loop_closing,
     _is_loop_disallowed_box,
     _last_clip_index,
     _previous_index,
+    _snap_frames,
     _tracks_enabled,
 )
 from ..transport import StudioError, encoded
@@ -429,15 +432,6 @@ _SHA256_HEX_RE = re.compile(r'^[a-f0-9]{64}$')
 _UNSAFE_FILENAME_RE = re.compile(r'[\\/:\x00]')
 
 
-def _is_finite_number(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
-
-
-def _snap_frames(raw_len: int, fresh: bool) -> int:
-    offset = 5 if fresh else 0
-    return 17 * max(1, round((raw_len - offset) / 17)) + offset
-
-
 def _box_is_fresh_with_candidate(
     tl: dict[str, Any],
     index: int | None,
@@ -457,28 +451,6 @@ def _box_is_fresh_with_candidate(
         probe_idx = insert_at
     probe_tl = {**tl, 'boxes': boxes}
     return _is_fresh(probe_tl, probe_idx)
-
-
-def _box_base_frames(box: dict[str, Any], *, fresh: bool | None = None) -> int | None:
-    freeze = box.get('freeze')
-    if isinstance(freeze, dict):
-        freeze_frames = freeze.get('frames', 24)
-        if type(freeze_frames) is int and freeze_frames >= 1:
-            return freeze_frames
-    raw_frames = box.get('frames')
-    if _is_finite_number(raw_frames) and float(raw_frames) > 0:
-        raw_len = round(float(raw_frames))
-    else:
-        raw_seconds = box.get('seconds')
-        if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
-            raw_len = round(float(raw_seconds) * 24)
-        else:
-            return None
-    if bool(box.get('exact')) or bool(box.get('imported')):
-        return raw_len
-    if fresh is not None:
-        return _snap_frames(raw_len, fresh)
-    return raw_len
 
 
 def _validate_spatial_mask_file(file_desc: Any, label: str = 'spatial_mask.file') -> None:
@@ -803,6 +775,7 @@ def _box_has_clip_edits(box: dict[str, Any]) -> bool:
         or box.get('trim_in') is not None
         or box.get('trim_out') is not None
         or box.get('freeze') is not None
+        or box.get('generative_extend') is not None
         or box.get('source_take') is not None
         or box.get('audio_source_take') is not None
         or box.get('disabled') is True
@@ -824,25 +797,6 @@ def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
             tl.pop('requires', None)
 
 
-def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
-    freeze = box.get('freeze')
-    if isinstance(freeze, dict):
-        freeze_frames = freeze.get('frames', 24)
-        if type(freeze_frames) is int and freeze_frames > 0:
-            rendered = freeze_frames
-            t_in = int(box.get('trim_in') or 0)
-            t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
-            return max(1, t_out - t_in)
-    rendered = max(1, int(box.get('frames') or 1))
-    t_in = int(box.get('trim_in') or 0)
-    t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
-    trimmed = max(1, t_out - t_in)
-    spd = box.get('speed')
-    if isinstance(spd, (int, float)) and type(spd) is not bool and 0.25 <= float(spd) <= 4.0 and float(spd) != 1.0:
-        return max(1, math.floor(trimmed / float(spd) + 0.5))
-    return trimmed
-
-
 def _reconcile_overlap_switches(tl: dict[str, Any]) -> dict[str, list[str]]:
     """Pure-Python mirror of h3_continuity/tracks.py:reconcile_overlap_switches (zero host imports)."""
     if (
@@ -858,7 +812,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> dict[str, list[str]]:
     for track in tl.get('tracks') or []:
         if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
             used_ids.add(track['id'])
-    for box in tl.get('boxes') or []:
+    for idx, box in enumerate(tl.get('boxes') or []):
         if not isinstance(box, dict):
             continue
         bid = box.get('id')
@@ -870,7 +824,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> dict[str, list[str]]:
                     'id': bid,
                     'track': box.get('track'),
                     'start': start,
-                    'end': start + _mcp_box_visible_frames(box),
+                    'end': start + _box_visible_frames(box, fresh=_is_fresh(tl, idx)),
                 }
         for layer in box.get('layers') or []:
             if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
@@ -944,15 +898,15 @@ def _resolve_track_overlaps(
     if not _tracks_enabled(tl) or not track_id:
         return {'clamped': [], 'dropped': []}
     track_boxes = [
-        b for b in (tl.get('boxes') or [])
+        (idx, b) for idx, b in enumerate(tl.get('boxes') or [])
         if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
     ]
-    track_boxes.sort(key=lambda b: b['start'])
+    track_boxes.sort(key=lambda pair: pair[1]['start'])
     cursor = 0
-    for b in track_boxes:
+    for idx, b in track_boxes:
         if b['start'] < cursor:
             b['start'] = cursor
-        cursor = b['start'] + _mcp_box_visible_frames(b)
+        cursor = b['start'] + _box_visible_frames(b, fresh=_is_fresh(tl, idx))
     if reconcile_switches:
         return _reconcile_overlap_switches(tl)
     return {'clamped': [], 'dropped': []}
@@ -1724,7 +1678,13 @@ def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: in
                     mem['frame'] += shift
 
 
-def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: TimelineOperation) -> str:
+def _apply_extend_clip_op(
+    document: dict[str, Any],
+    tl: dict[str, Any],
+    item: TimelineOperation,
+    *,
+    reconciliation_summary: dict[str, Any] | None = None,
+) -> str:
     boxes = tl.get('boxes') or []
     if not boxes:
         raise StudioError('Timeline has no clips to extend.', code='invalid_arguments')
@@ -1984,14 +1944,18 @@ def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: Ti
         elif direction == 'head':
             box['start'] = clip_start_before - added
 
+    _reconcile_after_clip_op(
+        tl,
+        affected_tracks=(box.get('track'),),
+        summary=reconciliation_summary,
+    )
+
     if ripple:
         marker_origin = clip_start_before if direction == 'head' else clip_end_before
         for marker in tl.get('markers') or ():
             if isinstance(marker, dict) and type(marker.get('frame')) is int and marker['frame'] >= marker_origin:
                 marker['frame'] += added
 
-    _cleanup_loop_flags(tl)
-    _ensure_requires(tl, 'clip-edits-1')
     return f"extend_clip:{box['id']}:{direction}+{added}"
 
 
@@ -2054,13 +2018,14 @@ def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
     for idx, box in enumerate(boxes):
         if not isinstance(box, dict) or not isinstance(box.get('id'), str):
             continue
-        vis = max(0, int(_box_visible_frames(box)))
+        fresh = _is_fresh(tl, idx)
+        vis = max(0, int(_box_visible_frames(box, fresh=fresh)))
         start = int(box['start']) if is_tracks and type(box.get('start')) is int else cursor
         end = start + vis
         cursor = end
         raw_in = box.get('trim_in')
         trim_in = raw_in if type(raw_in) is int and raw_in > 0 else 0
-        rendered = _box_base_frames(box, fresh=_is_fresh(tl, idx)) or int(box.get('frames') or 0)
+        rendered = _box_base_frames(box, fresh=fresh) or int(box.get('frames') or 0)
         raw_out = box.get('trim_out')
         trim_out = min(rendered, raw_out) if type(raw_out) is int else rendered
         is_freeze = box.get('freeze') is not None
@@ -2232,6 +2197,7 @@ def _reconcile_markers(
         tl['markers'] = next_markers
     else:
         tl.pop('markers', None)
+    _sync_clip_edits_requires(tl)
 
 
 def apply_timeline_operations(
@@ -2523,7 +2489,8 @@ def apply_timeline_operations(
             applied.append(f'trim_box:{item.box_id}')
 
         elif op == 'extend_clip':
-            applied.append(_apply_extend_clip_op(document, tl, item))
+            applied.append(_apply_extend_clip_op(document, tl, item, reconciliation_summary=reconciliation_summary))
+            clip_op_ran = True
 
         elif op == 'retime_box':
             if not item.box_id:
@@ -2639,7 +2606,7 @@ def apply_timeline_operations(
             )
             clip_op_ran = True
             if before_markers is not None:
-                old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right) + item.frame)
+                old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right, fresh=_is_fresh(tl, idx + 1)) + item.frame)
                 _reconcile_markers(
                     tl,
                     before_markers,
@@ -3172,8 +3139,8 @@ def apply_timeline_operations(
                         f'edit bridge left_frames + right_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
                         code='invalid_arguments',
                     )
-                before_vis = _box_visible_frames(tl['boxes'][prev_idx])
-                after_vis = _box_visible_frames(box)
+                before_vis = _box_visible_frames(tl['boxes'][prev_idx], fresh=_is_fresh(tl, prev_idx))
+                after_vis = _box_visible_frames(box, fresh=_is_fresh(tl, idx))
                 if before_vis > 0 and before_vis - left < 1:
                     raise StudioError(
                         f'edit bridge left_frames ({left}) must leave at least 1 surviving frame in preceding box ({before_vis} visible).',
@@ -3871,7 +3838,7 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, cleaning `loop_to_start`, and syncing `requires`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`) whenever entries are clamped or dropped. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':

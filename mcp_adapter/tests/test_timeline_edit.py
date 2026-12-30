@@ -902,7 +902,7 @@ class TimelineEditTest(unittest.TestCase):
         self.doc['timeline']['boxes'] = [
             {'id': 'b1', 'frames': 90, 'seed': 1, 'prompt': 'A'},
             {'id': 'b2', 'frames': 68, 'seed': 2, 'cut': False, 'prompt': 'B continuing'},
-            {'id': 'b3', 'frames': 20, 'seed': 3, 'cut': True, 'loop_to_start': True, 'prompt': 'C looped'},
+            {'id': 'b3', 'frames': 20, 'exact': True, 'seed': 3, 'cut': True, 'loop_to_start': True, 'prompt': 'C looped'},
         ]
 
         # Reject retired/invented anchor_mode at the Pydantic model level.
@@ -2013,7 +2013,7 @@ class TimelineEditTest(unittest.TestCase):
                 {'id': 'sw1', 'from': 'b2', 'to': 'b3', 'at': 60, 'fade': 4, 'sound': 'screen'},
             ],
             'bridges': [
-                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'bypass': True, 'prompt': ''},
             ],
             'cut_transitions': [
                 {'before': 'b2', 'type': 'cross_dissolve', 'frames': 12, 'audio_offset': 0, 'audio_crossfade': 0},
@@ -2322,6 +2322,207 @@ class TimelineEditTest(unittest.TestCase):
                         mod == 'h3_continuity' or mod.startswith('h3_continuity.'),
                         f'Forbidden host import from {mod!r} in {py_file}',
                     )
+
+    def test_reconcile_visible_frames_non_exact_snap_up_preserves_bridges_transitions_and_switches(self):
+        # Fresh b1 with frames=48 (non-exact) snaps up on 17k+5 grid to 56f.
+        # b2 starts at 56 (adjacent to snapped b1) with a cut_transition, and b3 on v2 overlaps [48, 56).
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'cut-transitions-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 56, 'frames': 48, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v2', 'start': 48, 'frames': 22, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 52, 'fade': 4, 'sound': 'screen'},
+            ],
+            'cut_transitions': [
+                {'before': 'b2', 'type': 'cross_dissolve', 'frames': 8, 'audio_offset': 0, 'audio_crossfade': 0},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'A updated'})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertNotIn('reconciliation', res)
+        self.assertEqual(len(saved['cut_transitions']), 1)
+        self.assertEqual(saved['overlap_switches'], [{'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 52, 'fade': 4, 'sound': 'screen'}])
+        self.assertEqual(saved['boxes'][1]['start'], 56)
+
+    def test_reconcile_visible_frames_non_exact_snap_down_and_continuing_preserves_adjacency(self):
+        # Fresh b1 with frames=44 (non-exact) snaps down on 17k+5 grid to 39f.
+        # Continuing b2 at start=39 with frames=48 (non-exact, cut=False) snaps on 17k grid to 51f -> ends at 90.
+        # Cut b3 at start=90 has a bridge before b3.
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'join-bridges-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 44, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 39, 'frames': 48, 'cut': False, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v1', 'start': 90, 'frames': 39, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'bridges': [
+                {'before': 'b3', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'A updated'})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertNotIn('reconciliation', res)
+        self.assertEqual(boxes['b2']['start'], 39)
+        self.assertEqual(boxes['b3']['start'], 90)
+        self.assertEqual(len(saved['bridges']), 1)
+
+    def test_reconcile_visible_frames_seconds_and_float_frames(self):
+        # Fresh b1 defined via seconds=2.5 (no frames, non-exact): round(2.5*24)=60 -> snaps to 56f.
+        # b2 defined via exact float frames=48.4 -> round(48.4)=48f, starts at 56, ends at 104.
+        # b3 on v2 overlaps b1 at [48, 56); b4 on v1 starts at 104 with bridge before b4.
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'join-bridges-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'seconds': 2.5, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 56, 'frames': 48.4, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b4', 'track': 'v1', 'start': 104, 'frames': 39, 'cut': True, 'seed': 4, 'prompt': 'D'},
+                {'id': 'b3', 'track': 'v2', 'start': 48, 'frames': 22, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 52, 'fade': 4, 'sound': 'screen'},
+            ],
+            'bridges': [
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+                {'before': 'b4', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'A updated'})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertNotIn('reconciliation', res)
+        self.assertEqual(boxes['b2']['start'], 56)
+        self.assertEqual(boxes['b4']['start'], 104)
+        self.assertEqual(len(saved['bridges']), 2)
+        self.assertEqual(saved['overlap_switches'][0]['at'], 52)
+
+    def test_reconcile_visible_frames_freeze_omitted_frames_defaults_to_24(self):
+        # Freeze clip b1 omits freeze.frames (host defaults to 24) while box.frames is 73.
+        # b2 starts at 24 (adjacent to 24f freeze, NOT 73f), and b3 on v2 overlaps [16, 24).
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'clip-edits-1', 'join-bridges-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {
+                    'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 73, 'seed': 1, 'prompt': 'A',
+                    'freeze': {'source_take': 'take_1', 'source_frame': 0},
+                },
+                {'id': 'b2', 'track': 'v1', 'start': 24, 'frames': 39, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v2', 'start': 16, 'frames': 24, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 20, 'fade': 4, 'sound': 'screen'},
+            ],
+            'bridges': [
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'prompt': 'A updated'})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertNotIn('reconciliation', res)
+        self.assertEqual(boxes['b2']['start'], 24)
+        self.assertEqual(len(saved['bridges']), 1)
+        self.assertEqual(saved['overlap_switches'][0]['at'], 20)
+
+    def test_extend_clip_multitrack_reconciles_switches_and_preserves_clip_edits_requires(self):
+        # Multi-track timeline: b1 (0..39) -> b2 (39..78) on v1; b3 (50..89) on v2.
+        # sw1 switches b2 -> b3 at frame 60 (overlap [50, 78)).
+        # Grid-snapped tail extend of b1 by +34f ripples b2 to 73..112 -> overlap with b3 shrinks to [73, 89),
+        # so sw1 must be clamped into [73, 89) (at >= 75 for fade=4) and reported in reconciliation.
+        # A following prompt-only upsert_box must NOT strip 'clip-edits-1' because b1 has generative_extend!
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 39, 'cut': True, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 39, 'frames': 39, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v2', 'start': 50, 'frames': 39, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b2', 'to': 'b3', 'at': 60, 'fade': 4, 'sound': 'screen'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(op='extend_clip', box_id='b1', direction='tail', delta_frames=34, snap_mode='grid', ripple=True),
+                TimelineOperation(op='upsert_box', box_id='b2', box={'prompt': 'B updated'}),
+            ],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertEqual(boxes['b1']['frames'], 73)
+        self.assertIn('generative_extend', boxes['b1'])
+        self.assertEqual(boxes['b2']['start'], 73)
+        self.assertEqual(saved['overlap_switches'][0]['at'], 75)
+        self.assertEqual(res['reconciliation'], {'overlap_switches': {'clamped': ['sw1']}})
+        self.assertIn('clip-edits-1', saved.get('requires', []))
+
+    def test_delete_box_removing_only_marker_strips_stale_clip_edits_requires(self):
+        # Deleting b2 drops the timeline's only marker via _reconcile_markers;
+        # no other clip edits remain, so stale 'clip-edits-1' must be stripped from requires.
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['clip-edits-1'],
+            'boxes': [
+                {'id': 'b1', 'frames': 39, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'frames': 39, 'cut': True, 'seed': 2, 'prompt': 'B'},
+            ],
+            'markers': [
+                {'id': 'm1', 'frame': 50, 'label': 'Only marker on b2'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='delete_box', box_id='b2')],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertNotIn('markers', saved)
+        self.assertNotIn('clip-edits-1', saved.get('requires', []))
 
 
 
