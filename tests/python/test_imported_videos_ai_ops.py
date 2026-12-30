@@ -13,6 +13,7 @@ import torch
 from comfy.nested_tensor import NestedTensor
 
 from h3_continuity import (
+    chunked_encode,
     imported_videos,
     media,
     nodes as continuity,
@@ -117,6 +118,13 @@ class ImportedVideosAIOpsTests(unittest.TestCase):
         self.src_dir = os.path.join(self.root, "src")
         os.makedirs(self.folder, exist_ok=True)
         os.makedirs(self.src_dir, exist_ok=True)
+        free_vram_patcher = mock.patch.object(
+            chunked_encode,
+            "_get_free_vram_bytes",
+            return_value=chunked_encode._DEFAULT_FREE_VRAM_BYTES,
+        )
+        free_vram_patcher.start()
+        self.addCleanup(free_vram_patcher.stop)
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)

@@ -1123,10 +1123,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 stem = store.stem(sequence.index)
             context = segment.context_frames
             carried_audio_flag = segment.carried_ticks > 0
-            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+            if segment.carried_audio_start or carried_audio_source_start is not None:
                 audio_pin_rec = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if segment.carried_audio_source_start is not None:
-                    audio_pin_rec['source_start_tick'] = segment.carried_audio_source_start
+                if carried_audio_source_start is not None:
+                    audio_pin_rec['source_start_tick'] = carried_audio_source_start
             else:
                 audio_pin_rec = None
             carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
@@ -1285,10 +1286,11 @@ class H3C_SaveSegment(io.ComfyNode):
             trim_start = int(record.get("trim_start_frames") or 0)
             if trim_start > 0:
                 entry["trim_start_frames"] = trim_start
-            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+            if segment.carried_audio_start or carried_audio_source_start is not None:
                 pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if segment.carried_audio_source_start is not None:
-                    pin['source_start_tick'] = segment.carried_audio_source_start
+                if carried_audio_source_start is not None:
+                    pin['source_start_tick'] = carried_audio_source_start
                 entry['audio_pin'] = pin
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
@@ -2042,10 +2044,11 @@ class H3C_SaveSegment(io.ComfyNode):
                              "candidate": candidate},
                 "played": record["played"],
             }
-            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+            carried_audio_source_start = getattr(segment, "carried_audio_source_start", None)
+            if segment.carried_audio_start or carried_audio_source_start is not None:
                 pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-                if segment.carried_audio_source_start is not None:
-                    pin['source_start_tick'] = segment.carried_audio_source_start
+                if carried_audio_source_start is not None:
+                    pin['source_start_tick'] = carried_audio_source_start
                 entry['audio_pin'] = pin
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation

@@ -701,7 +701,7 @@ class ChunkedEncodeTests(unittest.TestCase):
         cal_model = learned_continuity.H3LatentRoundtripCalibrator(hidden_channels=16)
         with torch.no_grad():
             cal_model.phase_bias.fill_(0.05)
-        raw_for_cal = _FiniteRFCausalVideoVAE(history_tokens=4)
+        raw_for_cal = _FiniteRFCausalVideoVAE(rf_tokens=4)
         cal_wrapper = learned_continuity.CalibratedVAEWrapper(raw_for_cal, cal_model, strength=0.8, abs_offset=0)
         cal_calls = []
         orig_calibrate = cal_wrapper.calibrate

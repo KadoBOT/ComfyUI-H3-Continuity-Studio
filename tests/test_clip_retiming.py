@@ -877,7 +877,7 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
 
         ns = _exec_defs(
             "h3_continuity/track_output.py",
-            ("_clip_disabled", "_entries", "fingerprint"),
+            ("_clip_disabled", "_entries", "_active_inserting_bridges", "fingerprint"),
             {
                 "__package__": "h3_continuity",
                 "__name__": "h3_continuity.track_output",

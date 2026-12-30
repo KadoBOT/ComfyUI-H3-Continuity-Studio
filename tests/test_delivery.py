@@ -2406,6 +2406,8 @@ class NonTrackVideoDeliveryTest(unittest.TestCase):
         tn.read_request = lambda body: (parsed, folder, {"width": 256, "height": 144}, 0)
         tn.continuity.sequence_lock = fake_lock
         tn.continuity.sequence_read_lock = fake_lock
+        tn.continuity._begin_video_build_request = lambda _folder: _folder
+        tn.continuity._end_video_build_request = lambda _key: None
         tn.store.load_manifest = lambda _f: copy.deepcopy(manifest)
         tn.store.align = lambda _m, _ids: False
         tn.store.placed = lambda m, c: list(m["segments"][:c])

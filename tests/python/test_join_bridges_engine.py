@@ -841,8 +841,10 @@ class JoinBridgesEngineTest(unittest.TestCase):
             plan, err = nodes._plan_full_video(folder, "seq", manifest, 16, [br], (), (),
                                                defer_audio=True, blend_seams=False, timeline=parsed)
             self.assertIsNotNone(plan, err)
-            self.assertEqual(len(plan["_deferred_audio"]), 7)
+            self.assertEqual(len(plan["_deferred_audio"]), 9)
             self.assertIs(plan["_deferred_audio"][4], parsed)
+            self.assertIsNone(plan["_deferred_audio"][7])
+            self.assertIsNone(plan["_deferred_audio"][8])
 
     def test_pin_target_audio_priority1_edit_stays_done_across_status_takes_and_build(self):
         """Fix #2: Priority 1 edit bridge rendered with pin_target_audio=True stays done across status, takes, and splice."""
