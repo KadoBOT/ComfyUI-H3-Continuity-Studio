@@ -250,6 +250,57 @@ class PatchesAndWindowTests(unittest.TestCase):
                 ],
             }], requires=[rules.CLIP_EDITS_FEATURE]))
 
+        # Overlapping active spatial-mask video patches are allowed when both define spatial_mask
+        mask_a = {"file": {"filename": "mask_a.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 0, "invert": False}
+        mask_b = {"file": {"filename": "mask_b.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 8, "invert": False}
+        patches.validate_non_overlapping([
+            {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "bypass": False, "spatial_mask": mask_a},
+            {"id": "m2", "kind": "keyframe_chunk", "in_frame": 20, "out_frame": 60, "bypass": False, "spatial_mask": mask_b},
+        ])
+
+        # Overlapping full-frame video patch + masked patch is rejected in either order (including after nested masked patches)
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            patches.validate_non_overlapping([
+                {"id": "full", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "bypass": False, "spatial_mask": None},
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 20, "out_frame": 40, "bypass": False, "spatial_mask": mask_a},
+            ])
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            patches.validate_non_overlapping([
+                {"id": "m_outer", "kind": "ai_chunk", "in_frame": 0, "out_frame": 60, "bypass": False, "spatial_mask": mask_a},
+                {"id": "m_inner", "kind": "ai_chunk", "in_frame": 10, "out_frame": 25, "bypass": False, "spatial_mask": mask_b},
+                {"id": "full_late", "kind": "ai_chunk", "in_frame": 40, "out_frame": 70, "bypass": False, "spatial_mask": None},
+            ])
+
+        # Overlapping masked patches that both write audio (audio_mode='regenerate') still conflict on audio channel
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            patches.validate_non_overlapping([
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "regenerate", "bypass": False, "spatial_mask": mask_a},
+                {"id": "m2", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "regenerate", "bypass": False, "spatial_mask": mask_b},
+            ])
+
+        # timeline.parse accepts overlapping active spatial_mask patches and rejects overlapping full-frame + masked
+        tl_masked = rules.parse(_doc([{
+            "id": "b1",
+            "frames": 124,
+            "prompt": "Scene.",
+            "patches": [
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "spatial_mask": mask_a},
+                {"id": "m2", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "keep_original", "spatial_mask": mask_b},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual([p["id"] for p in tl_masked.patches[0]], ["m1", "m2"])
+
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            rules.parse(_doc([{
+                "id": "b1",
+                "frames": 124,
+                "prompt": "Scene.",
+                "patches": [
+                    {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "spatial_mask": mask_a},
+                    {"id": "full", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "keep_original"},
+                ],
+            }], requires=[rules.CLIP_EDITS_FEATURE]))
+
         self.assertTrue(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T1"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T2"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, None, "T2"))
@@ -332,6 +383,105 @@ class PatchesAndWindowTests(unittest.TestCase):
         stale_manifest = copy.deepcopy(base_manifest)
         stale_manifest["segments"][0]["created"] = "T2"
         self.assertEqual(patches.check_flatten_eligibility(tl_fade, 0, "", stale_manifest).mode, "instant")
+
+    def test_flatten_eligibility_retimed_continuity_and_unrendered_patch_order(self):
+        from unittest import mock
+        from h3_continuity import flatten, timeline_node
+        from h3_continuity.timeline_api import service as timeline_api_service
+
+        # 1. Continuing retimed clip with 960 visible frames and 39 base context frames -> out_ctx=0,
+        #    960 visible frames -> 974 grid frames <= 991 -> NOT blocked.
+        tl_retimed_960 = rules.parse(_doc([
+            {"id": "b0", "frames": 107, "cut": True, "prompt": "Prev."},
+            {"id": "b1", "frames": 960, "cut": False, "exact": True, "reverse": True, "prompt": "Long reversed."},
+        ], requires=[rules.CLIP_EDITS_FEATURE]))
+        manifest_960 = {
+            "segments": [
+                {"index": 1, "stem": "seg_0001", "created": "T0", "frames": 107, "context_frames": 0, "timeline": {"box": "b0"}},
+                {"index": 2, "stem": "seg_0002", "created": "T1", "frames": 999, "context_frames": 39, "timeline": {"box": "b1"}},
+            ],
+            "patches": [],
+        }
+        elig_960 = patches.check_flatten_eligibility(tl_retimed_960, 1, "", manifest_960)
+        self.assertEqual(elig_960.mode, "gpu")
+        self.assertFalse(elig_960.blocked)
+        self.assertIn("Retimed or reversed", elig_960.reason)
+
+        # 2. Continuing retimed clip exceeding 991 visible grid frames (992 -> 1008) -> blocked with 991 error.
+        tl_retimed_992 = rules.parse(_doc([
+            {"id": "b0", "frames": 107, "cut": True, "prompt": "Prev."},
+            {"id": "b1", "frames": 992, "cut": False, "exact": True, "reverse": True, "prompt": "Too long reversed."},
+        ], requires=[rules.CLIP_EDITS_FEATURE]))
+        manifest_992 = copy.deepcopy(manifest_960)
+        manifest_992["segments"][1]["frames"] = 1031
+        elig_992 = patches.check_flatten_eligibility(tl_retimed_992, 1, "", manifest_992)
+        self.assertEqual(elig_992.mode, "gpu")
+        self.assertTrue(elig_992.blocked)
+        self.assertIn("991", elig_992.reason)
+
+        # 3. Retimed, frozen, and layered clips with an active unrendered AI patch -> blocked=True
+        #    in both check_flatten_eligibility and POST /h3c/timeline/flatten (flatten.request).
+        empty_patch_manifest = {
+            "segments": [{"index": 1, "stem": "seg_0001", "created": "T1", "frames": 124, "context_frames": 0, "timeline": {"box": "b1"}}],
+            "patches": [],
+        }
+        tl_retimed_unrendered = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "speed": 1.5, "prompt": "Retimed.",
+            "patches": [{"id": "p_unr", "kind": "ai_chunk", "in_frame": 17, "out_frame": 51}],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        tl_frozen_unrendered = rules.parse(_doc([{
+            "id": "b1", "frames": 60, "exact": True, "prompt": "Frozen.",
+            "freeze": {"source_take": "T1", "source_frame": 12, "frames": 60},
+            "patches": [{"id": "p_unr", "kind": "ai_chunk", "in_frame": 17, "out_frame": 51}],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        tl_layered_unrendered = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "prompt": "Layered.",
+            "layers": [{"id": "v2", "prompt": "Alt."}],
+            "switch": {"fade": 0, "cuts": [{"at": 51, "to": "v2"}], "sound": "screen"},
+            "patches": [{"id": "p_unr", "kind": "ai_chunk", "in_frame": 17, "out_frame": 51}],
+        }], requires=[rules.CLIP_EDITS_FEATURE, "video-layers-1"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, tl_case in (
+                ("retimed", tl_retimed_unrendered),
+                ("frozen", tl_frozen_unrendered),
+                ("layered", tl_layered_unrendered),
+            ):
+                elig = patches.check_flatten_eligibility(tl_case, 0, "", empty_patch_manifest)
+                self.assertEqual(elig.mode, "gpu", label)
+                self.assertTrue(elig.blocked, label)
+                self.assertIn("unrendered", elig.reason.lower(), label)
+
+                with mock.patch.object(timeline_api_service, "authorize_sequence"), \
+                     mock.patch.object(timeline_node, "read_request", return_value=(tl_case, tmp, {}, 39)), \
+                     mock.patch.object(timeline_node, "saved_manifest", return_value=empty_patch_manifest):
+                    dry_resp = flatten.request({"name": "seq_test", "box": "b1", "dry_run": True})
+                    run_resp = flatten.request({"name": "seq_test", "box": "b1"})
+                self.assertTrue(dry_resp["ok"], label)
+                self.assertTrue(dry_resp["blocked"], label)
+                self.assertEqual(dry_resp["mode"], "gpu", label)
+                self.assertFalse(run_resp["ok"], label)
+                self.assertTrue(run_resp["blocked"], label)
+                self.assertIn("unrendered", run_resp["error"].lower(), label)
+
+        # 4. Bypassing or rendering the AI patch on the retimed clip clears the block and restores GPU Flatten.
+        tl_retimed_bypassed = rules.parse(_doc([{
+            "id": "b1", "frames": 124, "speed": 1.5, "prompt": "Retimed.",
+            "patches": [{"id": "p_unr", "kind": "ai_chunk", "in_frame": 17, "out_frame": 51, "bypass": True}],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        elig_byp = patches.check_flatten_eligibility(tl_retimed_bypassed, 0, "", empty_patch_manifest)
+        self.assertEqual(elig_byp.mode, "gpu")
+        self.assertFalse(elig_byp.blocked)
+        self.assertIn("Retimed or reversed", elig_byp.reason)
+
+        rendered_patch_manifest = copy.deepcopy(empty_patch_manifest)
+        rendered_patch_manifest["patches"] = [
+            {"patch": "p_unr", "stem": "patch@p_unr", "base_take": "T1", "frames": 124, "context_frames": 0}
+        ]
+        elig_ren = patches.check_flatten_eligibility(tl_retimed_unrendered, 0, "", rendered_patch_manifest)
+        self.assertEqual(elig_ren.mode, "gpu")
+        self.assertFalse(elig_ren.blocked)
+        self.assertIn("Retimed or reversed", elig_ren.reason)
 
     def test_flatten_eligibility_split_clip_archived_source_take_never_grabs_positional_segment(self):
         # Important #1: split box B has archived source_take="T1" (not in manifest["segments"]), while unrelated

@@ -263,7 +263,7 @@ def _active_patches(
     main_entry: dict | None,
     take_index: TakeIndex | None = None,
 ) -> list[tuple[dict, str | None, dict | None]]:
-    """Return sorted active, non-stale `(patch, patch_dir, patch_entry)` tuples for clip `index`."""
+    """Return active, non-stale `(patch, patch_dir, patch_entry)` tuples for clip `index` in `box.patches` order."""
     active_base_created = (main_entry or {}).get("created")
     result = []
     for patch in _box_patches(timeline, index):
@@ -288,7 +288,6 @@ def _active_patches(
             if not store.has_segment_latents(patch_dir, patch_entry):
                 continue
         result.append((patch, patch_dir, patch_entry))
-    result.sort(key=lambda item: (item[0]["in_frame"], item[0]["out_frame"], str(item[0].get("id") or "")))
     return result
 
 

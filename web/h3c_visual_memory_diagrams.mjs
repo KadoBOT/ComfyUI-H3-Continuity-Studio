@@ -1,9 +1,9 @@
 // Visual Memory mini SVG schematics, drag-to-connect picker, and SVG pill sizing helpers.
 // Zero ComfyUI dependencies; compatible with both real browsers and tests/web/fake_dom.mjs.
 
-import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'h3c-mem-diagrams-style';

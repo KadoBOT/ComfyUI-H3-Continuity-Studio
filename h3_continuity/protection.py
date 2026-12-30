@@ -4,6 +4,7 @@ import copy
 import math
 import os
 import threading
+import weakref
 from dataclasses import is_dataclass, replace
 from typing import NamedTuple
 
@@ -1872,6 +1873,8 @@ def cache_descriptor(
         'anchor_offset': int(anchor_offset),
         'anchor_clip_digest': disk_cache.content_digest(anchor_video).hex() if anchor_video is not None else None,
     }
+    if str(context_windows_state) == 'windowed_multi_window':
+        desc_out['windowed_x0_stabilization'] = bool(strength > 0.0)
     if _is_prefixless_patch(owned):
         desc_out['has_prefix_pin'] = False
     if soft_desc is not None:
@@ -2447,10 +2450,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_in = core.latent_format.process_in(segment.ending_video[:1].float())
         end_offset = int(prepared['samples'].tensors[0].shape[2]) - int(segment.ending_video.shape[2])
         end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
+    expected_video_t = int(prepared['samples'].tensors[0].shape[2])
     spatial_base_edit_in = None
     spatial_anc_stats = None
     spatial_photo_targets = None
-    if (not windowed and spatial_video_mask is not None and spatial_base_video is not None
+    if (spatial_video_mask is not None and spatial_base_video is not None
             and spatial_edit_has_active and _ctx_tok < _gen_end):
         spatial_base_edit_in = core.latent_format.process_in(
             spatial_base_video[:1, :, _ctx_tok:_gen_end].float()
@@ -2589,15 +2593,30 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         return packed
 
     def post_cfg(args):
-        if receipt.schedule is None or receipt.windowed:
-            return args['denoised']
+        denoised = args['denoised']
+        if receipt.schedule is None:
+            return denoised
         sigma_val = args.get('sigma')
         if sigma_val is None:
-            return args['denoised']
-        sigma = float(sigma_val.detach().float().flatten()[0])
+            return denoised
         shapes = active_shapes[0] or getattr(args.get('model'), 'latent_shapes', None)
+        if getattr(denoised, 'is_nested', False):
+            tensors = getattr(denoised, 'tensors', None)
+            if (not tensors or len(tensors) != 2 or not torch.is_tensor(tensors[0])
+                    or tensors[0].ndim < 3 or int(tensors[0].shape[2]) != expected_video_t):
+                return denoised
+        else:
+            if not torch.is_tensor(denoised) or denoised.ndim < 1:
+                return denoised
+            if (shapes is None or len(shapes) != 2 or len(shapes[0]) < 3
+                    or int(shapes[0][2]) != expected_video_t):
+                return denoised
+            expected_per_batch = sum(math.prod(int(d) for d in s[1:]) for s in shapes)
+            if math.prod(int(d) for d in denoised.shape[1:]) != expected_per_batch:
+                return denoised
+        sigma = float(sigma_val.detach().float().flatten()[0])
         receipt.post_cfg_calls += 1
-        return _stabilize_packed(args['denoised'], sigma, shapes)
+        return _stabilize_packed(denoised, sigma, shapes)
 
     def evaluate(apply_model, args):
         c = args['c']
@@ -2616,7 +2635,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         conditions = dict(c, transformer_options=dict(c_options))
 
         has_anc = (wavelet_anc_stats is not None) if wavelet_mode else (anc_stats is not None)
-        if (not receipt.windowed and has_anc and strength > 0 and spatial_edit_has_active
+        if (has_anc and strength > 0 and spatial_edit_has_active
                 and 'minimax_payload' in conditions):
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
@@ -2629,14 +2648,18 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 video_indices = [kf_count + i for i, r in enumerate(ref_entries)
                                  if r.get('h3c_memory') and r.get('kind') in ('video', 'video_audio')]
                 if video_indices:
-                    cache_key = tuple((idx, id(cond_lats[idx]), tuple(cond_lats[idx].shape)) for idx in video_indices)
-                    if cache_key not in ref_cache:
-                        new_cond_lats = list(cond_lats)
-                        eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
-                        short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
-                        for idx in video_indices:
-                            ref_t = new_cond_lats[idx]
-                            if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                    new_cond_lats = list(cond_lats)
+                    eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
+                    short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
+                    changed = False
+                    for idx in video_indices:
+                        ref_t = new_cond_lats[idx]
+                        if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                            ref_key = (id(ref_t), tuple(ref_t.shape), str(ref_t.device), ref_t.dtype)
+                            cached_entry = ref_cache.get(ref_key)
+                            if cached_entry is not None and cached_entry[0]() is ref_t:
+                                stab_out = cached_entry[1]
+                            else:
                                 ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
                                 ref_in = core.latent_format.process_in(ref_t.float())
                                 if wavelet_mode:
@@ -2654,13 +2677,19 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                         phase1_std_headroom=PHASE1_STD_HEADROOM,
                                         photometric=photometric,
                                     )
-                                new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
-                        if len(ref_cache) >= 16:
-                            ref_cache.clear()
-                        ref_cache[cache_key] = new_cond_lats
-                    new_payload = dict(payload)
-                    new_payload['cond_video_latents'] = ref_cache[cache_key]
-                    conditions['minimax_payload'] = new_payload
+                                stab_out = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
+                                if len(ref_cache) >= 16:
+                                    for dead_k in [k for k, (wref, _) in ref_cache.items() if wref() is None]:
+                                        ref_cache.pop(dead_k, None)
+                                    if len(ref_cache) >= 16:
+                                        ref_cache.clear()
+                                ref_cache[ref_key] = (weakref.ref(ref_t), stab_out)
+                            new_cond_lats[idx] = stab_out
+                            changed = True
+                    if changed:
+                        new_payload = dict(payload)
+                        new_payload['cond_video_latents'] = new_cond_lats
+                        conditions['minimax_payload'] = new_payload
 
         packed = call_model(apply_model, dict(args, c=conditions))
 
@@ -2796,7 +2825,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             is_windowed = bool(receipt.windowed)
             final_descriptor = dict(
                 descriptor,
-                strength=0.0 if is_windowed else strength,
+                strength=strength,
                 protection_mode=mode,
                 anchor_offset=int(anchor_offset),
                 sampling_steps=len(schedule) - 1,
@@ -2814,7 +2843,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 final_descriptor['spatial_mask'] = True
                 if not spatial_edit_has_active:
                     final_descriptor['spatial_mask_empty'] = True
-                elif not is_windowed and spatial_anc_stats is not None:
+                elif spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
             if soft_cfg is not None:
                 final_descriptor['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
@@ -2903,9 +2932,11 @@ def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
     if is_windowed:
         if prep.get('cw_policy') != 'auto':
             raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
-        if prep.get('windowed_at_prepare') and not continuity_resolution.segment_has_windowed_protection_work(segment):
+        if prep.get('windowed_at_prepare') and not continuity_resolution.segment_has_windowed_protection_work(
+            segment, strength=prep.get('strength', 0.0)
+        ):
             raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
-    expected_strength = 0.0 if is_windowed else prep['strength']
+    expected_strength = prep['strength']
     expected_balance = None if is_windowed else prep['configured_attention_balance']
     expected_blocks = None if is_windowed else prep['configured_attention_blocks']
     desc_strength = desc.get('strength')
@@ -3089,9 +3120,10 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                 tooltip="Policy when Context Windows are attached (upstream or "
                                                         "downstream): 'auto' (default) strips unused context windows "
                                                         "on single-window clips so full protection runs and switches "
-                                                        "to windowed protection (feature_guard, tail_noise_aug, "
-                                                        "seam_adapter, exact restoration) on multi-window clips; "
-                                                        "'error' raises ValueError.")],
+                                                        "to windowed protection (full-tensor x0 and visual-memory "
+                                                        "reference stabilization, feature_guard, tail_noise_aug, "
+                                                        "seam_adapter, exact restoration; attention_balance skipped) "
+                                                        "on multi-window clips; 'error' raises ValueError.")],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
@@ -3156,21 +3188,17 @@ class H3C_ContinuityProtection(io.ComfyNode):
                 model = _strip_context_windows(model)
                 stripped_windows = True
             else:
-                has_windowed_work = (
-                    segment.carried_video is not None
-                    or segment.carried_audio is not None
-                    or segment.ending_video is not None
-                    or segment.ending_audio is not None
-                    or _has_spatial_mask(segment)
+                has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(
+                    segment, strength=strength
                 )
                 if not has_windowed_work:
                     frames = getattr(segment, 'frames', None)
                     return io.NodeOutput(
                         model, latent, segment,
                         f'{WHO}: passed through with warning — Context Windows active on a multi-window '
-                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames); '
-                        f'full-clip x0 stabilization is skipped and no carried/ending/spatial-mask regions '
-                        f'require restoration. Disk sampling cache preserved.',
+                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames) '
+                        f'with strength=0.0 and no carried/ending/spatial-mask regions requiring restoration. '
+                        f'Disk sampling cache preserved.',
                     )
                 windowed_mode = True
         blocks = parse_blocks(attention_blocks)
@@ -3210,15 +3238,19 @@ class H3C_ContinuityProtection(io.ComfyNode):
             source_label = descriptor.get('source_box') or 'anchor'
         if windowed_mode:
             frames = getattr(owned, 'frames', None)
-            active_note = (
-                'window-aware prefix hooks and exact restoration active.'
-                if originals is not None else
-                'exact ending/spatial-mask restoration active.'
-            )
+            active_parts = []
+            if float(strength) > 0.0:
+                active_parts.append('full-tensor x0 & reference stabilization')
+            if originals is not None:
+                active_parts.append('window-aware prefix hooks and exact restoration')
+            elif (owned.carried_audio is not None or owned.ending_video is not None
+                  or owned.ending_audio is not None or _has_spatial_mask(owned)):
+                active_parts.append('exact ending/spatial-mask restoration')
+            active_note = (', '.join(active_parts) + ' active.') if active_parts else 'active.'
             message = (f'{WHO}: prepared windowed protection ({mode_note}, anchor box {source_label}, '
+                       f'mode {eff_mode}, strength {float(strength):.2f}, '
                        f'{frames}-frame clip, {cw_windows} windows of {cw_length} frames); '
-                       f'full-clip x0 stabilization and attention balance skipped, '
-                       f'{active_note} '
+                       f'attention balance skipped, {active_note} '
                        f'Disk sampling cache supported.')
         else:
             message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '

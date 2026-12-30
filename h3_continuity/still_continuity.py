@@ -647,12 +647,14 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
             for src_idx, frame, label in cast_memory.windows(parsed, index):
                 add(src_idx, frame, False, label, "subject_only")
             return candidates
-        if prev_idx is not None:
+        same_place = cast_memory.allows_predecessor_continuity(parsed, index)
+        if prev_idx is not None and same_place:
             add_predecessor_pair(prev_idx, "moment before this cut", "full")
         for src_idx, frame, label in cast_memory.windows(parsed, index):
-            if label == "the moment before this cut" and src_idx == prev_idx:
+            if same_place and label == "the moment before this cut" and src_idx == prev_idx:
                 continue
-            add(src_idx, frame, False, label, "full")
+            scope = "full" if (same_place or cast_memory.matches_place(parsed, index, src_idx, frame)) else "subject_only"
+            add(src_idx, frame, False, label, scope)
         return candidates
 
     if box.memory == "framepack":

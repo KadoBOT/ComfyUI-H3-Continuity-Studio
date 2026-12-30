@@ -4401,6 +4401,24 @@ class H3C_Timeline(io.ComfyNode):
                         "VAE calibration runs strictly at encode time.",
                         float(raw_export_cal),
                     )
+
+            def _opt_delivery_float(key: str, default=None):
+                val = opts.get(key)
+                if val is None or val == "":
+                    return default
+                if isinstance(val, bool):
+                    raise ValueError(f"H3 Export Continuous Latent: {key} must be a number.")
+                return float(val)
+
+            def _opt_delivery_bool(key: str, default: bool) -> bool:
+                val = opts.get(key)
+                if val is None:
+                    return default
+                if not isinstance(val, bool):
+                    raise ValueError(f"H3 Export Continuous Latent: {key} must be a boolean.")
+                return val
+
+            export_artifacts = {}
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
@@ -4413,13 +4431,30 @@ class H3C_Timeline(io.ComfyNode):
                 first_segment=int(opts["first_segment"]) if opts.get("first_segment") is not None else 1,
                 last_segment=int(opts["last_segment"]) if opts.get("last_segment") is not None else 0,
                 output_suffix=str(opts["output_suffix"]) if opts.get("output_suffix") not in (None, "") else "_continuous",
-                loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                loop_trim=_opt_delivery_bool("loop_trim", rules.is_loop_trim_active(parsed)),
                 container=_opt_delivery_str("container"),
                 audio_format=_opt_delivery_str("audio_format"),
                 video_bitrate=_opt_delivery_int("video_bitrate"),
                 audio_bitrate=_opt_delivery_int("audio_bitrate"),
+                audio_routing=str(opts["audio_routing"]) if opts.get("audio_routing") not in (None, "") else "replace",
+                generated_gain_db=_opt_delivery_float("generated_gain_db", 0.0),
+                soundtrack_gain_db=_opt_delivery_float("soundtrack_gain_db", 0.0),
+                audio_clip_protection=_opt_delivery_bool("audio_clip_protection", True),
+                loudness_preset=str(opts["loudness_preset"]) if opts.get("loudness_preset") not in (None, "") else "off",
+                loudness_target_lufs=_opt_delivery_float("loudness_target_lufs", None),
+                export_stems=_opt_delivery_bool("export_stems", False),
+                stem_format=str(opts["stem_format"]) if opts.get("stem_format") not in (None, "") else "wav",
+                export_subtitles=_opt_delivery_bool("export_subtitles", False),
+                subtitle_format=str(opts["subtitle_format"]) if opts.get("subtitle_format") not in (None, "") else "srt",
+                subtitle_source=str(opts["subtitle_source"]) if opts.get("subtitle_source") not in (None, "") else "both",
+                subtitle_include_speakers=_opt_delivery_bool("subtitle_include_speakers", False),
+                burn_in_captions=_opt_delivery_bool("burn_in_captions", False),
+                in_frame=_opt_delivery_int("in_frame"),
+                out_frame=_opt_delivery_int("out_frame"),
                 timeline=parsed,
+                allow_ignored_edits=_opt_delivery_bool("allow_ignored_edits", False),
                 vae_calibrator_strength=0.0,
+                artifacts=export_artifacts,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
@@ -4438,6 +4473,29 @@ class H3C_Timeline(io.ComfyNode):
                 "info": info,
                 "file": {"filename": filename, "subfolder": subfolder, "type": "output"},
             }
+            if export_artifacts.get("stems"):
+                payload["stems"] = [
+                    {
+                        "role": s["role"],
+                        "format": s["format"],
+                        "path": s["path"],
+                        "file": {"filename": s["file"], "subfolder": subfolder, "type": "output"},
+                    }
+                    for s in export_artifacts["stems"]
+                ]
+            if export_artifacts.get("subtitles"):
+                payload["subtitles"] = [
+                    {
+                        "format": sub["format"],
+                        "source": sub.get("source"),
+                        "cues": sub.get("cues"),
+                        "path": sub["path"],
+                        "file": {"filename": sub["file"], "subfolder": subfolder, "type": "output"},
+                    }
+                    for sub in export_artifacts["subtitles"]
+                ]
+            if export_artifacts.get("loudness"):
+                payload["loudness"] = export_artifacts["loudness"]
             return io.NodeOutput(blocked, blocked, blocked, blocked, blocked, blocked, info, ui={"h3c_continuous_export": [payload]})
         if render_flatten is not None:
             if raw_vae is None:

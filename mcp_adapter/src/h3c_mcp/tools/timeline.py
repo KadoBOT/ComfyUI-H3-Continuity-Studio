@@ -2479,7 +2479,11 @@ def _patch_channels(patch: dict[str, Any]) -> frozenset[str]:
 
 
 def _validate_box_patch_channels(box: dict[str, Any]) -> None:
-    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently)."""
+    """Enforce per-channel non-overlapping active patches on a box (video and audio validated independently).
+
+    Active video patches that both define a non-null `spatial_mask` may temporally overlap and composite in
+    `box.patches` order; full-frame video patches and all audio-channel patches remain strictly non-overlapping.
+    """
     raw_patches = box.get('patches')
     if not isinstance(raw_patches, list):
         return
@@ -2494,14 +2498,32 @@ def _validate_box_patch_channels(box: dict[str, Any]) -> None:
     for channel in ('video', 'audio'):
         lane = [p for p in active if channel in _patch_channels(p)]
         lane.sort(key=lambda p: (p['in_frame'], p['out_frame']))
-        for prev, curr in zip(lane, lane[1:]):
-            if curr['in_frame'] < prev['out_frame']:
-                raise StudioError(
-                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
-                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
-                    code='invalid_arguments',
-                    status=400,
-                )
+        if channel == 'video':
+            max_any: dict[str, Any] | None = None
+            max_unmasked: dict[str, Any] | None = None
+            for curr in lane:
+                curr_masked = curr.get('kind') in ('ai_chunk', 'keyframe_chunk', None) and curr.get('spatial_mask') is not None
+                conflict_prev = max_unmasked if curr_masked else max_any
+                if conflict_prev is not None and curr['in_frame'] < conflict_prev['out_frame']:
+                    raise StudioError(
+                        f"Active patches {conflict_prev.get('id')!r} [{conflict_prev['in_frame']}, {conflict_prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                        code='invalid_arguments',
+                        status=400,
+                    )
+                if max_any is None or curr['out_frame'] > max_any['out_frame']:
+                    max_any = curr
+                if not curr_masked and (max_unmasked is None or curr['out_frame'] > max_unmasked['out_frame']):
+                    max_unmasked = curr
+        else:
+            for prev, curr in zip(lane, lane[1:]):
+                if curr['in_frame'] < prev['out_frame']:
+                    raise StudioError(
+                        f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel.",
+                        code='invalid_arguments',
+                        status=400,
+                    )
 
 
 def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
@@ -4027,11 +4049,6 @@ def apply_timeline_operations(
             _sync_clip_loras_requires(tl)
             applied.append(f"set_box_loras:{item.box_id}")
 
-    if patch_touched_box_ids:
-        for box in tl.get('boxes') or []:
-            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
-                _validate_box_patch_channels(box)
-
     if box_mask_compile_targets:
         doc_settings = document.get('settings') if isinstance(document.get('settings'), dict) else {}
         raw_w = doc_settings.get('width')
@@ -4090,6 +4107,11 @@ def apply_timeline_operations(
                 limit=compile_limit,
             )
             patch['spatial_mask'] = compiled
+
+    if patch_touched_box_ids:
+        for box in tl.get('boxes') or []:
+            if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
+                _validate_box_patch_channels(box)
 
     if not ripple_markers and clip_op_ran and isinstance(tl.get('markers'), list) and tl['markers']:
         _reconcile_markers(tl, None, ripple=False)
