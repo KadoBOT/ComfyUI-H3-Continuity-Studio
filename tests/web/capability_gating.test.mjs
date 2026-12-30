@@ -218,6 +218,36 @@ test('computeStudioCapabilities reports clean starter state and promotes on live
   });
   assert.equal(withStillData.showStillsControls, true);
   assert.equal(withStillData.showStillShotsTab, true);
+
+  const withEmptyPictures = computeStudioCapabilities(starterHost, {
+    ...emptyState,
+    pictures: [],
+  });
+  assert.equal(withEmptyPictures.showReferencesSidebarDefault, false);
+  assert.equal(withEmptyPictures.showStillShotsTab, false);
+
+  const withPicturesData = computeStudioCapabilities(starterHost, {
+    ...emptyState,
+    pictures: [{ slot: 'image17', file: { filename: 'grab_b1_f24.png', type: 'output' }, title: 'Clip 1 · f24' }],
+  });
+  assert.equal(withPicturesData.showReferencesSidebarDefault, true);
+  assert.equal(withPicturesData.showReferencesTab, true);
+  assert.equal(withPicturesData.showStillsControls, false);
+  assert.equal(withPicturesData.showStillShotsTab, false);
+});
+
+test('reopening a saved timeline with state.pictures opens the Slots sidebar by default on desktop', () => {
+  setupDom();
+  const { host, editor } = makeStarterHost();
+  editor.state.pictures = [{ slot: 'image17', file: { filename: 'grab_b1_f24.png', type: 'output' }, title: 'Clip 1 · f24' }];
+  editor.commit();
+  const studio = new Studio();
+  studio.open(host);
+
+  assert.equal(studio.referencesVisible, true, 'Slots sidebar opens by default on desktop when state.pictures is non-empty');
+  assert.equal(studio.library.hidden, false);
+  assert.equal(studio.pageButtons.assets.hidden, false);
+  assert.equal(editor.tabButtons.still.hidden, true, 'Still shots tab stays hidden when only state.pictures is present');
 });
 
 test('empty References sidebar renders inline Reveal references socket button when host supports socket reveal', () => {

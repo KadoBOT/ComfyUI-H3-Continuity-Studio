@@ -56,7 +56,7 @@ MENTION = re.compile(r"(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)", r
 CHUNK_MENTION = re.compile(r"(?<![\w@])@chunk(?!\w)", re.IGNORECASE)
 RAW_TAG = re.compile(r"<(?:Picture|Audio|Video) \d+>")
 IMAGE_SLOT = re.compile(r"@?image(\d+)", re.IGNORECASE)
-MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast")
+MEMORY_MODES = ("off", "scene", "scene_tail", "selected", "cast", "framepack")
 AUDIO_CONTINUATION_MODES = ("freeze", "guide")
 CLIP_EDITS_FEATURE = patches.FEATURE
 IMPORTED_VIDEOS_FEATURE = "imported-videos-1"
@@ -67,6 +67,7 @@ CLIP_LORAS_FEATURE = "clip-loras-1"
 AUDIO_MIX_FEATURE = "audio-mix-1"
 AUDIO_GAIN_MIN_DB = -60.0
 AUDIO_GAIN_MAX_DB = 24.0
+AUDIO_VOLUME_KEYFRAMES_MAX = 256
 MIN_CLIP_SPEED = 0.25
 MAX_CLIP_SPEED = 4.0
 DEFAULT_CLIP_SPEED = 1.0
@@ -78,16 +79,18 @@ REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, a
 
 
 def has_audio_mix(clip):
-    """Whether an audio_clips entry uses any non-default per-clip gain, fade, mute, or solo setting."""
+    """Whether an audio_clips entry uses any non-default per-clip gain, fade, keyframe, mute, or solo setting."""
     if not isinstance(clip, dict):
         return False
     gain_db = clip.get("gain_db", 0.0)
     fade_in = clip.get("fade_in_sec", 0.0)
     fade_out = clip.get("fade_out_sec", 0.0)
+    kfs = clip.get("volume_keyframes")
     return (
         (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
         or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
         or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or (isinstance(kfs, list) and len(kfs) > 0)
         or clip.get("muted") is True
         or clip.get("solo") is True
     )
@@ -199,6 +202,8 @@ class Timeline:
     speed: list = field(default_factory=list)
     reverse: list = field(default_factory=list)
     audio_pitch_preserve: list = field(default_factory=list)
+    disabled: list = field(default_factory=list)
+    generative_extend: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
@@ -373,6 +378,8 @@ def parse(text):
     parsed.speed = [_speed(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.reverse = [_reverse(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.disabled = [_disabled(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.generative_extend = [_generative_extend(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
     parsed.patches = []
@@ -411,7 +418,7 @@ def parse(text):
                      "cast": raw["cast"] if isinstance(raw.get("cast"), dict) else {}} for raw in boxes]
     for index, box in enumerate(parsed.boxes):
         if box.memory not in MEMORY_MODES:
-            raise _error(f"box {index + 1} memory must be off, scene, scene_tail, selected or cast")
+            raise _error(f"box {index + 1} memory must be off, scene, scene_tail, selected, cast or framepack")
         if not isinstance(box.memories, list) or len(box.memories) > 3:
             raise _error(f"box {index + 1} can remember at most 3 earlier moments")
         for item in box.memories:
@@ -480,6 +487,28 @@ def parse(text):
                 raise _error("audio clip fade_out_sec must be nonnegative")
         if fade_in_sec + fade_out_sec > float(clip["duration"]) + 1e-6:
             raise _error("audio clip fade_in_sec + fade_out_sec must not exceed duration")
+        if "volume_keyframes" in clip:
+            kfs = clip["volume_keyframes"]
+            if not isinstance(kfs, list):
+                raise _error("audio clip volume_keyframes must be a list")
+            if len(kfs) > AUDIO_VOLUME_KEYFRAMES_MAX:
+                raise _error(f"audio clip volume_keyframes supports at most {AUDIO_VOLUME_KEYFRAMES_MAX} keyframes")
+            clip_dur = float(clip["duration"])
+            prev_t = None
+            for kf in kfs:
+                if not isinstance(kf, dict):
+                    raise _error("audio clip volume_keyframes entries must be objects")
+                t_sec = float(_number(kf.get("t_sec"), "audio clip volume_keyframes t_sec"))
+                if t_sec < 0.0 or t_sec > clip_dur + 1e-6:
+                    raise _error("audio clip volume_keyframes t_sec must be within [0, duration]")
+                if prev_t is not None and t_sec < prev_t - 1e-9:
+                    raise _error("audio clip volume_keyframes must be sorted by t_sec")
+                kf_gain = float(_number(kf.get("gain_db"), "audio clip volume_keyframes gain_db"))
+                if kf_gain < AUDIO_GAIN_MIN_DB or kf_gain > AUDIO_GAIN_MAX_DB:
+                    raise _error(
+                        f"audio clip volume_keyframes gain_db must be between {AUDIO_GAIN_MIN_DB:g} and +{AUDIO_GAIN_MAX_DB:g} dB"
+                    )
+                prev_t = t_sec
         if "muted" in clip and type(clip["muted"]) is not bool:
             raise _error("audio clip muted must be true or false")
         if "solo" in clip and type(clip["solo"]) is not bool:
@@ -1335,6 +1364,15 @@ def _audio_pitch_preserve(raw, n):
     return value
 
 
+def _disabled(raw, n):
+    value = raw.get("disabled")
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise _error(f"box {n} disabled must be true or false")
+    return value
+
+
 def _markers(raw):
     if raw is None:
         return []
@@ -1363,6 +1401,16 @@ def _markers(raw):
     return result
 
 
+def _memory_video_budget(timeline, index):
+    has_video_mod = any(ref.get("kind") == "video" for ref in timeline.refmods)
+    box = timeline.boxes[index]
+    has_video_text = "video" in (timeline.prompt or "").lower() or "video" in (box.prompt or "").lower()
+    if not has_video_mod and not has_video_text:
+        return MAX_REF_VIDEOS
+    slots = box_slots(timeline, index)
+    return max(0, MAX_REF_VIDEOS - len(slots.video_inputs) - sum(ref["kind"] == "video" for ref in slots.refmods))
+
+
 def memory_sources(timeline, index):
     """Earlier delivered-frame moments as (source box index, frame after its replay, label); scene memory spans cuts
     and resets at new scenes and appearance changes, and Cast memory chooses them from the Story bible."""
@@ -1374,6 +1422,11 @@ def memory_sources(timeline, index):
     cached = cache.get(key)
     if cached is not None:
         return cached
+    if box.memory == "framepack":
+        from . import framepack_memory
+        final = framepack_memory.plan_sources(timeline, index)
+        cache[key] = final
+        return final
     if box.memory == "cast":
         from . import cast_memory
         result = cast_memory.windows(timeline, index)
@@ -1396,16 +1449,23 @@ def memory_sources(timeline, index):
                              f"{played} frames: choose a moment before frame {played}")
             result.append((source, item["frame"], item.get("label") or "visual continuity"))
     previous = previous_index(timeline,index,False)
-    if replays_previous(timeline, index):
+    budget = _memory_video_budget(timeline, index)
+    if budget <= 0:
+        final = []
+    elif replays_previous(timeline, index):
         # A capped trailing replay of the preceding shot covers its individual moments,
         # independently of Cast's picture/budget filters.
         final = [(previous, 0, "the previous shot before this cut"),
-                 *(item for item in result if box.memory == "selected" or item[0] != previous)]
+                 *(item for item in result if box.memory == "selected" or item[0] != previous)][:budget]
     elif previous is not None and box.cut and not box.new_scene:
         before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
-        final = result + [before] if not any(item[:2] == before[:2] for item in result) else result
+        trimmed = result[:budget]
+        if not any(item[:2] == before[:2] for item in trimmed):
+            final = trimmed[:budget - 1] + [before]
+        else:
+            final = trimmed
     else:
-        final = result
+        final = result[:budget]
     cache[key] = final
     return final
 
@@ -1422,22 +1482,67 @@ def replays_previous(timeline, index):
     previous = previous_index(timeline, index, False)
     return (previous is not None and box.cut
             and not box.new_scene
-            and box.memory not in ("off", "scene_tail")
+            and box.memory not in ("off", "scene_tail", "framepack")
             and not (dialogue.speaks(timeline, index) or dialogue.speaks(timeline, previous)))
 
 
+def _scene_cut_anchor(timeline, index, scene_boxes, start, tail_xy):
+    if len(scene_boxes) <= 1 or scene_maps._map(timeline, index) is None:
+        return (start, 0, "scene establishing view")
+    start_score = scene_maps.frustum_similarity(
+        timeline, index, start, target_phase="opening", source_phase="opening"
+    )
+    candidates = []
+    for cand in reversed(scene_boxes):
+        near_cand = max(0, played_frames(timeline, cand) - 5)
+        if (cand, near_cand) != tail_xy:
+            score_end = scene_maps.frustum_similarity(
+                timeline, index, cand, target_phase="opening", source_phase="end"
+            )
+            if score_end is not None:
+                candidates.append((cand, near_cand, score_end))
+        score_open = scene_maps.frustum_similarity(
+            timeline, index, cand, target_phase="opening", source_phase="opening"
+        )
+        if score_open is not None and (cand, 0) != tail_xy:
+            candidates.append((cand, 0, score_open))
+    if not candidates:
+        return (start, 0, "scene establishing view")
+    best_score = max(item[2] for item in candidates)
+    base_score = start_score if start_score is not None else 0.0
+    if best_score >= 0.30 and best_score >= base_score + 0.15:
+        for cand_box, cand_frame, score in candidates:
+            if score >= best_score - 0.08:
+                if (cand_box, cand_frame) == (start, 0):
+                    return (start, 0, "scene establishing view")
+                return (cand_box, cand_frame, "matching camera angle in the current scene")
+    return (start, 0, "scene establishing view")
+
+
 def scene_sources(timeline, index):
-    """Same scene's windows for box `index`: the scene's first frame, then the moment before a cut or an earlier view
-    of the current scene."""
+    """Same scene's windows for box `index`: on continuations, the immediate outgoing state first plus the scene's
+    environment/lighting anchor; on cuts, a frustum-matched earlier view (or scene establishing view) plus the moment
+    before this cut."""
     box = timeline.boxes[index]
-    indices=track_indices(timeline,index); indices=indices[:indices.index(index)+1]
-    position=max(p for p,i in enumerate(indices) if p==0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes)
-    start=indices[position]
-    if start==index: return []
-    before=indices[-2]; previous=played_frames(timeline,before)
-    if box.cut:
-        return [(start,0,"scene establishing view"),(before,max(0,previous-5),"the moment before this cut")]
-    return [(start,0,"scene establishing view"),(before,max(0,(previous-5)//2),"earlier view of the current scene")]
+    indices = track_indices(timeline, index)
+    indices = indices[:indices.index(index) + 1]
+    position = max(
+        p for p, i in enumerate(indices)
+        if p == 0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes
+    )
+    start = indices[position]
+    if start == index:
+        return []
+    before = indices[-2]
+    previous = played_frames(timeline, before)
+    near_before = max(0, previous - 5)
+    if not box.cut:
+        outgoing = (before, near_before, "outgoing state of the current scene")
+        anchor = (start, 0, "scene environment and lighting anchor")
+        return [outgoing] if outgoing[:2] == anchor[:2] else [outgoing, anchor]
+    tail = (before, near_before, "the moment before this cut")
+    anchor = _scene_cut_anchor(timeline, index, indices[position:-1], start, tail[:2])
+    return [tail] if anchor[:2] == tail[:2] else [anchor, tail]
 
 
 def scene_tail_sources(timeline, index):
@@ -1879,7 +1984,7 @@ def total_timeline_frames(timeline):
     """Total visible movie frames before any loop wrap-frame trim."""
     if not timeline.boxes:
         return 0
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or has_disabled_clips(timeline):
         spans = tracks.output_spans(tracks.document(timeline))
         return spans[-1]["outputEnd"] if spans else 0
     return (
@@ -1900,6 +2005,8 @@ def is_loop_trim_active(timeline):
     if is_loop_tail_trimmed(timeline, last_idx):
         return False
     if clip_reverse(timeline, last_idx):
+        return False
+    if clip_disabled(timeline, last_idx):
         return False
     if visible_frames(timeline, last_idx) < 1:
         return False
@@ -1978,6 +2085,40 @@ def clip_audio_pitch_preserve(timeline, index):
     if index < len(flags) and flags[index] is not None:
         return bool(flags[index])
     return True
+
+
+def clip_disabled(timeline, index):
+    """Whether box `index` is non-destructively disabled (False when unset)."""
+    flags = getattr(timeline, "disabled", ())
+    return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def _generative_extend(raw, n):
+    spec = raw.get("generative_extend") if isinstance(raw, dict) else None
+    if spec is None:
+        return None
+    if not isinstance(spec, dict):
+        raise _error(f"box {n} generative_extend must be an object")
+    direction = spec.get("direction")
+    if direction not in ("head", "tail"):
+        raise _error(f"box {n} generative_extend.direction must be 'head' or 'tail'")
+    gen_new = spec.get("generated_new_frames")
+    if type(gen_new) is not int or gen_new < 1:
+        raise _error(f"box {n} generative_extend.generated_new_frames must be a positive integer")
+    return deepcopy(spec)
+
+
+def box_generative_extend(timeline, index):
+    """Return pending `generative_extend` spec dict for box `index`, or None."""
+    specs = getattr(timeline, "generative_extend", ())
+    if 0 <= index < len(specs) and isinstance(specs[index], dict):
+        return specs[index]
+    return None
+
+
+def has_disabled_clips(timeline):
+    """Whether any box in `timeline` is non-destructively disabled."""
+    return any(getattr(timeline, "disabled", ()) or ())
 
 
 def retimed_frames(trimmed_frames, speed):

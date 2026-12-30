@@ -939,6 +939,634 @@ class DatasetExportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             dataset_export.export_sequence_dataset(seq_dir, os.path.join(self.tmp.name, "exports", "empty_kind"), include_kinds=[])
 
+    def test_active_manifest_arrays_exported_and_excluded_kinds_accounted(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "active_arrays_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        seg_box = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Active box clip",
+            "created": "2026-11-06T10:00:00",
+            "timeline": {"box": "b1", "seed": 11},
+        }
+        active_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Active layer clip",
+            "created": "2026-11-06T10:01:00",
+            "timeline": {"box": "b1", "layer": "l1", "seed": 12},
+        }
+        active_bridge = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "trim_start_frames": 2,
+            "description": "Active bridge clip",
+            "created": "2026-11-06T10:02:00",
+            "timeline": {"bridge": "b2", "seed": 13},
+        }
+        active_patch_full = {
+            "patch": "p_full",
+            "box": "b1",
+            "stem": "patch_p_full",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "description": "Active full patch",
+            "created": "2026-11-06T10:03:00",
+            "timeline": {"box": "b1", "patch": "p_full", "seed": 14},
+        }
+        active_patch_partial = {
+            "patch": "p_partial",
+            "box": "b1",
+            "stem": "patch_p_partial",
+            "frames": 33,
+            "context_frames": 8,
+            "played": 81,
+            "latent_is_full_clip": False,
+            "description": "Active partial patch",
+            "created": "2026-11-06T10:04:00",
+            "timeline": {"box": "b1", "patch": "p_partial", "seed": 15},
+        }
+        manifest = {
+            "version": 1,
+            "name": "active_arrays_seq",
+            "segments": [seg_box],
+            "layers": [active_layer],
+            "bridges": [active_bridge],
+            "patches": [active_patch_full, active_patch_partial],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+
+        for entry in (seg_box, active_layer, active_bridge, active_patch_full, active_patch_partial):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        archived_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Archived layer take",
+            "created": "2026-11-06T09:55:00",
+            "timeline": {"box": "b1", "layer": "l1", "seed": 10},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-06T09-55-00", "layer_l1.safetensors"),
+            archived_layer,
+        )
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-06T10:00:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:01:00": {"rating": 4, "tag": "keeper"},
+                "2026-11-06T10:02:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:03:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:04:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T09:55:00": {"rating": 4, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        # 1. Default export (box, layer) matches active box + active layer + archived layer,
+        # and reports active bridge & active full patch as excluded_kind.
+        out_default = os.path.join(self.tmp.name, "exports", "active_default")
+        res_default = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_default,
+            min_rating=4,
+            required_tags=["keeper"],
+        )
+        self.assertEqual(res_default["sample_count"], 3)
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        self.assertEqual(
+            [(r["source"], r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in default_records],
+            [
+                ("active", "seg_0001", "box", "b1", None),
+                ("active", "layer_l1", "layer", "b1", "l1"),
+                ("take", "layer_l1", "layer", "b1", "l1"),
+            ],
+        )
+        skipped_by_stem = {item["stem"]: item for item in res_default["skipped"]}
+        self.assertEqual(set(skipped_by_stem), {"bridge@b2", "patch_p_full", "patch_p_partial"})
+        self.assertEqual(skipped_by_stem["bridge@b2"]["reason"], "excluded_kind")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["source"], "active")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["kind"], "bridge")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["box_id"], "b2")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["reason"], "excluded_kind")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["source"], "active")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["kind"], "patch")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["box_id"], "b1")
+        self.assertEqual(skipped_by_stem["patch_p_partial"]["reason"], "partial_patch_latent")
+
+        # 2. Active-only export for ("layer", "bridge", "patch") returns all three active non-box samples.
+        out_non_box = os.path.join(self.tmp.name, "exports", "active_non_box")
+        res_non_box = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_non_box,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+        )
+        self.assertEqual(res_non_box["sample_count"], 3)
+        non_box_records = self._read_jsonl(res_non_box["manifest_path"])
+        self.assertEqual(
+            [(r["source"], r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in non_box_records],
+            [
+                ("active", "layer_l1", "layer", "b1", "l1"),
+                ("active", "bridge@b2", "bridge", "b2", None),
+                ("active", "patch_p_full", "patch", "b1", None),
+            ],
+        )
+        for rec in non_box_records:
+            self.assertTrue(os.path.isfile(os.path.join(out_non_box, rec["files"]["latent"])))
+        non_box_skips = {(item["source"], item["stem"]): item["reason"] for item in res_non_box["skipped"]}
+        self.assertEqual(
+            non_box_skips,
+            {
+                ("active", "seg_0001"): "excluded_kind",
+                ("active", "patch_p_partial"): "partial_patch_latent",
+                ("take", "layer_l1"): "active_only",
+            },
+        )
+
+        # 3. Active-only export for ("bridge", "patch") with partial patches enabled includes both patches.
+        out_bp = os.path.join(self.tmp.name, "exports", "active_bridge_patch")
+        res_bp = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_bp,
+            active_only=True,
+            include_kinds=("bridge", "patch"),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_bp["sample_count"], 3)
+        bp_records = self._read_jsonl(res_bp["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["latent_is_full_clip"]) for r in bp_records],
+            [
+                ("bridge@b2", "bridge", True),
+                ("patch_p_full", "patch", True),
+                ("patch_p_partial", "patch", False),
+            ],
+        )
+
+    def test_active_manifest_entries_without_timeline_classify_by_collection_and_fallback_keys(self):
+        # Direct unit checks on _classify_take_kind with top-level keys and default_kind
+        self.assertEqual(dataset_export._classify_take_kind({"layer": "l1"}), "layer")
+        self.assertEqual(dataset_export._classify_take_kind({"patch": "p1"}), "patch")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b2"}, default_kind="bridge"), "bridge")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}, default_kind="layer"), "layer")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}, default_kind="patch"), "patch")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}), "box")
+
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "no_timeline_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        layer_top = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T11:01:00",
+        }
+        layer_bare = {
+            "box": "b1",
+            "stem": "layer_bare",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T11:02:00",
+        }
+        bridge_bare = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T11:03:00",
+        }
+        patch_top = {
+            "patch": "p1",
+            "box": "b1",
+            "stem": "patch_p1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T11:04:00",
+        }
+        patch_bare = {
+            "box": "b3",
+            "stem": "patch_bare",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T11:05:00",
+        }
+        manifest = {
+            "version": 1,
+            "name": "no_timeline_seq",
+            "segments": [],
+            "layers": [layer_top, layer_bare],
+            "bridges": [bridge_bare],
+            "patches": [patch_top, patch_bare],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (layer_top, layer_bare, bridge_bare, patch_top, patch_bare):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Default export keeps only the two layers and skips bridge + patches as excluded_kind (not box!)
+        out_default = os.path.join(self.tmp.name, "exports", "no_tl_default")
+        res_default = dataset_export.export_sequence_dataset(seq_dir, out_default, active_only=True)
+        self.assertEqual(res_default["sample_count"], 2)
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in default_records],
+            [
+                ("layer_l1", "layer", "b1", "l1"),
+                ("layer_bare", "layer", "b1", None),
+            ],
+        )
+        skipped_map = {item["stem"]: (item["kind"], item["box_id"], item["reason"]) for item in res_default["skipped"]}
+        self.assertEqual(
+            skipped_map,
+            {
+                "bridge@b2": ("bridge", "b2", "excluded_kind"),
+                "patch_p1": ("patch", "b1", "excluded_kind"),
+                "patch_bare": ("patch", "b3", "excluded_kind"),
+            },
+        )
+
+        # Exporting all non-box kinds preserves collection kind and top-level box/layer metadata
+        out_all = os.path.join(self.tmp.name, "exports", "no_tl_all")
+        res_all = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_all,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+        )
+        self.assertEqual(res_all["sample_count"], 5)
+        all_records = self._read_jsonl(res_all["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in all_records],
+            [
+                ("layer_l1", "layer", "b1", "l1"),
+                ("layer_bare", "layer", "b1", None),
+                ("bridge@b2", "bridge", "b2", None),
+                ("patch_p1", "patch", "b1", None),
+                ("patch_bare", "patch", "b3", None),
+            ],
+        )
+
+    def test_active_non_box_deduplication_and_lineage_parent_promotion(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "active_non_box_lineage_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        active_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T12:00:00",
+        }
+        # Low-rated active bridge parent without timeline dict
+        bridge_parent = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T12:01:00",
+        }
+        # High-rated active bridge continuation referencing bridge_parent
+        bridge_child = {
+            "box": "b3",
+            "stem": "bridge@b3",
+            "frames": 55,
+            "context_frames": 16,
+            "played": 39,
+            "carried_from": "2026-11-06T12:01:00",
+            "created": "2026-11-06T12:02:00",
+        }
+        manifest = {
+            "version": 1,
+            "name": "active_non_box_lineage_seq",
+            "segments": [],
+            "layers": [active_layer],
+            "bridges": [bridge_parent, bridge_child],
+            "patches": [],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (active_layer, bridge_parent, bridge_child):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Duplicate archived take sharing active_layer's created timestamp
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-06T12-00-00", "layer_l1.safetensors"),
+            active_layer,
+        )
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-06T12:00:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T12:01:00": {"rating": 1, "tag": "draft"},
+                "2026-11-06T12:02:00": {"rating": 5, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "non_box_lineage")
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_dir,
+            min_rating=4,
+            include_kinds=("layer", "bridge"),
+            include_lineage_parents=True,
+        )
+        self.assertEqual(res["sample_count"], 3)
+        self.assertEqual(res["lineage_parent_count"], 1)
+        self.assertEqual(res["verified_pair_count"], 1)
+        records = self._read_jsonl(res["manifest_path"])
+        by_created = {r["created"]: r for r in records}
+        self.assertEqual(by_created["2026-11-06T12:00:00"]["source"], "active")
+        self.assertEqual(by_created["2026-11-06T12:00:00"]["kind"], "layer")
+        self.assertEqual(by_created["2026-11-06T12:02:00"]["sample_role"], "primary")
+        self.assertEqual(by_created["2026-11-06T12:02:00"]["kind"], "bridge")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["sample_role"], "lineage_parent")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["kind"], "bridge")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["box_id"], "b2")
+        self.assertEqual(
+            [(s["source"], s["stem"], s["reason"]) for s in res["skipped"]],
+            [("take", "layer_l1", "duplicate_created")],
+        )
+
+    def test_unspliced_active_visual_patch_partial_detection_and_export(self):
+        # Direct helper checks covering explicit bool, patch_window/audio_window, and patch_origin_frame
+        self.assertTrue(dataset_export._entry_latent_is_full_clip({"stem": "seg_0001"}))
+        self.assertTrue(
+            dataset_export._entry_latent_is_full_clip(
+                {
+                    "patch": "p_spliced",
+                    "patch_window": {"is_full_clip": False, "output_start_l": 16},
+                    "patch_origin_frame": 16,
+                    "latent_is_full_clip": True,
+                }
+            )
+        )
+        self.assertFalse(dataset_export._entry_latent_is_full_clip({"latent_is_full_clip": False}))
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_unspliced", "patch_window": {"is_full_clip": False, "output_start_l": 16}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_tl_pw", "timeline": {"patch_window": {"is_full_clip": False}}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_aw", "audio_window": {"is_full_clip": False}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_tl_aw", "timeline": {"audio_window": {"is_full_clip": False}}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip({"patch": "p_origin", "patch_origin_frame": 16})
+        )
+
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "unspliced_visual_patch_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        # Matches nodes.py:1455-1475 for an unspliced active visual patch (omits latent_is_full_clip)
+        unspliced_patch = {
+            "patch": "p_unspliced",
+            "box": "b1",
+            "stem": "patch_p_unspliced",
+            "frames": 33,
+            "context_frames": 0,
+            "played": 33,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16, "context_frames": 0},
+            "patch_origin_frame": 16,
+            "created": "2026-11-06T13:00:00",
+            "timeline": {"box": "b1", "patch": "p_unspliced", "seed": 41},
+        }
+        # Matches nodes.py:1455-1475 for a spliced visual patch (explicit latent_is_full_clip=True)
+        spliced_patch = {
+            "patch": "p_spliced",
+            "box": "b1",
+            "stem": "patch_p_spliced",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16, "context_frames": 0},
+            "patch_origin_frame": 16,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T13:01:00",
+            "timeline": {"box": "b1", "patch": "p_spliced", "seed": 42},
+        }
+        manifest = {
+            "version": 1,
+            "name": "unspliced_visual_patch_seq",
+            "segments": [],
+            "layers": [],
+            "bridges": [],
+            "patches": [unspliced_patch, spliced_patch],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (unspliced_patch, spliced_patch):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Default export (include_partial_patches=False, include_kinds=("box", "layer")):
+        # unspliced patch must report partial_patch_latent, spliced patch reports excluded_kind.
+        res_default = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_default"),
+            active_only=True,
+        )
+        self.assertEqual(res_default["sample_count"], 0)
+        self.assertEqual(
+            {s["stem"]: s["reason"] for s in res_default["skipped"]},
+            {
+                "patch_p_unspliced": "partial_patch_latent",
+                "patch_p_spliced": "excluded_kind",
+            },
+        )
+
+        # Exporting patches with include_partial_patches=False skips unspliced and keeps spliced
+        res_full_only = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_full_only"),
+            active_only=True,
+            include_kinds=("patch",),
+            include_partial_patches=False,
+        )
+        self.assertEqual(res_full_only["sample_count"], 1)
+        full_records = self._read_jsonl(res_full_only["manifest_path"])
+        self.assertEqual(full_records[0]["stem"], "patch_p_spliced")
+        self.assertTrue(full_records[0]["latent_is_full_clip"])
+        self.assertEqual(
+            [(s["stem"], s["reason"]) for s in res_full_only["skipped"]],
+            [("patch_p_unspliced", "partial_patch_latent")],
+        )
+
+        # Exporting patches with include_partial_patches=True exports both with accurate flags
+        res_with_partial = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_with_partial"),
+            active_only=True,
+            include_kinds=("patch",),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_with_partial["sample_count"], 2)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res_with_partial["manifest_path"])}
+        self.assertFalse(by_stem["patch_p_unspliced"]["latent_is_full_clip"])
+        self.assertTrue(by_stem["patch_p_spliced"]["latent_is_full_clip"])
+
+    def test_active_layer_bridge_patch_prompt_and_trim_resolution_and_malformed_index(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "prompt_trim_resolution_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 81,
+                    "seed": 1,
+                    "prompt": "Parent box prompt.",
+                    "trim_in": 6,
+                    "trim_out": 64,
+                    "layers": [
+                        {"id": "l1", "prompt": "Layer L1 prompt."},
+                    ],
+                },
+            ],
+        }
+        # Active layer without timeline dict and with malformed non-integer index
+        active_layer = {
+            "index": "not_an_int",
+            "box": "b1",
+            "layer": "l1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T14:00:00",
+        }
+        # Active bridge with only tl["bridge"] (no top-level box, no recorded prompt)
+        active_bridge = {
+            "stem": "bridge@b1",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T14:01:00",
+            "timeline": {"bridge": "b1", "seed": 5},
+        }
+        # Active unspliced partial patch on trimmed box b1 (must NOT inherit trim_in/trim_out)
+        active_partial_patch = {
+            "patch": "p_partial",
+            "box": "b1",
+            "stem": "patch_p_partial",
+            "frames": 33,
+            "context_frames": 0,
+            "played": 33,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16},
+            "patch_origin_frame": 16,
+            "created": "2026-11-06T14:02:00",
+            "timeline": {"box": "b1", "patch": "p_partial", "seed": 6},
+        }
+        # Active full-clip spliced patch on trimmed box b1 (DOES inherit trim_in/trim_out)
+        active_full_patch = {
+            "patch": "p_full",
+            "box": "b1",
+            "stem": "patch_p_full",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16},
+            "patch_origin_frame": 16,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T14:03:00",
+            "timeline": {"box": "b1", "patch": "p_full", "seed": 7},
+        }
+        manifest = {
+            "version": 1,
+            "name": "prompt_trim_resolution_seq",
+            "segments": [],
+            "layers": [active_layer],
+            "bridges": [active_bridge],
+            "patches": [active_partial_patch, active_full_patch],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (active_layer, active_bridge, active_partial_patch, active_full_patch):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "prompt_trim_resolution"),
+            timeline=timeline,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res["sample_count"], 4)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res["manifest_path"])}
+
+        # Active layer without timeline dict resolves layer prompt & parent box trims
+        self.assertEqual(by_stem["layer_l1"]["prompt"], "Layer L1 prompt.")
+        self.assertEqual(by_stem["layer_l1"]["trim_in"], 6)
+        self.assertEqual(by_stem["layer_l1"]["trim_out"], 64)
+
+        # Active bridge uses tl["bridge"] fallback for box_id, does NOT inherit before-box prompt or trims
+        self.assertEqual(by_stem["bridge@b1"]["box_id"], "b1")
+        self.assertEqual(by_stem["bridge@b1"]["prompt"], "")
+        self.assertNotIn("trim_in", by_stem["bridge@b1"])
+        self.assertNotIn("trim_out", by_stem["bridge@b1"])
+
+        # Active partial patch does NOT inherit parent box trims
+        self.assertFalse(by_stem["patch_p_partial"]["latent_is_full_clip"])
+        self.assertNotIn("trim_in", by_stem["patch_p_partial"])
+        self.assertNotIn("trim_out", by_stem["patch_p_partial"])
+
+        # Active full-clip patch DOES inherit parent box trims
+        self.assertTrue(by_stem["patch_p_full"]["latent_is_full_clip"])
+        self.assertEqual(by_stem["patch_p_full"]["trim_in"], 6)
+        self.assertEqual(by_stem["patch_p_full"]["trim_out"], 64)
+
     def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
         os.makedirs(seq_dir, exist_ok=True)
@@ -2698,6 +3326,461 @@ class DatasetExportTest(unittest.TestCase):
             self.assertIsNone(res["manifest_path"])
             self.assertIsNone(res["metadata_path"])
             self.assertFalse(os.path.exists(dry_output_root))
+
+
+class BatchedCorpusSnapshotTest(unittest.TestCase):
+    """Regression and edge-case tests for batched SQLite project snapshot loading and unlocked validation."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="h3c-corpus-snapshot-")
+        self.seq_root = os.path.join(self.tmp.name, "output", "h3_sequences")
+        os.makedirs(self.seq_root, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _create_rendered_sequence(self, seq_name: str, *, seed: int = 101, prompt: str = "A calm rain shot.") -> dict:
+        seq_dir = os.path.join(self.seq_root, seq_name)
+        os.makedirs(seq_dir, exist_ok=True)
+        seg = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "carried_audio": False,
+            "latent_width": 832,
+            "latent_height": 480,
+            "audio_sample_rate": 48000,
+            "created": "2026-11-04T07:30:00",
+            "timeline": {"box": "b1", "seed": seed},
+            "video": {"file": "seg_0001.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg)
+        with open(os.path.join(seq_dir, "seg_0001.mp4"), "wb") as handle:
+            handle.write(b"\x00" * 64)
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": seq_name, "segments": [seg], "takes": []}, handle)
+        return {
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 81, "seed": seed, "prompt": prompt}],
+        }
+
+    @contextlib.contextmanager
+    def _real_sqlite_project_env(self):
+        """Provide real studio_db and project_store backed by an isolated temp SQLite DB."""
+        import importlib
+
+        tmp_root = self.tmp.name
+        seq_root = self.seq_root
+        h3_pkg = sys.modules["h3_continuity"]
+
+        had_folder_paths = "folder_paths" in sys.modules
+        had_nodes = "h3_continuity.nodes" in sys.modules
+        had_store = "h3_continuity.store" in sys.modules
+        had_takes = "h3_continuity.takes" in sys.modules
+        had_studio_db = "h3_continuity.studio_db" in sys.modules
+        had_project_store = "h3_continuity.project_store" in sys.modules
+
+        with contextlib.ExitStack() as stack:
+            if not had_folder_paths:
+                fp_stub = types.SimpleNamespace(
+                    get_system_user_directory=lambda name: os.path.join(tmp_root, name),
+                    get_user_directory=lambda: os.path.join(tmp_root, "user"),
+                    get_output_directory=lambda: os.path.join(tmp_root, "output"),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"folder_paths": fp_stub}))
+            else:
+                fp_mod = sys.modules["folder_paths"]
+                stack.enter_context(
+                    mock.patch.object(
+                        fp_mod,
+                        "get_system_user_directory",
+                        side_effect=lambda name: os.path.join(tmp_root, name),
+                        create=True,
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        fp_mod,
+                        "get_user_directory",
+                        return_value=os.path.join(tmp_root, "user"),
+                        create=True,
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(
+                        fp_mod,
+                        "get_output_directory",
+                        return_value=os.path.join(tmp_root, "output"),
+                        create=True,
+                    )
+                )
+
+            if not had_nodes:
+                nodes_stub = types.SimpleNamespace(
+                    sequences_root=lambda: seq_root,
+                    sequence_read_lock=lambda folder: contextlib.nullcontext(),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.nodes": nodes_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "nodes", nodes_stub, create=True))
+            else:
+                nodes_mod = sys.modules["h3_continuity.nodes"]
+                stack.enter_context(mock.patch.object(nodes_mod, "sequences_root", return_value=seq_root, create=True))
+                stack.enter_context(
+                    mock.patch.object(
+                        nodes_mod,
+                        "sequence_read_lock",
+                        side_effect=lambda folder: contextlib.nullcontext(),
+                        create=True,
+                    )
+                )
+
+            if not had_store:
+                store_stub = types.SimpleNamespace(
+                    MANIFEST="manifest.json",
+                    validate_name=lambda name: name,
+                    sequence_dir=lambda root, name: os.path.join(root, name),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.store": store_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "store", store_stub, create=True))
+
+            if not had_takes:
+                takes_stub = types.SimpleNamespace()
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.takes": takes_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "takes", takes_stub, create=True))
+
+            studio_db = importlib.import_module("h3_continuity.studio_db")
+            project_store = importlib.import_module("h3_continuity.project_store")
+
+            def _cleanup_imported():
+                if not had_project_store:
+                    sys.modules.pop("h3_continuity.project_store", None)
+                    if hasattr(h3_pkg, "project_store"):
+                        delattr(h3_pkg, "project_store")
+                if not had_studio_db:
+                    sys.modules.pop("h3_continuity.studio_db", None)
+                    if hasattr(h3_pkg, "studio_db"):
+                        delattr(h3_pkg, "studio_db")
+
+            stack.callback(_cleanup_imported)
+            yield studio_db, project_store
+
+    def test_folder_dry_run_uses_single_sqlite_connect_and_zero_scandir_for_discovery(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            for i in range(6):
+                folder = "corpus_a" if i < 4 else "corpus_b"
+                seq_name = f"seq_{i:02d}"
+                tl = self._create_rendered_sequence(seq_name, seed=200 + i)
+                project_store.save_current(
+                    f"proj_{i:02d}",
+                    title=f"Project {i}",
+                    sequence=seq_name,
+                    timeline=tl,
+                    folder=folder,
+                )
+
+            connect_calls = 0
+            scandir_calls = 0
+            discovery_snapshot: dict[str, int] = {}
+
+            real_connect = studio_db.connect
+            real_scandir = os.scandir
+            real_export_sequences = dataset_export.export_sequences_dataset
+
+            @contextlib.contextmanager
+            def _spied_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            def _spied_scandir(*args, **kwargs):
+                nonlocal scandir_calls
+                scandir_calls += 1
+                return real_scandir(*args, **kwargs)
+
+            def _spied_export_sequences(*args, **kwargs):
+                discovery_snapshot["connect_calls"] = connect_calls
+                discovery_snapshot["scandir_calls"] = scandir_calls
+                return real_export_sequences(*args, **kwargs)
+
+            with (
+                mock.patch.object(studio_db, "connect", side_effect=_spied_connect),
+                mock.patch.object(os, "scandir", side_effect=_spied_scandir),
+                mock.patch.object(dataset_export, "export_sequences_dataset", side_effect=_spied_export_sequences),
+            ):
+                res = dataset_export.export_corpus_dataset(
+                    folder="corpus_a",
+                    output_dir="dry_batched_out",
+                    dry_run=True,
+                )
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["dry_run"])
+            self.assertEqual(res["sample_count"], 4)
+            self.assertEqual(sorted(res["project_ids"]), ["proj_00", "proj_01", "proj_02", "proj_03"])
+            self.assertLessEqual(discovery_snapshot["connect_calls"], 1)
+            self.assertEqual(discovery_snapshot["scandir_calls"], 0)
+            self.assertLessEqual(connect_calls, 1)
+
+    def test_project_store_lock_is_not_held_during_os_path_isdir_validation(self):
+        with self._real_sqlite_project_env() as (_studio_db, project_store):
+            for idx in range(3):
+                seq_name = f"lock_seq_{idx}"
+                tl = self._create_rendered_sequence(seq_name, seed=300 + idx)
+                project_store.save_current(
+                    f"lock_proj_{idx}",
+                    title=f"Lock Project {idx}",
+                    sequence=seq_name,
+                    timeline=tl,
+                    folder="LockFolder",
+                )
+
+            real_isdir = os.path.isdir
+            checked_paths: list[str] = []
+            lock_held_paths: list[str] = []
+
+            def _probe_isdir(path):
+                if isinstance(path, str) and os.path.abspath(path).startswith(os.path.abspath(self.seq_root)):
+                    checked_paths.append(path)
+                    acquired_box: list[bool] = []
+
+                    def _try_acquire():
+                        got = project_store.LOCK.acquire(blocking=False)
+                        acquired_box.append(got)
+                        if got:
+                            project_store.LOCK.release()
+
+                    probe = threading.Thread(target=_try_acquire)
+                    probe.start()
+                    probe.join(timeout=2.0)
+                    if not acquired_box or not acquired_box[0]:
+                        lock_held_paths.append(path)
+                return real_isdir(path)
+
+            with mock.patch.object(dataset_export.os.path, "isdir", side_effect=_probe_isdir):
+                res_folder = dataset_export.export_corpus_dataset(
+                    folder="LockFolder",
+                    output_dir="lock_folder_out",
+                    dry_run=True,
+                )
+                res_ids = dataset_export.export_corpus_dataset(
+                    project_ids=["lock_proj_2", "lock_proj_0"],
+                    output_dir="lock_ids_out",
+                    dry_run=True,
+                )
+
+            self.assertTrue(res_folder["ok"])
+            self.assertTrue(res_ids["ok"])
+            self.assertGreaterEqual(len(checked_paths), 5)
+            self.assertEqual(lock_held_paths, [], f"project_store.LOCK was held during os.path.isdir: {lock_held_paths}")
+
+    def test_edge_cases_unindexed_legacy_empty_trashed_archived_missing_and_ordering(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            tl_active = self._create_rendered_sequence("seq_active", seed=401)
+            tl_older = self._create_rendered_sequence("seq_older", seed=402)
+            tl_archived = self._create_rendered_sequence("seq_archived", seed=403)
+            tl_trashed = self._create_rendered_sequence("seq_trashed", seed=404)
+            tl_legacy = self._create_rendered_sequence("seq_legacy", seed=405)
+
+            project_store.save_current("p_active", title="Active", sequence="seq_active", timeline=tl_active, folder="Curated")
+            project_store.save_current("p_older", title="Older", sequence="seq_older", timeline=tl_older, folder="Curated")
+            project_store.save_current("p_archived", title="Archived", sequence="seq_archived", timeline=tl_archived, folder="Curated")
+            project_store.save_current("p_trashed", title="Trashed", sequence="seq_trashed", timeline=tl_trashed, folder="Curated")
+            project_store.save_current("p_no_seq", title="No Seq", sequence="tmp_no_seq", timeline={}, folder="Curated")
+            project_store.save_current(
+                "p_missing_dir", title="Missing Dir", sequence="never_created_seq", timeline={}, folder="Curated"
+            )
+
+            # Set explicit timestamps, archived/trashed flags, clear sequence for p_no_seq,
+            # and insert an unindexed legacy project missing library_meta
+            with studio_db.transaction() as db:
+                db.execute("UPDATE projects SET updated = 200.0 WHERE id = 'p_active'")
+                db.execute("UPDATE projects SET updated = 100.0 WHERE id = 'p_older'")
+                db.execute("UPDATE projects SET sequence = '', updated = 100.0 WHERE id = 'p_no_seq'")
+                db.execute("UPDATE projects SET updated = 50.0 WHERE id = 'p_missing_dir'")
+                db.execute("UPDATE library_meta SET archived = 1 WHERE project_key = 'p_archived'")
+                db.execute("UPDATE library_meta SET trashed_at = 999.0 WHERE project_key = 'p_trashed'")
+                db.execute(
+                    """
+                    INSERT INTO projects
+                        (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                         checkpoint_name, timeline_json, story_settings_json, created, updated)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "p_legacy_unindexed",
+                        "Legacy Project",
+                        "seq_legacy",
+                        1,
+                        "",
+                        1,
+                        3.375,
+                        "",
+                        json.dumps(tl_legacy),
+                        "{}",
+                        10.0,
+                        150.0,
+                    ),
+                )
+
+            # 1. Ordering matches updated DESC, id ASC; archived and trashed are excluded
+            curated_loaded = project_store.load_corpus_projects(folder="Curated")
+            self.assertEqual(
+                [p["id"] for p in curated_loaded],
+                ["p_active", "p_no_seq", "p_older", "p_missing_dir"],
+            )
+
+            # 2. Unindexed legacy project was synced into library_meta and appears in General
+            with studio_db.connect() as db:
+                meta_row = db.execute(
+                    "SELECT folder, archived, trashed_at FROM library_meta WHERE project_key = 'p_legacy_unindexed'"
+                ).fetchone()
+            self.assertIsNotNone(meta_row)
+            self.assertEqual(meta_row["folder"], studio_db.DEFAULT_FOLDER)
+            self.assertEqual(meta_row["archived"], 0)
+            self.assertIsNone(meta_row["trashed_at"])
+
+            res_general = dataset_export.export_corpus_dataset(
+                folder=studio_db.DEFAULT_FOLDER,
+                output_dir="general_legacy_out",
+                dry_run=True,
+            )
+            self.assertTrue(res_general["ok"])
+            self.assertEqual(res_general["project_ids"], ["p_legacy_unindexed"])
+            self.assertEqual(res_general["sample_count"], 1)
+
+            # 3. Folder mode reports no_sequence and missing_sequence_folder in skipped_projects
+            res_curated = dataset_export.export_corpus_dataset(
+                folder="Curated",
+                output_dir="curated_out",
+                dry_run=True,
+            )
+            self.assertTrue(res_curated["ok"])
+            self.assertEqual(sorted(res_curated["project_ids"]), ["p_active", "p_older"])
+            skipped_by_id = {entry["id"]: entry for entry in res_curated["skipped_projects"]}
+            self.assertEqual(set(skipped_by_id.keys()), {"p_no_seq", "p_missing_dir"})
+            self.assertEqual(skipped_by_id["p_no_seq"]["reason"], "no_sequence")
+            self.assertEqual(skipped_by_id["p_missing_dir"]["reason"], "missing_sequence_folder")
+            self.assertEqual(skipped_by_id["p_missing_dir"]["sequence"], "never_created_seq")
+
+            # 4. Empty folder raises exact ValueError
+            with self.assertRaisesRegex(ValueError, "No active projects found in folder 'EmptyFolder'."):
+                dataset_export.export_corpus_dataset(folder="EmptyFolder", output_dir="empty_out", dry_run=True)
+
+            # 5. Explicit project_ids preserves input order, deduplication, single connect, and strict errors
+            connect_calls = 0
+            real_connect = studio_db.connect
+
+            @contextlib.contextmanager
+            def _counted_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                explicit_loaded = project_store.load_corpus_projects(
+                    project_ids=["p_older", "p_active", "p_older", "p_does_not_exist"]
+                )
+            self.assertEqual(connect_calls, 1)
+            self.assertEqual([p["id"] for p in explicit_loaded], ["p_older", "p_active"])
+
+            with self.assertRaisesRegex(ValueError, "Project 'p_does_not_exist' not found."):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_does_not_exist"],
+                    output_dir="missing_id_out",
+                    dry_run=True,
+                )
+            with self.assertRaisesRegex(ValueError, "Project 'p_no_seq' has no associated sequence folder."):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_no_seq"],
+                    output_dir="no_seq_id_out",
+                    dry_run=True,
+                )
+            with self.assertRaisesRegex(
+                ValueError, "Sequence folder for project 'p_missing_dir' \\('never_created_seq'\\) does not exist."
+            ):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_missing_dir"],
+                    output_dir="missing_dir_id_out",
+                    dry_run=True,
+                )
+
+    def test_load_corpus_projects_chunking_parity_whitespace_and_validation(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            # 1. Input validation
+            with self.assertRaisesRegex(ValueError, "Specify either folder or project_ids, not both."):
+                project_store.load_corpus_projects(folder="Curated", project_ids=["p1"])
+            with self.assertRaisesRegex(ValueError, "Specify folder or project_ids."):
+                project_store.load_corpus_projects()
+            with self.assertRaisesRegex(ValueError, "folder must be a non-empty string."):
+                project_store.load_corpus_projects(folder="   ")
+            with self.assertRaisesRegex(ValueError, "project_ids must be a list or tuple of project IDs."):
+                project_store.load_corpus_projects(project_ids="p1")
+
+            connect_calls = 0
+            real_connect = studio_db.connect
+
+            @contextlib.contextmanager
+            def _counted_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                self.assertEqual(project_store.load_corpus_projects(project_ids=[]), [])
+            self.assertEqual(connect_calls, 0)
+
+            # 2. Folder whitespace collapsing and disk_sig / dict parity with load_current
+            tl_a = {"version": 1, "boxes": [{"id": "b1", "frames": 81, "seed": 501, "prompt": "alpha"}]}
+            tl_b = {"version": 1, "boxes": [{"id": "b2", "frames": 81, "seed": 502, "prompt": "beta"}]}
+            project_store.save_current(
+                "p_space_a",
+                title="Space A",
+                sequence="seq_space_a",
+                timeline=tl_a,
+                story_settings={"tone": "noir"},
+                folder="My Folder",
+            )
+            project_store.save_current(
+                "p_space_b",
+                title="Space B",
+                sequence="seq_space_b",
+                timeline=tl_b,
+                story_settings={"tone": "bright"},
+                folder="My Folder",
+            )
+
+            loaded_by_folder = project_store.load_corpus_projects(folder="  My   Folder \t\n ")
+            self.assertEqual({p["id"] for p in loaded_by_folder}, {"p_space_a", "p_space_b"})
+            for snap in loaded_by_folder:
+                self.assertEqual(snap, project_store.load_current(snap["id"]))
+
+            # 3. IN (...) chunking (> 400 IDs) in a single SQLite connection with order & deduplication
+            chunk_targets = ["p_chunk_000", "p_chunk_399", "p_chunk_400", "p_chunk_449"]
+            for idx, pid in enumerate(chunk_targets):
+                project_store.save_current(
+                    pid,
+                    title=f"Chunk {idx}",
+                    sequence=f"seq_chunk_{idx}",
+                    timeline={"version": 1, "boxes": [{"id": f"c{idx}", "frames": 81, "seed": 600 + idx}]},
+                    folder="Chunked",
+                )
+
+            many_ids = [f"p_chunk_{i:03d}" for i in range(450)]
+            # Duplicate an earlier target at the tail to verify deduplication preserves first position
+            many_ids.append("p_chunk_000")
+
+            connect_calls = 0
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                chunked_loaded = project_store.load_corpus_projects(project_ids=many_ids)
+            self.assertEqual(connect_calls, 1)
+            self.assertEqual([p["id"] for p in chunked_loaded], chunk_targets)
+            for snap in chunked_loaded:
+                self.assertEqual(snap, project_store.load_current(snap["id"]))
 
 
 if __name__ == "__main__":

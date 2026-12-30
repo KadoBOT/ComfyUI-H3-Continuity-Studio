@@ -18,7 +18,7 @@ from pathlib import Path
 
 import folder_paths
 
-from . import atomic_io, nodes, prompt_spec, store, studio_db, takes, timing
+from . import atomic_io, nodes, project_archive, prompt_spec, store, studio_db, takes, timing
 
 LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
@@ -872,6 +872,102 @@ def load_current(project_id) -> dict | None:
         return _row_to_current_dict(row)
 
 
+def load_corpus_projects(
+    *,
+    folder: str | None = None,
+    project_ids: list[str] | tuple[str, ...] | None = None,
+) -> list[dict]:
+    """Load a batched snapshot of saved projects for corpus export in one SQLite read.
+
+    Exactly one of `folder` or `project_ids` must be provided:
+    - `folder`: returns active (non-trashed, non-archived) projects whose normalized folder
+      (falling back to `studio_db.DEFAULT_FOLDER`) matches `folder`, ordered by
+      `updated DESC, id ASC`. Any legacy projects missing a `library_meta` row are synced
+      first so they are never silently dropped.
+    - `project_ids`: validates and deduplicates IDs preserving input order, loading all
+      matching `revision > 0` rows in one connection and returning them in input order.
+    """
+    has_folder = folder is not None
+    has_ids = project_ids is not None
+    if has_folder and has_ids:
+        raise ValueError("Specify either folder or project_ids, not both.")
+    if not has_folder and not has_ids:
+        raise ValueError("Specify folder or project_ids.")
+
+    if has_folder:
+        if not isinstance(folder, str) or not folder.strip():
+            raise ValueError("folder must be a non-empty string.")
+        folder_norm = " ".join(folder.split())
+        folder_sql = """
+            SELECT p.id, p.title, p.sequence, p.revision,
+                   p.timeline_json, p.story_settings_json, p.updated
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE p.revision > 0
+              AND m.trashed_at IS NULL
+              AND COALESCE(m.archived, 0) = 0
+              AND COALESCE(NULLIF(TRIM(m.folder, ' ' || char(9) || char(10) || char(13)), ''), ?) = ?
+            ORDER BY p.updated DESC, p.id ASC
+        """
+        with LOCK:
+            missing_ids: list[str] = []
+            with studio_db.connect() as db:
+                missing_rows = db.execute(
+                    """
+                    SELECT p.id
+                    FROM projects p
+                    LEFT JOIN library_meta m ON m.project_key = p.id
+                    WHERE p.revision > 0 AND m.project_key IS NULL
+                    """
+                ).fetchall()
+                if missing_rows:
+                    missing_ids = [row["id"] for row in missing_rows]
+                else:
+                    rows = db.execute(
+                        folder_sql, (studio_db.DEFAULT_FOLDER, folder_norm)
+                    ).fetchall()
+            if missing_ids:
+                with studio_db.transaction() as tx:
+                    for pid in missing_ids:
+                        sync_project_index(pid, db=tx)
+                    rows = tx.execute(
+                        folder_sql, (studio_db.DEFAULT_FOLDER, folder_norm)
+                    ).fetchall()
+        return [_row_to_current_dict(row) for row in rows]
+
+    if not isinstance(project_ids, (list, tuple)):
+        raise ValueError("project_ids must be a list or tuple of project IDs.")
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+    for raw_pid in project_ids:
+        pid = _validate_id(raw_pid, "project_id")
+        if pid not in seen:
+            seen.add(pid)
+            unique_ids.append(pid)
+    if not unique_ids:
+        return []
+
+    rows_by_id: dict[str, object] = {}
+    with LOCK, studio_db.connect() as db:
+        chunk_size = 400
+        for idx in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            fetched = db.execute(
+                f"""
+                SELECT id, title, sequence, revision,
+                       timeline_json, story_settings_json, updated
+                FROM projects
+                WHERE id IN ({placeholders}) AND revision > 0
+                """,
+                chunk,
+            ).fetchall()
+            for row in fetched:
+                rows_by_id[row["id"]] = row
+
+    return [_row_to_current_dict(rows_by_id[pid]) for pid in unique_ids if pid in rows_by_id]
+
+
 def load_current_meta(project_id) -> dict | None:
     """Load lightweight metadata + disk_sig for a project, or None."""
     pid = _validate_id(project_id, "project_id")
@@ -1207,6 +1303,27 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
             "active_takes": active_takes,
             "created": _format_checkpoint_ts(row["created"]),
         }
+
+
+def get_checkpoint(project_id, checkpoint_id) -> dict:
+    """Load a single saved checkpoint for `project_id` with its full timeline and active_takes."""
+    pid = _validate_id(project_id, "project_id")
+    cid = _validate_id(checkpoint_id, "checkpoint_id")
+    with LOCK:
+        cp = _load_checkpoint_row(pid, cid)
+    if not isinstance(cp, dict):
+        raise KeyError(f"Checkpoint {cid!r} not found.")
+    raw_tl = cp.get("timeline")
+    timeline = copy.deepcopy(raw_tl) if isinstance(raw_tl, dict) else {}
+    return {
+        "id": cp["id"],
+        "project_id": cp["project_id"],
+        "name": cp.get("name") or "Checkpoint",
+        "sequence": cp.get("sequence") or "",
+        "timeline": timeline,
+        "active_takes": copy.deepcopy(cp.get("active_takes")),
+        "created": cp.get("created") or "",
+    }
 
 
 def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dict:
@@ -2284,6 +2401,147 @@ def import_json(payload, *, folder: str | None = None) -> dict:
         )
         studio_db.meta_upsert(new_id, origin="import")
         return load_current(new_id)
+
+
+def check_export_archive(project_id) -> dict:
+    """Fast preflight check verifying the project exists and its sequence is not busy rendering."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK:
+        source = load_current(pid)
+    if source is None:
+        raise ValueError(f"Project {pid!r} not found.")
+    seq = source.get("sequence") or "timeline"
+    src_folder = store.sequence_dir(nodes.sequences_root(), seq)
+    with nodes.sequence_read_lock(src_folder):
+        if os.path.isdir(src_folder) and takes.busy(src_folder):
+            raise ValueError(takes.BUSY)
+    return {"ok": True, "project_id": pid, "sequence": seq}
+
+
+def export_archive(
+    project_id,
+    output_path: str,
+    *,
+    include_archived_takes: bool = False,
+    cancel_event=None,
+) -> dict:
+    """Export a self-contained `.h3c-archive.zip` with project state, sequence media, and external assets."""
+    pid = _validate_id(project_id, "project_id")
+
+    while True:
+        with LOCK:
+            source = load_current(pid)
+        if source is None:
+            raise ValueError(f"Project {pid!r} not found.")
+        peek_seq = source.get("sequence") or "timeline"
+        src_folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+
+        with nodes.sequence_read_lock(src_folder):
+            with LOCK:
+                source = load_current(pid)
+                if source is None:
+                    raise ValueError(f"Project {pid!r} not found.")
+                old_seq = source.get("sequence") or "timeline"
+                if old_seq != peek_seq:
+                    continue
+
+                source_meta = studio_db.meta_get(pid) or {}
+                source_folder = (source_meta.get("folder") or "").strip() or studio_db.DEFAULT_FOLDER
+                payload = export_json(pid)
+                payload.setdefault("metadata", {})["folder"] = source_folder
+
+            if os.path.isdir(src_folder) and takes.busy(src_folder):
+                raise ValueError(takes.BUSY)
+
+            return project_archive.export_archive_to_path(
+                payload,
+                src_folder if os.path.isdir(src_folder) else None,
+                output_path,
+                folder_paths_mod=folder_paths,
+                include_archived_takes=bool(include_archived_takes),
+                project_folder=source_folder,
+                cancel_event=cancel_event,
+            )
+
+
+def import_archive(archive_path: str, *, folder: str | None = None, cancel_event=None) -> dict:
+    """Restore a self-contained `.h3c-archive.zip` into a new independent project_id and sequence folder."""
+    seq_root = nodes.sequences_root()
+
+    def _allocate_sequence(raw_seq: str) -> str:
+        with LOCK:
+            used_sequences = _all_used_sequences()
+            try:
+                validated_seq = _validate_sequence(str(raw_seq))
+            except ValueError:
+                validated_seq = "timeline"
+            candidate = validated_seq
+            if (
+                os.path.normcase(candidate) in used_sequences
+                or os.path.lexists(store.sequence_dir(seq_root, candidate))
+            ):
+                candidate = _unique_sequence_name(validated_seq, "import")
+                while os.path.lexists(store.sequence_dir(seq_root, candidate)):
+                    candidate = _unique_sequence_name(candidate, "import")
+            os.makedirs(store.sequence_dir(seq_root, candidate), exist_ok=False)
+            return candidate
+
+    def _save_restored(
+        new_id: str,
+        *,
+        title: str,
+        sequence: str,
+        timeline: dict,
+        story_settings: dict,
+        folder: str,
+    ) -> dict:
+        with LOCK:
+            save_current(
+                new_id,
+                title=title,
+                sequence=sequence,
+                timeline=timeline,
+                story_settings=story_settings,
+                folder=folder,
+                _notify=False,
+            )
+            studio_db.meta_upsert(new_id, origin="import")
+            return load_current(new_id)
+
+    def _rollback_restored(pid: str) -> None:
+        with LOCK:
+            with studio_db.transaction() as db:
+                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                db.execute(
+                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                    (pid,),
+                )
+                studio_db.fts_delete_in_tx(db, pid)
+
+    result = project_archive.import_archive_from_path(
+        archive_path,
+        sequences_root=seq_root,
+        folder_paths_mod=folder_paths,
+        allocate_sequence=_allocate_sequence,
+        save_project=_save_restored,
+        rollback_project=_rollback_restored,
+        folder=folder,
+        default_folder=studio_db.DEFAULT_FOLDER,
+        normalize_folder=lambda v: studio_db._normalize_folder_name(v, allow_empty=False),
+        normalize_title=lambda v, default: _normalize_title(v, default=default),
+        normalize_timeline=_normalize_timeline,
+        cancel_event=cancel_event,
+    )
+
+    created = result["project"]
+    _notify_project_updated(
+        created["id"],
+        revision=created["revision"],
+        sequence=created["sequence"],
+        title=created.get("title") or "Imported project",
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------

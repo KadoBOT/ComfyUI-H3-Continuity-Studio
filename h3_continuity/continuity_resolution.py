@@ -19,12 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import timing
+from . import timing, weights_manifest
 
-WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
-SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
-SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
-VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
+_INITIAL_WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
+WEIGHTS_DIR = _INITIAL_WEIGHTS_DIR
+SEAM_LORA_FILENAME = weights_manifest.SEAM_LORA_FILENAME
+SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
+VAE_CALIBRATOR_FILENAME = weights_manifest.VAE_CALIBRATOR_FILENAME
 
 # Explicit per-node input classification for schema-drift guardrails.
 # Every input declared in `define_schema` for these continuity nodes MUST be listed here.
@@ -33,6 +34,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "model": "model_branch",
         "continuation_model": "model_branch",
         "segment": "segment_selector",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
     },
@@ -65,6 +71,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
+        "riflex_extrapolation": "window_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -259,11 +266,7 @@ def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | 
     Includes ``st_ctime_ns`` and ``st_ino`` alongside ``st_mtime_ns`` and ``st_size`` so
     atomic same-size replacements that preserve mtime still invalidate in-memory weight caches.
     """
-    try:
-        st = os.stat(path)
-        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
-    except OSError:
-        return (str(path), None, None, None, None)
+    return weights_manifest.file_stat_key(path)
 
 
 def is_link(value: Any) -> bool:
@@ -293,46 +296,69 @@ def _finite_float(value: Any) -> float | None:
     return None
 
 
-def seam_lora_filename() -> str:
+def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
+    """Resolve ``(filename, path)`` for bundled weight ``kind`` via ``weights_manifest``, preserving live monkeypatches."""
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    default_dir = weights_manifest.DEFAULT_WEIGHTS_DIR
+    default_filename = spec.default_filename
+
     lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "SEAM_LORA_FILENAME"):
-        return str(lc.SEAM_LORA_FILENAME)
-    return SEAM_LORA_FILENAME
+
+    weights_dir: Path | None = None
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR"):
+        lc_dir = Path(lc.WEIGHTS_DIR)
+        if lc_dir != _INITIAL_WEIGHTS_DIR:
+            weights_dir = lc_dir
+    if weights_dir is None and Path(WEIGHTS_DIR) != _INITIAL_WEIGHTS_DIR:
+        weights_dir = Path(WEIGHTS_DIR)
+    if weights_dir is None:
+        weights_dir = Path(default_dir)
+
+    patched_filename: str | None = None
+    if lc is not None and hasattr(lc, spec.filename_attr):
+        lc_name = str(getattr(lc, spec.filename_attr))
+        if lc_name != default_filename:
+            patched_filename = lc_name
+    if patched_filename is None:
+        self_mod = sys.modules.get(__name__)
+        if self_mod is not None and hasattr(self_mod, spec.filename_attr):
+            cr_name = str(getattr(self_mod, spec.filename_attr))
+            if cr_name != default_filename:
+                patched_filename = cr_name
+
+    if patched_filename is not None:
+        return patched_filename, weights_dir / patched_filename
+
+    filename, path, _ = weights_manifest.resolve_bundled_weight(
+        kind,
+        weights_dir=weights_dir,
+        fallback_filename=default_filename,
+    )
+    return filename, path
+
+
+def seam_lora_filename() -> str:
+    return _resolve_bundled_weight_location("seam_lora")[0]
 
 
 def seam_lora_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_LORA_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_LORA_FILENAME)
-    return WEIGHTS_DIR / SEAM_LORA_FILENAME
+    return _resolve_bundled_weight_location("seam_lora")[1]
 
 
 def seam_adapter_filename() -> str:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
-        return str(lc.SEAM_ADAPTER_FILENAME)
-    return SEAM_ADAPTER_FILENAME
+    return _resolve_bundled_weight_location("seam_adapter")[0]
 
 
 def seam_adapter_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_ADAPTER_FILENAME)
-    return WEIGHTS_DIR / SEAM_ADAPTER_FILENAME
+    return _resolve_bundled_weight_location("seam_adapter")[1]
 
 
 def vae_calibrator_filename() -> str:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
-        return str(lc.VAE_CALIBRATOR_FILENAME)
-    return VAE_CALIBRATOR_FILENAME
+    return _resolve_bundled_weight_location("vae_calibrator")[0]
 
 
 def vae_calibrator_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.VAE_CALIBRATOR_FILENAME)
-    return WEIGHTS_DIR / VAE_CALIBRATOR_FILENAME
+    return _resolve_bundled_weight_location("vae_calibrator")[1]
 
 
 def bundled_weight_filename(kind: str) -> str:
@@ -343,11 +369,7 @@ def bundled_weight_filename(kind: str) -> str:
         return seam_adapter_filename()
     if kind == "vae_calibrator":
         return vae_calibrator_filename()
-    spec = BUNDLED_WEIGHT_SPECS[kind]
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, spec.filename_attr):
-        return str(getattr(lc, spec.filename_attr))
-    return spec.default_filename
+    return _resolve_bundled_weight_location(kind)[0]
 
 
 def bundled_weight_path(kind: str) -> Path:
@@ -358,11 +380,7 @@ def bundled_weight_path(kind: str) -> Path:
         return seam_adapter_path()
     if kind == "vae_calibrator":
         return vae_calibrator_path()
-    spec = BUNDLED_WEIGHT_SPECS[kind]
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, spec.filename_attr):
-        return Path(lc.WEIGHTS_DIR) / str(getattr(lc, spec.filename_attr))
-    return WEIGHTS_DIR / spec.default_filename
+    return _resolve_bundled_weight_location(kind)[1]
 
 
 def _timeline_json_float(inputs: dict[str, Any], field_name: str) -> Any:
@@ -525,10 +543,31 @@ def normalize_lora_overrides(lora_overrides: Any) -> tuple[NormalizedLoraOverrid
     return tuple(result)
 
 
-def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> ResolvedContinuityNode:
-    """Resolve active inputs and optional bundled seam LoRA for H3C_ContinuationModel."""
+def _has_invalid_seam_lora_strength(inputs: dict[str, Any], continues: bool) -> bool:
+    """Return True when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link literal."""
+    if not continues:
+        return False
+    raw_strength = inputs.get("seam_lora_strength")
+    return raw_strength is not None and not is_link(raw_strength) and _finite_float(raw_strength) is None
+
+
+def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> ResolvedContinuityNode | None:
+    """Resolve active inputs and optional bundled seam LoRA for H3C_ContinuationModel.
+
+    Returns ``None`` when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link
+    literal (e.g. ``bool``, ``NaN``, ``inf``, or non-numeric), signaling ``GraphHasher`` to raise
+    ``Uncacheable``.
+    """
+    if _has_invalid_seam_lora_strength(inputs, continues):
+        return None
     active = active_model_input(inputs, continues)
     filtered = {key: value for key, value in inputs.items() if key == active}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:
@@ -561,8 +600,15 @@ def resolve_clip_lora_router(
     inputs: dict[str, Any],
     continues: bool,
     lora_overrides: Any = None,
-) -> ResolvedContinuityNode:
-    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter."""
+) -> ResolvedContinuityNode | None:
+    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter.
+
+    Returns ``None`` when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link
+    literal (e.g. ``bool``, ``NaN``, ``inf``, or non-numeric), signaling ``GraphHasher`` to raise
+    ``Uncacheable``.
+    """
+    if _has_invalid_seam_lora_strength(inputs, continues):
+        return None
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
@@ -923,4 +969,127 @@ def resolve_sigmas_tail(
             return None
         active["tail_steps"] = tail_steps
     return active
+
+
+_CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
+
+
+def _is_lora_stack_link_key(key: str) -> bool:
+    if not isinstance(key, str):
+        return False
+    low = key.lower()
+    return "stack" in low and ("lora" in low or low in ("stack", "prev_stack", "optional_stack"))
+
+
+def _extract_static_lora_names_from_inputs(inputs: dict, class_type: str | None) -> tuple[bool, list[str]]:
+    """Extract LoRA filenames from a statically inspected node's inputs.
+
+    Returns ``(recognized, names)`` where ``recognized`` is True if the node declares at least one
+    recognized LoRA input slot (even if currently set to None/Off).
+    """
+    from . import run_record
+
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_name):
+        if isinstance(raw_name, str):
+            cleaned = raw_name.strip()
+            if cleaned and cleaned != "None" and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+
+    for lora in run_record._loras(inputs, class_type):
+        _add(lora.get("name"))
+
+    recognized = False
+    for key, value in inputs.items():
+        if is_link(value):
+            continue
+        match = run_record._LORA_INPUT.fullmatch(key) if isinstance(key, str) else None
+        is_lora_key = run_record._is_lora_input(key) and not _is_lora_stack_link_key(key)
+        if match and isinstance(value, str):
+            recognized = True
+            if inputs.get("switch" + (match.group(1) or "")) != "Off":
+                suffix = match.group(1) or ""
+                clip_strength = next(
+                    (inputs[ck + suffix] for ck in _CLIP_STRENGTH_INPUTS if ck + suffix in inputs),
+                    None,
+                )
+                clip_num = run_record._number(clip_strength)
+                if clip_num is not None and clip_num != 0.0:
+                    _add(value)
+        elif (match or is_lora_key) and isinstance(value, (dict, list, tuple)):
+            recognized = True
+            if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
+                rows = value["__value__"]
+            elif isinstance(value, (list, tuple)):
+                rows = value
+            else:
+                rows = [value]
+            for row in rows:
+                if isinstance(row, dict):
+                    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in run_record._LORA_SWITCH_KEYS):
+                        continue
+                    clip_strength = next((row[ck] for ck in _CLIP_STRENGTH_INPUTS if ck in row), None)
+                    clip_num = run_record._number(clip_strength)
+                    if clip_num is not None and clip_num != 0.0:
+                        raw_name = next(
+                            (row[nk] for nk in run_record._LORA_NAME_KEYS if isinstance(row.get(nk), str)),
+                            None,
+                        )
+                        _add(raw_name)
+                elif isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str):
+                    clip_num = run_record._number(row[2])
+                    if clip_num is not None and clip_num != 0.0:
+                        _add(row[0])
+        elif match or (is_lora_key and isinstance(value, str)):
+            recognized = True
+    return recognized, names
+
+
+def resolve_static_lora_stack_names(dynprompt, start_node_id: str) -> list[str] | None:
+    """Statically resolve LoRA filenames from an upstream ``LORA_STACK`` chain in ``dynprompt``.
+
+    Returns an ordered deduplicated list of LoRA filenames, or ``None`` if any upstream node in
+    the stack chain cannot be statically resolved.
+    """
+    visited: set[str] = set()
+    stack = [str(start_node_id)]
+    names: list[str] = []
+    seen_names: set[str] = set()
+
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            return None
+        visited.add(nid)
+        if not dynprompt.has_node(nid):
+            return None
+        node = dynprompt.get_node(nid)
+        if not isinstance(node, dict):
+            return None
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            return None
+
+        chained_links: list[str] = []
+        for key, value in inputs.items():
+            if is_link(value):
+                if _is_lora_stack_link_key(key):
+                    chained_links.append(str(value[0]))
+                else:
+                    return None
+
+        recognized, node_names = _extract_static_lora_names_from_inputs(inputs, node.get("class_type"))
+        if not recognized and not chained_links:
+            return None
+        for name in node_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                names.append(name)
+        for linked_id in reversed(chained_links):
+            stack.append(linked_id)
+
+    return names
 

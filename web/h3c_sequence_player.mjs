@@ -1,11 +1,21 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import {
+  FPS,
+  visibleFrames,
+  isLoopTrimActive,
+  clipAudioPitchPreserve,
+  AUDIO_VOLUME_KEYFRAMES_MAX,
+  keptCutTransitions,
+  isCutTransitionAudioActive,
+} from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=6f86006543fc';
+import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d158da2280e8';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -20,6 +30,9 @@ const VIDEO_RATE_CATCHUP_DEADBAND_SEC = 0.025;
 const MAX_AUDIO_ELEMENTS = 2;
 const DEFAULT_VIDEO_WIDTH = 1280;
 const DEFAULT_VIDEO_HEIGHT = 720;
+const CUT_AUDIO_SAMPLE_RATE = 48000;
+const CUT_CURVE_STEPS = 65;
+const CUT_AUDIO_DRIFT_SEC = 0.08;
 
 export const METER_FLOOR_DB = -60;
 export const METER_CEIL_DB = 0;
@@ -194,6 +207,7 @@ function emptyPlaylist(totalBoxes = 0) {
     mode: 'none',
     segments: [],
     audioTracks: [],
+    cutTransitions: [],
     replacesClipAudio: false,
     totalDuration: 0,
     totalFrames: 0,
@@ -204,6 +218,121 @@ function emptyPlaylist(totalBoxes = 0) {
     clock: [],
     key: `none|${totalBoxes}`,
   };
+}
+
+/**
+ * Pure JS mirror of `h3_continuity/cut_transitions.py:resolve_audio_cut`.
+ * Computes clamped audio split-edit shift (J/L cut) and raised-cosine crossfade width
+ * against visible segment durations and available source handles.
+ */
+export function resolveAudioCut(
+  offsetFrames,
+  crossfadeFrames,
+  prevVisibleFrames,
+  currVisibleFrames,
+  prevTailHandleFrames,
+  currHeadHandleFrames,
+  {sampleRate = CUT_AUDIO_SAMPLE_RATE, fps = FPS} = {},
+) {
+  const sr = Math.max(1, Math.trunc(Number(sampleRate) || CUT_AUDIO_SAMPLE_RATE));
+  const rate = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps) : FPS;
+  const prevVis = Math.max(0, Math.round((Number(prevVisibleFrames) || 0) * sr / rate));
+  const currVis = Math.max(0, Math.round((Number(currVisibleFrames) || 0) * sr / rate));
+  const prevHandle = Math.max(0, Math.round((Number(prevTailHandleFrames) || 0) * sr / rate));
+  const currHandle = Math.max(0, Math.round((Number(currHeadHandleFrames) || 0) * sr / rate));
+
+  if (prevVis <= 0 || currVis <= 0) {
+    return {
+      shiftSamples: 0,
+      fadeSamples: 0,
+      fadeLeftSamples: 0,
+      fadeRightSamples: 0,
+      usedHandleSamples: 0,
+      shiftSec: 0,
+      fadeSec: 0,
+      fadeLeftSec: 0,
+      fadeRightSec: 0,
+      usedHandleSec: 0,
+    };
+  }
+
+  const rawShift = Math.round((Number(offsetFrames) || 0) * sr / rate);
+  let shift = 0;
+  let usedHandle = 0;
+  if (rawShift < 0) {
+    const maxEarlier = Math.min(Math.max(0, prevVis - 1), currHandle);
+    const amt = Math.min(-rawShift, maxEarlier);
+    shift = amt > 0 ? -amt : 0;
+    usedHandle = amt;
+  } else if (rawShift > 0) {
+    const maxLater = Math.min(Math.max(0, currVis - 1), prevHandle);
+    shift = Math.min(rawShift, maxLater);
+    usedHandle = shift;
+  }
+
+  const wantFade = Math.max(0, Math.round((Number(crossfadeFrames) || 0) * sr / rate));
+  const leftSpan = Math.max(0, prevVis + shift);
+  const rightSpan = Math.max(0, currVis - shift);
+  const maxLeft = Math.min(leftSpan, Math.max(0, currHandle + shift));
+  const maxRight = Math.min(rightSpan, Math.max(0, prevHandle - shift));
+  let fadeSamples = Math.min(wantFade, maxLeft + maxRight);
+  let fadeLeft = 0;
+  let fadeRight = 0;
+  if (fadeSamples > 0) {
+    const halfL = Math.floor(fadeSamples / 2);
+    const halfR = fadeSamples - halfL;
+    fadeLeft = Math.min(halfL, maxLeft);
+    fadeRight = Math.min(halfR, maxRight);
+    let rem = fadeSamples - (fadeLeft + fadeRight);
+    if (rem > 0 && fadeLeft < maxLeft) {
+      const add = Math.min(rem, maxLeft - fadeLeft);
+      fadeLeft += add;
+      rem -= add;
+    }
+    if (rem > 0 && fadeRight < maxRight) {
+      const add = Math.min(rem, maxRight - fadeRight);
+      fadeRight += add;
+    }
+    fadeSamples = fadeLeft + fadeRight;
+  }
+
+  return {
+    shiftSamples: shift,
+    fadeSamples,
+    fadeLeftSamples: fadeLeft,
+    fadeRightSamples: fadeRight,
+    usedHandleSamples: usedHandle,
+    shiftSec: shift / sr,
+    fadeSec: fadeSamples / sr,
+    fadeLeftSec: fadeLeft / sr,
+    fadeRightSec: fadeRight / sr,
+    usedHandleSec: usedHandle / sr,
+  };
+}
+
+/**
+ * Complementary raised-cosine weights `(wOut, wIn)` summing to 1.0,
+ * matching `h3_continuity/cut_transitions.py:raised_cosine_weights`.
+ */
+export function raisedCosineWeightsAt(progress) {
+  const u = clamp(Number(progress) || 0, 0, 1);
+  const wIn = 0.5 * (1 - Math.cos(Math.PI * u));
+  const wOut = 1 - wIn;
+  return {wOut, wIn};
+}
+
+export function buildRaisedCosineCurve(startProgress, endProgress, direction = 'in', steps = CUT_CURVE_STEPS) {
+  const n = Math.max(2, Math.trunc(Number(steps) || CUT_CURVE_STEPS));
+  const p0 = clamp(Number.isFinite(Number(startProgress)) ? Number(startProgress) : 0, 0, 1);
+  const p1 = clamp(endProgress != null && Number.isFinite(Number(endProgress)) ? Number(endProgress) : 1, 0, 1);
+  const curve = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const frac = i / (n - 1);
+    const u = p0 + (p1 - p0) * frac;
+    const {wOut, wIn} = raisedCosineWeightsAt(u);
+    curve[i] = direction === 'out' ? wOut : wIn;
+  }
+  return curve;
 }
 
 function extractBoxFile(entry) {
@@ -317,15 +446,68 @@ export function clampFadeDurations(fadeInSec, fadeOutSec, durationSec) {
 }
 
 export function isAudioTrackAudible(track, tracksList = []) {
-  if (!track || track.muted === true) return false;
+  if (!track || track.muted === true || track.disabled === true) return false;
   const anySolo = Array.isArray(tracksList) && tracksList.some((t) => t && t.solo === true);
   if (anySolo && track.solo !== true) return false;
   return true;
 }
 
-export function computeTrackMixGain(track, tracksList, outputTimeSec) {
+export function normalizeTrackVolumeKeyframes(raw, durationSec = null) {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const hasDur = durationSec !== null && durationSec !== undefined && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0;
+  const dur = hasDur ? Number(durationSec) : null;
+  const pts = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.t_sec === 'boolean' || typeof item.gain_db === 'boolean') continue;
+    const rawT = Number(item.t_sec ?? item.tSec);
+    const rawDb = Number(item.gain_db ?? item.gainDb);
+    if (!Number.isFinite(rawT) || !Number.isFinite(rawDb)) continue;
+    const tSec = dur !== null ? clamp(rawT, 0, dur) : Math.max(0, rawT);
+    const gainDb = clamp(rawDb, -60, 24);
+    pts.push({tSec, gainDb, gain: dbToLinear(gainDb)});
+  }
+  pts.sort((a, b) => a.tSec - b.tSec);
+  return pts.length > AUDIO_VOLUME_KEYFRAMES_MAX ? pts.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : pts;
+}
+
+export function evaluateVolumeKeyframesGain(kfs, localTimeSec, {side = 'right'} = {}) {
+  if (!Array.isArray(kfs) || kfs.length === 0) return null;
+  const t = Number.isFinite(Number(localTimeSec)) ? Number(localTimeSec) : 0;
+  if (side === 'left') {
+    if (kfs.length === 1 || t <= kfs[0].tSec) return kfs[0].gain;
+    if (t > kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
+    let lo = 0;
+    let hi = kfs.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (kfs[mid].tSec < t) lo = mid;
+      else hi = mid;
+    }
+    const p0 = kfs[lo];
+    const p1 = kfs[hi];
+    const dt = p1.tSec - p0.tSec;
+    if (dt <= 1e-12) return p0.gain;
+    return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
+  }
+  if (kfs.length === 1 || t < kfs[0].tSec) return kfs[0].gain;
+  if (t >= kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
+  let lo = 0;
+  let hi = kfs.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kfs[mid].tSec <= t) lo = mid;
+    else hi = mid;
+  }
+  const p0 = kfs[lo];
+  const p1 = kfs[hi];
+  const dt = p1.tSec - p0.tSec;
+  if (dt <= 1e-12) return p1.gain;
+  return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
+}
+
+export function computeTrackMixGain(track, tracksList, outputTimeSec, options = {}) {
   if (!isAudioTrackAudible(track, tracksList)) return 0;
-  const baseGain = dbToLinear(track.gainDb ?? 0);
   const spanStart = Number.isFinite(Number(track.spanStartSec))
     ? Number(track.spanStartSec)
     : (track.windows?.[0]?.outputStartSec ?? 0);
@@ -333,9 +515,15 @@ export function computeTrackMixGain(track, tracksList, outputTimeSec) {
     ? Number(track.spanEndSec)
     : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
   const dur = Math.max(0, spanEnd - spanStart);
+  const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
+  const kfs = Array.isArray(track.volumeKeyframes) && track.volumeKeyframes.length > 0
+    ? track.volumeKeyframes
+    : null;
+  const baseGain = kfs
+    ? evaluateVolumeKeyframesGain(kfs, t - spanStart, options)
+    : dbToLinear(track.gainDb ?? 0);
   const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
   if (fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return baseGain;
-  const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
   let env = 1;
   if (fadeInSec > 1e-9 && t < spanStart + fadeInSec) {
     env *= clamp((t - spanStart) / fadeInSec, 0, 1);
@@ -439,6 +627,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     const gainDb = Number.isFinite(Number(clip.gain_db)) ? clamp(Number(clip.gain_db), -60, 24) : 0;
     const fadeInSec = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
     const fadeOutSec = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
+    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, Math.max(0, spanEndSec - spanStartSec));
     audioTracks.push({
       slot: clip.slot,
       url,
@@ -448,6 +637,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       gainDb,
       fadeInSec,
       fadeOutSec,
+      volumeKeyframes,
       muted: clip.muted === true,
       solo: clip.solo === true,
     });
@@ -479,6 +669,7 @@ export function hasPlayableSequence(state, status) {
 
   if (!tracks.enabled(state)) {
     for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i]?.disabled === true) continue;
       if (visibleFrames(state, i) > 0) {
         return Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[i], i)));
       }
@@ -519,10 +710,12 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     if (item && typeof item === 'object' && item.id) statusById.set(item.id, item);
   }
   const boxFilesById = new Map();
+  const boxEntryById = new Map();
   for (let i = 0; i < boxes.length; i++) {
     const box = boxes[i];
     const positional = statusBoxes[i];
     const entry = statusById.get(box.id) ?? (positional && (!positional.id || positional.id === box.id) ? positional : null);
+    if (entry) boxEntryById.set(box.id, entry);
     const media = extractBoxFile(entry);
     if (media) boxFilesById.set(box.id, media);
   }
@@ -606,6 +799,9 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         url: toUrl(bFile),
       });
     } else {
+      if (boxes[targetIdx]?.disabled === true) continue;
+      const prevIdx = tracks.previousIndex(state, targetIdx, true, trackIndex);
+      if (prevIdx != null && boxes[prevIdx]?.disabled === true) continue;
       if (!coveredBoxIds.has(bridge.before) || seamFrame > prefixTimelineEnd) continue;
       const frames = Number.isFinite(Number(bridge.frames)) && Number(bridge.frames) > 0
         ? Math.round(Number(bridge.frames))
@@ -731,6 +927,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
 
   // 5. Emit segments, unified 24fps clock, and per-segment audio coverage parts.
   const segments = [];
+  const segmentMeta = [];
   const clock = [];
   const segmentAudioParts = [];
   let outputFrameCursor = 0;
@@ -754,6 +951,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         timelineFrames: 0,
         movesTimeline: false,
       });
+      segmentMeta.push(null);
       clock.push([outputFrameCursor, frames, ib.seamFrame, 0]);
       segmentAudioParts.push({frames, coverage: []});
       outputFrameCursor += frames;
@@ -774,6 +972,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         timelineFrames: frames,
         movesTimeline: true,
       });
+      segmentMeta.push(null);
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       // Map edit bridge coverage back to the underlying boxes for box-bound audio windows.
       const eb = piece.eb;
@@ -802,6 +1001,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const box = boxes[boxIdx];
       const placement = trackIndex.placementById.get(piece.boxId);
       const {file, stacked} = boxFilesById.get(piece.boxId);
+      const statusEntry = boxEntryById.get(piece.boxId);
       const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
       const rendered = Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0
         ? box.freeze.frames
@@ -811,6 +1011,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         ? box.speed
         : 1.0;
       const rev = !box.freeze && box.reverse === true;
+      const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
       let srcStart;
       let srcEnd;
@@ -831,6 +1032,15 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         srcStart = tIn + spanOffset;
         srcEnd = srcStart + frames;
       }
+      const statusFrames = stacked
+        ? (Number(statusEntry?.stack?.frames) || 0)
+        : (Number(statusEntry?.video?.frames) || 0);
+      const totalSourceFrames = stacked
+        ? Math.max(srcEnd, statusFrames)
+        : Math.max(rendered, srcEnd, statusFrames);
+      const effRate = !stacked ? spd : 1.0;
+      const headHandleFrames = rev ? 0 : Math.max(0, Math.round(srcStart / effRate));
+      const tailHandleFrames = rev ? 0 : Math.max(0, Math.round(Math.max(0, totalSourceFrames - srcEnd) / effRate));
       const seenCount = boxEmitSeen.get(piece.boxId) ?? 0;
       boxEmitSeen.set(piece.boxId, seenCount + 1);
       const multiSpan = (boxSpanCounts.get(piece.boxId) ?? 1) > 1;
@@ -842,6 +1052,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         url: toUrl(file),
         sourceStartSec: srcStart / FPS,
         sourceEndSec: srcEnd / FPS,
+        sourceDurationSec: totalSourceFrames / FPS,
         outputStartSec: outputFrameCursor / FPS,
         outputEndSec: (outputFrameCursor + frames) / FPS,
         timelineStartFrame: piece.start,
@@ -849,6 +1060,12 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         movesTimeline: true,
         ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
         ...(!stacked && rev ? { reverse: true } : {}),
+        ...(!stacked && !box.freeze && !pitchPreserve ? { audioPitchPreserve: false } : {}),
+      });
+      segmentMeta.push({
+        isFirstSpan: spanOffset === 0 && seenCount === 0,
+        headHandleFrames,
+        tailHandleFrames,
       });
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});
@@ -869,6 +1086,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         timelineFrames: frames,
         movesTimeline: true,
       });
+      segmentMeta.push(null);
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       segmentAudioParts.push({frames, coverage: [{box: null, first: 0, frames}]});
       outputFrameCursor += frames;
@@ -903,6 +1121,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         loopTrimApplied = true;
       } else if (segments.length > 1 && lastRow[1] === 1) {
         segments.pop();
+        segmentMeta.pop();
         clock.pop();
         segmentAudioParts.pop();
         outputFrameCursor -= 1;
@@ -911,9 +1130,10 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     }
   }
 
-  const totalBoxes = boxes.length;
+  const enabledBoxCount = boxes.filter((b) => b?.disabled !== true).length;
+  const totalBoxes = enabledBoxCount;
   const renderedBoxes = coveredBoxIds.size;
-  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === totalBoxes) ? 'full' : 'so_far';
+  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === enabledBoxCount) ? 'full' : 'so_far';
   const totalFrames = outputFrameCursor;
   const totalDuration = totalFrames / FPS;
 
@@ -924,33 +1144,151 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       && (coveredBoxIds.has(sw.from) || coveredBoxIds.has(sw.to))),
   );
 
-  // 7. Resolve in_full_video soundtracks & output playback windows.
-  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && !hasPendingBridge
-    && editBridges.length === 0 && !loopTrimApplied;
+  // 7. Resolve active audio cut transitions (J-cut, L-cut, raised-cosine crossfade) on adjacent box boundaries.
+  const activeBridgeBoxes = new Set();
+  for (const bridge of Array.isArray(state.bridges) ? state.bridges : []) {
+    if (bridge && bridge.before && bridge.bypass !== true) {
+      activeBridgeBoxes.add(bridge.before);
+    }
+  }
+  const activeCutByBefore = new Map();
+  for (const tr of keptCutTransitions(state)) {
+    if (isCutTransitionAudioActive(tr)) activeCutByBefore.set(tr.before, tr);
+  }
+  const cutTransitions = [];
+  if (activeCutByBefore.size > 0 && segments.length > 1) {
+    const spf = CUT_AUDIO_SAMPLE_RATE / FPS;
+    const origStarts = segments.map((s) => Math.round(s.outputStartSec * CUT_AUDIO_SAMPLE_RATE));
+    const origEnds = segments.map((s) => Math.round(s.outputEndSec * CUT_AUDIO_SAMPLE_RATE));
+    const cuts = [...origStarts, origEnds[origEnds.length - 1]];
+    const candidates = [];
+    for (let i = 1; i < segments.length; i += 1) {
+      const prevSeg = segments[i - 1];
+      const currSeg = segments[i];
+      const prevMeta = segmentMeta[i - 1];
+      const currMeta = segmentMeta[i];
+      if (!prevSeg || !currSeg || prevSeg.kind !== 'box' || currSeg.kind !== 'box') continue;
+      if (!currMeta?.isFirstSpan) continue;
+      if (activeBridgeBoxes.has(currSeg.boxId)) continue;
+      const prevIdx = trackIndex.indexById.get(prevSeg.boxId);
+      const currIdx = trackIndex.indexById.get(currSeg.boxId);
+      if (prevIdx == null || currIdx == null) continue;
+      if (tracks.previousIndex(state, currIdx, true, trackIndex) !== prevIdx) continue;
+      const tr = activeCutByBefore.get(currSeg.boxId);
+      if (!tr) continue;
+      const prevVisSamples = Math.max(0, origEnds[i - 1] - cuts[i - 1]);
+      const currVisSamples = Math.max(0, origEnds[i] - origStarts[i]);
+      const resolved = resolveAudioCut(
+        tr.audio_offset,
+        tr.audio_crossfade,
+        prevVisSamples / spf,
+        currVisSamples / spf,
+        prevMeta?.tailHandleFrames ?? 0,
+        currMeta?.headHandleFrames ?? 0,
+      );
+      if (resolved.shiftSamples === 0 && resolved.fadeSamples === 0) continue;
+      const cutPos = clamp(origStarts[i] + resolved.shiftSamples, cuts[i - 1], origEnds[i]);
+      cuts[i] = cutPos;
+      candidates.push({i, prevSeg, currSeg, tr, resolved, cutPos});
+    }
+    for (const cand of candidates) {
+      const {i, resolved, cutPos} = cand;
+      const leftCap = Math.max(0, cutPos - cuts[i - 1]);
+      const rightCap = Math.max(0, cuts[i + 1] - cutPos);
+      cand.fadeL = Math.min(resolved.fadeLeftSamples, leftCap);
+      cand.fadeR = Math.min(resolved.fadeRightSamples, rightCap);
+    }
+    // Keep adjacent cut crossfade windows disjoint (`fadeEnd[k] <= fadeStart[k + 1]`).
+    for (let k = 0; k < candidates.length - 1; k += 1) {
+      const leftCand = candidates[k];
+      const rightCand = candidates[k + 1];
+      if (rightCand.i !== leftCand.i + 1) continue;
+      const spanMid = Math.max(0, rightCand.cutPos - leftCand.cutPos);
+      const r = leftCand.fadeR;
+      const l = rightCand.fadeL;
+      if (r > 0 && l > 0 && r + l > spanMid) {
+        const newR = Math.floor((spanMid * r) / (r + l));
+        const newL = Math.min(l, spanMid - newR);
+        leftCand.fadeR = newR;
+        rightCand.fadeL = newL;
+      }
+    }
+    for (const cand of candidates) {
+      const {i, prevSeg, currSeg, tr, resolved, cutPos} = cand;
+      let fadeL = cand.fadeL;
+      let fadeR = cand.fadeR;
+      if (fadeL + fadeR < 2) {
+        fadeL = 0;
+        fadeR = 0;
+      }
+      const shiftSamples = cutPos - origStarts[i];
+      const fadeSamples = fadeL + fadeR;
+      if (shiftSamples === 0 && fadeSamples === 0) continue;
+      const cutSec = origStarts[i] / CUT_AUDIO_SAMPLE_RATE;
+      const audioCutSec = cutPos / CUT_AUDIO_SAMPLE_RATE;
+      const fadeStartSec = (cutPos - fadeL) / CUT_AUDIO_SAMPLE_RATE;
+      const fadeEndSec = (cutPos + fadeR) / CUT_AUDIO_SAMPLE_RATE;
+      const windowStartSec = Math.min(cutSec, fadeStartSec);
+      const windowEndSec = Math.max(cutSec, fadeEndSec);
+      const entry = {
+        boundaryIndex: i,
+        prevIndex: i - 1,
+        currIndex: i,
+        prevBoxId: prevSeg.boxId,
+        currBoxId: currSeg.boxId,
+        before: tr.before,
+        audioOffsetFrames: tr.audio_offset,
+        audioCrossfadeFrames: tr.audio_crossfade,
+        cutSec,
+        audioCutSec,
+        fadeStartSec,
+        fadeEndSec,
+        windowStartSec,
+        windowEndSec,
+        shiftSec: shiftSamples / CUT_AUDIO_SAMPLE_RATE,
+        fadeSec: fadeSamples / CUT_AUDIO_SAMPLE_RATE,
+        fadeLeftSec: fadeL / CUT_AUDIO_SAMPLE_RATE,
+        fadeRightSec: fadeR / CUT_AUDIO_SAMPLE_RATE,
+        usedHandleSec: resolved.usedHandleSec,
+      };
+      cutTransitions.push(entry);
+      currSeg.audioTransition = entry;
+    }
+  }
+
+  // 8. Resolve in_full_video soundtracks & output playback windows.
+  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && enabledBoxCount === boxes.length
+    && !hasPendingBridge && editBridges.length === 0 && !loopTrimApplied;
   const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
   const {audioTracks, replacesClipAudio} = buildAudioTracks(
     state, status, toUrl, trackIndex, audioParts, totalDuration,
   );
 
-  // 8. Deterministic signature for live updatePlaylist() diffing.
+  // 9. Deterministic signature for live updatePlaylist() diffing.
   const segSig = segments.map((s) => (
     `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
     + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}`
+    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
+    + `${(t.volumeKeyframes ?? []).map((kf) => `${kf.tSec.toFixed(4)}:${kf.gainDb.toFixed(3)}`).join(',')}|`
     + `${(t.spanStartSec ?? 0).toFixed(4)}:${(t.spanEndSec ?? 0).toFixed(4)}|`
     + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|${t.windows.map((w) => (
       `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
     )).join(',')}`
   )).join(';');
-  const key = `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|${segSig}||${audioSig}`;
+  const cutSig = cutTransitions.map((ct) => (
+    `${ct.boundaryIndex}|${ct.before}|${ct.audioOffsetFrames}|${ct.audioCrossfadeFrames}|`
+    + `${ct.shiftSec.toFixed(5)}|${ct.fadeStartSec.toFixed(5)}:${ct.fadeEndSec.toFixed(5)}`
+  )).join(';');
+  const key = `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|${segSig}||${audioSig}||${cutSig}`;
 
   return {
     mode,
     segments,
     audioTracks,
+    cutTransitions,
     replacesClipAudio,
     totalDuration,
     totalFrames,
@@ -1055,6 +1393,8 @@ export class SequencePlayer {
     this._activeIndex = -1;
     this._activeSlotIdx = 0;
     this._standbyMeta = null;
+    this._trailingCutTransition = null;
+    this._scheduledEnvelopeKey = null;
     this._pendingActiveSeek = null;
     this._region = null;
     this._rafHandle = null;
@@ -1173,6 +1513,18 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._captureBtn = document.createElement('button');
+    this._captureBtn.type = 'button';
+    this._captureBtn.className = 'h3csp-btn h3csp-capture';
+    this._captureBtn.setAttribute('aria-label', 'Match and capture frame');
+    this._captureBtn.title = 'Match Frame & Playhead Capture (F)';
+    this._captureBtn.append(icon('camera'));
+    this._captureBtn.addEventListener('click', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      openSequencePlayerFrameCapture(this, this._captureBtn);
+    });
+
     this._muteBtn = document.createElement('button');
     this._muteBtn.type = 'button';
     this._muteBtn.className = 'h3csp-btn h3csp-mute';
@@ -1213,6 +1565,7 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
     );
@@ -1222,6 +1575,7 @@ export class SequencePlayer {
     this._audioBin.hidden = true;
 
     this.root.append(this._stage, this._controls, this._audioBin);
+    registerSequencePlayer(this);
 
     this._syncAudioElements();
     this._renderTicks();
@@ -1317,6 +1671,9 @@ export class SequencePlayer {
         this._revAnchorTime = this._outputTime;
         this._revAnchorPerfMs = now;
       }
+    }
+    if (prevRate !== this._playbackRate) {
+      this._cancelVideoEnvelopes();
     }
     this._applyAudioSettings();
   }
@@ -1492,14 +1849,339 @@ export class SequencePlayer {
     this._audioNodes.delete(slot);
   }
 
-  _setGainValue(gainNode, targetGain) {
+  _setGainValue(gainNode, targetGain, {cancelScheduled = false} = {}) {
     if (!gainNode?.gain) return;
+    const now = this._audioCtx?.currentTime ?? 0;
     try {
+      if (cancelScheduled && typeof gainNode.gain.cancelScheduledValues === 'function') {
+        gainNode.gain.cancelScheduledValues(now);
+      }
       if (typeof gainNode.gain.setValueAtTime === 'function') {
-        gainNode.gain.setValueAtTime(targetGain, this._audioCtx?.currentTime ?? 0);
+        gainNode.gain.setValueAtTime(targetGain, now);
       }
     } catch { /* ignore */ }
     gainNode.gain.value = targetGain;
+  }
+
+  _scheduleTrackGainAutomation(gainNode, track, tracksList, outputTimeSec, scale) {
+    if (!gainNode?.gain) return;
+    const now = this._audioCtx?.currentTime ?? 0;
+    const t0 = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : 0;
+    const currentGain = Math.max(0, computeTrackMixGain(track, tracksList, t0) * scale);
+    this._setGainValue(gainNode, currentGain, {cancelScheduled: true});
+    if (!this._playing || scale <= 0 || !isAudioTrackAudible(track, tracksList)) return;
+    if (typeof gainNode.gain.linearRampToValueAtTime !== 'function') return;
+    const spanStart = Number.isFinite(Number(track.spanStartSec))
+      ? Number(track.spanStartSec)
+      : (track.windows?.[0]?.outputStartSec ?? 0);
+    const spanEnd = Number.isFinite(Number(track.spanEndSec))
+      ? Number(track.spanEndSec)
+      : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
+    const dur = Math.max(0, spanEnd - spanStart);
+    const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
+    const kfs = Array.isArray(track.volumeKeyframes) ? track.volumeKeyframes : [];
+    if (kfs.length === 0 && fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return;
+    const horizon = this._region ? Math.min(this._region.end, spanEnd) : Math.min(this.duration || spanEnd, spanEnd);
+    if (horizon <= t0 + 1e-4) return;
+    const rate = Math.max(0.0625, Number(this._playbackRate) || 1);
+    const eventTimes = [];
+    const pushTime = (val) => {
+      if (Number.isFinite(val) && val > t0 + 1e-4 && val <= horizon + 1e-6) {
+        eventTimes.push(Math.min(val, horizon));
+      }
+    };
+    if (fadeInSec > 1e-9) {
+      pushTime(spanStart);
+      pushTime(spanStart + fadeInSec);
+    }
+    if (fadeOutSec > 1e-9) {
+      pushTime(spanEnd - fadeOutSec);
+      pushTime(spanEnd);
+    }
+    for (const kf of kfs) {
+      pushTime(spanStart + kf.tSec);
+    }
+    pushTime(horizon);
+    eventTimes.sort((a, b) => a - b);
+    let lastScheduled = t0;
+    for (const evT of eventTimes) {
+      if (evT - lastScheduled < 1e-4) continue;
+      lastScheduled = evT;
+      const ctxTime = now + (evT - t0) / rate;
+      const leftGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'left'}) * scale);
+      const rightGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'right'}) * scale);
+      try {
+        gainNode.gain.linearRampToValueAtTime(leftGain, ctxTime);
+        if (Math.abs(rightGain - leftGain) > 1e-6 && typeof gainNode.gain.setValueAtTime === 'function') {
+          gainNode.gain.setValueAtTime(rightGain, ctxTime);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  _cancelVideoEnvelopes() {
+    for (const slot of this._slots) {
+      const chain = this._videoNodes.get(slot);
+      if (chain?.gainNode?.gain && typeof chain.gainNode.gain.cancelScheduledValues === 'function') {
+        try {
+          chain.gainNode.gain.cancelScheduledValues(0);
+        } catch { /* ignore */ }
+      }
+    }
+    this._scheduledEnvelopeKey = null;
+  }
+
+  _cutTransitionAtBoundary(boundaryIdx) {
+    const list = this.playlist?.cutTransitions;
+    if (!Array.isArray(list) || !list.length) return null;
+    for (const tr of list) {
+      if (tr && tr.boundaryIndex === boundaryIdx) return tr;
+    }
+    return null;
+  }
+
+  _evaluateCutTransition(tr, outputSec) {
+    if (!tr) return {prevGain: 1, currGain: 0, inFade: false, progress: 0};
+    const t = Number.isFinite(Number(outputSec)) ? Number(outputSec) : tr.cutSec;
+    const fadeDur = tr.fadeEndSec - tr.fadeStartSec;
+    if (fadeDur > 1e-6) {
+      if (t <= tr.fadeStartSec + 1e-6) {
+        return {prevGain: 1, currGain: 0, inFade: false, progress: 0};
+      }
+      if (t >= tr.fadeEndSec - 1e-6) {
+        return {prevGain: 0, currGain: 1, inFade: false, progress: 1};
+      }
+      const progress = clamp((t - tr.fadeStartSec) / fadeDur, 0, 1);
+      const {wOut, wIn} = raisedCosineWeightsAt(progress);
+      return {prevGain: wOut, currGain: wIn, inFade: true, progress};
+    }
+    if (t < tr.audioCutSec - 1e-6) {
+      return {prevGain: 1, currGain: 0, inFade: false, progress: 0};
+    }
+    return {prevGain: 0, currGain: 1, inFade: false, progress: 1};
+  }
+
+  _transitionSourceState(seg, outputSec) {
+    const rate = this._segRate(seg);
+    const raw = seg.sourceStartSec + (outputSec - seg.outputStartSec) * rate;
+    const maxDur = Number.isFinite(Number(seg.sourceDurationSec)) && Number(seg.sourceDurationSec) > 0
+      ? Number(seg.sourceDurationSec)
+      : Math.max(seg.sourceEndSec, raw);
+    const atEof = raw >= maxDur - 1e-3;
+    const beforeBof = raw < -1e-3;
+    return {
+      sourceSec: clamp(raw, 0, maxDur),
+      raw,
+      maxDur,
+      atEof,
+      beforeBof,
+    };
+  }
+
+  _transitionSourceTime(seg, outputSec) {
+    return this._transitionSourceState(seg, outputSec).sourceSec;
+  }
+
+  _activeCutTransitionContext(outputSec = this._outputTime, activeIdx = this._activeIndex) {
+    if (this.playlist?.replacesClipAudio) return null;
+    if (activeIdx < 0) return null;
+    const segments = this.playlist?.segments ?? [];
+    const list = this.playlist?.cutTransitions;
+    if (!Array.isArray(list) || !list.length) return null;
+
+    // 1. Incoming boundary (post-cut L-cut or crossfade tail).
+    const trIn = this._cutTransitionAtBoundary(activeIdx);
+    if (trIn && trIn.windowEndSec > trIn.cutSec + 1e-6
+      && outputSec >= trIn.cutSec - 1e-4 && outputSec < trIn.windowEndSec - 1e-4) {
+      const prevSeg = segments[trIn.prevIndex];
+      const currSeg = segments[trIn.currIndex];
+      if (prevSeg?.url && currSeg?.url && !prevSeg.reverse && !currSeg.reverse) {
+        const evalRes = this._evaluateCutTransition(trIn, outputSec);
+        return {
+          tr: trIn,
+          role: 'post',
+          activeSeg: currSeg,
+          standbySeg: prevSeg,
+          standbyIndex: trIn.prevIndex,
+          activeGain: evalRes.currGain,
+          standbyGain: evalRes.prevGain,
+          activeDir: 'in',
+          standbyDir: 'out',
+          inFade: evalRes.inFade,
+          progress: evalRes.progress,
+        };
+      }
+    }
+
+    // 2. Outgoing boundary (pre-cut J-cut or crossfade head).
+    const trOut = this._cutTransitionAtBoundary(activeIdx + 1);
+    if (trOut && trOut.windowStartSec < trOut.cutSec - 1e-6
+      && outputSec >= trOut.windowStartSec - 1e-4 && outputSec < trOut.cutSec + 1e-4) {
+      const prevSeg = segments[trOut.prevIndex];
+      const currSeg = segments[trOut.currIndex];
+      if (prevSeg?.url && currSeg?.url && !prevSeg.reverse && !currSeg.reverse) {
+        const evalRes = this._evaluateCutTransition(trOut, outputSec);
+        return {
+          tr: trOut,
+          role: 'pre',
+          activeSeg: prevSeg,
+          standbySeg: currSeg,
+          standbyIndex: trOut.currIndex,
+          activeGain: evalRes.prevGain,
+          standbyGain: evalRes.currGain,
+          activeDir: 'out',
+          standbyDir: 'in',
+          inFade: evalRes.inFade,
+          progress: evalRes.progress,
+        };
+      }
+    }
+    return null;
+  }
+
+  _setVideoSlotGain(video, gain, replaces, {cancel = true} = {}) {
+    if (!video) return;
+    const clampedGain = replaces ? 0 : clamp(Number(gain) || 0, 0, 1);
+    const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
+    const chain = this._videoNodes.get(video) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(video) : null);
+    if (chain?.gainNode?.gain) {
+      const targetGain = hasPreFaderBus
+        ? clampedGain
+        : ((replaces || this._muted) ? 0 : clamp(this._volume * clampedGain, 0, 1));
+      if (cancel && typeof chain.gainNode.gain.cancelScheduledValues === 'function') {
+        try {
+          chain.gainNode.gain.cancelScheduledValues(0);
+        } catch { /* ignore */ }
+      }
+      video.muted = false;
+      video.volume = 1;
+      this._setGainValue(chain.gainNode, targetGain);
+    } else {
+      video.muted = replaces || this._muted || clampedGain <= 1e-4;
+      video.volume = clamp(this._volume * clampedGain, 0, 1);
+    }
+  }
+
+  _applyCutTransitionGains(ctx, outputSec = this._outputTime, {allowCurve = false} = {}) {
+    const replaces = Boolean(this.playlist?.replacesClipAudio);
+    const active = this._activeSlot();
+    const standby = this._standbySlot();
+    if (!ctx || replaces) {
+      if (this._scheduledEnvelopeKey != null) this._cancelVideoEnvelopes();
+      this._setVideoSlotGain(active, replaces ? 0 : 1, replaces, {cancel: false});
+      this._setVideoSlotGain(standby, 0, replaces, {cancel: false});
+      return;
+    }
+
+    const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
+    const activeChain = active ? (this._videoNodes.get(active) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(active) : null)) : null;
+    const standbyChain = standby ? (this._videoNodes.get(standby) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(standby) : null)) : null;
+    const canScheduleCurve = Boolean(
+      allowCurve
+      && this._playing
+      && ctx.inFade
+      && activeChain?.gainNode?.gain
+      && standbyChain?.gainNode?.gain
+      && typeof activeChain.gainNode.gain.setValueCurveAtTime === 'function'
+      && typeof standbyChain.gainNode.gain.setValueCurveAtTime === 'function',
+    );
+
+    if (canScheduleCurve) {
+      const scale = hasPreFaderBus ? 1 : (this._muted ? 0 : clamp(this._volume, 0, 1));
+      const envKey = `${ctx.tr.boundaryIndex}|${ctx.role}|${this._activeSlotIdx}|${this._playbackRate.toFixed(4)}|${scale.toFixed(4)}`;
+      if (this._scheduledEnvelopeKey === envKey) return;
+      this._cancelVideoEnvelopes();
+      const now = this._audioCtx?.currentTime ?? 0;
+      const remDur = Math.max(0.002, (ctx.tr.fadeEndSec - outputSec) / this._playbackRate);
+      const activeCurve = buildRaisedCosineCurve(ctx.progress, 1, ctx.activeDir);
+      const standbyCurve = buildRaisedCosineCurve(ctx.progress, 1, ctx.standbyDir);
+      if (scale !== 1) {
+        for (let i = 0; i < activeCurve.length; i += 1) {
+          activeCurve[i] *= scale;
+          standbyCurve[i] *= scale;
+        }
+      }
+      active.muted = false;
+      active.volume = 1;
+      standby.muted = false;
+      standby.volume = 1;
+      try {
+        activeChain.gainNode.gain.setValueCurveAtTime(activeCurve, now, remDur);
+        standbyChain.gainNode.gain.setValueCurveAtTime(standbyCurve, now, remDur);
+        this._scheduledEnvelopeKey = envKey;
+        return;
+      } catch {
+        this._cancelVideoEnvelopes();
+      }
+    }
+
+    if (this._scheduledEnvelopeKey != null) this._cancelVideoEnvelopes();
+    this._setVideoSlotGain(active, ctx.activeGain, replaces, {cancel: false});
+    this._setVideoSlotGain(standby, ctx.standbyGain, replaces, {cancel: false});
+  }
+
+  _syncCutTransitionAudio({forceSeek = false, allowCurve = false} = {}) {
+    const ctx = this._activeCutTransitionContext(this._outputTime, this._activeIndex);
+    const standby = this._standbySlot();
+    if (!ctx) {
+      const hadTransitionStandby = Boolean(
+        this._trailingCutTransition
+        || this._standbyMeta?.role === 'trailing'
+        || this._standbyMeta?.role === 'pre_cut',
+      );
+      if (hadTransitionStandby) {
+        standby?.pause?.();
+        this._trailingCutTransition = null;
+        this._standbyMeta = null;
+      }
+      this._applyCutTransitionGains(null, this._outputTime, {allowCurve: false});
+      return false;
+    }
+
+    const roleTag = ctx.role === 'post' ? 'trailing' : 'pre_cut';
+    this._trailingCutTransition = ctx.role === 'post' ? ctx.tr : null;
+    const srcState = this._transitionSourceState(ctx.standbySeg, this._outputTime);
+    const targetStandbySource = srcState.sourceSec;
+    const standbyAtEof = srcState.atEof;
+    const standbyBeforeBof = srcState.beforeBof;
+    const standbyRate = clamp(this._playbackRate * this._segRate(ctx.standbySeg), 0.0625, 16);
+    if (standby) {
+      standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, ctx.standbySeg?.audioPitchPreserve !== false);
+      const sameUrl = standby.getAttribute('src') === ctx.standbySeg.url;
+      const sameRole = this._standbyMeta?.index === ctx.standbyIndex && this._standbyMeta?.role === roleTag;
+      if (!sameUrl) {
+        standby.preload = 'auto';
+        setMediaSrc(standby, ctx.standbySeg.url);
+        safeSetCurrentTime(standby, targetStandbySource);
+      } else if (forceSeek || !sameRole || !this._playing) {
+        if (forceSeek || Math.abs((Number(standby.currentTime) || 0) - targetStandbySource) > 0.02) {
+          safeSetCurrentTime(standby, targetStandbySource);
+        }
+      } else if (!standbyAtEof && !standbyBeforeBof && !standby.seeking
+        && (standby.paused !== false || (standby.readyState ?? 0) >= 2)
+        && Math.abs((Number(standby.currentTime) || 0) - targetStandbySource) > CUT_AUDIO_DRIFT_SEC) {
+        safeSetCurrentTime(standby, targetStandbySource);
+      }
+      this._standbyMeta = {
+        index: ctx.standbyIndex,
+        url: ctx.standbySeg.url,
+        sourceStartSec: targetStandbySource,
+        role: roleTag,
+      };
+    }
+
+    const effectiveCtx = standbyAtEof ? {...ctx, standbyGain: 0, inFade: false} : ctx;
+    this._applyCutTransitionGains(effectiveCtx, this._outputTime, {allowCurve: allowCurve && !standbyAtEof});
+
+    if (standby) {
+      if (this._playing && !standbyAtEof) {
+        if (standby.paused !== false) safePlay(standby);
+      } else {
+        standby.pause?.();
+      }
+    }
+    return true;
   }
 
   _readAnalyserChannel(analyser, buffer) {
@@ -1547,7 +2229,7 @@ export class SequencePlayer {
     this.onAudioLevel(createSilentAudioLevel());
   }
 
-  _applyAudioMixAt(outputTimeSec = this._outputTime) {
+  _applyAudioMixAt(outputTimeSec = this._outputTime, {reschedule = true} = {}) {
     const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
     const tracksBySlot = new Map(tracksList.map((t) => [t.slot, t]));
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
@@ -1558,12 +2240,14 @@ export class SequencePlayer {
       const trackGain = track ? computeTrackMixGain(track, tracksList, outputTimeSec) : 1;
       const chain = this._audioNodes.get(slot) ?? (this._webAudioArmed ? this._ensureAudioChain(slot, audio) : null);
       if (chain?.gainNode?.gain) {
-        const targetGain = hasPreFaderBus
-          ? Math.max(0, trackGain)
-          : (this._muted ? 0 : Math.max(0, this._volume * trackGain));
+        const scale = hasPreFaderBus ? 1 : (this._muted ? 0 : Math.max(0, this._volume));
         audio.muted = false;
         audio.volume = 1;
-        this._setGainValue(chain.gainNode, targetGain);
+        if (track && (reschedule || !this._playing)) {
+          this._scheduleTrackGainAutomation(chain.gainNode, track, tracksList, outputTimeSec, scale);
+        } else if (!track) {
+          this._setGainValue(chain.gainNode, Math.max(0, scale * trackGain), {cancelScheduled: reschedule});
+        }
       } else {
         audio.muted = this._muted || !audible;
         audio.volume = clamp(this._volume * trackGain, 0, 1);
@@ -1585,43 +2269,29 @@ export class SequencePlayer {
     return clamp(raw, seg.sourceStartSec, seg.sourceEndSec);
   }
 
-  _applyAudioSettings() {
-    const replaces = Boolean(this.playlist?.replacesClipAudio);
+  _applyAudioSettings({applyTransitionGains = true} = {}) {
     const active = this._activeSlot();
     const standby = this._standbySlot();
     const activeSeg = this.playlist?.segments?.[this._activeIndex] ?? null;
     const standbySeg = this._standbyMeta ? (this.playlist?.segments?.[this._standbyMeta.index] ?? null) : null;
     const activeRate = clamp(this._playbackRate * this._segRate(activeSeg), 0.0625, 16);
     const standbyRate = clamp(this._playbackRate * this._segRate(standbySeg), 0.0625, 16);
-    const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
     if (this._masterGain) {
       this._setGainValue(this._masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
     }
     if (active) {
       active.playbackRate = activeRate;
-      const chain = this._videoNodes.get(active) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(active) : null);
-      if (chain?.gainNode?.gain) {
-        const activeGain = hasPreFaderBus
-          ? (replaces ? 0 : 1)
-          : ((replaces || this._muted) ? 0 : clamp(this._volume, 0, 1));
-        active.muted = false;
-        active.volume = 1;
-        this._setGainValue(chain.gainNode, activeGain);
-      } else {
-        active.muted = replaces ? true : this._muted;
-        active.volume = this._volume;
-      }
+      applyVideoPitchPreserve(active, activeSeg?.audioPitchPreserve !== false);
     }
     if (standby) {
       standby.playbackRate = standbyRate;
-      const chain = this._videoNodes.get(standby) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(standby) : null);
-      if (chain?.gainNode?.gain) {
-        standby.muted = false;
-        standby.volume = 1;
-        this._setGainValue(chain.gainNode, 0);
-      } else {
-        standby.muted = true;
-      }
+      applyVideoPitchPreserve(standby, standbySeg?.audioPitchPreserve !== false);
+    }
+    if (applyTransitionGains) {
+      const ctx = this._activeCutTransitionContext(this._outputTime, this._activeIndex);
+      const standbyAtEof = Boolean(ctx && this._transitionSourceState(ctx.standbySeg, this._outputTime).atEof);
+      const effectiveCtx = (ctx && standbyAtEof) ? {...ctx, standbyGain: 0, inFade: false} : ctx;
+      this._applyCutTransitionGains(effectiveCtx, this._outputTime, {allowCurve: this._playing && !standbyAtEof});
     }
     this._applyAudioMixAt(this._outputTime);
   }
@@ -1721,7 +2391,7 @@ export class SequencePlayer {
   _syncAudio(force = false, {bypassThrottle = false} = {}) {
     if (!this._audioElements.size) return;
     const t = this._outputTime;
-    this._applyAudioMixAt(t);
+    this._applyAudioMixAt(t, {reschedule: force || !this._playing});
     const now = performance.now();
     if (!force && !bypassThrottle && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
     this._lastAudioSyncMs = now;
@@ -1783,6 +2453,8 @@ export class SequencePlayer {
   _clearStandby() {
     const standby = this._standbySlot();
     this._standbyMeta = null;
+    this._trailingCutTransition = null;
+    this._cancelVideoEnvelopes();
     if (!standby) return;
     standby.pause?.();
     standby.muted = true;
@@ -1794,6 +2466,9 @@ export class SequencePlayer {
 
   _maybePreloadStandby() {
     if (this._destroyed) return;
+    if (this._trailingCutTransition && this._outputTime < this._trailingCutTransition.windowEndSec - 1e-4) {
+      return;
+    }
     const segments = this.playlist?.segments ?? [];
     if (segments.length <= 1 || this._activeIndex < 0) {
       this._clearStandby();
@@ -1817,6 +2492,11 @@ export class SequencePlayer {
       this._clearStandby();
       return;
     }
+    if (this._standbyMeta && this._standbyMeta.role === 'pre_cut'
+      && this._standbyMeta.index === nextIdx
+      && this._standbyMeta.url === nextSeg.url) {
+      return;
+    }
     const nextInitialSource = this._segOutputToSource(nextSeg, 0);
     if (this._standbyMeta && this._standbyMeta.index === nextIdx
       && this._standbyMeta.url === nextSeg.url
@@ -1828,6 +2508,7 @@ export class SequencePlayer {
     standby.pause?.();
     standby.muted = true;
     standby.preload = 'auto';
+    applyVideoPitchPreserve(standby, nextSeg.audioPitchPreserve !== false);
     this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
     if (standby.getAttribute('src') === nextSeg.url) {
       safeSetCurrentTime(standby, nextInitialSource);
@@ -1846,7 +2527,7 @@ export class SequencePlayer {
     standby.classList.remove('h3csp-active');
   }
 
-  _loadSegmentIntoActive(seg, idx, localOffsetSec) {
+  _loadSegmentIntoActive(seg, idx, localOffsetSec, {deferSync = false} = {}) {
     const active = this._activeSlot();
     const targetSourceSec = this._segOutputToSource(seg, localOffsetSec);
     this._activeIndex = idx;
@@ -1855,8 +2536,8 @@ export class SequencePlayer {
       this._gapOverlay.hidden = false;
       this._gapAnchorPerfMs = performance.now();
       this._gapAnchorTime = seg.outputStartSec + localOffsetSec;
-      this._applyAudioSettings();
-      this._maybePreloadStandby();
+      this._applyAudioSettings({applyTransitionGains: !deferSync});
+      if (!deferSync) this._maybePreloadStandby();
       return;
     }
     this._gapOverlay.hidden = true;
@@ -1870,7 +2551,7 @@ export class SequencePlayer {
       this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
       safeSetCurrentTime(active, targetSourceSec);
     }
-    this._applyAudioSettings();
+    this._applyAudioSettings({applyTransitionGains: !deferSync});
     if (seg.reverse) {
       active.pause?.();
       this._revAnchorPerfMs = performance.now();
@@ -1878,17 +2559,41 @@ export class SequencePlayer {
     } else if (this._playing) {
       safePlay(active);
     }
-    this._maybePreloadStandby();
+    if (!deferSync) this._maybePreloadStandby();
   }
 
-  _swapToStandby(seg, idx, localOffsetSec) {
+  _swapToStandby(seg, idx, localOffsetSec, {deferSync = false} = {}) {
+    const prevIdx = this._activeIndex;
     const oldActive = this._activeSlot();
-    oldActive.pause?.();
-    oldActive.muted = true;
+    const trIn = (!this.playlist?.replacesClipAudio && prevIdx === idx - 1)
+      ? this._cutTransitionAtBoundary(idx)
+      : null;
+    const prevSeg = prevIdx >= 0 ? (this.playlist?.segments?.[prevIdx] ?? null) : null;
+    const outSec = seg.outputStartSec + localOffsetSec;
+    const keepTrailing = Boolean(
+      trIn
+      && prevSeg?.url && !prevSeg.reverse && !seg?.reverse
+      && trIn.windowEndSec > trIn.cutSec + 1e-6
+      && outSec < trIn.windowEndSec - 1e-4,
+    );
+
+    if (!keepTrailing) {
+      oldActive.pause?.();
+      oldActive.muted = true;
+    }
 
     this._activeSlotIdx = 1 - this._activeSlotIdx;
     this._activeIndex = idx;
-    this._standbyMeta = null;
+    this._trailingCutTransition = keepTrailing ? trIn : null;
+    this._standbyMeta = keepTrailing
+      ? {
+          index: prevIdx,
+          url: prevSeg.url,
+          sourceStartSec: this._transitionSourceTime(prevSeg, outSec),
+          role: 'trailing',
+        }
+      : null;
+    this._cancelVideoEnvelopes();
     this._gapOverlay.hidden = true;
     this._applySlotClasses();
 
@@ -1898,15 +2603,21 @@ export class SequencePlayer {
     if (Math.abs((Number(newActive.currentTime) || 0) - targetSourceSec) > 0.03) {
       safeSetCurrentTime(newActive, targetSourceSec);
     }
-    this._applyAudioSettings();
+    this._applyAudioSettings({applyTransitionGains: !deferSync && !keepTrailing});
     if (seg.reverse) {
       newActive.pause?.();
       this._revAnchorPerfMs = performance.now();
-      this._revAnchorTime = seg.outputStartSec + localOffsetSec;
+      this._revAnchorTime = outSec;
     } else if (this._playing) {
       safePlay(newActive);
     }
-    this._maybePreloadStandby();
+    if (!deferSync) {
+      if (keepTrailing) {
+        this._syncCutTransitionAudio({forceSeek: false, allowCurve: this._playing});
+      } else {
+        this._maybePreloadStandby();
+      }
+    }
   }
 
   _cancelPendingScrub() {
@@ -1958,6 +2669,7 @@ export class SequencePlayer {
     const segDur = Math.max(0, seg.outputEndSec - seg.outputStartSec);
     const localOffset = clamp(target - seg.outputStartSec, 0, segDur);
     this._outputTime = target;
+    this._cancelVideoEnvelopes();
 
     if ((this.playlist?.audioTracks?.length ?? 0) > 0 && this._audioElements.size === 0) {
       this._syncAudioElements();
@@ -1968,7 +2680,7 @@ export class SequencePlayer {
         this._scrubSettleTimer = null;
         this._scrubDeferredTarget = null;
       }
-      this._loadSegmentIntoActive(seg, idx, localOffset);
+      this._loadSegmentIntoActive(seg, idx, localOffset, {deferSync: true});
     } else if (idx === this._activeIndex && this._activeSlot().getAttribute('src') === seg.url) {
       if (this._scrubSettleTimer != null) {
         clearTimeout(this._scrubSettleTimer);
@@ -1980,7 +2692,7 @@ export class SequencePlayer {
       this._gapOverlay.hidden = true;
       this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
       safeSetCurrentTime(active, targetSourceSec);
-      this._applyAudioSettings();
+      this._applyAudioSettings({applyTransitionGains: false});
       if (seg.reverse) {
         active.pause?.();
         this._revAnchorPerfMs = performance.now();
@@ -1988,7 +2700,6 @@ export class SequencePlayer {
       } else if (this._playing) {
         safePlay(active);
       }
-      this._maybePreloadStandby();
     } else if (scrubbing) {
       this._scrubDeferredTarget = target;
       if (this._scrubSettleTimer != null) clearTimeout(this._scrubSettleTimer);
@@ -2006,12 +2717,16 @@ export class SequencePlayer {
       if (emit) this.onTimeUpdate?.(this._outputTime);
       return;
     } else if (this._standbyMeta && this._standbyMeta.index === idx && this._standbyMeta.url === seg.url) {
-      this._swapToStandby(seg, idx, localOffset);
+      this._swapToStandby(seg, idx, localOffset, {deferSync: true});
     } else {
       this._clearStandby();
-      this._loadSegmentIntoActive(seg, idx, localOffset);
+      this._loadSegmentIntoActive(seg, idx, localOffset, {deferSync: true});
     }
 
+    const inTransition = this._syncCutTransitionAudio({forceSeek: true, allowCurve: this._playing});
+    if (!inTransition) {
+      this._maybePreloadStandby();
+    }
     this._syncAudio(true);
     this._syncControls();
     if (emit) this.onTimeUpdate?.(this._outputTime);
@@ -2070,17 +2785,19 @@ export class SequencePlayer {
     } else {
       const active = this._activeSlot();
       if (!active.getAttribute('src')) {
-        this._loadSegmentIntoActive(seg, this._activeIndex, Math.max(0, this._outputTime - seg.outputStartSec));
+        this._loadSegmentIntoActive(seg, this._activeIndex, Math.max(0, this._outputTime - seg.outputStartSec), {deferSync: true});
       } else if (seg.reverse) {
         active.pause?.();
         this._revAnchorPerfMs = performance.now();
         this._revAnchorTime = this._outputTime;
-        this._applyAudioSettings();
+        this._applyAudioSettings({applyTransitionGains: false});
       } else {
-        this._applyAudioSettings();
+        this._applyAudioSettings({applyTransitionGains: false});
         safePlay(active);
       }
     }
+    const inTransition = this._syncCutTransitionAudio({forceSeek: false, allowCurve: true});
+    if (!inTransition) this._maybePreloadStandby();
     this._syncAudio(true);
     if (this._audioCtx?.state === 'suspended') {
       try { void this._audioCtx.resume?.()?.catch?.(() => {}); } catch { /* ignore */ }
@@ -2095,8 +2812,17 @@ export class SequencePlayer {
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();
+    this._cancelVideoEnvelopes();
+    this._trailingCutTransition = null;
+    if (this._standbyMeta?.role === 'trailing' || this._standbyMeta?.role === 'pre_cut') {
+      this._standbyMeta = null;
+    }
     for (const slot of this._slots) slot.pause?.();
     for (const audio of this._audioElements.values()) audio.pause?.();
+    this._applyAudioMixAt(this._outputTime, {reschedule: true});
+    const replaces = Boolean(this.playlist?.replacesClipAudio);
+    this._setVideoSlotGain(this._activeSlot(), replaces ? 0 : 1, replaces, {cancel: false});
+    this._setVideoSlotGain(this._standbySlot(), 0, replaces, {cancel: false});
     this._emitSilentAudioLevel();
     this._syncControls();
     if (wasPlaying) this.onPlayStateChange?.(false);
@@ -2113,7 +2839,11 @@ export class SequencePlayer {
   }
 
   clearRegion() {
+    const hadRegion = this._region !== null;
     this._region = null;
+    if (hadRegion && this._playing) {
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
+    }
   }
 
   _startTick() {
@@ -2216,6 +2946,7 @@ export class SequencePlayer {
     }
 
     this._syncVideoToMasterAudio(active, seg, masterAudioTime);
+    this._syncCutTransitionAudio({forceSeek: false, allowCurve: true});
     this._maybePreloadStandby();
     this._syncAudio(false);
     this._emitAudioLevel();
@@ -2243,9 +2974,21 @@ export class SequencePlayer {
     if (nextIdx < segments.length) {
       const nextSeg = segments[nextIdx];
       this._outputTime = nextSeg.outputStartSec;
+      const trIn = !this.playlist?.replacesClipAudio ? this._cutTransitionAtBoundary(nextIdx) : null;
+      const needsTrailingSwap = Boolean(
+        trIn && trIn.windowEndSec > trIn.cutSec + 1e-6 && nextSeg.kind !== 'gap' && nextSeg.url,
+      );
       if (nextSeg.kind === 'gap') {
         this._loadSegmentIntoActive(nextSeg, nextIdx, 0);
       } else if (this._standbyMeta && this._standbyMeta.index === nextIdx && this._standbyMeta.url === nextSeg.url) {
+        this._swapToStandby(nextSeg, nextIdx, 0);
+      } else if (needsTrailingSwap) {
+        const standby = this._standbySlot();
+        const nextInitialSource = this._segOutputToSource(nextSeg, 0);
+        standby.preload = 'auto';
+        setMediaSrc(standby, nextSeg.url);
+        safeSetCurrentTime(standby, nextInitialSource);
+        this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
         this._swapToStandby(nextSeg, nextIdx, 0);
       } else {
         this._clearStandby();
@@ -2339,15 +3082,21 @@ export class SequencePlayer {
     if (sameActive) {
       this._activeIndex = newIdx;
       this._outputTime = targetTime;
-      const expectedNext = this._nextPreloadIndex();
-      const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
-      if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
-        || this._standbyMeta.url !== expectedSeg.url
-        || Math.abs(this._standbyMeta.sourceStartSec - this._segOutputToSource(expectedSeg, 0)) >= 1e-4) {
-        this._standbyMeta = null;
-        this._maybePreloadStandby();
+      this._cancelVideoEnvelopes();
+      const inTransition = this._syncCutTransitionAudio({forceSeek: false, allowCurve: this._playing});
+      if (!inTransition) {
+        const expectedNext = this._nextPreloadIndex();
+        const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
+        if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
+          || this._standbyMeta.url !== expectedSeg.url
+          || Math.abs(this._standbyMeta.sourceStartSec - this._segOutputToSource(expectedSeg, 0)) >= 1e-4) {
+          this._standbyMeta = null;
+          this._maybePreloadStandby();
+        }
       }
+      this._applyAudioSettings();
       this._syncAudio(false);
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
       this._syncControls();
       return;
     }
@@ -2435,16 +3184,23 @@ export class SequencePlayer {
   }
 
   release() {
+    closeSequencePlayerFrameCapture(this);
     this._cancelPendingScrub();
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();
+    this._cancelVideoEnvelopes();
     this._region = null;
     this._standbyMeta = null;
+    this._trailingCutTransition = null;
     this._pendingActiveSeek = null;
     this._activeIndex = -1;
     this._gapOverlay.hidden = true;
-    for (const slot of this._slots) releaseMediaElement(slot);
+    for (const slot of this._slots) {
+      releaseMediaElement(slot);
+      const chain = this._videoNodes.get(slot);
+      if (chain?.gainNode) this._setGainValue(chain.gainNode, 0);
+    }
     for (const slot of [...this._audioNodes.keys()]) this._disconnectAudioChain(slot);
     for (const audio of this._audioElements.values()) {
       releaseMediaElement(audio);

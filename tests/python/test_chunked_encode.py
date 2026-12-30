@@ -390,6 +390,222 @@ class ChunkedEncodeTests(unittest.TestCase):
             self.assertLessEqual(ch.frame_count, 73)
         self.assertEqual(sum(c.kept_tokens for c in multi_chunks), timing.tokens_for_frames(141))
 
+    def test_reclaimable_vram_budget_avoids_four_block_collapse_and_deducts_vae_weights(self):
+        from h3_continuity import vram_fit
+
+        gib = 1024**3
+        mib = 1024**2
+
+        class _LoadedModelEntry:
+            def __init__(self, patcher, loaded_bytes, device):
+                self.model = patcher
+                self._loaded_bytes = loaded_bytes
+                self.device = device
+
+            def model_loaded_memory(self):
+                return self._loaded_bytes
+
+        class _SizedPatcher:
+            def __init__(self, *, model_bytes=0, loaded_bytes=0, load_device=None, dynamic=False):
+                self._model_bytes = model_bytes
+                self._loaded_bytes = loaded_bytes
+                self.load_device = load_device
+                self._dynamic = dynamic
+
+            def model_size(self):
+                return self._model_bytes
+
+            def loaded_size(self):
+                return self._loaded_bytes
+
+            def is_dynamic(self):
+                return self._dynamic
+
+        cuda_dev = torch.device("cuda:0")
+
+        # 1. Reclaimable DiT/CLIP memory: raw free is 512 MiB, but 12 GiB is reclaimable.
+        #    141f noncausal clip at 50 MiB/frame (~7.05 GiB) fits in single-pass (< 0.85 * 12 GiB)
+        #    instead of collapsing to 4-block (73f) windows.
+        vae_reclaim = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_reclaim.device = cuda_dev
+        with (
+            mock.patch.object(_MM, "get_free_memory", return_value=512 * mib, create=True),
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(12 * gib, 16 * gib)) as mock_eff,
+        ):
+            _, chunks = chunked_encode.plan_video_encode_chunks(vae_reclaim, 141, 320, 192)
+        mock_eff.assert_called_once_with(cuda_dev)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].frame_count, 141)
+
+        # 2. Unloaded Video VAE weight deduction: effective_free = 10 GiB, unloaded VAE = 2 GiB -> 8 GiB net.
+        #    141f clip at 50 MiB/frame = 7050 MiB (~6.88 GiB):
+        #    - Without deduction: 7050 MiB < 0.85 * 10 GiB (8704 MiB) -> would wrongly pick single-pass.
+        #    - With deduction: 7050 MiB >= 0.85 * 8 GiB (6963 MiB) -> switches to multi-chunk safely.
+        vae_unloaded = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_unloaded.device = cuda_dev
+        vae_unloaded.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=0, load_device=cuda_dev, dynamic=False)
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
+            mock.patch.object(_MM, "current_loaded_models", [], create=True),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_unloaded), 8 * gib)
+            _, unloaded_chunks = chunked_encode.plan_video_encode_chunks(vae_unloaded, 141, 320, 192)
+        self.assertGreater(len(unloaded_chunks), 1)
+        self.assertEqual(sum(c.kept_tokens for c in unloaded_chunks), timing.tokens_for_frames(141))
+
+        # 3. Loaded static VAE (full & partial) subtracts weights once, never twice.
+        vae_static = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_static.device = cuda_dev
+        vae_static.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=2 * gib, load_device=cuda_dev, dynamic=False)
+        vae_partial = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_partial.device = cuda_dev
+        vae_partial.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=512 * mib, load_device=cuda_dev, dynamic=False)
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
+            mock.patch.object(
+                _MM,
+                "current_loaded_models",
+                [
+                    _LoadedModelEntry(vae_static.patcher, 2 * gib, cuda_dev),
+                    _LoadedModelEntry(vae_partial.patcher, 512 * mib, cuda_dev),
+                ],
+                create=True,
+            ),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_static), 8 * gib)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_partial), 8 * gib)
+
+        # 4. Dynamic VAEs: non-Aimdo excludes already-loaded weights (only deducts unloaded tail),
+        #    while Aimdo-enabled deducts loaded VBAR bytes too.
+        vae_dyn_loaded = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_dyn_loaded.device = cuda_dev
+        vae_dyn_loaded.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=2 * gib, load_device=cuda_dev, dynamic=True)
+        vae_dyn_partial = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_dyn_partial.device = cuda_dev
+        vae_dyn_partial.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=512 * mib, load_device=cuda_dev, dynamic=True)
+
+        @contextlib.contextmanager
+        def _patch_comfy_memory_management(fake_mem):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(sys.modules, {"comfy.memory_management": fake_mem}))
+                comfy_pkg = sys.modules.get("comfy")
+                if comfy_pkg is not None:
+                    stack.enter_context(mock.patch.object(comfy_pkg, "memory_management", fake_mem, create=True))
+                yield
+
+        fake_mem_off = types.ModuleType("comfy.memory_management")
+        fake_mem_off.aimdo_enabled = False
+        with (
+            _patch_comfy_memory_management(fake_mem_off),
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
+            mock.patch.object(
+                _MM,
+                "current_loaded_models",
+                [_LoadedModelEntry(vae_dyn_loaded.patcher, 2 * gib, cuda_dev)],
+                create=True,
+            ),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_dyn_loaded), 10 * gib)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_dyn_partial), 10 * gib - 1536 * mib)
+
+        fake_mem_on = types.ModuleType("comfy.memory_management")
+        fake_mem_on.aimdo_enabled = True
+        with (
+            _patch_comfy_memory_management(fake_mem_on),
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
+            mock.patch.object(_MM, "current_loaded_models", [], create=True),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_dyn_loaded), 8 * gib)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_dyn_partial), 8 * gib)
+
+        # 5. Untracked patcher, missing patcher (CalibratedProxy / Generic VAE), and clamping to >= 1 byte.
+        proxy_no_patcher = _CalibratedProxyVAE(_GenericVideoVAE())
+        vae_untracked = _FiniteRFNonCausalVideoVAE(memory_per_frame=50 * mib)
+        vae_untracked.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=2 * gib, load_device=cuda_dev, dynamic=False)
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
+            mock.patch.object(_MM, "current_loaded_models", [], create=True),
+        ):
+            self.assertEqual(vram_fit.vae_vram_deduction_bytes(proxy_no_patcher, cuda_dev), 0)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=proxy_no_patcher), 10 * gib)
+            self.assertEqual(vram_fit.vae_vram_deduction_bytes(vae_untracked, cuda_dev), 0)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_untracked), 10 * gib)
+
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(1 * gib, 16 * gib)),
+            mock.patch.object(_MM, "current_loaded_models", [], create=True),
+        ):
+            # 1 GiB effective - 2 GiB unloaded VAE clamps to 1 byte (never <= 0).
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_unloaded), 1)
+
+        # 6. End-to-end with real vram_fit.effective_free_vram: DiT (10 GiB) + raw (1 GiB) on cuda:0.
+        dit_patcher = _SizedPatcher(model_bytes=10 * gib, loaded_bytes=10 * gib, load_device=cuda_dev, dynamic=False)
+        with (
+            _patch_comfy_memory_management(fake_mem_off),
+            mock.patch.object(torch.cuda, "current_device", return_value=0),
+            mock.patch.object(_MM, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(_MM, "mps_mode", return_value=False, create=True),
+            mock.patch.object(_MM, "get_torch_device", return_value=cuda_dev, create=True),
+            mock.patch.object(_MM, "get_total_memory", return_value=16 * gib, create=True),
+            mock.patch.object(_MM, "get_free_memory", return_value=1 * gib, create=True),
+            mock.patch.object(
+                _MM,
+                "current_loaded_models",
+                [
+                    _LoadedModelEntry(dit_patcher, 10 * gib, cuda_dev),
+                    _LoadedModelEntry(vae_static.patcher, 2 * gib, cuda_dev),
+                ],
+                create=True,
+            ),
+        ):
+            # 1 GiB raw + 10 GiB DiT + 2 GiB resident VAE - 2 GiB VAE deduction = 11 GiB net
+            self.assertEqual(chunked_encode._get_free_vram_bytes(torch.device("cuda"), vae=vae_static), 11 * gib)
+            # Unloaded VAE (not in current_loaded_models): 13 GiB effective_free - 2 GiB unloaded VAE = 11 GiB net
+            self.assertEqual(chunked_encode._get_free_vram_bytes(cuda_dev, vae=vae_unloaded), 11 * gib)
+
+    def test_vram_budget_explicit_override_and_cpu_or_error_fallbacks(self):
+        from h3_continuity import vram_fit
+
+        gib = 1024**3
+        mib = 1024**2
+        fallback_bytes = chunked_encode._DEFAULT_FREE_VRAM_BYTES
+
+        # 1. Explicit free_vram_bytes override bypasses _get_free_vram_bytes completely.
+        vae = _FiniteRFNonCausalVideoVAE(memory_per_frame=100 * mib)
+        with mock.patch.object(chunked_encode, "_get_free_vram_bytes", side_effect=AssertionError("should not be called")):
+            _, chunks = chunked_encode.plan_video_encode_chunks(vae, 141, 320, 192, free_vram_bytes=20 * gib)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0].frame_count, 141)
+
+        # 2. CPU / None / non-positive / non-finite / error effective_free_vram falls back to get_free_memory.
+        for bad_eff in (None, (0, 16 * gib), (-1, 16 * gib), (float("nan"), 16 * gib), (float("inf"), 16 * gib)):
+            with (
+                mock.patch.object(vram_fit, "effective_free_vram", return_value=bad_eff),
+                mock.patch.object(_MM, "get_free_memory", return_value=777 * mib, create=True),
+            ):
+                self.assertEqual(chunked_encode._get_free_vram_bytes(torch.device("cpu"), vae=vae), 777 * mib)
+
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", side_effect=RuntimeError("telemetry boom")),
+            mock.patch.object(_MM, "get_free_memory", return_value=888 * mib, create=True),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(torch.device("cpu"), vae=vae), 888 * mib)
+
+        # 3. When both effective_free_vram and get_free_memory fail or return invalid values -> _DEFAULT_FREE_VRAM_BYTES.
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=None),
+            mock.patch.object(_MM, "get_free_memory", side_effect=RuntimeError("no cuda device"), create=True),
+        ):
+            self.assertEqual(chunked_encode._get_free_vram_bytes(torch.device("cpu"), vae=vae), fallback_bytes)
+            self.assertEqual(chunked_encode._get_free_vram_bytes(None, vae=vae), fallback_bytes)
+
+        for bad_free in (0, -1, None, True, float("nan"), float("inf")):
+            with (
+                mock.patch.object(vram_fit, "effective_free_vram", return_value=None),
+                mock.patch.object(_MM, "get_free_memory", return_value=bad_free, create=True),
+            ):
+                self.assertEqual(chunked_encode._get_free_vram_bytes(torch.device("cpu"), vae=vae), fallback_bytes)
+
     def test_video_encode_single_and_multi_chunk_exact_shapes_and_accuracy(self):
         mp4 = os.path.join(self.root, "clip_120f.mp4")
         _write_test_mp4(mp4, 64, 48, frames=120, fps=24)
@@ -508,6 +724,92 @@ class ChunkedEncodeTests(unittest.TestCase):
             audio_vae_ref, torch.zeros((0, 1000), dtype=torch.float32), 32000, 39
         )
         self.assertEqual(tuple(z_empty_ch.shape), (1, 32, 2, timing.ticks_for_frames(39)))
+
+    def test_audio_chunked_encode_multi_chunk_align_end_and_grid_frames_validation(self):
+        # Reject bool and grid_frames yielding expected_ticks < 1 (avoids Python -0: slice bugs under align="end").
+        audio_vae = _FiniteRFAudioVAE(half_rf=7)
+        dummy_wave = torch.ones((2, 1600), dtype=torch.float32)
+        for bad_frames in (False, True, 0, -5):
+            for align in ("start", "end"):
+                with self.assertRaises(ValueError):
+                    chunked_encode.encode_audio_chunked(
+                        audio_vae, dummy_wave, 32000, bad_frames, align=align
+                    )
+
+        # Multi-chunk align="end" with exact-hop VAE: matches single-chunk reference on trailing ticks.
+        grid_frames = 209
+        expected_ticks = timing.ticks_for_frames(grid_frames)  # 348 ticks
+        hop = 800
+        # Build waveform longer than expected_ticks * hop with distinct prefix vs tail so tail-slice is verified.
+        extra_ticks = 30
+        t = torch.arange((expected_ticks + extra_ticks) * hop, dtype=torch.float32) / 32000.0
+        wave_long = torch.stack(
+            [0.4 * torch.sin(2.0 * math.pi * 220.0 * t), 0.3 * torch.cos(2.0 * math.pi * 330.0 * t)],
+            dim=0,
+        )
+        wave_long[:, : extra_ticks * hop] = -9.0  # poison leading region that align="end" must discard
+
+        vae_ref = _FiniteRFAudioVAE(half_rf=31)
+        z_ref_end = chunked_encode.encode_audio_chunked(
+            vae_ref, wave_long, 32000, grid_frames, core_ticks=512, halo_ticks=40, align="end"
+        )
+        self.assertEqual(len(vae_ref.encode_calls), 1)
+        self.assertEqual(tuple(z_ref_end.shape), (1, 32, 2, expected_ticks))
+
+        vae_multi = _FiniteRFAudioVAE(half_rf=31)
+        z_multi_end = chunked_encode.encode_audio_chunked(
+            vae_multi, wave_long, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="end"
+        )
+        self.assertGreaterEqual(len(vae_multi.encode_calls), 3)
+        self.assertEqual(tuple(z_multi_end.shape), (1, 32, 2, expected_ticks))
+        self.assertLess(float((z_multi_end - z_ref_end).abs().max()), 1e-5)
+
+        # Multi-chunk align="end" with a 1-tick-short final-chunk VAE (e.g. border-truncating strided convs):
+        # final chunk must NOT be right-padded with zeros at audio_latent[..., -1]; instead the assembled
+        # latent is left-padded by 1 tick so real audio stays flush at the right seam.
+        class _ShortBorderAudioVAE:
+            audio_sample_rate = 32000
+            upscale_ratio = 800
+
+            def __init__(self):
+                self.encode_calls: list[tuple[int, int, int]] = []
+
+            def encode(self, wave_blc: torch.Tensor) -> torch.Tensor:
+                self.encode_calls.append(tuple(int(x) for x in wave_blc.shape))
+                b, samples, ch = wave_blc.shape
+                ticks = max(1, samples // self.upscale_ratio)
+                # Drop 1 tick at the right border (simulates border-truncating strided convs).
+                out_ticks = max(1, ticks - 1)
+                trimmed = wave_blc[:, : out_ticks * self.upscale_ratio, :].reshape(
+                    b, out_ticks, self.upscale_ratio, ch
+                )
+                per_tick = trimmed.mean(dim=2).permute(0, 2, 1)  # [B, C, out_ticks]
+                return per_tick.unsqueeze(1).expand(b, 32, ch, out_ticks).contiguous()
+
+        wave_const = torch.stack([
+            torch.full((expected_ticks * hop,), 0.75, dtype=torch.float32),
+            torch.full((expected_ticks * hop,), -0.50, dtype=torch.float32),
+        ], dim=0)
+        short_vae_end = _ShortBorderAudioVAE()
+        z_short_end = chunked_encode.encode_audio_chunked(
+            short_vae_end, wave_const, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="end"
+        )
+        self.assertGreaterEqual(len(short_vae_end.encode_calls), 3)
+        self.assertEqual(tuple(z_short_end.shape), (1, 32, 2, expected_ticks))
+        # Leftmost tick receives the 1-tick left-pad; rightmost tick at the seam carries real audio (no zero drop).
+        self.assertTrue(torch.allclose(z_short_end[..., 0], torch.zeros((1, 32, 2)), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_end[:, :, 0, 1:], torch.full((1, 32, expected_ticks - 1), 0.75), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_end[:, :, 1, 1:], torch.full((1, 32, expected_ticks - 1), -0.50), atol=1e-5))
+
+        # Contrast with align="start": final tick is right-padded with zeros while tick 0 stays real audio.
+        short_vae_start = _ShortBorderAudioVAE()
+        z_short_start = chunked_encode.encode_audio_chunked(
+            short_vae_start, wave_const, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="start"
+        )
+        self.assertEqual(tuple(z_short_start.shape), (1, 32, 2, expected_ticks))
+        self.assertTrue(torch.allclose(z_short_start[:, :, 0, :-1], torch.full((1, 32, expected_ticks - 1), 0.75), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_start[:, :, 1, :-1], torch.full((1, 32, expected_ticks - 1), -0.50), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_start[..., -1], torch.zeros((1, 32, 2)), atol=1e-5))
 
     def test_cancellation_aborts_pyav_decode_and_between_video_and_audio_chunks(self):
         mp4 = os.path.join(self.root, "cancel_90f.mp4")
