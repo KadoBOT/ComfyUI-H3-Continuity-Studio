@@ -2114,6 +2114,135 @@ class ProfilesClipLorasTest(unittest.TestCase):
         self.assertEqual(rc1_api[rc1_lora_id]["class_type"], "LoraLoaderModelOnly")
         self.assertEqual(rc1_api[rc1_lora_id]["inputs"]["model"], ["9858", 0])
 
+    def test_inject_lora_overrides_multi_continuation_scoping_and_bypass_return_value(self):
+        # Valid acyclic workflow with two active H3C_ContinuationModel nodes:
+        # CM1 (#21) -> Router25 (#25) -> SigmaShift30 (#30) -> KSampler (#31) -> H3C_SaveSegment (#32)
+        # AND Router25 (#25) also feeds a secondary CM2 (#41).model (with CM2 consumed in the active subgraph).
+        # Router25 is downstream of CM1 on the chosen chain, so it must be classified as a full router
+        # (not a single-branch router) regardless of CM2.
+        def build_multi_cm_wf(router_extra_inputs=None):
+            router_inputs = {"model": ["21", 0], "segment": ["20", 3]}
+            if router_extra_inputs:
+                router_inputs.update(router_extra_inputs)
+            return {
+                "timeline_node": "20",
+                "api": {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                    "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                    "9": {"class_type": "LoraStackNode", "inputs": {"lora_name": "stack.safetensors"}},
+                    "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["3", 0]}},
+                    "21": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["1", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                    },
+                    "25": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+                    "30": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["25", 0]}},
+                    "31": {
+                        "class_type": "KSampler",
+                        "inputs": {"model": ["30", 0], "positive": ["20", 0], "latent_image": ["20", 2]},
+                    },
+                    "41": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["25", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                    },
+                    "42": {
+                        "class_type": "KSampler",
+                        "inputs": {"model": ["41", 0], "positive": ["20", 0], "latent_image": ["31", 0]},
+                    },
+                    "32": {
+                        "class_type": "H3C_SaveSegment",
+                        "inputs": {"images": ["42", 0], "segment": ["20", 3]},
+                    },
+                },
+            }
+
+        # 1. Router25 with side effects must NOT raise a false 422 and must NOT inject a second router.
+        wf_side_effects = build_multi_cm_wf({"seam_lora_strength": 0.4, "lora_stack": ["9", 0]})
+        full_r, single_r = profiles._upstream_connected_routers(
+            wf_side_effects["api"], ["25", 0], "20", {"21", "41"}
+        )
+        self.assertEqual(full_r, {"25"})
+        self.assertEqual(single_r, set())
+        updated_se = profiles._inject_lora_overrides(copy.deepcopy(wf_side_effects), has_box_loras=True)
+        routers_se = [
+            nid for nid, n in updated_se["api"].items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+        ]
+        self.assertEqual(routers_se, ["25"])
+        self.assertEqual(updated_se["api"]["30"]["inputs"]["model"], ["25", 0])
+
+        # 2. Side-effect-free Router25 with settings_loras + has_box_loras must NOT stack a 2nd router.
+        wf_clean = build_multi_cm_wf()
+        updated_clean = profiles._inject_lora_overrides(
+            copy.deepcopy(wf_clean),
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+            has_box_loras=True,
+        )
+        routers_clean = [
+            nid for nid, n in updated_clean["api"].items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+        ]
+        self.assertEqual(routers_clean, ["25"])
+        lora_id = updated_clean["api"]["30"]["inputs"]["model"][0]
+        self.assertEqual(updated_clean["api"][lora_id]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(updated_clean["api"][lora_id]["inputs"]["model"], ["25", 0])
+
+        # 3. Replacement source_link returned by _bypass_routers_upstream must be used before chaining
+        # active_settings and the new router (never stacking onto the bypassed router's output).
+        wf_direct_bypass = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["3", 0]}},
+                "25": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["20", 3]}},
+                "30": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["25", 0]}},
+                "31": {
+                    "class_type": "KSampler",
+                    "inputs": {"model": ["30", 0], "positive": ["20", 0], "latent_image": ["20", 2]},
+                },
+                "32": {"class_type": "H3C_SaveSegment", "inputs": {"images": ["31", 0], "segment": ["20", 3]}},
+            },
+        }
+        with mock.patch.object(profiles, "_upstream_connected_routers", return_value=(set(), {"25"})):
+            updated_bypass = profiles._inject_lora_overrides(
+                copy.deepcopy(wf_direct_bypass),
+                settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "enabled": True}],
+                has_box_loras=True,
+            )
+        bypass_api = updated_bypass["api"]
+        new_router_id = bypass_api["30"]["inputs"]["model"][0]
+        self.assertNotEqual(new_router_id, "25")
+        self.assertEqual(bypass_api[new_router_id]["class_type"], "H3C_ClipLoraRouter")
+        chained_lora_id = bypass_api[new_router_id]["inputs"]["model"][0]
+        self.assertEqual(bypass_api[chained_lora_id]["class_type"], "LoraLoaderModelOnly")
+        # Chained onto bypassed ["1", 0], NOT onto ["25", 0].
+        self.assertEqual(bypass_api[chained_lora_id]["inputs"]["model"], ["1", 0])
+        self.assertNotIn("25", profiles._upstream_model_nodes(bypass_api, bypass_api["30"]["inputs"]["model"]))
+
+        # 4. Failed CLIP LoRA validation must raise 422 before _bypass_routers_upstream mutates the graph.
+        wf_clip_err = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "15": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["20", 3]}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {}},  # No clip input
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["15", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "30": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["21", 0]}},
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_clip_err:
+            profiles._inject_lora_overrides(
+                wf_clip_err,
+                settings_loras=[{"name": "clip.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+                has_box_loras=True,
+            )
+        self.assertEqual(ctx_clip_err.exception.status, 422)
+        self.assertEqual(wf_clip_err["api"]["21"]["inputs"]["model"], ["15", 0])
+
 
 class VramFitClipLorasTest(unittest.TestCase):
     def setUp(self):

@@ -499,7 +499,9 @@ def _upstream_connected_routers(api, link, timeline_node_id, active_continuation
     whose segment traces to [timeline_node_id, 3]."""
     full_routers = set()
     single_branch_routers = set()
-    for nid in _upstream_model_nodes(api, link):
+    upstream_nodes = _upstream_model_nodes(api, link)
+    upstream_continuations = set(active_continuation_ids) & upstream_nodes if active_continuation_ids else set()
+    for nid in upstream_nodes:
         node = api.get(nid)
         if not isinstance(node, dict) or node.get("class_type") != "H3C_ClipLoraRouter":
             continue
@@ -508,7 +510,7 @@ def _upstream_connected_routers(api, link, timeline_node_id, active_continuation
             continue
         if not _segment_link_reaches_timeline(api, inputs.get("segment"), timeline_node_id):
             continue
-        if active_continuation_ids and _feeds_single_continuation_branch(api, nid, active_continuation_ids):
+        if upstream_continuations and _feeds_single_continuation_branch(api, nid, upstream_continuations):
             single_branch_routers.add(nid)
         else:
             full_routers.add(nid)
@@ -811,6 +813,25 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         if clip_model_link is None:
             clip_model_link = _find_cycle_safe_model_link(api, forbidden_clip_sources, downstream, outgoing)
 
+    for entry in active_settings:
+        entry_clip = float(entry.get("strength_clip") or 0.0)
+        if entry_clip != 0.0 and not (has_tl_clip and (source_is_cycle_safe or clip_model_link is not None)):
+            reason = (
+                "H3C_Timeline has no connected clip input"
+                if not has_tl_clip
+                else "no cycle-safe upstream model link was found for H3C_Timeline.clip"
+            )
+            raise APIError(
+                "lora_injection_unsupported",
+                f"Cannot inject CLIP LoRA override '{entry['name']}' because {reason}.",
+                status=422,
+                path="/settings/lora_overrides",
+            )
+
+    if needs_router and single_branch_routers:
+        source_link = _bypass_routers_upstream(api, source_link, single_branch_routers)
+        source_is_cycle_safe = source_link[0] not in forbidden_clip_sources
+
     current_link = source_link
     current_clip_link = list(tl_clip_link) if has_tl_clip else None
     for entry in active_settings:
@@ -832,33 +853,20 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
                 current_link = [new_id, 0]
                 current_clip_link = [new_id, 1]
                 continue
-            if has_tl_clip and clip_model_link is not None:
-                clip_loader_id = _next_api_node_id(api)
-                api[clip_loader_id] = {
-                    "class_type": "LoraLoader",
-                    "inputs": {
-                        "model": clip_model_link,
-                        "clip": current_clip_link,
-                        "lora_name": entry["name"],
-                        "strength_model": 0.0,
-                        "strength_clip": entry_clip,
-                    },
-                }
-                current_clip_link = [clip_loader_id, 1]
-                if entry_model == 0.0:
-                    continue
-            else:
-                reason = (
-                    "H3C_Timeline has no connected clip input"
-                    if not has_tl_clip
-                    else "no cycle-safe upstream model link was found for H3C_Timeline.clip"
-                )
-                raise APIError(
-                    "lora_injection_unsupported",
-                    f"Cannot inject CLIP LoRA override '{entry['name']}' because {reason}.",
-                    status=422,
-                    path="/settings/lora_overrides",
-                )
+            clip_loader_id = _next_api_node_id(api)
+            api[clip_loader_id] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": clip_model_link,
+                    "clip": current_clip_link,
+                    "lora_name": entry["name"],
+                    "strength_model": 0.0,
+                    "strength_clip": entry_clip,
+                },
+            }
+            current_clip_link = [clip_loader_id, 1]
+            if entry_model == 0.0:
+                continue
         new_id = _next_api_node_id(api)
         api[new_id] = {
             "class_type": "LoraLoaderModelOnly",
@@ -874,8 +882,6 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         api[target]["inputs"]["clip"] = list(current_clip_link)
 
     if needs_router:
-        if single_branch_routers:
-            _bypass_routers_upstream(api, source_link, single_branch_routers)
         router_id = _next_api_node_id(api)
         # Omit `clip` because the injected router's output slot 1 (`clip`) has no downstream consumer
         # (H3C_Timeline runs upstream and patches per-clip CLIP weights directly), avoiding redundant CLIP patching.
