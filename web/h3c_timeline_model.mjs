@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=8bade480d8dd';
+import * as tracks from './h3c_tracks.mjs?v=0510228c7c38';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=79eb7faede3b';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=602f87291bd7';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=602f87291bd7';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -110,7 +110,7 @@ export function lastClipIndex(state, trackIndex = null) {
   const boxes = state?.boxes;
   if (!Array.isArray(boxes) || !boxes.length) return null;
   if (!tracks.enabled(state)) return boxes.length - 1;
-  const ti = trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, (item, i) => visibleFrames(state, i));
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, (item, i, idx) => visibleFrames(state, i, idx));
   const spans = ti.placements;
   let maxEnd = -Infinity;
   for (const p of spans) if (p.end > maxEnd) maxEnd = p.end;
@@ -164,10 +164,10 @@ export function isLoopTrimActive(state, trackIndex = null) {
   const last = lastClipIndex(state, trackIndex);
   if (last === null || !isLoopClosing(state, last, trackIndex)) return false;
   const box = state.boxes[last];
-  const rendered = renderedFrames(state, last);
+  const rendered = renderedFrames(state, last, trackIndex);
   if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return false;
   if (clipReverse(box)) return false;
-  const visible = visibleFrames(state, last);
+  const visible = visibleFrames(state, last, trackIndex);
   if (visible < 1) return false;
   return totalFrames(state, trackIndex) > 1;
 }
@@ -244,12 +244,13 @@ export function droppedFrames(state, index, trackIndex = null) {
 }
 
 // The full rendered/base length of box `index` before non-destructive trim_in/trim_out.
-export function renderedFrames(state, index) {
+export function renderedFrames(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
   if (box.freeze && Number.isInteger(box.freeze.frames) && box.freeze.frames > 0) return box.freeze.frames;
   if (!Number.isFinite(Number(box.frames)) || box.frames === null) return 0;
-  return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index));
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index, ti));
 }
 
 export function clipSpeed(box) {
@@ -293,10 +294,10 @@ export function retimedFrames(trimmedFrames, speed = DEFAULT_CLIP_SPEED) {
 }
 
 // The frames box `index` visibly plays after non-destructive trim_in/trim_out, speed retiming, or freeze hold, mirroring timeline.visible_frames.
-export function visibleFrames(state, index) {
+export function visibleFrames(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
-  const rendered = renderedFrames(state, index);
+  const rendered = renderedFrames(state, index, trackIndex);
   const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
   const trimmed = Math.max(0, trimOut - trimIn);

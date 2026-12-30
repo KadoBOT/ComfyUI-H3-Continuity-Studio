@@ -1,7 +1,7 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=602f87291bd7';
+import * as tracks from './h3c_tracks.mjs?v=0510228c7c38';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -401,14 +401,14 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
   };
 }
 
-function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration) {
+function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration, isTimelineParts = false) {
   const marked = [...(state.audio_clips ?? [])]
     .filter((clip) => clip && clip.in_full_video === true)
     .sort((a, b) => slotNumber(a.slot) - slotNumber(b.slot));
   if (!marked.length) return {audioTracks: [], replacesClipAudio: false};
 
   const boxSpans = buildAudioBoxSpans(state, trackIndex);
-  const fullParts = !tracks.enabled(state) ? timelineAudioParts(state) : null;
+  const fullParts = !tracks.enabled(state) ? (isTimelineParts ? parts : timelineAudioParts(state)) : null;
   const audioTracks = [];
   for (const clip of marked) {
     const file = resolveSoundtrackFile(state, status, clip);
@@ -417,7 +417,9 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
     const projected = coalesceWindows(outputWindows(clip, resolved, parts));
-    const fullProjected = fullParts ? coalesceWindows(outputWindows(clip, resolved, fullParts)) : null;
+    const fullProjected = fullParts
+      ? (fullParts === parts ? projected : coalesceWindows(outputWindows(clip, resolved, fullParts)))
+      : null;
     const useFull = Boolean(fullProjected && fullProjected.length > 0);
     const {spanStartSec, spanEndSec} = computeUnslicedSpanSec(
       clip,
@@ -495,10 +497,11 @@ export function hasPlayableSequence(state, status) {
   }
   if (!anyFile) return false;
 
-  const rawSpans = tracks.visibleSpans(state, (box, index) => visibleFrames(state, index));
+  const trackIndex = tracks.buildIndex(state, (box, index, ti) => visibleFrames(state, index, ti));
+  const rawSpans = tracks.visibleSpans(state, trackIndex);
   for (const span of rawSpans) {
     if (span.end <= span.start || span.id == null) continue;
-    const idx = boxes.findIndex((b) => b.id === span.id);
+    const idx = trackIndex.indexById.get(span.id) ?? -1;
     return idx >= 0 && Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[idx], idx)));
   }
   return false;
@@ -532,7 +535,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     if (item && typeof item === 'object' && item.box) bridgeStatusByBoxId.set(item.box, item);
   }
 
-  const durationFn = (box, index) => visibleFrames(state, index);
+  const durationFn = (box, index, partialIndex) => visibleFrames(state, index, partialIndex);
   const trackIndex = tracks.buildIndex(state, durationFn);
   const rawSpans = tracks.visibleSpans(state, trackIndex);
 
@@ -626,101 +629,107 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   insertBridges.sort((a, b) => a.seamFrame - b.seamFrame || a.clipNumber - b.clipNumber);
 
   // 3. Splice rendered edit bridges into prefixSpans (trimming preceding clip by left & advancing following clip by right).
-  const editBridgesByBoxId = new Map();
-  for (const eb of editBridges) {
-    let beforeList = editBridgesByBoxId.get(eb.beforeId);
-    if (!beforeList) {
-      beforeList = [];
-      editBridgesByBoxId.set(eb.beforeId, beforeList);
-    }
-    beforeList.push(eb);
-    if (eb.afterId !== eb.beforeId) {
-      let afterList = editBridgesByBoxId.get(eb.afterId);
-      if (!afterList) {
-        afterList = [];
-        editBridgesByBoxId.set(eb.afterId, afterList);
+  let mergedPieces = prefixSpans;
+  if (editBridges.length > 0) {
+    const editBridgesByBoxId = new Map();
+    for (const eb of editBridges) {
+      let beforeList = editBridgesByBoxId.get(eb.beforeId);
+      if (!beforeList) {
+        beforeList = [];
+        editBridgesByBoxId.set(eb.beforeId, beforeList);
       }
-      afterList.push(eb);
-    }
-  }
-  const splicedPieces = [];
-  for (const span of prefixSpans) {
-    if (span.kind !== 'box' || !editBridgesByBoxId.size) {
-      splicedPieces.push(span);
-      continue;
-    }
-    const candidates = editBridgesByBoxId.get(span.boxId);
-    if (!candidates) {
-      splicedPieces.push(span);
-      continue;
-    }
-    const matching = candidates
-      .filter((eb) => eb.ebStart < span.end && eb.ebEnd > span.start)
-      .sort((a, b) => a.ebStart - b.ebStart);
-    if (!matching.length) {
-      splicedPieces.push(span);
-      continue;
-    }
-    let cursor = span.start;
-    for (const eb of matching) {
-      const ovStart = Math.max(cursor, eb.ebStart);
-      const ovEnd = Math.min(span.end, eb.ebEnd);
-      if (ovStart > cursor) {
-        splicedPieces.push({kind: 'box', start: cursor, end: ovStart, boxId: span.boxId});
-      }
-      if (ovEnd > ovStart) {
-        splicedPieces.push({
-          kind: 'edit_bridge',
-          start: ovStart,
-          end: ovEnd,
-          boxId: eb.afterId,
-          clipNumber: eb.clipNumber,
-          url: eb.url,
-          sourceStartFrames: ovStart - eb.ebStart,
-          eb,
-        });
-        cursor = ovEnd;
+      beforeList.push(eb);
+      if (eb.afterId !== eb.beforeId) {
+        let afterList = editBridgesByBoxId.get(eb.afterId);
+        if (!afterList) {
+          afterList = [];
+          editBridgesByBoxId.set(eb.afterId, afterList);
+        }
+        afterList.push(eb);
       }
     }
-    if (cursor < span.end) {
-      splicedPieces.push({kind: 'box', start: cursor, end: span.end, boxId: span.boxId});
+    const splicedPieces = [];
+    for (const span of prefixSpans) {
+      if (span.kind !== 'box') {
+        splicedPieces.push(span);
+        continue;
+      }
+      const candidates = editBridgesByBoxId.get(span.boxId);
+      if (!candidates) {
+        splicedPieces.push(span);
+        continue;
+      }
+      const matching = candidates
+        .filter((eb) => eb.ebStart < span.end && eb.ebEnd > span.start)
+        .sort((a, b) => a.ebStart - b.ebStart);
+      if (!matching.length) {
+        splicedPieces.push(span);
+        continue;
+      }
+      let cursor = span.start;
+      for (const eb of matching) {
+        const ovStart = Math.max(cursor, eb.ebStart);
+        const ovEnd = Math.min(span.end, eb.ebEnd);
+        if (ovStart > cursor) {
+          splicedPieces.push({kind: 'box', start: cursor, end: ovStart, boxId: span.boxId});
+        }
+        if (ovEnd > ovStart) {
+          splicedPieces.push({
+            kind: 'edit_bridge',
+            start: ovStart,
+            end: ovEnd,
+            boxId: eb.afterId,
+            clipNumber: eb.clipNumber,
+            url: eb.url,
+            sourceStartFrames: ovStart - eb.ebStart,
+            eb,
+          });
+          cursor = ovEnd;
+        }
+      }
+      if (cursor < span.end) {
+        splicedPieces.push({kind: 'box', start: cursor, end: span.end, boxId: span.boxId});
+      }
     }
-  }
 
-  // Coalesce contiguous edit_bridge slices belonging to the same edit bridge.
-  const mergedPieces = [];
-  for (const piece of splicedPieces) {
-    const prev = mergedPieces.length ? mergedPieces[mergedPieces.length - 1] : null;
-    if (prev && prev.kind === 'edit_bridge' && piece.kind === 'edit_bridge'
-      && prev.eb === piece.eb && prev.end === piece.start
-      && prev.sourceStartFrames + (prev.end - prev.start) === piece.sourceStartFrames) {
-      prev.end = piece.end;
-    } else {
-      mergedPieces.push({...piece});
+    // Coalesce contiguous edit_bridge slices belonging to the same edit bridge.
+    mergedPieces = [];
+    for (const piece of splicedPieces) {
+      const prev = mergedPieces.length ? mergedPieces[mergedPieces.length - 1] : null;
+      if (prev && prev.kind === 'edit_bridge' && piece.kind === 'edit_bridge'
+        && prev.eb === piece.eb && prev.end === piece.start
+        && prev.sourceStartFrames + (prev.end - prev.start) === piece.sourceStartFrames) {
+        prev.end = piece.end;
+      } else {
+        mergedPieces.push({...piece});
+      }
     }
   }
 
   // 4. Interleave insertion bridges at their exact seamFrame (splitting any spanning piece if needed).
-  const orderedPieces = [];
-  let bridgeCursor = 0;
-  for (const piece of mergedPieces) {
-    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame <= piece.start) {
-      orderedPieces.push({kind: 'insert_bridge', bridge: insertBridges[bridgeCursor++]});
-    }
-    let cur = piece;
-    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame < cur.end) {
-      const ib = insertBridges[bridgeCursor++];
-      const splitAt = ib.seamFrame;
-      if (splitAt > cur.start) {
-        orderedPieces.push({...cur, end: splitAt});
+  let orderedPieces = mergedPieces;
+  if (insertBridges.length > 0) {
+    orderedPieces = [];
+    let bridgeCursor = 0;
+    for (const piece of mergedPieces) {
+      while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame <= piece.start) {
+        orderedPieces.push({kind: 'insert_bridge', bridge: insertBridges[bridgeCursor++]});
       }
-      orderedPieces.push({kind: 'insert_bridge', bridge: ib});
-      const delta = splitAt - cur.start;
-      cur = cur.kind === 'edit_bridge'
-        ? {...cur, start: splitAt, sourceStartFrames: cur.sourceStartFrames + delta}
-        : {...cur, start: splitAt};
+      let cur = piece;
+      while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame < cur.end) {
+        const ib = insertBridges[bridgeCursor++];
+        const splitAt = ib.seamFrame;
+        if (splitAt > cur.start) {
+          orderedPieces.push({...cur, end: splitAt});
+        }
+        orderedPieces.push({kind: 'insert_bridge', bridge: ib});
+        const delta = splitAt - cur.start;
+        cur = cur.kind === 'edit_bridge'
+          ? {...cur, start: splitAt, sourceStartFrames: cur.sourceStartFrames + delta}
+          : {...cur, start: splitAt};
+      }
+      if (cur.end > cur.start) orderedPieces.push(cur);
     }
-    if (cur.end > cur.start) orderedPieces.push(cur);
   }
 
   // Count box spans per boxId so unsplit clips always keep clean "box:<id>" IDs.
@@ -834,7 +843,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const seenCount = boxEmitSeen.get(piece.boxId) ?? 0;
       boxEmitSeen.set(piece.boxId, seenCount + 1);
       const multiSpan = (boxSpanCounts.get(piece.boxId) ?? 1) > 1;
-      segments.push({
+      const seg = {
         id: multiSpan && seenCount > 0 ? `box:${piece.boxId}@${spanOffset}` : `box:${piece.boxId}`,
         kind: 'box',
         boxId: piece.boxId,
@@ -847,9 +856,10 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         timelineStartFrame: piece.start,
         timelineFrames: frames,
         movesTimeline: true,
-        ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
-        ...(!stacked && rev ? { reverse: true } : {}),
-      });
+      };
+      if (!stacked && spd !== 1.0) seg.playbackRate = spd;
+      if (!stacked && rev) seg.reverse = true;
+      segments.push(seg);
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});
       outputFrameCursor += frames;
@@ -925,27 +935,47 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   );
 
   // 7. Resolve in_full_video soundtracks & output playback windows.
+  const hasMarkedAudio = Array.isArray(state.audio_clips)
+    && state.audio_clips.some((clip) => clip && clip.in_full_video === true);
   const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && !hasPendingBridge
     && editBridges.length === 0 && !loopTrimApplied;
-  const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
-  const {audioTracks, replacesClipAudio} = buildAudioTracks(
-    state, status, toUrl, trackIndex, audioParts, totalDuration,
-  );
+  const audioParts = hasMarkedAudio && canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
+  const {audioTracks, replacesClipAudio} = hasMarkedAudio
+    ? buildAudioTracks(state, status, toUrl, trackIndex, audioParts, totalDuration, canUseTimelineParts)
+    : {audioTracks: [], replacesClipAudio: false};
 
   // 8. Deterministic signature for live updatePlaylist() diffing.
-  const segSig = segments.map((s) => (
-    `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
-    + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}`
-  )).join(';');
-  const audioSig = audioTracks.map((t) => (
-    `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
-    + `${(t.spanStartSec ?? 0).toFixed(4)}:${(t.spanEndSec ?? 0).toFixed(4)}|`
-    + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|${t.windows.map((w) => (
-      `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
-    )).join(',')}`
-  )).join(';');
-  const key = `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|${segSig}||${audioSig}`;
+  const keyParts = [
+    `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|`,
+  ];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (i > 0) keyParts.push(';');
+    keyParts.push(
+      `${s.id}|${s.kind}|${s.url ?? ''}|${Math.round(s.sourceStartSec * 10000)}|${Math.round(s.sourceEndSec * 10000)}|`
+      + `${Math.round(s.outputStartSec * 10000)}|${Math.round(s.outputEndSec * 10000)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
+      + `${Math.round((Number(s.playbackRate) || 1) * 10000)}|${s.reverse ? 1 : 0}`,
+    );
+  }
+  keyParts.push('||');
+  for (let i = 0; i < audioTracks.length; i++) {
+    const t = audioTracks[i];
+    if (i > 0) keyParts.push(';');
+    keyParts.push(
+      `${t.slot}|${t.url}|${Math.round((t.gainDb ?? 0) * 1000)}|${Math.round((t.fadeInSec ?? 0) * 10000)}|${Math.round((t.fadeOutSec ?? 0) * 10000)}|`
+      + `${Math.round((t.spanStartSec ?? 0) * 10000)}:${Math.round((t.spanEndSec ?? 0) * 10000)}|`
+      + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|`,
+    );
+    const wins = t.windows;
+    for (let j = 0; j < wins.length; j++) {
+      const w = wins[j];
+      if (j > 0) keyParts.push(',');
+      keyParts.push(
+        `${Math.round(w.outputStartSec * 10000)}:${Math.round(w.outputEndSec * 10000)}:${Math.round(w.sourceStartSec * 10000)}`,
+      );
+    }
+  }
+  const key = keyParts.join('');
 
   return {
     mode,
