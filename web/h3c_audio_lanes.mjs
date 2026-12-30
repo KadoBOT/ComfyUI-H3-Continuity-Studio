@@ -4,10 +4,10 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {bindSelectableGroup} from './h3c_a11y.mjs?v=6532e8700428';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import {freeAudioSlot} from './h3c_voices.mjs?v=c122bc3d821e';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=9e493226af5c';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=832874cc7cd9';
 import {
   gainDbToPercent,

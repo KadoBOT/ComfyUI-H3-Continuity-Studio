@@ -3,9 +3,9 @@
 import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1595411cd3d7';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=52747198b1fb';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=622bc8641663';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e31bf0e966db';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2da3243d9399';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -20,18 +20,18 @@ import {
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=34c298556852';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c7d76f48b833';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=99096df18c21';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=b7057832c141';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=bde5f65c6517';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=6532e8700428';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=1595411cd3d7';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=7b869e51f10f';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=9e493226af5c';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   MEMORY_MODES,

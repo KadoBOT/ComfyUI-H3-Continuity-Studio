@@ -1,7 +1,7 @@
 // Pure JS batch render step resolver (mirroring h3_continuity/batch_plan.py:resolve_steps)
 // and native <dialog class="h3cb-batch-dialog"> review modal.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
-import { createLiveAnnouncer } from './h3c_a11y.mjs?v=86429c164546';
+import { createLiveAnnouncer } from './h3c_a11y.mjs?v=6532e8700428';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';

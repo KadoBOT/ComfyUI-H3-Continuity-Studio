@@ -18,6 +18,8 @@ const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
 const {CastPage} = await import('../../web/h3c_cast.mjs');
 const {ReferencePreparationPanel} = await import('../../web/h3c_reference_preparation.mjs');
 const {fillReferenceSwitches} = await import('../../web/h3c_reference_switches.mjs');
+const {PromptPresetsBar} = await import('../../web/h3c_prompt_presets_bar.mjs');
+const {PatchInspector} = await import('../../web/h3c_patch_inspector.mjs');
 const {formHarness} = await import('./prompt_form_fixture.mjs');
 
 function openTab(h, name) {
@@ -32,6 +34,57 @@ function visibleLabel(node) {
   if (node.nodeType === 3) return node.data ?? '';
   if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return '';
   return (node.childNodes ?? []).map(visibleLabel).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+// Computes visible text of a wrapping <label>, excluding nested form/button controls and sr-only nodes.
+function visibleLabelText(node, skipNode = null) {
+  if (!node || node === skipNode) return '';
+  if (node.nodeType === 3) return node.data ?? '';
+  if (node.hidden || node.getAttribute?.('aria-hidden') === 'true' || node.classList?.contains('h3c-sr-only')) return '';
+  if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(node.tagName)) return '';
+  return (node.childNodes ?? []).map((child) => visibleLabelText(child, skipNode)).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeLabelText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function isNodeVisible(node, stopAt = null) {
+  let cur = node;
+  while (cur) {
+    if (cur.hidden || cur.getAttribute?.('aria-hidden') === 'true' || cur.style?.display === 'none') return false;
+    if (cur === stopAt) break;
+    cur = cur.parentNode;
+  }
+  return true;
+}
+
+// Audits all visible <label>-wrapped input, textarea, and select controls for WCAG 2.2 SC 2.5.3 Label in Name.
+function auditWrappedLabeledControls(root) {
+  const violations = [];
+  const labels = findAll(root, (n) => n.tagName === 'LABEL');
+  for (const label of labels) {
+    if (!isNodeVisible(label, root)) continue;
+    const controls = findAll(label, (n) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName) && n.type !== 'hidden');
+    for (const control of controls) {
+      if (!isNodeVisible(control, root)) continue;
+      const ariaLabel = control.getAttribute?.('aria-label');
+      if (ariaLabel == null) continue;
+      const visible = visibleLabelText(label, control);
+      const normVisible = normalizeLabelText(visible);
+      const normAria = normalizeLabelText(ariaLabel);
+      if (normVisible && !normAria.includes(normVisible)) {
+        violations.push({
+          tag: control.tagName.toLowerCase(),
+          type: control.type || null,
+          className: control.className || '',
+          visibleLabel: visible,
+          ariaLabel,
+        });
+      }
+    }
+  }
+  return violations;
 }
 
 function assertLabelInName(button, expectedVisible, expectedDescription) {
@@ -265,3 +318,131 @@ test('ReferenceSwitches preview buttons expose visible kind and @slot as accessi
   const videoAudioPreview = previewFor('video_audio1');
   assertLabelInName(videoAudioPreview, 'Video soundtrack @video_audio1', 'Preview reference video_audio1');
 });
+
+test('auditWrappedLabeledControls detects SC 2.5.3 regressions and passes on valid G208/G211 controls', () => {
+  const container = document.createElement('div');
+
+  const makeWrapped = (tag, labelText, ariaLabel, type = null) => {
+    const lbl = document.createElement('label');
+    const ctrl = document.createElement(tag);
+    if (type) ctrl.type = type;
+    if (ariaLabel != null) ctrl.setAttribute('aria-label', ariaLabel);
+    lbl.append(ctrl, Object.assign(document.createElement('span'), {textContent: labelText}));
+    container.append(lbl);
+    return ctrl;
+  };
+
+  // Passing: no aria-label (G211) and superset aria-label containing visible label (G208)
+  makeWrapped('input', 'Preserve pitch', null, 'checkbox');
+  makeWrapped('input', 'Reverse', 'Reverse clip playback', 'checkbox');
+  makeWrapped('select', 'Category', 'Preset category');
+  assert.deepEqual(auditWrappedLabeledControls(container), []);
+
+  // Failing: word insertion, omission, replacement, punctuation replacement (Failure F96)
+  makeWrapped('input', 'Preserve pitch', 'Preserve audio pitch', 'checkbox');
+  makeWrapped('input', 'Description (optional)', 'Preset description', 'text');
+  makeWrapped('textarea', 'Still edit prompt', 'Still fix prompt');
+  makeWrapped('input', 'Auto-create & update Cast', 'Auto-create and update Cast', 'checkbox');
+
+  const violations = auditWrappedLabeledControls(container);
+  assert.equal(violations.length, 4);
+  assert.deepEqual(
+    violations.map((v) => [v.visibleLabel, v.ariaLabel]),
+    [
+      ['Preserve pitch', 'Preserve audio pitch'],
+      ['Description (optional)', 'Preset description'],
+      ['Still edit prompt', 'Still fix prompt'],
+      ['Auto-create & update Cast', 'Auto-create and update Cast'],
+    ],
+  );
+});
+
+test('Wrapped Studio form controls (TimelineEditor retimePitchInput, PromptPresetsBar descInput, PatchInspector stillPromptEl) satisfy SC 2.5.3', () => {
+  // 1. TimelineEditor retimePitchInput
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 73, exact: true, prompt: 'Shot.', seed: 1, cut: true}],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 39,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  assert.equal(editor.retimePitchInput.getAttribute('aria-label'), null);
+  assert.equal(visibleLabelText(editor.retimePitchInput.parentNode, editor.retimePitchInput), 'Preserve pitch');
+  assert.ok(editor.retimePitchInput.getAttribute('aria-description')?.includes('FFmpeg atempo'));
+  assert.deepEqual(auditWrappedLabeledControls(editor.root), []);
+
+  // 2. PromptPresetsBar descInput (in save form)
+  const presetsEditor = {
+    state: doc,
+    selected: 0,
+    readOnly: [],
+    promptDraftsReady: () => true,
+    host: {
+      listPresets: async () => [],
+      savePreset: async () => ({ok: true}),
+      deletePreset: async () => ({ok: true}),
+    },
+  };
+  const presetsBar = new PromptPresetsBar(presetsEditor);
+  presetsBar.els.popover.hidden = false;
+  presetsBar.els.saveForm.hidden = false;
+  assert.equal(presetsBar.els.descInput.getAttribute('aria-label'), null);
+  assert.equal(visibleLabelText(presetsBar.els.descInput.parentNode, presetsBar.els.descInput), 'Description (optional)');
+  assert.equal(presetsBar.els.descInput.getAttribute('aria-description'), 'Preset description');
+  assert.deepEqual(auditWrappedLabeledControls(presetsBar.root), []);
+
+  // 3. PatchInspector stillPromptEl (keyframe_chunk section)
+  const patchState = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 96,
+      exact: true,
+      prompt: 'Shot.',
+      seed: 1,
+      cut: true,
+      patches: [{
+        id: 'p_kf',
+        kind: 'keyframe_chunk',
+        start: 24,
+        end: 72,
+        prompt: 'Fix hand.',
+        keyframe_guides: [{frame: 48, image: null, retouch_prompt: ''}],
+      }],
+    }],
+  };
+  const patchEditor = {
+    state: patchState,
+    selected: 0,
+    readOnly: [],
+    playhead: 48,
+    box: () => patchState.boxes[0],
+    statusOf: () => ({status: 'done', video: {frames: 96, fps: 24}}),
+    commit() {},
+    host: {
+      connected: () => ({images: [], audios: []}),
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      stillControls: async () => ({adapter: 'pixels'}),
+    },
+  };
+  const inspector = new PatchInspector(patchEditor, {
+    backToClip() {},
+    refresh() {},
+  });
+  inspector.show('b1', 'p_kf');
+  const stillPromptEl = findAll(inspector.root, (n) => n.classList?.contains('h3cp-kf-prompt'))[0];
+  assert.ok(stillPromptEl, 'expected PatchInspector stillPromptEl textarea');
+  assert.equal(stillPromptEl.getAttribute('aria-label'), null);
+  assert.equal(visibleLabelText(stillPromptEl.parentNode, stillPromptEl), 'Still edit prompt');
+  assert.deepEqual(auditWrappedLabeledControls(inspector.root), []);
+});
+

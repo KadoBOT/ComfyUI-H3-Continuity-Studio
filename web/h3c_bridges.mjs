@@ -4,9 +4,9 @@
 import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=c7d76f48b833';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=99096df18c21';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=9e493226af5c';
 import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const STYLE_ID = 'h3cb-style';

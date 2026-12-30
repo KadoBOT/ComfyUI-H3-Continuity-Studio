@@ -357,7 +357,7 @@ test('Studio.inspect({ kind: "patch" }) renders PatchInspector with M1 controls,
   assert.match(root.textContent, /f5[–-]f?68/);
 
   // @chunk chip inserts @chunk into prompt textarea
-  const promptEl = byAria(root, 'Patch prompt');
+  const promptEl = byClass(root, 'h3cp-prompt')[0];
   assert.ok(promptEl, 'Direct H3 Prompt textarea must exist');
   assert.equal(promptEl.value, 'In @chunk, Mara glances at the door.');
   const chunkChip = buttonNamed(root, '@chunk');
@@ -393,7 +393,7 @@ test('Studio.inspect({ kind: "patch" }) renders PatchInspector with M1 controls,
   assert.deepEqual(takesSelect.options.map((o) => o.value), ['1', '2', '3', '4', '5', '6']);
 
   // Multi-turn AI Assist (Turn 1 + Turn 2) populates prompt + toggles and NEVER queues GPU
-  const mediaModeSelect = byAria(root, 'Chunk media mode');
+  const mediaModeSelect = byClass(root, 'h3cp-select-compact')[0];
   assert.deepEqual(mediaModeSelect.options.map((o) => o.value), ['auto', 'video_audio', 'video', 'keyframes']);
   const aiInput = byAria(root, 'AI Assist instruction');
   const askBtn = buttonNamed(root, 'Ask AI');
@@ -625,7 +625,7 @@ test('Studio AI settings renders chunk_media_mode selector + resolved route capt
     storySettings: { preferred_backend: 'comfy_node', chunk_media_mode: 'video_audio' },
   });
   await tick();
-  const modeSel = byAria(studio.storyPage, 'Chunk media mode');
+  const modeSel = findAll(studio.storyPage, (n) => n.tagName === 'SELECT' && n.getAttribute?.('aria-description') === 'Chunk media mode')[0];
   assert.ok(modeSel, 'AI Settings must include Chunk media mode select');
   assert.deepEqual(modeSel.options.map((o) => [o.value, o.textContent]), [
     ['auto', 'Auto'],
@@ -1089,7 +1089,7 @@ test('Fix Round 1 regressions: Important #5 (askAi async switch race), #6 (live 
   await tick();
 
   // Important #8: Saving new AI settings updates PatchInspector defaultMediaRoute even after initial loadSettings() AND across patch switches
-  const modeSel = byAria(studio.storyPage, 'Chunk media mode');
+  const modeSel = findAll(studio.storyPage, (n) => n.tagName === 'SELECT' && n.getAttribute?.('aria-description') === 'Chunk media mode')[0];
   modeSel.value = 'keyframes';
   modeSel.fire('change');
   buttonNamed(studio.storyPage, 'Save AI settings').click();
@@ -1124,7 +1124,7 @@ test('Fix Round 1 regressions: Important #5 (askAi async switch race), #6 (live 
   assert.equal(p2.prompt, 'Original P2.', 'newly inspected p2 must NOT be overwritten');
   assert.equal(p2.exit_mode, 'keep_ending');
   assert.equal(p2.ai_history.length, 0);
-  assert.equal(byAria(studio.pages.patch, 'Patch prompt').value, 'Original P2.', 'live prompt textarea must stay on p2');
+  assert.equal(byClass(studio.pages.patch, 'h3cp-prompt')[0].value, 'Original P2.', 'live prompt textarea must stay on p2');
 
   // Important #7: M2 audio_patch with ai_audio_only hides AI Assist by default (while keeping Direct prompt & Render button)
   studio.patchInspector.registerAudioMode('ai_audio_only', {
@@ -1144,7 +1144,7 @@ test('Fix Round 1 regressions: Important #5 (askAi async switch race), #6 (live 
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_aud' });
   assert.equal(byClass(studio.pages.patch, 'h3cp-ai-assist')[0].hidden, true,
     'AI Assist must hide for audio_patch when showAiAssist defaults to showExitMode (false)');
-  assert.equal(byAria(studio.pages.patch, 'Patch prompt').hidden, false);
+  assert.equal(byClass(studio.pages.patch, 'h3cp-prompt')[0].hidden, false);
   assert.equal(buttonNamed(studio.pages.patch, 'Render Audio Patch').hidden, false);
 
   // Important #6: patchFadeStart computes live spanFrames across replaceChanged and supports zoomed-out bars (pxPerFrame < 1)

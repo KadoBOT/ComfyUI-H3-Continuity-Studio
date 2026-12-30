@@ -150,6 +150,63 @@ def run_label_in_name_axe(axe: Axe, page, selector: str | None = None) -> list[d
     return results.response.get("violations", [])
 
 
+def audit_wrapped_labeled_controls(page, selector: str = "body") -> list[dict]:
+    """Audit all visible <label>-wrapped input, textarea, and select controls for WCAG 2.2 SC 2.5.3 Label in Name.
+
+    Complements axe-core's `label-content-name-mismatch` rule, which marks wrapped <label> form inputs inapplicable.
+    Fails whenever a manual `aria-label` omits or alters the normalized visible label text.
+    """
+    return page.evaluate(
+        """(rootSelector) => {
+          const root = document.querySelector(rootSelector) || document.body;
+          const isVisible = (el) => {
+            if (!el || el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+            if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 || rect.height > 0;
+          };
+          const visibleLabelText = (node, skipEl) => {
+            if (!node || node === skipEl) return '';
+            if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+            if (node.nodeType !== Node.ELEMENT_NODE) return '';
+            if (node.hidden || node.getAttribute('aria-hidden') === 'true') return '';
+            if (node.classList?.contains('h3c-sr-only')) return '';
+            const tag = node.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return '';
+            const style = window.getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden') return '';
+            return [...node.childNodes].map((child) => visibleLabelText(child, skipEl)).join(' ').replace(/\\s+/g, ' ').trim();
+          };
+          const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const violations = [];
+          for (const label of root.querySelectorAll('label')) {
+            if (!isVisible(label)) continue;
+            for (const control of label.querySelectorAll('input:not([type="hidden"]), textarea, select')) {
+              if (!isVisible(control)) continue;
+              const ariaLabel = control.getAttribute('aria-label');
+              if (ariaLabel === null) continue;
+              const visible = visibleLabelText(label, control);
+              const normVisible = norm(visible);
+              const normAria = norm(ariaLabel);
+              if (normVisible && !normAria.includes(normVisible)) {
+                violations.push({
+                  tag: control.tagName.toLowerCase(),
+                  type: control.getAttribute('type'),
+                  className: control.className || '',
+                  visibleLabel: visible,
+                  ariaLabel,
+                });
+              }
+            }
+          }
+          return violations;
+        }""",
+        selector,
+    )
+
+
 def main() -> None:
     axe = Axe()
     executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or "/usr/bin/google-chrome"
@@ -209,6 +266,8 @@ def main() -> None:
 
         cast_violations = run_label_in_name_axe(axe, page, ".h3cr-preparation")
         assert not cast_violations, f"Cast label-content-name-mismatch violations: {json.dumps(cast_violations, indent=2)}"
+        cast_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cr-preparation")
+        assert not cast_wrapped_violations, f"Cast wrapped-label SC 2.5.3 violations: {json.dumps(cast_wrapped_violations, indent=2)}"
         if SHOT_DIR:
             SHOT_DIR.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(SHOT_DIR / "a11y_cast_reference_prep.png"))
@@ -269,6 +328,8 @@ def main() -> None:
 
         et_violations = run_label_in_name_axe(axe, page, ".h3cet-root")
         assert not et_violations, f"Expanded Timeline label-content-name-mismatch violations: {json.dumps(et_violations, indent=2)}"
+        et_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cet-root")
+        assert not et_wrapped_violations, f"Expanded Timeline wrapped-label SC 2.5.3 violations: {json.dumps(et_wrapped_violations, indent=2)}"
         if SHOT_DIR:
             page.screenshot(path=str(SHOT_DIR / "a11y_expanded_timeline.png"))
         assert not errors, f"Expanded Timeline page errors: {errors}"
@@ -295,6 +356,95 @@ def main() -> None:
         assert not errors, f"Reference Pictures page errors: {errors}"
         page.close()
 
+        # 4. Studio wrapped form controls SC 2.5.3 audit:
+        #    retimePitchInput ("Preserve pitch"), descInput ("Description (optional)"),
+        #    stillPromptEl ("Still edit prompt"), and autoCastInput ("Auto-create & update Cast")
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.route("**/*", make_router(CAST_FIXTURE))
+        page.goto("https://h3c.test/fixture")
+        page.wait_for_function("window.ready === true")
+        page.evaluate("""() => {
+          showStudio();
+          // Seed a keyframe_chunk patch on clip b2 so PatchInspector can mount stillPromptEl.
+          const box = editor.state.boxes[1];
+          box.patches = [{
+            id: 'p_kf',
+            kind: 'keyframe_chunk',
+            start: 12,
+            end: 60,
+            prompt: 'Fix hand motion.',
+            keyframe_guides: [{ frame: 36, image: null, retouch_prompt: '' }],
+          }];
+          editor.commit();
+        }""")
+
+        # 4a. Timeline retiming checkbox: retimePitchInput -> "Preserve pitch"
+        page.evaluate("""() => {
+          editor.setTab('clip');
+          editor.retimeSettings.open = true;
+          editor.retimeSettings.set(true);
+        }""")
+        pitch_cb = page.get_by_role("checkbox", name="Preserve pitch", exact=True)
+        assert pitch_cb.count() == 1, f"expected 1 'Preserve pitch' checkbox, got {pitch_cb.count()}"
+        assert pitch_cb.get_attribute("aria-label") is None
+        assert "FFmpeg atempo" in (pitch_cb.get_attribute("aria-description") or "")
+        clip_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cx-studio")
+        assert not clip_wrapped_violations, f"Clip inspector wrapped-label violations: {json.dumps(clip_wrapped_violations, indent=2)}"
+
+        # 4b. Prompt Presets save form: descInput -> "Description (optional)"
+        page.evaluate("""() => {
+          editor.setTab('prompt');
+          editor.promptPresetsBar.open('save');
+        }""")
+        desc_input = page.get_by_role("textbox", name="Description (optional)", exact=True)
+        assert desc_input.count() == 1, f"expected 1 'Description (optional)' textbox, got {desc_input.count()}"
+        assert desc_input.get_attribute("aria-label") is None
+        assert desc_input.get_attribute("aria-description") == "Preset description"
+        presets_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3pf-presets-popover")
+        assert not presets_wrapped_violations, f"Presets popover wrapped-label violations: {json.dumps(presets_wrapped_violations, indent=2)}"
+        if SHOT_DIR:
+            SHOT_DIR.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(SHOT_DIR / "a11y_presets_save_form.png"))
+        page.evaluate("editor.promptPresetsBar.close()")
+
+        # 4c. Patch Inspector keyframe fix textarea: stillPromptEl -> "Still edit prompt"
+        page.evaluate("studio.inspect({ kind: 'patch', boxId: 'b2', patchId: 'p_kf' })")
+        page.wait_for_selector("textarea.h3cp-kf-prompt")
+        still_ta = page.get_by_role("textbox", name="Still edit prompt", exact=True)
+        assert still_ta.count() == 1, f"expected 1 'Still edit prompt' textbox, got {still_ta.count()}"
+        assert still_ta.get_attribute("aria-label") is None
+        patch_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cp-root")
+        assert not patch_wrapped_violations, f"PatchInspector wrapped-label violations: {json.dumps(patch_wrapped_violations, indent=2)}"
+        if SHOT_DIR:
+            page.screenshot(path=str(SHOT_DIR / "a11y_patch_inspector_still_prompt.png"))
+
+        # 4d. Story Brief checkbox: autoCastInput -> "Auto-create & update Cast"
+        page.evaluate("studio.openFocus('story')")
+        page.wait_for_selector("label.h3cx-ai-check")
+        auto_cast_cb = page.get_by_role("checkbox", name="Auto-create & update Cast", exact=True)
+        assert auto_cast_cb.count() == 1, f"expected 1 'Auto-create & update Cast' checkbox, got {auto_cast_cb.count()}"
+        assert auto_cast_cb.get_attribute("aria-label") is None
+        story_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cx-story-page")
+        assert not story_wrapped_violations, f"Story Brief wrapped-label violations: {json.dumps(story_wrapped_violations, indent=2)}"
+        if SHOT_DIR:
+            page.screenshot(path=str(SHOT_DIR / "a11y_story_brief_form.png"))
+
+        # 4e. Regression self-check: injecting a mismatched aria-label on a wrapped control must be caught
+        regression_violations = page.evaluate("""() => {
+          const cb = document.querySelector('label.h3cx-ai-check input[type="checkbox"]');
+          cb.setAttribute('aria-label', 'Auto-create and update Cast');
+          return true;
+        }""")
+        assert regression_violations is True
+        caught = audit_wrapped_labeled_controls(page, ".h3cx-story-page")
+        assert len(caught) == 1 and caught[0]["ariaLabel"] == "Auto-create and update Cast", caught
+        page.evaluate("document.querySelector('label.h3cx-ai-check input[type=\"checkbox\"]').removeAttribute('aria-label')")
+
+        assert not errors, f"Studio wrapped-controls page errors: {errors}"
+        page.close()
+
         browser.close()
 
     print(json.dumps({
@@ -302,6 +452,7 @@ def main() -> None:
         "expanded_timeline_label_in_name_violations": 0,
         "expanded_timeline_prompt_childList_mutations": 0,
         "reference_chip_label_in_name_violations": 0,
+        "wrapped_form_controls_label_in_name_violations": 0,
         "status": "pass",
     }))
 

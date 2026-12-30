@@ -11,9 +11,10 @@ import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59d
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=9e493226af5c';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import {bindLabeledControl} from './h3c_a11y.mjs?v=6532e8700428';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -3260,7 +3261,6 @@ export class PatchInspector {
     this.promptWrapEl = el('div', 'h3cp-group');
     this.promptEl = el('textarea', 'h3ct-text h3cp-prompt');
     this.promptEl.rows = 4;
-    this.promptEl.setAttribute('aria-label', 'Patch prompt');
     this.promptEl.placeholder = 'Describe what to change in this part of the clip…';
     this.promptEl.addEventListener('input', () => {
       this._update({prompt: this.promptEl.value}, {typing: true});
@@ -3272,6 +3272,7 @@ export class PatchInspector {
     const promptField = el('label', 'h3cp-field');
     this.promptLabelEl = el('span', 'h3cp-group-title', 'What should change?');
     promptField.append(this.promptLabelEl, this.promptEl);
+    bindLabeledControl({label: promptField, control: this.promptEl, description: 'Patch prompt'});
 
     this.refsDetailsEl = el('details', 'h3cp-refs-details');
     this.refsSummaryEl = el('summary', 'h3cp-refs-summary', 'Insert reference');
@@ -3284,7 +3285,6 @@ export class PatchInspector {
     aiTitle.append(icon('sparkles'), 'AI Assist');
     const visionField = el('label', 'h3cp-vision-field');
     this.mediaModeSelect = el('select', 'h3ct-select h3cp-select-compact');
-    this.mediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
     for (const [value, label] of CHUNK_MEDIA_MODES) this.mediaModeSelect.append(option(value, label));
     this.mediaModeSelect.value = this.mediaMode;
     this.mediaModeSelect.addEventListener('change', () => {
@@ -3295,6 +3295,7 @@ export class PatchInspector {
       setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
     });
     visionField.append(el('span', null, 'Vision input'), this.mediaModeSelect);
+    bindLabeledControl({label: visionField, control: this.mediaModeSelect, description: 'Chunk media mode'});
     aiHead.append(aiTitle, visionField);
 
     this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
@@ -3370,7 +3371,6 @@ export class PatchInspector {
       step: '1',
       value: String(this._boxFeatherPx),
     });
-    this.boxFeatherInput.setAttribute('aria-label', 'Region lock feather radius in pixels');
     this.boxFeatherInput.addEventListener('change', () => {
       const parsed = Number(this.boxFeatherInput.value);
       const val = Number.isFinite(parsed) ? Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, parsed)) : 16;
@@ -3382,6 +3382,7 @@ export class PatchInspector {
       }
     });
     boxFeatherWrap.append(el('span', 'h3cp-label', 'Feather px'), this.boxFeatherInput);
+    bindLabeledControl({label: boxFeatherWrap, control: this.boxFeatherInput, description: 'Region lock feather radius in pixels'});
     this.lockToBoxesRowEl.append(lockLabel, boxFeatherWrap);
 
     this.lockChunkTipEl = el(
@@ -3417,13 +3418,13 @@ export class PatchInspector {
     const brushWrap = el('label', 'h3cp-fade-item');
     this.maskBrushInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.maskBrushInput, {type: 'number', min: '2', max: '160', step: '2', value: String(this._maskBrushSize)});
-    this.maskBrushInput.setAttribute('aria-label', 'Mask brush size');
     this.maskBrushInput.addEventListener('change', () => {
       const val = Math.max(2, Math.min(160, Math.round(Number(this.maskBrushInput.value) || 28)));
       this._maskBrushSize = val;
       this.maskBrushInput.value = String(val);
     });
     brushWrap.append(el('span', 'h3cp-label', 'Brush px'), this.maskBrushInput);
+    bindLabeledControl({label: brushWrap, control: this.maskBrushInput, description: 'Mask brush size'});
 
     const featherWrap = el('label', 'h3cp-fade-item');
     this.maskFeatherInput = el('input', 'h3ct-number h3cp-num');
@@ -3434,7 +3435,6 @@ export class PatchInspector {
       step: '1',
       value: String(this._maskFeatherPx),
     });
-    this.maskFeatherInput.setAttribute('aria-label', 'Mask feather radius in pixels');
     this.maskFeatherInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, Number(this.maskFeatherInput.value) || 0));
       this._maskFeatherPx = val;
@@ -3445,6 +3445,7 @@ export class PatchInspector {
       }
     });
     featherWrap.append(el('span', 'h3cp-label', 'Feather px'), this.maskFeatherInput);
+    bindLabeledControl({label: featherWrap, control: this.maskFeatherInput, description: 'Mask feather radius in pixels'});
 
     const dilationWrap = el('label', 'h3cp-fade-item');
     this.maskDilationInput = el('input', 'h3ct-number h3cp-num');
@@ -4648,9 +4649,12 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       const promptField = el('label', 'h3cp-field');
       const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
       stillPromptEl.rows = 2;
-      stillPromptEl.setAttribute('aria-label', 'Still fix prompt');
       stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to motion prompt if blank)…';
       promptField.append(el('span', 'h3cp-label', 'Still edit prompt'), stillPromptEl);
+      bindLabeledControl({
+        label: promptField,
+        control: stillPromptEl,
+      });
 
       // 4. Clear action row: [Fix with AI] [Upload still] [Download frame]
       const controlsRow = el('div', 'h3cp-kf-actions');

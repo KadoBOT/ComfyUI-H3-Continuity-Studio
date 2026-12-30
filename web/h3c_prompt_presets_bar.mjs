@@ -3,7 +3,7 @@
 // and structured Sections modes share a single presets control without duplication.
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {bindLabeledControl, bindTablist} from './h3c_a11y.mjs?v=6532e8700428';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
@@ -255,8 +255,12 @@ export class PromptPresetsBar {
     const descInput = el('input');
     descInput.type = 'text';
     descInput.placeholder = 'Short note about this look';
-    descInput.setAttribute('aria-label', 'Preset description');
     descLabel.append(descInput);
+    bindLabeledControl({
+      label: descLabel,
+      control: descInput,
+      description: 'Preset description',
+    });
 
     const checksWrap = el('div', 'h3pf-preset-checks');
     const groupChecks = new Map();

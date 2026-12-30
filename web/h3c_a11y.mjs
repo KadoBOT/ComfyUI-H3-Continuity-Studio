@@ -821,3 +821,88 @@ export function bindSelectableGroup({
   if (selectButton) setAttr(selectButton, 'aria-pressed', String(initialPressed));
   return { sync };
 }
+
+function findAncestorLabel(node) {
+  let current = node?.parentNode ?? null;
+  while (current) {
+    if (String(current.tagName ?? '').toUpperCase() === 'LABEL') return current;
+    current = current.parentNode ?? null;
+  }
+  return null;
+}
+
+function isDescendantOf(node, ancestor) {
+  if (!node || !ancestor) return false;
+  let current = node.parentNode ?? null;
+  while (current) {
+    if (current === ancestor) return true;
+    current = current.parentNode ?? null;
+  }
+  return false;
+}
+
+function resolveDescribedByIds(describedBy, idPrefix) {
+  const items = Array.isArray(describedBy) ? describedBy : [describedBy];
+  const ids = [];
+  for (const item of items) {
+    if (item == null) continue;
+    if (typeof item === 'string') {
+      for (const part of item.trim().split(/\s+/)) {
+        if (part && !ids.includes(part)) ids.push(part);
+      }
+    } else if (typeof item === 'object') {
+      if (!item.id) item.id = `${safeIdPart(idPrefix)}-desc-${++nextUid}`;
+      const id = String(item.id).trim();
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Associate a form control with a visible `<label>` without overriding its accessible name
+ * (WCAG 2.2 SC 2.5.3 Label in Name, Techniques H44 & G211).
+ *
+ * Removes any conflicting `aria-label` when paired with a `<label>` so the native label text
+ * provides the accessible name, links unwrapped labels via `id`/`for`, and attaches optional
+ * supplemental context via `aria-description` and/or `aria-describedby` without mutating wrapper DOM.
+ */
+export function bindLabeledControl({
+  label = null,
+  control = null,
+  description = undefined,
+  describedBy = undefined,
+  idPrefix = 'h3c-field',
+} = {}) {
+  if (!control) {
+    return { sync: () => {} };
+  }
+
+  const sync = (next = {}) => {
+    const targetLabel = next.label !== undefined ? next.label : (label ?? findAncestorLabel(control));
+    if (targetLabel) {
+      removeAttr(control, 'aria-label');
+      if (!isDescendantOf(control, targetLabel)) {
+        if (!control.id) control.id = `${safeIdPart(idPrefix)}-${++nextUid}`;
+        if (targetLabel.htmlFor !== control.id) targetLabel.htmlFor = control.id;
+        setAttr(targetLabel, 'for', control.id);
+      }
+    }
+
+    if (next.description !== undefined) {
+      const desc = next.description == null ? '' : String(next.description).trim();
+      if (desc) setAttr(control, 'aria-description', desc);
+      else removeAttr(control, 'aria-description');
+    }
+
+    if (next.describedBy !== undefined) {
+      const ids = resolveDescribedByIds(next.describedBy, idPrefix);
+      if (ids.length) setAttr(control, 'aria-describedby', ids.join(' '));
+      else removeAttr(control, 'aria-describedby');
+    }
+  };
+
+  sync({ label: label ?? findAncestorLabel(control), description, describedBy });
+  return { sync };
+}
+
