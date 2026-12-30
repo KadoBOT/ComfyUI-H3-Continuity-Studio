@@ -510,6 +510,10 @@ export const THEME_CSS = `
   :root {
     --h3c-border-control: ButtonBorder;
     --h3c-state-active-border: Highlight;
+    --h3c-forced-active-bg: Highlight;
+    --h3c-forced-active-text: HighlightText;
+    --h3c-forced-graphic: CanvasText;
+    --h3c-forced-border: ButtonBorder;
   }
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"],
   :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"],

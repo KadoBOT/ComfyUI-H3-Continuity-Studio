@@ -2,7 +2,7 @@
 // Zero-dependency ES module compatible with browsers and node --test fake_dom.
 
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=af075c4944b9';
 
 const STYLE_ID = 'h3c-confirm-dialog-style';
 const CONFIRM_DIALOG_CSS = `
