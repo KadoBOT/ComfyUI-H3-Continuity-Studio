@@ -315,4 +315,54 @@ test('DialoguePanel accepts .json/.srt/.vtt uploads and drag-and-drop and preser
   });
   assert.equal(editor.state.dialogue.cues.length, 2);
   assert.match(panel.message.textContent, /must be after start/);
+
+  // Oversized file rejected before reading
+  await panel.importTranscript({
+    name: 'huge.srt',
+    size: 11 * 1024 * 1024,
+    text: async () => { throw new Error('should not read'); },
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  assert.match(panel.message.textContent, /exceeds maximum size/);
+
+  // Read-only editor ignores drop and importTranscript
+  editor.readOnly = ['Read only'];
+  await panel.importTranscript({
+    name: 'ignored.srt',
+    text: async () => '1\n00:00:00,000 --> 00:00:01,000\nIgnored\n',
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  editor.readOnly = [];
+
+  // State change across await file.text() aborts import safely
+  await panel.importTranscript({
+    name: 'stale.srt',
+    text: async () => {
+      editor.state = {audio_clips: [clip()], dialogue: {version: 1, cues: []}};
+      return '1\n00:00:00,000 --> 00:00:01,000\nLate\n';
+    },
+  });
+  assert.equal(editor.state.dialogue.cues.length, 0);
+  assert.match(panel.message.textContent, /project changed/i);
+});
+
+test('VTT parser resists ReDoS, gates <v> speaker on extractSpeakers, unescapes speaker entities, and rejects speaker control tokens', async () => {
+  const timedText = await import('../../web/h3c_timed_text.mjs');
+  const t0 = Date.now();
+  const evil = `<v${'.'.repeat(100)}! Hello`;
+  const evilCues = timedText.parseVtt(`WEBVTT\n\n00:00.000 --> 00:01.000\n${evil}\n`);
+  assert.ok(Date.now() - t0 < 200);
+  assert.equal(evilCues.length, 1);
+
+  const vttVoice = 'WEBVTT\n\n00:00.000 --> 00:01.000\n<v Tom &amp; Jerry>Hi</v>\n';
+  assert.equal(timedText.parseVtt(vttVoice, {extractSpeakers: true})[0].speaker, 'Tom & Jerry');
+  assert.equal(timedText.parseVtt(vttVoice, {extractSpeakers: false})[0].speaker, '');
+
+  const nlVoice = timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v Line1\nLine2>Hi\n', {extractSpeakers: true});
+  assert.equal(nlVoice[0].speaker, '');
+
+  assert.throws(
+    () => timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v &lt;d&gt;Evil&lt;/d&gt;>Hi</v>\n'),
+    /control token/,
+  );
 });

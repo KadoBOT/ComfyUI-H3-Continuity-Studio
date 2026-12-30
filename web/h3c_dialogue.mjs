@@ -7,7 +7,7 @@ import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df6
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
-import {detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=09a020233a09';
+import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=18c2d35716db';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -131,6 +131,9 @@ export function cuesFromTranscript(data, clip, existing, {filename = ''} = {}) {
   const segments = Array.isArray(source) ? source : Array.isArray(source?.segments) ? source.segments
     : Array.isArray(source?.chunks) ? source.chunks : null;
   if (!segments) throw new Error("A transcript needs SRT, WebVTT, or Whisper JSON segments, chunks, or a timing array of lines; words alone don't mark lines.");
+  if (segments.length > MAX_SUBTITLE_CUES) {
+    throw new Error(`H3 Subtitles: subtitle content exceeds maximum of ${MAX_SUBTITLE_CUES} cues.`);
+  }
   const next = freeIds(existing), cues = [];
   let skipped = 0;
   segments.forEach((segment, index) => {
@@ -330,9 +333,11 @@ export class DialoguePanel {
       + 'speak them as <d> lines on their own clock, and replacement bridges keep the footage where someone speaks on '
       + 'screen. Check a cue once its words and times match the recording.'), head, this.list, this.draftEl);
     this.root.addEventListener('dragover', (event) => {
+      if (this.editor.readOnly?.length) return;
       if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
     });
     this.root.addEventListener('drop', (event) => {
+      if (this.editor.readOnly?.length) return;
       const file = event.dataTransfer?.files?.[0];
       if (file && isSubtitleFile(file)) {
         event.preventDefault(); event.stopPropagation();
@@ -364,11 +369,22 @@ export class DialoguePanel {
   }
 
   async importTranscript(file) {
+    if (this.editor.readOnly?.length) return;
+    const originalState = this.editor.state;
     const clip = this.clip();
     if (!clip) return;
+    const targetSlot = clip.slot;
     try {
+      if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
+        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+      }
       const text = await file.text();
-      this.add(cuesFromTranscript(text, clip, this.cues, {filename: file.name}), file.name);
+      if (originalState !== this.editor.state || this.editor.readOnly?.length) {
+        throw new Error('The project changed; import the file again.');
+      }
+      const activeClip = this.clips().find((item) => item.slot === targetSlot);
+      if (!activeClip) throw new Error('The recording changed; import the file again.');
+      this.add(cuesFromTranscript(text, activeClip, this.cues, {filename: file.name}), file.name);
     } catch (error) { this.message.textContent = error.message; }
   }
 

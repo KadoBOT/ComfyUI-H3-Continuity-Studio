@@ -151,14 +151,23 @@ def detect_format(raw, filename=None):
 
 def import_subtitles(raw, source_name, source_sha256, *, fmt=None):
     """Import Whisper JSON, SRT, or WebVTT into a validated schema v1 timed_text attachment."""
+    from . import subtitles
+
     if isinstance(raw, (dict, list)):
-        return import_whisper(raw, source_name, source_sha256)
+        result = import_whisper(raw, source_name, source_sha256)
+        if len(result.get("cues", ())) > subtitles.MAX_SUBTITLE_CUES:
+            raise _error("import", f"exceeds maximum of {subtitles.MAX_SUBTITLE_CUES} cues")
+        return result
     if isinstance(raw, (bytes, bytearray)):
+        if len(raw) > subtitles.MAX_SUBTITLE_BYTES:
+            raise _error("import", f"exceeds maximum size of {subtitles.MAX_SUBTITLE_BYTES // (1024 * 1024)} MiB")
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise _error("import", "must be valid UTF-8 text") from exc
     elif isinstance(raw, str):
+        if len(raw.encode("utf-8")) > subtitles.MAX_SUBTITLE_BYTES:
+            raise _error("import", f"exceeds maximum size of {subtitles.MAX_SUBTITLE_BYTES // (1024 * 1024)} MiB")
         text = raw
     else:
         raise _error("import", "must be UTF-8 text, bytes, or a JSON timing object/array")
@@ -178,12 +187,14 @@ def import_subtitles(raw, source_name, source_sha256, *, fmt=None):
             data = json.loads(text.lstrip("\ufeff"))
         except ValueError as exc:
             raise _error("import", f"is not valid JSON: {exc}") from exc
-        return import_whisper(data, source_name, source_sha256)
+        result = import_whisper(data, source_name, source_sha256)
+        if len(result.get("cues", ())) > subtitles.MAX_SUBTITLE_CUES:
+            raise _error("import", f"exceeds maximum of {subtitles.MAX_SUBTITLE_CUES} cues")
+        return result
 
     if resolved not in ("srt", "vtt"):
         raise _error("import", f"unsupported format {fmt!r}; expected json, srt, or vtt")
 
-    from . import subtitles
     parsed_cues = subtitles.parse_subtitles(text, fmt=resolved, filename=source_name, extract_speakers=False)
     cues = [
         dict(id=f"cue{index + 1}", start=item["start"], end=item["end"], text=item["text"])

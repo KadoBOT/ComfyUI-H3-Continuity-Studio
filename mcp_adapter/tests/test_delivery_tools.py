@@ -266,11 +266,12 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(native_res['echo']['filename'], 'scene.srt')
 
         vtt_path = Path(self.directory.name) / 'captions.vtt'
-        vtt_bytes = b'WEBVTT\n\n00:00.000 --> 00:01.500\nTitle Card\n'
+        vtt_bytes = b'\xef\xbb\xbfWEBVTT\r\n\r\n00:00.000 --> 00:01.500\r\nTitle Card\r\n'
         vtt_path.write_bytes(vtt_bytes)
         vtt_sha = hashlib.sha256(vtt_bytes).hexdigest()
+        upload_calls = []
         self.host.routes[('POST', '/h3c/api/v1/assets')] = lambda req: (
-            201,
+            upload_calls.append(req) or 201,
             {'id': 'asset_vtt1', 'sha256': vtt_sha, 'media': {'format': 'vtt'}},
         )
         managed_res = self.tools.h3_import_subtitles(
@@ -285,7 +286,59 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_res['echo']['format'], 'vtt')
         self.assertEqual(managed_res['echo']['target_type'], 'timed_text')
         self.assertEqual(managed_res['echo']['filename'], 'captions.vtt')
+        # Exact BOM + CRLF bytes preserved so server source_sha256 matches raw uploaded asset bytes
+        self.assertEqual(
+            hashlib.sha256(managed_res['echo']['content'].encode('utf-8')).hexdigest(),
+            vtt_sha,
+        )
         self.assertEqual(managed_res['asset']['id'], 'asset_vtt1')
+        self.assertEqual(len(upload_calls), 1)
+
+        # Native target rejects upload_asset=True
+        with self.assertRaises(StudioError) as native_upload_err:
+            self.tools.h3_import_subtitles(
+                self.native_target,
+                self.native_rev,
+                path=str(vtt_path),
+                upload_asset=True,
+            )
+        self.assertEqual(native_upload_err.exception.code, 'invalid_arguments')
+
+        # Managed target validates expected_revision
+        with self.assertRaises(StudioError):
+            self.tools.h3_import_subtitles(
+                self.managed_target,
+                {'bad': 1},
+                content='1\n00:00:00,000 --> 00:00:01,000\nHi\n',
+            )
+
+        # Directory path rejected before reading
+        with self.assertRaises(StudioError) as dir_err:
+            self.tools.h3_import_subtitles(
+                self.managed_target,
+                self.managed_rev,
+                path=str(Path(self.directory.name)),
+            )
+        self.assertEqual(dir_err.exception.code, 'invalid_arguments')
+
+        # If import validation fails on server, upload is NOT called (no orphaned asset)
+        upload_calls.clear()
+        orig_import_route = self.host.routes[('POST', '/h3c/timeline/import/subtitles')]
+        self.host.routes[('POST', '/h3c/timeline/import/subtitles')] = lambda req: (
+            400,
+            {'ok': False, 'error': 'Invalid subtitle'},
+        )
+        try:
+            with self.assertRaises(StudioError):
+                self.tools.h3_import_subtitles(
+                    self.managed_target,
+                    self.managed_rev,
+                    path=str(vtt_path),
+                    upload_asset=True,
+                )
+            self.assertEqual(len(upload_calls), 0)
+        finally:
+            self.host.routes[('POST', '/h3c/timeline/import/subtitles')] = orig_import_route
 
     def test_export_stems_and_interchange_forward_range_and_loudness_preset(self):
         native_stems = self.tools.h3_export_stems(

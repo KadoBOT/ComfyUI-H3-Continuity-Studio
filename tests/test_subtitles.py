@@ -1512,6 +1512,240 @@ class SubtitleImportAndRoundTripTest(unittest.TestCase):
             with self.assertRaises(APIError):
                 assets._inspect(bad_file, "whisper", hashlib.sha256(bad_bytes).hexdigest())
 
+    def test_vtt_redos_regression_and_parser_parity(self):
+        import time
+        from h3_continuity import subtitles
+
+        # ReDoS regression: pathological dot sequence inside <v...> must finish linearly (< 0.2s)
+        evil = "<v" + ("." * 100) + "! Hello"
+        vtt_evil = f"WEBVTT\n\n00:00.000 --> 00:01.000\n{evil}\n"
+        t0 = time.monotonic()
+        cues = subtitles.parse_vtt(vtt_evil)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.2)
+        self.assertEqual(len(cues), 1)
+
+        # Underscore in prefix must NOT extract as speaker (parity with JS [\p{L}\p{N}])
+        underscore_cues = subtitles.parse_srt("1\n00:00:00,000 --> 00:00:01,000\nfoo_bar: hello\n")
+        self.assertEqual(underscore_cues[0]["speaker"], "")
+        self.assertEqual(underscore_cues[0]["text"], "foo_bar: hello")
+
+        # Non-ASCII digits rejected in SRT cue index and timestamps (parity with JS [0-9])
+        with self.assertRaisesRegex(ValueError, "invalid SRT cue index"):
+            subtitles.parse_srt("١\n00:00:00,000 --> 00:00:01,000\nHello\n")
+        with self.assertRaisesRegex(ValueError, "invalid timestamp"):
+            subtitles.parse_srt("1\n٠0:00:00,000 --> 00:00:01,000\nHello\n")
+
+        # <v Speaker> respects extract_speakers=False, unescapes entities, disallows newline, and rejects CONTROL tokens
+        vtt_voice = "WEBVTT\n\n00:00.000 --> 00:01.500\n<v Tom &amp; Jerry>Hello!</v>\n"
+        with_spk = subtitles.parse_vtt(vtt_voice, extract_speakers=True)
+        self.assertEqual(with_spk[0]["speaker"], "Tom & Jerry")
+        without_spk = subtitles.parse_vtt(vtt_voice, extract_speakers=False)
+        self.assertEqual(without_spk[0]["speaker"], "")
+        self.assertEqual(without_spk[0]["text"], "Hello!")
+
+        vtt_newline_voice = "WEBVTT\n\n00:00.000 --> 00:01.500\n<v Line1\nLine2>Hello\n"
+        nl_cues = subtitles.parse_vtt(vtt_newline_voice, extract_speakers=True)
+        self.assertEqual(nl_cues[0]["speaker"], "")
+
+        with self.assertRaisesRegex(ValueError, "control token"):
+            subtitles.parse_vtt("WEBVTT\n\n00:00.000 --> 00:01.000\n<v &lt;d&gt;Evil&lt;/d&gt;>Hello</v>\n")
+
+    def test_subtitle_byte_and_cue_limits(self):
+        from unittest import mock
+        from h3_continuity import subtitles
+
+        with mock.patch.object(subtitles, "MAX_SUBTITLE_BYTES", 64):
+            with self.assertRaisesRegex(ValueError, "exceeds maximum size"):
+                subtitles.parse_srt("1\n00:00:00,000 --> 00:00:01,000\n" + ("A" * 100) + "\n")
+
+        with mock.patch.object(subtitles, "MAX_SUBTITLE_CUES", 2):
+            three_cues = (
+                "1\n00:00:00,000 --> 00:00:01,000\nOne\n\n"
+                "2\n00:00:01,000 --> 00:00:02,000\nTwo\n\n"
+                "3\n00:00:02,000 --> 00:00:03,000\nThree\n"
+            )
+            with self.assertRaisesRegex(ValueError, "exceeds maximum of 2 cues"):
+                subtitles.parse_srt(three_cues)
+
+
+class SubtitleImportRequestAndRouteTest(unittest.TestCase):
+    def test_import_subtitles_request_timed_text_srt_vtt_json_and_bom_sha256(self):
+        import hashlib
+        from h3_continuity import subtitles
+
+        srt_bom_crlf = "\ufeff1\r\n00:00:00,500 --> 00:00:02,000\r\nElena: Dawn\r\n"
+        expected_sha = hashlib.sha256(srt_bom_crlf.encode("utf-8")).hexdigest()
+        res = subtitles.import_subtitles_request({
+            "content": srt_bom_crlf,
+            "filename": "scene.srt",
+            "format": "auto",
+            "target_type": "timed_text",
+            "audio_slot": "audio2",
+        })
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["format"], "srt")
+        self.assertEqual(res["audio_slot"], "audio2")
+        self.assertEqual(res["source_sha256"], expected_sha)
+        self.assertEqual(res["cue_count"], 1)
+        self.assertEqual(res["timed_text"]["cues"][0]["text"], "Elena: Dawn")
+
+        vtt_res = subtitles.import_subtitles_request({
+            "content": "WEBVTT\n\n00:01.000 --> 00:02.500\n<v Narrator>Opening</v>\n",
+            "filename": "open.vtt",
+            "target_type": "timed_text",
+        })
+        self.assertTrue(vtt_res["ok"], vtt_res)
+        self.assertEqual(vtt_res["format"], "vtt")
+        self.assertEqual(vtt_res["timed_text"]["cues"][0]["text"], "Opening")
+
+        json_res = subtitles.import_subtitles_request({
+            "content": '{"segments":[{"start":0.0,"end":1.25,"text":"Line"}]}',
+            "filename": "whisper.json",
+            "target_type": "timed_text",
+        })
+        self.assertTrue(json_res["ok"], json_res)
+        self.assertEqual(json_res["format"], "json")
+        self.assertEqual(json_res["timed_text"]["cues"][0]["text"], "Line")
+
+    def test_import_subtitles_request_dialogue_recording_lookup_and_existing_ids(self):
+        import contextlib
+        import importlib.util
+        import re as _re
+        import sys
+        import types
+        from unittest import mock
+        from h3_continuity import subtitles
+
+        if all(importlib.util.find_spec(mod) for mod in ("numpy", "torch")):
+            cm = contextlib.nullcontext()
+        else:
+            stub_tl = types.ModuleType("h3_continuity.timeline")
+            stub_tl.is_audio_slot = lambda s: isinstance(s, str) and bool(_re.fullmatch(r"audio[1-9][0-9]*", s))
+            stub_tl.audio_file = lambda f: (
+                f if isinstance(f, dict) and isinstance(f.get("filename"), str) and f["filename"]
+                else (_ for _ in ()).throw(ValueError("invalid audio file"))
+            )
+            cm = mock.patch.dict(sys.modules, {"h3_continuity.timeline": stub_tl})
+
+        with cm:
+            timeline_payload = {
+                "audio_clips": [
+                    {"slot": "audio1", "file": {"type": "input", "subfolder": "vo", "filename": "line1.wav"}},
+                    {"slot": "audio4", "file": {"type": "input", "subfolder": "vo", "filename": "line4.wav"}},
+                ]
+            }
+            res = subtitles.import_subtitles_request({
+                "content": "WEBVTT\n\n00:00.500 --> 00:02.000\n<v Elena>Hello!</v>\n",
+                "format": "vtt",
+                "target_type": "dialogue",
+                "audio_slot": "audio4",
+                "timeline": timeline_payload,
+                "existing_ids": ["c1", "c2"],
+            })
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["cue_count"], 1)
+            self.assertEqual(res["cues"][0]["id"], "c3")
+            self.assertEqual(res["cues"][0]["speaker"], "Elena")
+            self.assertEqual(res["cues"][0]["recording"]["slot"], "audio4")
+            self.assertEqual(res["cues"][0]["recording"]["file"]["filename"], "line4.wav")
+
+            # JSON dialogue transcript with explicit recording_file
+            json_dlg = subtitles.import_subtitles_request({
+                "content": '{"segments":[{"start":0.0,"end":1.0,"text":"Hi","speaker":"Marcus"}]}',
+                "format": "json",
+                "target_type": "dialogue",
+                "recording_file": {"type": "input", "subfolder": "", "filename": "rec.wav"},
+            })
+            self.assertTrue(json_dlg["ok"], json_dlg)
+            self.assertEqual(json_dlg["cues"][0]["speaker"], "Marcus")
+
+    def test_import_subtitles_request_errors_and_limits(self):
+        from unittest import mock
+        from h3_continuity import subtitles
+
+        self.assertFalse(subtitles.import_subtitles_request("not-a-dict")["ok"])
+        self.assertFalse(subtitles.import_subtitles_request({"content": "   "})["ok"])
+        self.assertFalse(subtitles.import_subtitles_request({"content": "1\n00:00:00,000 --> 00:00:01,000\nHi\n", "format": "ass"})["ok"])
+        self.assertFalse(subtitles.import_subtitles_request({"content": "1\n00:00:00,000 --> 00:00:01,000\nHi\n", "target_type": "bad"})["ok"])
+        self.assertFalse(subtitles.import_subtitles_request({"content": "1\n00:00:00,000 --> 00:00:01,000\nHi\n", "audio_slot": "bad"})["ok"])
+        # Missing recording_file for dialogue
+        self.assertFalse(subtitles.import_subtitles_request({
+            "content": "1\n00:00:00,000 --> 00:00:01,000\nHi\n",
+            "target_type": "dialogue",
+        })["ok"])
+        # existing_ids must be a list/tuple, not a string
+        bad_ids = subtitles.import_subtitles_request({
+            "content": "1\n00:00:00,000 --> 00:00:01,000\nHi\n",
+            "target_type": "dialogue",
+            "recording_file": {"type": "input", "subfolder": "", "filename": "a.wav"},
+            "existing_ids": "c1",
+        })
+        self.assertFalse(bad_ids["ok"])
+        self.assertIn("existing_ids", bad_ids["error"])
+        # Size cap
+        with mock.patch.object(subtitles, "MAX_SUBTITLE_BYTES", 32):
+            too_big = subtitles.import_subtitles_request({"content": "1\n00:00:00,000 --> 00:00:01,000\n" + ("X" * 64) + "\n"})
+            self.assertFalse(too_big["ok"])
+            self.assertIn("exceeds maximum size", too_big["error"])
+
+    def test_route_timeline_import_subtitles_uses_fast_executor_and_http_status(self):
+        import ast
+        import asyncio
+        import importlib.util
+        import json as _json
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        routes_path = os.path.join(repo_root, "h3_continuity", "routes.py")
+        with open(routes_path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=routes_path)
+        fn = next(
+            (n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "timeline_import_subtitles"),
+            None,
+        )
+        self.assertIsNotNone(fn)
+        executor_names = [
+            node.args[0].id
+            for node in ast.walk(fn)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_run_cancellable"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+        ]
+        self.assertEqual(executor_names, ["_FAST_EXECUTOR"])
+
+        if not all(importlib.util.find_spec(mod) for mod in ("aiohttp", "comfy_api")):
+            return
+        from h3_continuity import routes
+
+        class _FakeReq:
+            def __init__(self, payload):
+                self._payload = payload
+
+            async def json(self):
+                if isinstance(self._payload, Exception):
+                    raise self._payload
+                return self._payload
+
+        async def _exercise():
+            ok_resp = await routes.timeline_import_subtitles(_FakeReq({
+                "content": "1\n00:00:00,000 --> 00:00:01,000\nHello\n",
+                "target_type": "timed_text",
+            }))
+            self.assertEqual(ok_resp.status, 200)
+            self.assertTrue(_json.loads(ok_resp.text)["ok"])
+
+            bad_resp = await routes.timeline_import_subtitles(_FakeReq({"content": ""}))
+            self.assertEqual(bad_resp.status, 400)
+            self.assertFalse(_json.loads(bad_resp.text)["ok"])
+
+            non_json = await routes.timeline_import_subtitles(_FakeReq(ValueError("bad json")))
+            self.assertEqual(non_json.status, 400)
+            self.assertFalse(_json.loads(non_json.text)["ok"])
+
+        asyncio.run(_exercise())
+
 
 if __name__ == "__main__":
     unittest.main()

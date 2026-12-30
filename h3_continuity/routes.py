@@ -561,7 +561,7 @@ async def timeline_import_subtitles(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle import request is not JSON"}, status=400)
-    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_import_subtitles, body)
+    result = await _run_cancellable(_FAST_EXECUTOR, timeline_node.request_import_subtitles, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 

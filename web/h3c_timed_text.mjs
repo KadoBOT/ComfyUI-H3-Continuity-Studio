@@ -95,10 +95,14 @@ export function importWhisper(data, sourceName, sourceSha256) {
   return value;
 }
 
+export const MAX_SUBTITLE_BYTES = 10 * 1024 * 1024;
+export const MAX_SUBTITLE_CUES = 10000;
+
 const CONTROL_RE = /<\/?d>|<\|[^>]*\|>|<\/?(?:scenetrans|cutoff)>/;
-const TS_RE = /^(-)?(?:(\d+):)?(\d{1,2}):(\d{1,2})([,.])(\d{1,3})$/;
-const VTT_VOICE_OPEN_RE = /<v(?:\.[^>\s]+)*\s+([^>]+)>/i;
-const VTT_INLINE_TAG_RE = /<\/?(?:v|c|i|b|u|ruby|rt|lang|font)(?:\.[^>\s]*)*(?:\s+[^>]*)?>|<\d{1,2}:\d{2}(?::\d{2})?\.\d{1,3}>/gi;
+const TS_RE = /^(-)?(?:([0-9]+):)?([0-9]{1,2}):([0-9]{1,2})([,.])([0-9]{1,3})$/;
+const SRT_INDEX_RE = /^[0-9]+$/;
+const VTT_VOICE_OPEN_RE = /<v(?:\.[^.>\s]+)*\s+([^>\n]+)>/i;
+const VTT_INLINE_TAG_RE = /<\/?(?:v|c|i|b|u|ruby|rt|lang|font)(?:\.[^.>\s]*)*(?:\s+[^>]*)?>|<[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\.[0-9]{1,3}>/gi;
 const SRT_INLINE_TAG_RE = /<\/?(?:i|b|u|font)(?:\s+[^>]*)?>/gi;
 const SPEAKER_PREFIX_RE = /^([\p{L}][\p{L}\p{N} .'\-]{0,39}):\s+([\s\S]+)$/u;
 const SUBTITLE_EXT_RE = /\.(json|srt|vtt)$/i;
@@ -118,6 +122,9 @@ export function isSubtitleFile(file) {
 
 function stripBomAndNormalize(text) {
   if (typeof text !== 'string') throw new Error('H3 Subtitles: subtitle content must be UTF-8 text.');
+  if (new TextEncoder().encode(text).byteLength > MAX_SUBTITLE_BYTES) {
+    throw new Error(`H3 Subtitles: subtitle content exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+  }
   const noBom = text.startsWith('\uFEFF') ? text.slice(1) : text;
   return noBom.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
@@ -172,8 +179,10 @@ function cleanCueBody(lines, lineNo, cueIndex, vtt = false, extractSpeakers = tr
   let speaker = '';
   let cleaned;
   if (vtt) {
-    const voiceMatch = VTT_VOICE_OPEN_RE.exec(rawText);
-    if (voiceMatch) speaker = voiceMatch[1].trim();
+    if (extractSpeakers) {
+      const voiceMatch = VTT_VOICE_OPEN_RE.exec(rawText);
+      if (voiceMatch) speaker = unescapeVttEntities(voiceMatch[1]).trim();
+    }
     cleaned = unescapeVttEntities(rawText.replace(VTT_INLINE_TAG_RE, ''));
   } else {
     cleaned = rawText.replace(SRT_INLINE_TAG_RE, '');
@@ -183,6 +192,12 @@ function cleanCueBody(lines, lineNo, cueIndex, vtt = false, extractSpeakers = tr
   const token = CONTROL_RE.exec(cleaned)?.[0];
   if (token) {
     throw new Error(`H3 Subtitles: line ${lineNo}: cue ${cueIndex} contains unsupported H3 control token ${token}.`);
+  }
+  if (speaker) {
+    const speakerToken = CONTROL_RE.exec(speaker)?.[0];
+    if (speakerToken) {
+      throw new Error(`H3 Subtitles: line ${lineNo}: cue ${cueIndex} speaker contains unsupported H3 control token ${speakerToken}.`);
+    }
   }
   if (extractSpeakers && !speaker) {
     const prefix = SPEAKER_PREFIX_RE.exec(cleaned);
@@ -241,13 +256,16 @@ export function parseSrt(text, { extractSpeakers = true } = {}) {
     let timingIdx = 0;
     if (!lines[0].includes('-->')) {
       if (lines.length >= 2 && lines[1].includes('-->')) {
-        if (!/^\d+$/.test(lines[0].trim())) {
+        if (!SRT_INDEX_RE.test(lines[0].trim())) {
           throw new Error(`H3 Subtitles: line ${startLine}: invalid SRT cue index ${JSON.stringify(lines[0].trim())}.`);
         }
         timingIdx = 1;
       } else {
         throw new Error(`H3 Subtitles: line ${startLine}: expected SRT cue timing line ('-->').`);
       }
+    }
+    if (cues.length >= MAX_SUBTITLE_CUES) {
+      throw new Error(`H3 Subtitles: subtitle content exceeds maximum of ${MAX_SUBTITLE_CUES} cues.`);
     }
     const timingLineNo = startLine + timingIdx;
     const [startMs, endMs] = parseTimingLine(lines[timingIdx], timingLineNo, false);
@@ -287,6 +305,9 @@ export function parseVtt(text, { extractSpeakers = true } = {}) {
       else throw new Error(`H3 Subtitles: line ${startLine}: expected WebVTT cue timing line ('-->').`);
     }
     const timingLineNo = startLine + timingIdx;
+    if (cues.length >= MAX_SUBTITLE_CUES) {
+      throw new Error(`H3 Subtitles: subtitle content exceeds maximum of ${MAX_SUBTITLE_CUES} cues.`);
+    }
     const [startMs, endMs] = parseTimingLine(lines[timingIdx], timingLineNo, true);
     const bodyLines = lines.slice(timingIdx + 1);
     if (!bodyLines.length) throw new Error(`H3 Subtitles: line ${timingLineNo}: cue ${cues.length + 1} has empty text.`);
@@ -316,15 +337,28 @@ export function parseSubtitles(text, { format = 'auto', filename = '', extractSp
 }
 
 export function importSubtitles(raw, sourceName, sourceSha256, { format = 'auto' } = {}) {
-  if (Array.isArray(raw) || object(raw)) return importWhisper(raw, sourceName, sourceSha256);
+  if (Array.isArray(raw) || object(raw)) {
+    const result = importWhisper(raw, sourceName, sourceSha256);
+    if ((result.cues?.length ?? 0) > MAX_SUBTITLE_CUES) {
+      throw error('import', `exceeds maximum of ${MAX_SUBTITLE_CUES} cues`);
+    }
+    return result;
+  }
   if (typeof raw !== 'string') throw error('import', 'must be UTF-8 text or a JSON timing object/array');
+  if (new TextEncoder().encode(raw).byteLength > MAX_SUBTITLE_BYTES) {
+    throw error('import', `exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB`);
+  }
   const norm = String(format ?? 'auto').trim().toLowerCase();
   const resolved = (!norm || norm === 'auto')
     ? detectSubtitleFormat(raw, sourceName)
     : (norm === 'whisper' ? 'json' : norm === 'subrip' ? 'srt' : norm === 'webvtt' ? 'vtt' : norm);
   if (resolved === 'json') {
     const cleanJson = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
-    return importWhisper(JSON.parse(cleanJson), sourceName, sourceSha256);
+    const result = importWhisper(JSON.parse(cleanJson), sourceName, sourceSha256);
+    if ((result.cues?.length ?? 0) > MAX_SUBTITLE_CUES) {
+      throw error('import', `exceeds maximum of ${MAX_SUBTITLE_CUES} cues`);
+    }
+    return result;
   }
   if (resolved !== 'srt' && resolved !== 'vtt') {
     throw error('import', `unsupported format ${JSON.stringify(format)}; expected json, srt, or vtt`);

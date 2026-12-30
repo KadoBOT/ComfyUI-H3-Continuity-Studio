@@ -1,6 +1,6 @@
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import { importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=09a020233a09';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=18c2d35716db';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -321,7 +321,13 @@ export class AudioLanes {
     const originalState=this.editor.state,targetTrack=this.selectedTextTrack;
     this.textButton.disabled = true; this.textMessage.textContent = 'Reading text…';
     try {
+      if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
+        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+      }
       const bytes = await file.arrayBuffer();
+      if (bytes.byteLength > MAX_SUBTITLE_BYTES) {
+        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+      }
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
       const value = importSubtitles(new TextDecoder('utf-8', {fatal:true}).decode(bytes), file.name, hash);

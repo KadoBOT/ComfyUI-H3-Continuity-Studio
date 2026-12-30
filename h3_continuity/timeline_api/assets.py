@@ -15,7 +15,7 @@ from pathlib import Path
 import av
 from PIL import Image
 
-from .. import timed_text, reference_replacements
+from .. import subtitles, timed_text, reference_replacements
 from .contracts import APIError, canonical
 
 MAX_UPLOAD_BYTES = 2 * 1024**3
@@ -115,18 +115,28 @@ class Assets:
             except (av.error.FFmpegError, OSError, StopIteration, ValueError):
                 raise APIError("invalid_asset", "Audio bytes could not be decoded.", status=422) from None
         try:
+            if path.stat().st_size > subtitles.MAX_SUBTITLE_BYTES:
+                raise APIError(
+                    "invalid_asset",
+                    f"Subtitle asset exceeds maximum size of {subtitles.MAX_SUBTITLE_BYTES // (1024 * 1024)} MiB.",
+                    status=422,
+                )
             text = path.read_text(encoding="utf-8-sig")
             detected = timed_text.detect_format(text)
             if detected == "json":
                 data = json.loads(text)
                 canonical(data)
-                timed_text.import_whisper(data, "original.json", checksum)
+                result = timed_text.import_whisper(data, "original.json", checksum)
+                if len(result.get("cues", ())) > subtitles.MAX_SUBTITLE_CUES:
+                    raise ValueError("too many cues")
                 return ".json", {"format": "whisper"}
             if detected == "vtt":
                 timed_text.import_subtitles(text, "original.vtt", checksum, fmt="vtt")
                 return ".vtt", {"format": "vtt"}
             timed_text.import_subtitles(text, "original.srt", checksum, fmt="srt")
             return ".srt", {"format": "srt"}
+        except APIError:
+            raise
         except (OSError, UnicodeError, ValueError, TypeError):
             raise APIError(
                 "invalid_asset",
@@ -161,13 +171,14 @@ class Assets:
             raise APIError("invalid_request", "Asset kind must be picture, guide, audio, video or whisper.", path="/kind")
         if expected_sha256 is not None and (not isinstance(expected_sha256, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", expected_sha256)):
             raise APIError("invalid_request", "Expected SHA-256 is invalid.", path="/expected_sha256")
+        upload_limit = subtitles.MAX_SUBTITLE_BYTES if kind == "whisper" else MAX_UPLOAD_BYTES
         temporary = self.staging / (uuid.uuid4().hex + ".tmp")
         try:
             hasher, size = hashlib.sha256(), 0
             with temporary.open("xb") as output:
                 while chunk := stream.read(1024 * 1024):
                     size += len(chunk)
-                    if size > MAX_UPLOAD_BYTES:
+                    if size > upload_limit:
                         raise APIError("invalid_asset", "Asset exceeds the upload limit.", status=422)
                     output.write(chunk); hasher.update(chunk)
                 output.flush(); os.fsync(output.fileno())

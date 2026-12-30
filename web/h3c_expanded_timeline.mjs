@@ -5,8 +5,8 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1595411cd3d7';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=52747198b1fb';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=17afc33f7ce8';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=09a020233a09';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=52bf62822740';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=18c2d35716db';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -91,9 +91,6 @@ const AUDIO_EXT_RE = /\.(wav|mp3|flac|ogg|m4a|aac|opus|aiff)$/i;
 const isAudioFile = (file) => Boolean(file) && (
   (typeof file.type === 'string' && file.type.startsWith('audio/'))
   || AUDIO_EXT_RE.test(String(file.name ?? ''))
-);
-const isJsonFile = (file) => Boolean(file) && (
-  file.type === 'application/json' || /\.json$/i.test(String(file.name ?? ''))
 );
 
 // 1. Valid H3 frame-grid lengths (17k+5 fresh, 17k continue) from model.limits stepping by model.GRID.
