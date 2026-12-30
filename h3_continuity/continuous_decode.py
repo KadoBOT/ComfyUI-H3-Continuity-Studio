@@ -393,107 +393,9 @@ def _iter_generic_vae_chunked(
 _DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
 
 
-def _coerce_nonneg_bytes(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if not math.isfinite(value):
-        return None
-    try:
-        num = int(value)
-    except (ValueError, OverflowError):
-        return None
-    return num if num >= 0 else None
-
-
-def _coerce_positive_bytes(value) -> int | None:
-    num = _coerce_nonneg_bytes(value)
-    return num if num is not None and num > 0 else None
-
-
 def _vae_vram_deduction_bytes(vae, device) -> int:
-    """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`.
-
-    - `vae_in_reclaimable`: bytes of `vae.patcher` that `vram_fit._comfy_reclaimable_bytes` actually added
-      (`lm.model_loaded_memory()` on `device` when not `is_dynamic()`, or `loaded_size()` when Aimdo VBARs
-      are enabled for a dynamic patcher). Untracked or non-Aimdo `is_dynamic()` patchers are excluded by
-      `_comfy_reclaimable_bytes`, so they contribute 0 and are not double-subtracted.
-    - `vae_still_to_load`: `max(0, model_size - loaded_size)` for VAE weights not yet resident on `device`
-      that `load_models_gpu` will allocate in addition to decode activations.
-    """
-    patcher = getattr(vae, "patcher", None)
-    if patcher is None:
-        return 0
-
-    if device is None:
-        try:
-            device = vram_fit._resolve_gpu_device(comfy.model_management, None)
-        except Exception:
-            device = None
-    else:
-        device = vram_fit.normalize_device(device)
-
-    is_dynamic = False
-    is_dyn_fn = getattr(patcher, "is_dynamic", None)
-    if callable(is_dyn_fn):
-        try:
-            is_dynamic = bool(is_dyn_fn())
-        except Exception:
-            is_dynamic = False
-
-    aimdo_enabled = False
-    if is_dynamic:
-        try:
-            import comfy.memory_management as memory_management
-
-            aimdo_enabled = bool(getattr(memory_management, "aimdo_enabled", False))
-        except Exception:
-            aimdo_enabled = False
-
-    clm_loaded = 0
-    try:
-        for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
-            if not vram_fit.devices_match(device, getattr(lm, "device", None)):
-                continue
-            if getattr(lm, "model", None) is not patcher:
-                continue
-            mem = _coerce_positive_bytes(lm.model_loaded_memory())
-            if mem is not None:
-                clm_loaded += mem
-    except Exception:
-        clm_loaded = 0
-
-    loaded_on_device: int | None = None
-    loaded_size_fn = getattr(patcher, "loaded_size", None)
-    if callable(loaded_size_fn):
-        if vram_fit.devices_match(device, getattr(patcher, "load_device", None)):
-            try:
-                loaded_on_device = _coerce_nonneg_bytes(loaded_size_fn())
-            except Exception:
-                loaded_on_device = None
-        else:
-            loaded_on_device = 0
-
-    effective_loaded = loaded_on_device if loaded_on_device is not None else clm_loaded
-
-    if not is_dynamic:
-        vae_in_reclaimable = clm_loaded
-    elif aimdo_enabled:
-        vae_in_reclaimable = effective_loaded
-    else:
-        vae_in_reclaimable = 0
-
-    model_size = 0
-    model_size_fn = getattr(patcher, "model_size", None)
-    if callable(model_size_fn):
-        try:
-            ms = _coerce_positive_bytes(model_size_fn())
-            if ms is not None:
-                model_size = ms
-        except Exception:
-            model_size = 0
-
-    vae_still_to_load = max(0, model_size - effective_loaded)
-    return vae_in_reclaimable + vae_still_to_load
+    """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`."""
+    return vram_fit.vae_vram_deduction_bytes(vae, device)
 
 
 def _prepare_vae_decode(
@@ -526,25 +428,7 @@ def _prepare_vae_decode(
 
 def _get_free_vram_bytes(device, *, vae=None) -> int:
     """Query reclaimable-aware free VRAM in bytes, reserving VAE weight headroom and falling back cleanly."""
-    try:
-        eff_info = vram_fit.effective_free_vram(device)
-    except Exception:
-        eff_info = None
-    if isinstance(eff_info, (tuple, list)) and len(eff_info) >= 1:
-        eff_bytes = _coerce_positive_bytes(eff_info[0])
-        if eff_bytes is not None:
-            vae_deduction = _vae_vram_deduction_bytes(vae, device) if vae is not None else 0
-            return max(1, eff_bytes - vae_deduction)
-
-    get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
-    if not callable(get_free_memory):
-        return _DEFAULT_FREE_VRAM_BYTES
-    try:
-        free = get_free_memory(device)
-    except Exception:
-        return _DEFAULT_FREE_VRAM_BYTES
-    free_bytes = _coerce_positive_bytes(free)
-    return free_bytes if free_bytes is not None else _DEFAULT_FREE_VRAM_BYTES
+    return vram_fit.vae_free_vram_bytes(device, vae=vae, default_bytes=_DEFAULT_FREE_VRAM_BYTES)
 
 
 def iter_video_vae_chunks(
@@ -803,6 +687,18 @@ def _timeline_non_latent_constructs(parsed, entries: list[dict]) -> list[str]:
         for i in selected_indices
     ):
         add("freeze")
+
+    if any(
+        abs(rules.clip_speed(parsed, i) - rules.DEFAULT_CLIP_SPEED) > 1e-6
+        for i in selected_indices
+    ):
+        add("speed")
+
+    if any(
+        rules.clip_reverse(parsed, i)
+        for i in selected_indices
+    ):
+        add("reverse")
 
     if any(
         i < len(parsed.source_take) and bool(parsed.source_take[i])
