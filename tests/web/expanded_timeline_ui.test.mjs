@@ -3009,6 +3009,161 @@ test('Bridge Composer playing preview prevents dual playback on L shuttle and ca
   }
 });
 
+test('Speed chip popover, clickable retime badge, and non-destructive retimed durIn trim', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+  try {
+    let undoSteps = 0;
+    const origUndoStep = editor.host.undoStep;
+    editor.host.undoStep = (...args) => {
+      undoSteps += 1;
+      return origUndoStep?.(...args);
+    };
+
+    // 1. Default unretimed clip shows 1× Speed chip and opens anchored Speed & reverse popover
+    et.openClipComposer(1); // c2
+    const c2Rendered = model.renderedFrames(editor.state, 1);
+    const c2OrigFrames = editor.state.boxes[1].frames;
+    const speedChip0 = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.ok(speedChip0, 'Speed chip is rendered next to duration chip');
+    assert.equal(speedChip0.textContent.trim(), '1×');
+    assert.equal(speedChip0.classList.contains('is-retimed'), false);
+    assert.equal(speedChip0.disabled, false);
+
+    speedChip0.click();
+    const pop = et.root.querySelector('[data-popover="speed-reverse"]');
+    assert.ok(pop, 'Speed & reverse popover opens from Speed chip');
+    const pitchIn = pop.querySelector('[data-speed-pitch="c2"]');
+    const resetBtn = pop.querySelector('[data-speed-reset="c2"]');
+    const readout = pop.querySelector('[data-speed-readout="c2"]');
+    assert.equal(pitchIn.disabled, true, 'Preserve pitch is disabled when speed is 1×');
+    assert.equal(resetBtn.disabled, true, 'Reset retime is disabled when unretimed');
+    assert.equal(readout.textContent, `Source ${model.seconds(c2Rendered)} s → On screen ${model.seconds(c2Rendered)} s`);
+
+    // 2. Selecting 2× preset updates model, clip badge, Speed chip, duration readout, and undo history without changing box.frames
+    const undoBefore = undoSteps;
+    pop.querySelector('[data-speed-preset="2"]').click();
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames, 'Speed preset does not mutate box.frames');
+    assert.ok(undoSteps > undoBefore, 'Speed preset records undoStep');
+    assert.equal(pitchIn.disabled, false, 'Preserve pitch enables when speed != 1×');
+    assert.equal(resetBtn.disabled, false, 'Reset retime enables when retimed');
+    assert.equal(
+      readout.textContent,
+      `Source ${model.seconds(c2Rendered)} s → On screen ${model.seconds(model.retimedFrames(c2Rendered, 2))} s`,
+    );
+
+    const speedChip2x = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.equal(speedChip2x.textContent.trim(), '2×');
+    assert.equal(speedChip2x.classList.contains('is-retimed'), true);
+
+    // Toggle Preserve pitch off & Reverse on
+    pitchIn.checked = false;
+    pitchIn.fire('change');
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+
+    const revIn = pop.querySelector('[data-speed-reverse="c2"]');
+    revIn.checked = true;
+    revIn.fire('change');
+    assert.equal(editor.state.boxes[1].reverse, true);
+    assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 2×');
+
+    // Custom speed input
+    const customIn = pop.querySelector('[data-speed-input="c2"]');
+    customIn.value = '0.5';
+    customIn.fire('change');
+    assert.equal(editor.state.boxes[1].speed, 0.5);
+    assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 0.5×');
+
+    // Escape closes popover and restores focus to live Speed chip
+    pop.dispatchEvent({ type: 'keydown', key: 'Escape', target: pop, preventDefault() {}, stopPropagation() {} });
+    assert.equal(et.root.querySelector('[data-popover="speed-reverse"]'), null, 'Escape closes Speed & reverse popover');
+    assert.equal(document.activeElement, et._composerEl.querySelector('[data-speed-clip="c2"]'), 'Escape restores focus to live Speed chip');
+
+    // 3. Editing durIn on reversed retimed clip trims trim_in backward from trim_out without deleting speed/reverse/pitch
+    const durInRev = et._composerEl.querySelector('[data-dur-input="c2"]');
+    assert.equal(durInRev.max, model.seconds(model.maxVisibleFramesByTrim(editor.state, 1)));
+    durInRev.value = '2.0'; // 48 vis frames * 0.5 = 24 source frames -> trim_in = c2Rendered - 24
+    durInRev.fire('change');
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames, 'Retimed durIn leaves box.frames intact');
+    assert.equal(editor.state.boxes[1].speed, 0.5, 'Retimed durIn preserves speed');
+    assert.equal(editor.state.boxes[1].reverse, true, 'Retimed durIn preserves reverse');
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false, 'Retimed durIn preserves audio_pitch_preserve');
+    assert.equal(editor.state.boxes[1].trim_in, c2Rendered - 24, 'Reversed retimed durIn adjusts trim_in backward from trim_out');
+
+    // Forward retimed durIn adjusts trim_out proportionally
+    model.setClipRetime(editor.state, 1, { speed: 2, reverse: false, audio_pitch_preserve: false });
+    model.trimClip(editor.state, 1, { trim_in: null, trim_out: null });
+    editor.commit();
+    const durInFwd = et._composerEl.querySelector('[data-dur-input="c2"]');
+    durInFwd.value = '1.0'; // 24 vis frames * 2 = 48 source frames -> trim_out = 48
+    durInFwd.fire('change');
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames);
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+    assert.equal(editor.state.boxes[1].trim_out, 48, 'Forward retimed durIn adjusts trim_out proportionally');
+
+    // 4. Clicking clip card purple retime badge selects clip, opens Floating Composer, and opens Speed & reverse popover
+    et.closeComposer();
+    const badgeBtn = et.root.querySelector('button[data-retime-badge="c2"]');
+    assert.ok(badgeBtn, 'Editable retimed clip card renders interactive button badge');
+    badgeBtn.click();
+    assert.equal(editor.selected, 1);
+    assert.equal(et._composerTarget?.boxId, 'c2');
+    const popFromBadge = et.root.querySelector('[data-popover="speed-reverse"]');
+    assert.ok(popFromBadge, 'Clicking clip card retime badge opens Speed & reverse popover');
+
+    // Reset retime clears badge and speed fields
+    popFromBadge.querySelector('[data-speed-reset="c2"]').click();
+    assert.equal(model.isClipRetimed(editor.state.boxes[1]), false);
+    assert.equal(et.root.querySelector('[data-retime-badge="c2"]'), null);
+    et._closeSubPopover();
+
+    // 5. Imported clip allows retiming while Rendered frames in More remains disabled
+    editor.state.boxes[0].imported = true;
+    editor.commit();
+    et.openClipComposer(0, null, null, { openMore: true });
+    const impSpeedChip = et._composerEl.querySelector('[data-speed-clip="c1"]');
+    assert.equal(impSpeedChip.disabled, false, 'Imported clip allows retiming via Speed chip');
+    assert.equal(et._composerEl.querySelector('[data-set-frames="c1"]').disabled, true, 'Imported clip keeps Rendered frames disabled');
+    impSpeedChip.click();
+    et.root.querySelector('[data-popover="speed-reverse"]').querySelector('[data-speed-preset="1.5"]').click();
+    assert.equal(editor.state.boxes[0].speed, 1.5);
+    et._closeSubPopover();
+
+    // 6. Freeze clip disables Speed chip
+    editor.state.boxes[0].imported = false;
+    editor.state.boxes[0].freeze = { source_take: 't1', source_frame: 0, frames: 48 };
+    editor.commit();
+    et.openClipComposer(0);
+    const freezeSpeedChip = et._composerEl.querySelector('[data-speed-clip="c1"]');
+    assert.equal(freezeSpeedChip.disabled, true, 'Freeze clip disables Speed chip');
+    assert.match(freezeSpeedChip.title, /freeze/i);
+
+    // 7. Read-only timeline disables Speed chip and renders non-interactive span retime badge
+    model.setClipRetime(editor.state, 1, { speed: 2 });
+    editor.state.requires = ['clip-edits-1', 'future-feature-99'];
+    editor.render();
+    et.openClipComposer(1);
+    const roSpeedChip = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.equal(roSpeedChip.disabled, true, 'Read-only timeline disables Speed chip');
+    assert.match(roSpeedChip.title, /read-only/i);
+    const roBadge = et.root.querySelector('[data-retime-badge="c2"]');
+    assert.ok(roBadge, 'Read-only timeline still displays retime badge');
+    assert.equal(roBadge.tagName, 'SPAN', 'Read-only timeline renders non-interactive span badge');
+  } finally {
+    editor.destroy();
+  }
+});
+
+
 
 
 
