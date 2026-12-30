@@ -1251,6 +1251,8 @@ test('PromptPresetsBar restores focus to searchInput after save and uses window-
 test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, tracks mode switches, and cleans up modal layers', async () => {
   installDom();
   const elementProto = Object.getPrototypeOf(document.createElement('div'));
+  const hasOwnFocus = Object.prototype.hasOwnProperty.call(elementProto, 'focus');
+  const origFocus = elementProto.focus;
   elementProto.focus = function focus() {
     globalThis.document.activeElement = this;
   };
@@ -1280,6 +1282,7 @@ test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, track
     return {prevented, stopped};
   };
 
+  let bar = null;
   try {
     const db = [
       {id: 'ws_1', title: 'Warm Sunset', builtin: false, fields: {style: '35mm'}},
@@ -1296,7 +1299,7 @@ test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, track
       applyPromptSpec: (nextSpec) => { clip.prompt_spec = nextSpec; return true; },
     };
 
-    const bar = new PromptPresetsBar(editor);
+    bar = new PromptPresetsBar(editor);
     bar.render();
     const {trigger, saveBtn, popover, searchInput, titleInput, cancelSaveBtn} = bar.els;
     const baseLayers = getActiveModalLayers().length;
@@ -1361,6 +1364,38 @@ test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, track
     assert.equal(getActiveModalLayers().length, baseLayers, 'applyPreset() must deactivate modal focus layer');
     assert.equal(document.activeElement, trigger, 'Keyboard Apply should restore focus to trigger');
 
+    // Toggle-closing via trigger or saveBtn restores focus to the clicked button
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    trigger.click();
+    assert.equal(bar._open, false);
+    assert.ok(document.activeElement === trigger, 'Toggle-closing browse via trigger should restore focus to trigger');
+
+    bar.open('save');
+    saveBtn.click();
+    assert.equal(bar._open, false);
+    assert.ok(document.activeElement === saveBtn, 'Toggle-closing save via saveBtn should restore focus to saveBtn');
+
+    // Escape after save -> read-only (saveBtn.disabled = true) falls back to trigger
+    bar.open('save');
+    editor.readOnly = ['future-feature'];
+    bar.render();
+    assert.equal(saveBtn.disabled, true);
+    dispatchDocCaptureKeydown('Escape');
+    assert.equal(bar._open, false);
+    assert.ok(document.activeElement === trigger, 'Escape when opener saveBtn becomes disabled should fall back to trigger');
+    editor.readOnly = [];
+    bar.render();
+    assert.equal(saveBtn.disabled, false);
+
+    // Escape when _opener is detached (isConnected: false) falls back to trigger
+    bar.open('save');
+    saveBtn.isConnected = false;
+    dispatchDocCaptureKeydown('Escape');
+    assert.equal(bar._open, false);
+    assert.ok(document.activeElement === trigger, 'Escape when opener is detached should fall back to trigger');
+    delete saveBtn.isConnected;
+
     // destroy() while open deactivates modal layer and detaches capture listeners
     bar.open('browse');
     assert.equal(getActiveModalLayers().length, baseLayers + 1);
@@ -1369,6 +1404,9 @@ test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, track
     assert.equal(docListeners.get('keydown:true')?.size ?? 0, 0, 'destroy() should remove all keydown capture listeners');
     assert.equal(docListeners.get('focusin:true')?.size ?? 0, 0, 'destroy() should remove all focusin capture listeners');
   } finally {
+    bar?.destroy();
+    if (hasOwnFocus) elementProto.focus = origFocus;
+    else delete elementProto.focus;
     globalThis.document.addEventListener = origAdd;
     globalThis.document.removeEventListener = origRemove;
   }

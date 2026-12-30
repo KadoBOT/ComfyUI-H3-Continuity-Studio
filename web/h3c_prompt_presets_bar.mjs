@@ -124,7 +124,7 @@ export class PromptPresetsBar {
     this._scopeTablist = null;
     this._focusManager = createModalFocusManager({
       container: () => this.els?.popover,
-      fallbackFocus: () => (this._opener && !this._opener.disabled ? this._opener : this.els?.trigger),
+      fallbackFocus: () => (this._opener && this._opener.isConnected !== false && !this._opener.disabled ? this._opener : this.els?.trigger),
     });
     this.els = this._build();
     this.root = this.els.root;
@@ -163,7 +163,7 @@ export class PromptPresetsBar {
     trigger.append(triggerLabel, triggerChevron);
     trigger.addEventListener('click', () => {
       if (this._open && this._mode === 'browse') {
-        this.close();
+        this.close({restoreFocus: true});
       } else {
         this.open('browse');
       }
@@ -172,7 +172,7 @@ export class PromptPresetsBar {
     const saveBtn = button('Save as preset', () => {
       if (this._isReadOnly()) return;
       if (this._open && this._mode === 'save') {
-        this.close();
+        this.close({restoreFocus: true});
       } else {
         this.open('save');
       }
@@ -408,7 +408,7 @@ export class PromptPresetsBar {
     this.refresh({force: mode === 'browse'});
     this._renderPopover();
     this._focusManager.activate({
-      previousFocus: this._opener,
+      previousFocus: null,
       initialFocus: mode === 'save' ? this.els.titleInput : this.els.searchInput,
     });
   }
