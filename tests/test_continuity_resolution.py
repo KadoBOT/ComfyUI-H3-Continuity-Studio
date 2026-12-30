@@ -1817,12 +1817,25 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             )
 
         # 3. Every BundledWeightSpec filename must match h3_continuity/learned_continuity.py constants.
+        wm_tree = ast.parse((h3_dir / "weights_manifest.py").read_text(encoding="utf-8"))
+        wm_constants = {}
+        for stmt in wm_tree.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                    wm_constants[stmt.targets[0].id] = stmt.value.value
         lc_tree = ast.parse((h3_dir / "learned_continuity.py").read_text(encoding="utf-8"))
         lc_constants = {}
         for stmt in lc_tree.body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
                 if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
                     lc_constants[stmt.targets[0].id] = stmt.value.value
+                elif (
+                    isinstance(stmt.value, ast.Attribute)
+                    and isinstance(stmt.value.value, ast.Name)
+                    and stmt.value.value.id == "weights_manifest"
+                    and stmt.value.attr in wm_constants
+                ):
+                    lc_constants[stmt.targets[0].id] = wm_constants[stmt.value.attr]
         for kind, spec in continuity_resolution.BUNDLED_WEIGHT_SPECS.items():
             self.assertEqual(
                 lc_constants.get(spec.filename_attr),
