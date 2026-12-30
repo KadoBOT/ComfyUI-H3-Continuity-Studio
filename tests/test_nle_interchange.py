@@ -40,11 +40,15 @@ audio_windows = _load_module("h3_continuity.audio_windows", "h3_continuity/audio
 cut_transitions = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
 nle_interchange = _load_module("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py")
 delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py")
-# Load pure-Python timeline rules for real rules.audio_box_spans() tests (stubbing store if numpy is absent)
+# Load pure-Python timeline rules for real rules.audio_box_spans() tests (stubbing store only if numpy/store is unavailable)
 if "h3_continuity.store" not in sys.modules:
-    _stub_store = types.ModuleType("h3_continuity.store")
-    _stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
-    sys.modules["h3_continuity.store"] = _stub_store
+    try:
+        import importlib as _importlib
+        _importlib.import_module("h3_continuity.store")
+    except Exception:
+        _stub_store = types.ModuleType("h3_continuity.store")
+        _stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+        sys.modules["h3_continuity.store"] = _stub_store
 for _mod_name, _rel_path in (
     ("h3_continuity.timed_text", "h3_continuity/timed_text.py"),
     ("h3_continuity.layers", "h3_continuity/layers.py"),
@@ -666,7 +670,7 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
         caps = delivery.probe_capabilities(force=True)
         self.assertIn("interchange_formats", caps)
         ids = [f["id"] for f in caps["interchange_formats"]]
-        self.assertEqual(ids, ["fcpxml", "edl"])
+        self.assertEqual(ids, ["fcpxml", "edl", "otio", "zip"])
         for fmt in caps["interchange_formats"]:
             self.assertTrue(fmt["available"])
             self.assertIn("extension", fmt)
@@ -2604,6 +2608,54 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             aud_clip = next(c for c in connected if c.attrib.get("lane") == "-1")
             self.assertEqual(aud_clip.attrib.get("audioRole"), "music")
             self.assertNotIn("role", aud_clip.attrib)
+
+    def test_export_interchange_supports_otio_and_zip_formats_atomically(self):
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest, soundtrack_clips = _multitrack_fixture(tmp)
+            soundtrack_clips[0]["volume_keyframes"] = [
+                {"t_sec": 0.0, "gain_db": -6.0},
+                {"t_sec": 2.0, "gain_db": 0.0},
+            ]
+            res_otio = nle_interchange.export_interchange(
+                str(tmp),
+                "multi_demo",
+                parsed,
+                manifest,
+                fmt="otio",
+                soundtrack_clips=soundtrack_clips,
+            )
+            self.assertEqual(res_otio["format"], "otio")
+            self.assertTrue(Path(res_otio["path"]).is_file())
+            otio_doc = json.loads(Path(res_otio["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(otio_doc["OTIO_SCHEMA"], "Timeline.1")
+            self.assertEqual(len([t for t in otio_doc["tracks"]["children"] if t["kind"] == "Video"]), 2)
+
+            res_zip = nle_interchange.export_interchange(
+                str(tmp),
+                "multi_demo",
+                parsed,
+                manifest,
+                fmt="zip",
+                soundtrack_clips=soundtrack_clips,
+                include_media=True,
+            )
+            self.assertEqual(res_zip["format"], "zip")
+            self.assertTrue(Path(res_zip["path"]).is_file())
+            self.assertEqual(res_zip["bundled_media_files"], 4)
+            with zipfile.ZipFile(res_zip["path"], "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("multi_demo.fcpxml", names)
+                self.assertIn("multi_demo.otio", names)
+                self.assertIn("multi_demo.edl", names)
+                self.assertIn("multi_demo.srt", names)
+                self.assertIn("media/manifest.json", names)
+                mp4_infos = [i for i in zf.infolist() if i.filename.startswith("media/") and i.filename.endswith(".mp4")]
+                wav_infos = [i for i in zf.infolist() if i.filename.startswith("media/") and i.filename.endswith(".wav")]
+                self.assertTrue(mp4_infos and all(i.compress_type == zipfile.ZIP_STORED for i in mp4_infos))
+                self.assertTrue(wav_infos and all(i.compress_type == zipfile.ZIP_DEFLATED for i in wav_infos))
 
 
 if __name__ == "__main__":

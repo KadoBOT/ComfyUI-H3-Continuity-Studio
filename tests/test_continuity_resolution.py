@@ -311,7 +311,7 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 "base": {"class_type": "UNETLoader", "inputs": {"unet_name": base_tag}},
                 "cont": {"class_type": "UNETLoader", "inputs": {"unet_name": cont_tag}},
                 "clip_node": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_tag}},
-                "stack_node": {"class_type": "LoraStacker", "inputs": {"tag": stack_tag}},
+                "stack_node": {"class_type": "LoraStacker", "inputs": {"lora_name_1": stack_tag, "lora_wt_1": 1.0}},
                 "tl": {"class_type": "H3C_Timeline", "inputs": {}},
                 "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
             }
@@ -1817,12 +1817,25 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             )
 
         # 3. Every BundledWeightSpec filename must match h3_continuity/learned_continuity.py constants.
+        wm_tree = ast.parse((h3_dir / "weights_manifest.py").read_text(encoding="utf-8"))
+        wm_constants = {}
+        for stmt in wm_tree.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                    wm_constants[stmt.targets[0].id] = stmt.value.value
         lc_tree = ast.parse((h3_dir / "learned_continuity.py").read_text(encoding="utf-8"))
         lc_constants = {}
         for stmt in lc_tree.body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
                 if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
                     lc_constants[stmt.targets[0].id] = stmt.value.value
+                elif (
+                    isinstance(stmt.value, ast.Attribute)
+                    and isinstance(stmt.value.value, ast.Name)
+                    and stmt.value.value.id == "weights_manifest"
+                    and stmt.value.attr in wm_constants
+                ):
+                    lc_constants[stmt.targets[0].id] = wm_constants[stmt.value.attr]
         for kind, spec in continuity_resolution.BUNDLED_WEIGHT_SPECS.items():
             self.assertEqual(
                 lc_constants.get(spec.filename_attr),
@@ -1920,6 +1933,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                 with (
                     mock.patch.object(continuity_resolution, path_fn_by_kind[kind], return_value=weight_file),
                     mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}),
+                    mock.patch.object(sys.modules["h3_continuity"], "protection", fake_prot_mod, create=True),
                 ):
                     h1 = _hash(prompt_dict, "target", outputs_map)
                     weight_file.write_bytes(f"{kind}-v2".encode() * 16)

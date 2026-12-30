@@ -177,6 +177,11 @@ def _find_axe_source() -> Path | None:
     candidates: list[Path] = []
     if os.environ.get("AXE_CORE_PATH"):
         candidates.append(Path(os.environ["AXE_CORE_PATH"]))
+    try:
+        import axe_playwright_python  # type: ignore
+        candidates.append(Path(axe_playwright_python.__file__).parent / "axe.min.js")
+    except ImportError:
+        pass
     candidates.extend([
         ROOT / "node_modules" / "axe-core" / "axe.min.js",
         Path("/tmp/axe-core-test/node_modules/axe-core/axe.min.js"),
@@ -425,7 +430,7 @@ def run_tests() -> None:
                     collected_links.add(href)
             _assert_no_overflow(page, "matrix tab desktop")
 
-            # 5. Tab 4 — MCP & Automation Builder (all 65 tools + client configurator)
+            # 5. Tab 4 — MCP & Automation Builder (all tools + client configurator)
             page.locator("#h3w-tab-mcp").click()
             assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in mcp tab"
