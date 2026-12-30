@@ -2315,13 +2315,56 @@ function makeCutAudioContext({withCurve = false} = {}) {
       this.state = 'running';
     }
     createGain() {
+      const events = [];
+      const makeNotSupported = (msg) => {
+        const err = new Error(msg);
+        err.name = 'NotSupportedError';
+        return err;
+      };
       const gainParam = {
         value: 1,
-        setValueAtTime(v) { this.value = v; },
-        cancelScheduledValues(t) { cancelCalls.push({node, t}); },
+        _events: events,
+        setValueAtTime(v, time = 0) {
+          const t = Number(time) || 0;
+          for (const ev of events) {
+            if (ev.type === 'curve' && t >= ev.startTime - 1e-9 && t < ev.endTime - 1e-9) {
+              throw makeNotSupported(`setValueAtTime(${t}) overlaps active setValueCurveAtTime([${ev.startTime}, ${ev.endTime}))`);
+            }
+          }
+          events.push({type: 'value', startTime: t, endTime: t});
+          this.value = v;
+        },
+        cancelScheduledValues(t) {
+          const cancelTime = Number(t) || 0;
+          cancelCalls.push({node, t: cancelTime});
+          for (let i = events.length - 1; i >= 0; i -= 1) {
+            if (events[i].startTime >= cancelTime - 1e-9) {
+              events.splice(i, 1);
+            }
+          }
+        },
         ...(withCurve ? {
           setValueCurveAtTime(values, startTime, duration) {
-            curveCalls.push({node, values: Array.from(values), startTime, duration});
+            const t0 = Number(startTime) || 0;
+            const dur = Number(duration) || 0;
+            const t1 = t0 + dur;
+            if (dur <= 0 || !values || values.length < 2) {
+              throw makeNotSupported('Invalid setValueCurveAtTime parameters');
+            }
+            for (const ev of events) {
+              if (ev.type === 'value') {
+                if (ev.startTime >= t0 - 1e-9 && ev.startTime < t1 - 1e-9) {
+                  throw makeNotSupported(`setValueCurveAtTime([${t0}, ${t1})) overlaps setValueAtTime(${ev.startTime})`);
+                }
+              } else if (ev.type === 'curve') {
+                if (!(t1 <= ev.startTime + 1e-9 || t0 >= ev.endTime - 1e-9)) {
+                  throw makeNotSupported(`setValueCurveAtTime([${t0}, ${t1})) overlaps curve [${ev.startTime}, ${ev.endTime})`);
+                }
+              }
+            }
+            events.push({type: 'curve', startTime: t0, endTime: t1});
+            this.value = values[0];
+            curveCalls.push({node, values: Array.from(values), startTime: t0, duration: dur});
           },
         } : {}),
       };
@@ -2841,6 +2884,314 @@ test('SequencePlayer live updatePlaylist updates cut transitions without reloadi
     globalThis.webkitAudioContext = prevWebkit;
     if (prevLocation === undefined) delete globalThis.location;
     else globalThis.location = prevLocation;
+    restoreClock();
+  }
+});
+
+test('SequencePlayer withCurve=true cancels active curves with t=0 on intra-fade seek and looped playRegion wrap', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext, curveCalls, cancelCalls} = makeCutAudioContext({withCurve: true});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+        {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+      ],
+      cut_transitions: [
+        // Pure crossfade 24f (1.0s) across cut at 2.0s -> [1.5s..2.5s)
+        {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 24},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 72}),
+        makeStatusBox('b', 'b.mp4', {frames: 72}),
+      ],
+    };
+    const player = new SequencePlayer(buildSequencePlaylist(state, status, viewUrl));
+    player.play();
+
+    // Seek into pre-cut fade at t = 1.6s (progress = 0.1, remDur = 0.9s)
+    player.seek(1.6);
+    assert.equal(curveCalls.length, 2, 'Initial intra-fade seek schedules curves on both slots without NotSupportedError');
+    assert.ok(Math.abs(curveCalls[0].duration - 0.9) < 1e-3);
+
+    // Advance AudioContext clock past curve startTime (1.0 -> 1.25) so cancelScheduledValues(now) would fail!
+    player._audioCtx.currentTime = 1.25;
+
+    // Same-segment seek to t = 1.8s (progress = 0.3, remDur = 0.7s) must cancel(0) and reschedule
+    const cancelsBefore = cancelCalls.length;
+    player.seek(1.8);
+    const newCancels = cancelCalls.slice(cancelsBefore);
+    assert.ok(newCancels.length >= 2 && newCancels.every((c) => c.t === 0), 'Must cancel active curves with cancelScheduledValues(0)');
+    assert.equal(curveCalls.length, 4, 'Same-segment intra-fade seek must reschedule curves');
+    assert.ok(Math.abs(curveCalls[2].duration - 0.7) < 1e-3);
+    assert.ok(Math.abs(curveCalls[2].startTime - 1.25) < 1e-6);
+
+    // Looped playRegion inside the same segment's fade [1.55s..1.90s)
+    player._audioCtx.currentTime = 1.5;
+    player.playRegion({start: 1.55, end: 1.90, loop: true});
+    const curvesAfterRegionStart = curveCalls.length;
+    assert.equal(curvesAfterRegionStart, 6);
+    assert.ok(Math.abs(curveCalls[4].duration - 0.95) < 1e-3);
+
+    // Advance active video to region end (1.90s) while AudioContext time has moved forward -> triggers loop wrap
+    player._audioCtx.currentTime = 1.85;
+    player._activeSlot().currentTime = 1.90;
+    stepRaf(16);
+    assert.equal(curveCalls.length, 8, 'Looped playRegion wrap inside fade must cancel and reschedule curves');
+    assert.ok(Math.abs(curveCalls[6].duration - 0.95) < 1e-3);
+    assert.ok(Math.abs(curveCalls[6].startTime - 1.85) < 1e-6);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
+test('buildSequencePlaylist enforces multi-track cutaway, active-bridge parity, adjacent cut clamping, and endProgress=0', async () => {
+  const {buildRaisedCosineCurve} = await import('../../web/h3c_sequence_player.mjs');
+
+  // 1. buildRaisedCosineCurve respects endProgress = 0 (does not coerce 0 -> 1)
+  const desc = buildRaisedCosineCurve(0.5, 0, 'in', 5);
+  assert.ok(Math.abs(desc[0] - 0.5) < 1e-6);
+  assert.ok(Math.abs(desc[desc.length - 1] - 0) < 1e-6);
+
+  // 2. Multi-track cutaway on V2 ending at Box B's seam must NOT inherit A->B's cut transition
+  const multiTrackState = {
+    version: 1,
+    tracks: [{id: 't0', name: 'Main'}, {id: 't1', name: 'B-Roll'}],
+    boxes: [
+      {id: 'a', frames: 48, exact: true, track: 't0', start: 0},
+      {id: 'b', frames: 48, exact: true, cut: true, track: 't0', start: 48},
+      {id: 'cutaway', frames: 24, exact: true, track: 't1', start: 24},
+    ],
+    cut_transitions: [
+      {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+    ],
+  };
+  const multiStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+      makeStatusBox('cutaway', 'cutaway.mp4', {frames: 24}),
+    ],
+  };
+  const multiPl = buildSequencePlaylist(multiTrackState, multiStatus, viewUrl);
+  // Segments are [a(0..24), cutaway(24..48), b(48..96)] -> cutaway->b is NOT tracks.previousIndex
+  assert.equal(multiPl.cutTransitions.length, 0, 'Track-1 cutaway ending at Box B seam must not get A->B cut transition');
+
+  // 3. Active pending or replace bridges exclude Box B from cut transitions; bypassed bridge does not
+  const bridgeBase = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 48, exact: true, cut: true},
+    ],
+    cut_transitions: [
+      {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+    ],
+  };
+  const bridgeStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 48}),
+    ],
+  };
+  const plPending = buildSequencePlaylist({
+    ...bridgeBase,
+    bridges: [{before: 'b', mode: 'insert', frames: 12}],
+  }, bridgeStatus, viewUrl);
+  assert.equal(plPending.cutTransitions.length, 0, 'Pending insert bridge must suppress cut transition on Box B');
+
+  const plReplace = buildSequencePlaylist({
+    ...bridgeBase,
+    bridges: [{before: 'b', mode: 'replace', frames: 12}],
+  }, bridgeStatus, viewUrl);
+  assert.equal(plReplace.cutTransitions.length, 0, 'Active replace bridge must suppress cut transition on Box B');
+
+  const plBypassBridge = buildSequencePlaylist({
+    ...bridgeBase,
+    bridges: [{before: 'b', mode: 'replace', frames: 12, bypass: true}],
+  }, bridgeStatus, viewUrl);
+  assert.equal(plBypassBridge.cutTransitions.length, 1, 'Bypassed bridge must allow cut transition on Box B');
+
+  // 4. Adjacent overlapping L-cut + J-cut on a short middle clip clamp against shifted boundaries
+  const overlapState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+      {id: 'b', frames: 24, exact: true, cut: true}, // Short 1.0s middle clip
+      {id: 'c', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+    ],
+    cut_transitions: [
+      // L-cut +18f (0.75s) into B (cut at 2.0s -> audioCut at 2.75s)
+      {before: 'b', type: 'none', frames: 0, audio_offset: 18, audio_crossfade: 12},
+      // J-cut -18f (-0.75s) into C (cut at 3.0s -> only 0.25s left after 2.75s!)
+      {before: 'c', type: 'none', frames: 0, audio_offset: -18, audio_crossfade: 12},
+    ],
+  };
+  const overlapStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 72}),
+      makeStatusBox('b', 'b.mp4', {frames: 24}),
+      makeStatusBox('c', 'c.mp4', {frames: 72}),
+    ],
+  };
+  const overlapPl = buildSequencePlaylist(overlapState, overlapStatus, viewUrl);
+  assert.equal(overlapPl.cutTransitions.length, 2);
+  const [trAB, trBC] = overlapPl.cutTransitions;
+  assert.ok(trBC.audioCutSec >= trAB.audioCutSec - 1e-6, 'Second cut must not cross previous shifted cut boundary');
+  assert.ok(trAB.fadeEndSec <= trBC.audioCutSec + 1e-6, 'First fade must not cross second shifted cut boundary');
+  assert.ok(trBC.fadeStartSec >= trAB.audioCutSec - 1e-6, 'Second fade must not cross first shifted cut boundary');
+});
+
+test('SequencePlayer guards zero-tail-handle L-cut at EOF, resyncs playing standby drift, avoids premature Clip C preload on seek, handles retimed/reversed clips, and supports release() reuse', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    // 1. Zero-tail-handle L-cut must NOT call safePlay(standby) at EOF (which would restart Clip A from 0.0s)
+    const zeroTailState = {
+      version: 1,
+      boxes: [
+        // Untrimmed 48f clip -> sourceEndSec === sourceDurationSec === 2.0s (0 tail handle)
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 48, exact: true, cut: true},
+        {id: 'c', frames: 48, exact: true, cut: true},
+      ],
+      cut_transitions: [
+        {before: 'b', type: 'none', frames: 0, audio_offset: 12, audio_crossfade: 8},
+      ],
+    };
+    const zeroTailStatus = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 48}),
+        makeStatusBox('c', 'c.mp4', {frames: 48}),
+      ],
+    };
+    const zPlayer = new SequencePlayer(buildSequencePlaylist(zeroTailState, zeroTailStatus, viewUrl));
+    zPlayer.play();
+    const playCallsBeforeSeek = new Map(zPlayer._slots.map((s) => [s, s.playCalls]));
+    // Seek directly into post-cut L-cut window on Clip B (t = 2.2s)
+    zPlayer.seek(2.2);
+    const zActive = zPlayer._activeSlot();
+    const zStandby = zPlayer._standbySlot();
+    assert.equal(zActive.getAttribute('src'), '/view/b.mp4');
+    assert.equal(zStandby.getAttribute('src'), '/view/a.mp4');
+    assert.equal(zStandby.paused, true, 'Zero-tail-handle L-cut standby must stay paused at EOF');
+    assert.equal(zStandby.playCalls, playCallsBeforeSeek.get(zStandby), 'Must never call play() on standby at EOF');
+    assert.equal(zPlayer._videoNodes.get(zStandby).gainNode.gain.value, 0, 'EOF standby gain must be 0');
+    // Stepping rAF inside the L-cut window must keep standby paused and never call play() at EOF
+    zActive.readyState = 4;
+    zActive.currentTime = 0.25;
+    stepRaf(16);
+    assert.equal(zStandby.paused, true, 'Zero-tail-handle L-cut standby must remain paused during playback');
+    assert.equal(zStandby.playCalls, playCallsBeforeSeek.get(zStandby), 'Must never call play() on standby at EOF during rAF');
+    // Also verify Clip C was NEVER needlessly preloaded during _seekInternal
+    assert.ok(!zStandby.srcHistory.includes('/view/c.mp4'), 'Seeking into L-cut tail must not preload Clip C first');
+    zPlayer.destroy();
+
+    // 2. Playing standby drift resync (paused === false, !seeking, readyState >= 2)
+    const driftState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+      ],
+      cut_transitions: [
+        {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+      ],
+    };
+    const driftStatus = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 72}),
+      ],
+    };
+    const dPlayer = new SequencePlayer(buildSequencePlaylist(driftState, driftStatus, viewUrl));
+    dPlayer.play();
+    dPlayer.seek(1.5); // Inside J-cut pre-cut window -> standby playing Clip B at 0.5s
+    const dActive = dPlayer._activeSlot();
+    const dStandby = dPlayer._standbySlot();
+    assert.equal(dStandby.paused, false);
+    dActive.readyState = 4;
+    dStandby.readyState = 4;
+    dStandby.seeking = false;
+    // Simulate standby stalling/drifting by 0.25s (> CUT_AUDIO_DRIFT_SEC) while playing
+    dActive.currentTime = 1.6; // expected standby source = 0.6s
+    dStandby.currentTime = 0.35;
+    stepRaf(16);
+    assert.ok(Math.abs(dStandby.currentTime - 0.6) < 1e-3, 'Playing standby must be resynced when drift exceeds threshold');
+    // If standby is seeking, do not yank currentTime
+    dStandby.seeking = true;
+    dActive.currentTime = 1.7;
+    dStandby.currentTime = 0.35;
+    stepRaf(16);
+    assert.equal(dStandby.currentTime, 0.35, 'Must not resync standby while seeking');
+    dPlayer.destroy();
+
+    // 3. Retimed (speed = 2.0) and reversed (reverse = true) clips
+    const retimeState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        // 96f source at 2x speed, trim_in 24 -> 36f visible, 12f effective head handle
+        {id: 'b', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 96, speed: 2.0},
+        // Reversed clip C
+        {id: 'c', frames: 48, exact: true, cut: true, reverse: true},
+      ],
+      cut_transitions: [
+        {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+        {before: 'c', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+      ],
+    };
+    const retimeStatus = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 96}),
+        makeStatusBox('c', 'c.mp4', {frames: 48}),
+      ],
+    };
+    const rPl = buildSequencePlaylist(retimeState, retimeStatus, viewUrl);
+    const rPlayer = new SequencePlayer(rPl);
+    rPlayer.play();
+    // Seek into retimed J-cut pre-cut window at t = 1.75s (0.25s before cut at 2.0s)
+    // Clip B sourceStartSec = 1.0, speed = 2.0 -> 1.0 + (-0.25) * 2.0 = 0.5s
+    rPlayer.seek(1.75);
+    assert.equal(rPlayer._standbySlot().getAttribute('src'), '/view/b.mp4');
+    assert.equal(rPlayer._standbySlot().playbackRate, 2.0);
+    assert.ok(Math.abs(rPlayer._standbySlot().currentTime - 0.5) < 1e-3);
+    // Seeking into reversed Clip C boundary must skip dual-deck transition cleanly
+    const cCut = rPl.segments[2].outputStartSec;
+    rPlayer.seek(cCut - 0.1);
+    assert.equal(rPlayer._standbySlot().paused, true, 'Reversed clip boundary must not start standby early');
+
+    // 4. release() reuse: after release(), play() + seek() re-arms cut transitions cleanly
+    rPlayer.release();
+    assert.equal(rPlayer._activeIndex, -1);
+    rPlayer.play();
+    rPlayer.seek(1.75);
+    assert.equal(rPlayer._standbySlot().getAttribute('src'), '/view/b.mp4');
+    assert.equal(rPlayer._standbySlot().paused, false, 'Cut transition scheduling must resume cleanly after release()');
+    rPlayer.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
     restoreClock();
   }
 });
