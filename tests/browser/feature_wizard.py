@@ -164,6 +164,60 @@ def _assert_primary_hover_contrast(page, label: str, min_ratio: float = 4.5) -> 
     assert res["ratio"] >= min_ratio, f"Low primary button hover contrast at {label}: {res}"
 
 
+def _assert_links_contrast(page, label: str, min_ratio: float = 4.5, expected_min: int = 1) -> None:
+    results = page.locator("#h3-wizard-root a:not(.h3w-btn):visible").evaluate_all(_CONTRAST_JS)
+    assert len(results) >= expected_min, (
+        f"Expected at least {expected_min} visible non-button links at {label}, got {len(results)}"
+    )
+    low = [r for r in results if r["ratio"] < min_ratio]
+    assert not low, f"Low link contrast at {label} (< {min_ratio}:1): {low}"
+
+
+def _find_axe_source() -> Path | None:
+    candidates: list[Path] = []
+    if os.environ.get("AXE_CORE_PATH"):
+        candidates.append(Path(os.environ["AXE_CORE_PATH"]))
+    candidates.extend([
+        ROOT / "node_modules" / "axe-core" / "axe.min.js",
+        Path("/tmp/axe-core-test/node_modules/axe-core/axe.min.js"),
+    ])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _run_axe_contrast(page, axe_source: Path | None, selector: str = "#h3-wizard-root") -> list[dict]:
+    if axe_source is None:
+        return []
+    has_axe = page.evaluate("() => Boolean(window.axe)")
+    if not has_axe:
+        page.add_script_tag(content=axe_source.read_text(encoding="utf-8"))
+    return page.evaluate(
+        """async (sel) => {
+          const res = await window.axe.run(
+            { include: [[sel]] },
+            { runOnly: { type: 'rule', values: ['color-contrast'] } }
+          );
+          return res.violations.map(v => ({
+            id: v.id,
+            impact: v.impact,
+            nodes: v.nodes.map(n => ({
+              target: n.target,
+              html: n.html.slice(0, 180),
+              summary: n.failureSummary,
+            })),
+          }));
+        }""",
+        selector,
+    )
+
+
+def _assert_axe_contrast(page, axe_source: Path | None, label: str, selector: str = "#h3-wizard-root") -> None:
+    violations = _run_axe_contrast(page, axe_source, selector=selector)
+    assert not violations, f"axe-core color-contrast violations at {label}: {json.dumps(violations, indent=2)}"
+
+
 def _assert_scrollable_regions_focusable(page, selector: str, expected_min: int, label: str) -> None:
     regions = page.locator(selector).evaluate_all(
         """els => els.map(el => ({
@@ -331,10 +385,12 @@ def run_tests() -> None:
             assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
             assert "H3C_Timeline" in page.locator('[data-node-detail="true"]').inner_text()
 
-            # 3. Tab 2 — All 25 Custom Nodes Explorer
+            # 3. Tab 2 — All Custom Nodes Explorer
+            expected_nodes = len(catalog["nodes"])
+            expected_continuity = sum(1 for n in catalog["nodes"] if n["stage"] == "continuity")
             node_rows = page.locator('[data-node-list="true"] button.h3w-item-row')
-            assert node_rows.count() == 25, f"Expected 25 node rows, got {node_rows.count()}"
-            for idx in range(25):
+            assert node_rows.count() == expected_nodes, f"Expected {expected_nodes} node rows, got {node_rows.count()}"
+            for idx in range(expected_nodes):
                 row = node_rows.nth(idx)
                 node_id = row.get_attribute("data-node-id")
                 row.click()
@@ -346,13 +402,13 @@ def run_tests() -> None:
 
             # Stage filter + search
             page.locator('button.h3w-chip[data-stage="continuity"]').click()
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 6
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == expected_continuity
             page.locator('button.h3w-chip[data-stage="all"]').click()
             search_nodes = page.locator('input[aria-label="Search custom nodes"]')
             search_nodes.fill("ContinuityProtection")
             assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 1
             search_nodes.fill("")
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 25
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == expected_nodes
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in nodes tab"
             _assert_no_overflow(page, "nodes tab desktop")
 
@@ -380,10 +436,12 @@ def run_tests() -> None:
             page.locator("#h3w-studio-url").fill("https://studio.example.com/comfy")
             assert "https://studio.example.com/comfy" in page.locator('[data-mcp-snippet="true"]').inner_text()
 
+            expected_tools = len(catalog["tools"])
+            expected_timeline_tools = sum(1 for t in catalog["tools"] if t["category"] == "timeline")
             tool_rows = page.locator('[data-tool-list="true"] button.h3w-item-row')
-            assert tool_rows.count() == 65, f"Expected 65 MCP tool rows, got {tool_rows.count()}"
+            assert tool_rows.count() == expected_tools, f"Expected {expected_tools} MCP tool rows, got {tool_rows.count()}"
             page.locator('button.h3w-chip[data-cat="timeline"]').click()
-            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 7
+            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == expected_timeline_tools
             page.locator('button.h3w-chip[data-cat="all"]').click()
             tool_search = page.locator('input[aria-label="Filter MCP tools"]')
             tool_search.fill("h3_timeline_edit")
@@ -420,13 +478,15 @@ def run_tests() -> None:
             assert page.locator("#h3w-tab-matrix").get_attribute("aria-selected") == "true"
             assert page.locator('button.h3w-chip[data-scenario-id="locked_music_cut"]').get_attribute("aria-pressed") == "true"
 
-            # 7b. Theme compatibility (MkDocs Material default vs slate) & badge/hover contrast
+            # 7b. Theme compatibility (MkDocs Material default vs slate) & badge/link/hover contrast
             page.goto(f"{wizard_url}#tab=guided", wait_until="networkidle")
+            first_matrix_scen = catalog["matrix"]["scenarios"][0]["id"]
             for scheme in ("default", "slate"):
                 page.evaluate(f"document.body.setAttribute('data-md-color-scheme', '{scheme}')")
                 page.locator("#h3w-tab-guided").click()
                 page.locator('button.h3w-step-btn[data-step="1"]').click()
                 _assert_badges_contrast(page, f"guided step 1 ({scheme})")
+                _assert_links_contrast(page, f"guided step 1 links ({scheme})")
                 _assert_primary_hover_contrast(page, f"guided step 1 ({scheme})")
                 page.locator('button.h3w-step-btn[data-step="2"]').click()
                 _assert_badges_contrast(page, f"guided step 2 ({scheme})")
@@ -435,6 +495,12 @@ def run_tests() -> None:
                 page.locator("#h3w-tab-nodes").click()
                 _assert_badges_contrast(page, f"nodes ({scheme})")
                 _assert_primary_hover_contrast(page, f"nodes ({scheme})")
+                page.locator("#h3w-tab-matrix").click()
+                scen_chip = page.locator(f'button.h3w-chip[data-scenario-id="{first_matrix_scen}"]')
+                if scen_chip.get_attribute("aria-pressed") != "true":
+                    scen_chip.click()
+                assert page.locator("tr.is-highlighted").count() == 3
+                _assert_links_contrast(page, f"matrix links ({scheme})", expected_min=15)
                 page.locator("#h3w-tab-mcp").click()
                 _assert_badges_contrast(page, f"mcp ({scheme})")
 
@@ -443,6 +509,19 @@ def run_tests() -> None:
             page.evaluate("document.body.setAttribute('data-md-color-scheme', 'slate')")
             bg_dark = page.locator("#h3-wizard-root").evaluate("el => getComputedStyle(el).backgroundColor")
             assert bg_light != bg_dark, f"Expected distinct light/dark wizard backgrounds, got {bg_light} == {bg_dark}"
+
+            # 7b-2. Slate-mode axe-core color-contrast audit across all four wizard tabs
+            axe_source = _find_axe_source()
+            if axe_source is not None:
+                page.evaluate("document.body.setAttribute('data-md-color-scheme', 'slate')")
+                for tab_id in ("guided", "nodes", "matrix", "mcp"):
+                    page.locator(f"#h3w-tab-{tab_id}").click()
+                    if tab_id == "matrix":
+                        scen_chip = page.locator(f'button.h3w-chip[data-scenario-id="{first_matrix_scen}"]')
+                        if scen_chip.get_attribute("aria-pressed") != "true":
+                            scen_chip.click()
+                        assert page.locator("tr.is-highlighted").count() == 3
+                    _assert_axe_contrast(page, axe_source, f"slate {tab_id} tab")
 
             # 7c. Focusable scrollable regions (.h3w-table-wrap and .h3w-pre)
             page.goto(f"{wizard_url}#tab=nodes&node=H3C_Timeline", wait_until="networkidle")
@@ -543,9 +622,10 @@ def run_tests() -> None:
         assert not console_errors, f"Console errors observed: {console_errors}"
         assert not page_errors, f"Page errors observed: {page_errors}"
         assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
+        axe_status = f"slate axe-core 4-tab audit ({axe_source})" if axe_source is not None else "axe-core not installed (skipped)"
         print(
-            f"PASS: feature_wizard.py verified 25 nodes, 65 MCP tools, all 6 goals, "
-            f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
+            f"PASS: feature_wizard.py verified {expected_nodes} nodes, {expected_tools} MCP tools, all {len(catalog['guided']['goals'])} goals, "
+            f"hash deep links, desktop+mobile zero overflow, {axe_status}, and {len(collected_links)} guide links."
         )
     finally:
         server.shutdown()
