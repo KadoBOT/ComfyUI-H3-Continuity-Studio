@@ -1667,6 +1667,93 @@ class LearnedContinuityTests(unittest.TestCase):
                 proj.refresh_pinv(0.75)
         self.assertAlmostEqual(proj.ridge_lambda, 0.2, places=6)
 
+    def test_sidecar_lora_prefers_pre_aug_denoise_mask_and_falls_back_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp))
+            t_tok, frame_rows = 10, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(313)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+
+            pre_aug_mask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            pre_aug_mask[:, :, :3] = 0.0
+
+            # Simulate low-sigma tail_noise_aug raising token 0 above 0.5 while token 1-2 stay < 0.5.
+            aug_mask = pre_aug_mask.clone()
+            aug_mask[:, :, 0] = 0.72
+            aug_mask[:, :, 1] = 0.35
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+
+            with torch.no_grad():
+                clean_out = dm(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+                expected_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=pre_aug_mask, t_tok=t_tok, frame_rows=frame_rows
+                )
+                self.assertGreater(float((expected_out - clean_out).abs().max().item()), 1e-5)
+
+                # Without h3c_pre_aug_denoise_mask, aug_mask causes c_tok == 0 and exits early.
+                without_key_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=aug_mask, t_tok=t_tok, frame_rows=frame_rows
+                )
+                self.assertTrue(torch.equal(without_key_out, clean_out))
+
+                # With h3c_pre_aug_denoise_mask, _SidecarLoRARunner recovers c_tok == 3 and matches expected_out.
+                with_key_out = hooked(
+                    x,
+                    t_step,
+                    ctx,
+                    transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: pre_aug_mask},
+                    denoise_mask=aug_mask,
+                    t_tok=t_tok,
+                    frame_rows=frame_rows,
+                )
+                self.assertTrue(torch.allclose(with_key_out, expected_out, atol=1e-6))
+
+                # Invalid or absent h3c_pre_aug_denoise_mask values fall back cleanly to denoise_mask.
+                for bad_val in (None, "not-a-tensor", 42, torch.zeros(t_tok, 2), torch.zeros(1, 1, 0, 2, 2)):
+                    fallback_out = hooked(
+                        x,
+                        t_step,
+                        ctx,
+                        transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: bad_val},
+                        denoise_mask=pre_aug_mask,
+                        t_tok=t_tok,
+                        frame_rows=frame_rows,
+                    )
+                    self.assertTrue(torch.allclose(fallback_out, expected_out, atol=1e-6))
+
+                # Clip 1 (all-ones) and fully frozen (all-zeros) stay strict no-ops with zero hook registrations.
+                orig_reg_hook = nn.Module.register_forward_hook
+                reg_count = 0
+
+                def _counting_reg_hook(mod_self, *args, **kwargs):
+                    nonlocal reg_count
+                    reg_count += 1
+                    return orig_reg_hook(mod_self, *args, **kwargs)
+
+                with mock.patch.object(nn.Module, "register_forward_hook", _counting_reg_hook):
+                    for noop_mask in (torch.ones(1, 1, t_tok, 2, 2), torch.zeros(1, 1, t_tok, 2, 2)):
+                        out_direct = hooked(
+                            x, t_step, ctx, transformer_options={}, denoise_mask=noop_mask, t_tok=t_tok, frame_rows=frame_rows
+                        )
+                        out_via_opt = hooked(
+                            x,
+                            t_step,
+                            ctx,
+                            transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: noop_mask},
+                            denoise_mask=pre_aug_mask,
+                            t_tok=t_tok,
+                            frame_rows=frame_rows,
+                        )
+                        self.assertTrue(torch.equal(out_direct, clean_out))
+                        self.assertTrue(torch.equal(out_via_opt, clean_out))
+                self.assertEqual(reg_count, 0)
+
     def test_seam_latent_polish_preserves_spatially_locked_pixels_and_receipt(self) -> None:
         """H3C_SeamLatentPolish must keep vm == 0 spatially locked pixels bit-identical (max_abs_diff == 0.0)."""
         from comfy.nested_tensor import NestedTensor

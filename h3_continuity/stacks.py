@@ -31,7 +31,7 @@ from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
-STACK_FORMAT_VERSION = 2
+STACK_FORMAT_VERSION = 3
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -1628,8 +1628,9 @@ def _sound(
             base_sr = base_entry.get("audio_sample_rate")
             base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
+            main_ctx = int(main_entry.get("context_frames") or 0)
             base_ctx = int(base_entry.get("context_frames") or 0)
-            base_origin = _patch_origin_frame(base_entry)
+            base_origin = _patch_origin_frame(base_entry, base_context_frames=main_ctx)
             s0 = timing.sample_at_frame(base_ctx, base_sr)
             want = timing.sample_at_frame(played, base_sr)
             if base_origin > 0:
@@ -1694,14 +1695,14 @@ def _sound(
 
     if keep_context and trim_in == 0 and float(speed) == 1.0 and not reverse and sound is not None:
         main_ctx = int(main_entry.get("context_frames") or 0)
-        if main_ctx > 0 and _patch_origin_frame(main_entry) == 0:
+        if main_ctx > 0 and _patch_origin_frame(main_entry, base_context_frames=main_ctx) == 0:
             wave, sr = sound
             prefix_len = timing.sample_at_frame(main_ctx, sr)
             use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
             if use_base_prefix and base_wave is None and base_sr:
                 base_wave = store.load_waveform(base_dir, base_entry)
             base_ctx = int(base_entry.get("context_frames") or 0)
-            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry, base_context_frames=main_ctx) == 0:
                 lead = base_wave.float().cpu()
                 if int(base_sr) != sr:
                     import comfy.audio
@@ -1738,10 +1739,31 @@ def _incoming_video_intact(main_entry, clip_id, trim_in, freeze, fast, visual_pa
     return True
 
 
-def _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches=()):
-    """True when the stack preserves the base segment's incoming carried audio boundary."""
+def _incoming_audio_intact(
+    clip_id,
+    incoming_video_intact,
+    switch,
+    active_patches=(),
+    *,
+    eff_audio=None,
+    out_ctx=None,
+    base_context_frames=0,
+):
+    """True when the stack preserves the effective audio entry's incoming carried audio boundary."""
     if not incoming_video_intact:
         return False
+    if out_ctx is not None and int(out_ctx) <= 0:
+        return False
+    if eff_audio is not None:
+        req_ctx = int(out_ctx) if out_ctx is not None else 0
+        if req_ctx <= 0:
+            return False
+        if not eff_audio.get("carried_audio"):
+            return False
+        if int(eff_audio.get("context_frames") or 0) < req_ctx:
+            return False
+        if _patch_origin_frame(eff_audio, base_context_frames=base_context_frames) != 0:
+            return False
     if switch is not None and switch.get("sound") not in ("screen", clip_id):
         return False
     if any(
@@ -1754,14 +1776,40 @@ def _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patche
     return True
 
 
-def _tail_intact(main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch, *, retimed=False):
-    """True when the clip tail is untrimmed and unedited so outgoing clips keep 40 Hz tick alignment."""
+def _video_tail_intact(main_entry, played, trim_end, freeze, fast, visual_patches, switch, *, retimed=False):
+    """True when the clip video tail is untrimmed and unedited so outgoing clips keep video overlap lineage."""
     if freeze is not None or fast is not None or trim_end != played or retimed:
         return False
     if _patch_origin_frame(main_entry) != 0:
         return False
     tail_frame = float(max(0, played - 1))
     if any(_patch_weight(p, tail_frame) > 0.0 for p, _, _ in visual_patches):
+        return False
+    if switch is not None and any(layers.weight(switch, cut, tail_frame) > 0 for cut in switch.get("cuts", [])):
+        return False
+    return True
+
+
+def _audio_tail_intact(
+    eff_audio,
+    clip_id,
+    played,
+    trim_end,
+    freeze,
+    active_patches,
+    switch,
+    *,
+    retimed=False,
+    base_context_frames=0,
+):
+    """True when the effective audio tail is untrimmed and unedited so outgoing clips keep 40 Hz tick alignment."""
+    if not isinstance(eff_audio, dict):
+        return False
+    if freeze is not None or trim_end != played or retimed:
+        return False
+    if _patch_origin_frame(eff_audio, base_context_frames=base_context_frames) != 0:
+        return False
+    if ("played" in eff_audio or "frames" in eff_audio) and store.played_frames(eff_audio) != played:
         return False
     if any(
         normalize_audio_mode(p.get("audio_mode")) != "keep_original" and int(p.get("out_frame") or 0) >= played
@@ -1771,7 +1819,8 @@ def _tail_intact(main_entry, clip_id, played, trim_end, freeze, fast, visual_pat
     if switch is not None:
         if switch.get("sound") not in ("screen", clip_id):
             return False
-        if any(layers.weight(switch, cut, tail_frame) > 0 for cut in switch.get("cuts", [])):
+        tail_frame = float(max(0, played - 1))
+        if switch.get("sound") == "screen" and any(layers.weight(switch, cut, tail_frame) > 0 for cut in switch.get("cuts", [])):
             return False
     return True
 
@@ -1805,9 +1854,17 @@ def _apply_continuity_metadata(
     trim_in,
     out_ctx,
     incoming_audio_intact,
-    tail_intact,
+    tail_intact=False,
+    *,
+    video_tail_intact=None,
+    audio_tail_intact=None,
+    audio_entry=None,
 ):
-    """Populate incoming continuity fields, overlap sidecar metadata, and outgoing tail alignment fields."""
+    """Populate incoming continuity fields, overlap sidecar metadata, and split video/audio outgoing tail lineage."""
+    v_tail_intact = bool(tail_intact) if video_tail_intact is None else bool(video_tail_intact)
+    a_tail_intact = bool(tail_intact) if audio_tail_intact is None else bool(audio_tail_intact)
+    eff_audio = audio_entry if isinstance(audio_entry, dict) else main_entry
+
     out_entry["context_frames"] = out_ctx
     out_entry["frames"] = out_ctx + visible
     out_entry["played"] = visible
@@ -1815,20 +1872,32 @@ def _apply_continuity_metadata(
         if main_entry.get("carried_from"):
             out_entry["carried_from"] = main_entry["carried_from"]
         if incoming_audio_intact:
-            if main_entry.get("carried_audio"):
-                out_entry["carried_audio"] = bool(main_entry["carried_audio"])
-            if main_entry.get("audio_pin") is not None:
-                out_entry["audio_pin"] = copy.deepcopy(main_entry["audio_pin"])
+            if eff_audio.get("carried_audio"):
+                out_entry["carried_audio"] = bool(eff_audio["carried_audio"])
+            if eff_audio.get("audio_pin") is not None:
+                out_entry["audio_pin"] = copy.deepcopy(eff_audio["audio_pin"])
+            audio_cf = eff_audio.get("audio_carried_from") or eff_audio.get("carried_from")
+            if audio_cf:
+                out_entry["audio_carried_from"] = audio_cf
         overlap_meta = _stack_overlap_meta(folder, base_dir, main_entry)
         if overlap_meta is not None:
             out_entry["video"]["overlap"] = overlap_meta
-    if tail_intact and main_entry.get("created") and main_entry.get("frames"):
+    if v_tail_intact and main_entry.get("created") and main_entry.get("frames"):
         out_entry["base_created"] = main_entry["created"]
         out_entry["base_frames"] = int(main_entry["frames"])
         base_ctx = int(main_entry.get("context_frames") or 0)
         offset_frames = (base_ctx - out_ctx) + int(trim_in or 0)
         if offset_frames > 0:
             out_entry["base_offset_frames"] = offset_frames
+    if a_tail_intact and eff_audio.get("created") and eff_audio.get("frames"):
+        out_entry["audio_base_created"] = eff_audio["created"]
+        out_entry["audio_base_frames"] = int(eff_audio["frames"])
+        audio_base_ctx = int(eff_audio.get("context_frames") or 0)
+        audio_offset_frames = (audio_base_ctx - out_ctx) + int(trim_in or 0)
+        if audio_offset_frames != 0:
+            out_entry["audio_base_offset_frames"] = audio_offset_frames
+    elif v_tail_intact:
+        out_entry["audio_tail_intact"] = False
 
 
 def _single_pass_patch(timeline, index, switch, active_patches, played):
@@ -1907,13 +1976,51 @@ def build(
         for p, pd, pe in active_patches
         if p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
     ]
+    if freeze is None and switch is None:
+        audio_pair = _resolve_audio_base_entry(
+            folder, timeline, manifest, index, base_pair=(base_dir, main_entry)
+        )
+        audio_override = (
+            audio_pair
+            if audio_pair is not None and (audio_pair[1] is not main_entry or audio_pair[0] != base_dir)
+            else None
+        )
+        if audio_override is not None:
+            ao_dir, ao_entry = audio_override
+            ao_sr = ao_entry.get("audio_sample_rate")
+            if not ao_sr or store.load_waveform(ao_dir, ao_entry) is None:
+                audio_override = None
+    else:
+        audio_override = None
+    eff_audio = audio_override[1] if audio_override is not None else main_entry
+
+    base_ctx = int(main_entry.get("context_frames") or 0)
     incoming_video_intact = _incoming_video_intact(
         main_entry, clip_id, trim_in, freeze, fast, visual_patches, switch, retimed=retimed
     )
-    incoming_audio_intact = _incoming_audio_intact(clip_id, incoming_video_intact, switch, active_patches)
-    out_ctx = int(main_entry.get("context_frames") or 0) if incoming_video_intact else 0
-    tail_intact = _tail_intact(
-        main_entry, clip_id, played, trim_end, freeze, fast, visual_patches, active_patches, switch, retimed=retimed
+    out_ctx = base_ctx if incoming_video_intact else 0
+    incoming_audio_intact = _incoming_audio_intact(
+        clip_id,
+        incoming_video_intact,
+        switch,
+        active_patches,
+        eff_audio=eff_audio,
+        out_ctx=out_ctx,
+        base_context_frames=base_ctx,
+    )
+    video_tail_intact = _video_tail_intact(
+        main_entry, played, trim_end, freeze, fast, visual_patches, switch, retimed=retimed
+    )
+    audio_tail_intact = _audio_tail_intact(
+        eff_audio,
+        clip_id,
+        played,
+        trim_end,
+        freeze,
+        active_patches,
+        switch,
+        retimed=retimed,
+        base_context_frames=base_ctx,
     )
 
     patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_patches]
@@ -1926,14 +2033,6 @@ def build(
         else:
             sound = None
     else:
-        audio_pair = _resolve_audio_base_entry(
-            folder, timeline, manifest, index, base_pair=(base_dir, main_entry)
-        )
-        audio_override = (
-            audio_pair
-            if audio_pair is not None and (audio_pair[1] is not main_entry or audio_pair[0] != base_dir)
-            else None
-        )
         sound = _sound(
             folder,
             clip_id,
@@ -2012,7 +2111,9 @@ def build(
             trim_in,
             out_ctx,
             incoming_audio_intact,
-            tail_intact,
+            video_tail_intact=video_tail_intact,
+            audio_tail_intact=audio_tail_intact,
+            audio_entry=eff_audio,
         )
         store.save_segment(
             folder,
@@ -2191,7 +2292,9 @@ def build(
         trim_in,
         out_ctx,
         incoming_audio_intact,
-        tail_intact,
+        video_tail_intact=video_tail_intact,
+        audio_tail_intact=audio_tail_intact,
+        audio_entry=eff_audio,
     )
     if trim_in > 0:
         out_entry["trim_in"] = trim_in
