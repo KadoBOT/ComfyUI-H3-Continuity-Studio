@@ -4711,8 +4711,9 @@ class H3C_Timeline(io.ComfyNode):
         previous = by_index.get(previous_index+1) if previous_index is not None else None
         video = audio = tail_guide = None
         carried_tail_digest = None
+        prev_resolved = None
+        prev_is_imported = False
         if not box.fresh:
-            prev_resolved = None
             if previous_index is not None and (
                 stacks._box_source_take(parsed, previous_index) is not None
                 or stacks._box_freeze(parsed, previous_index) is not None
@@ -4752,7 +4753,33 @@ class H3C_Timeline(io.ComfyNode):
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
                 manifest, context, carried_audio=effective_carry_audio, take_index=take_index,
             )
-        sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
+        intact_base_carry = False
+        if (
+            previous is not None
+            and video is not None
+            and previous_index is not None
+            and prev_resolved is None
+            and not prev_is_imported
+            and timing.frames_for_tokens(video.shape[2]) == int(previous.get("frames") or 0)
+            and not stacks.has_clip_edits(parsed, previous_index)
+        ):
+            trim_in, trim_end, _ = stacks._box_trim(parsed, previous_index)
+            tail_start_clip = max(trim_in, trim_end - context)
+            if (
+                trim_end == store.played_frames(previous)
+                and not _layers_affect_tail(
+                    parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
+                )
+            ):
+                intact_base_carry = True
+        cum_frames = (
+            store.scene_cumulative_frames(manifest, previous)
+            if intact_base_carry
+            else 0
+        )
+        sequence = continuity.SequenceRef(
+            name, folder, next_index + 1, previous, video, audio, cumulative_frames=cum_frames
+        )
         memories = visual_memory.records(
             parsed, next_index, folder, by_index, is_done, width, height, layer_entries,
             manifest=manifest, take_index=take_index,
