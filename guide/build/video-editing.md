@@ -170,7 +170,7 @@ Whenever a selected clip has patches or layered takes, a full-width collapsible 
 
 - **Original clip:** Click to return the Right Inspector to the clip itself.
 - **Patch and take lanes:** Each patch shows its range bar, label, status, and an **SVG eye bypass toggle** for instant A/B comparison against the original clip. Click any bar to open it in the tabbed **Patch Inspector** (`Edit | Settings | Takes`).
-- **Non-overlapping active rule:** Active (un-bypassed) patches on a clip never overlap in time. Bypassed patches may overlap freely so you can keep competing ideas over the same frames; un-bypassing one automatically bypasses any overlapping active patch, DAW-style.
+- **Overlap & compositing rule:** Active (un-bypassed) full-frame video patches and audio-channel patches never overlap in time on the same channel. Active video patches with a non-null `spatial_mask` may overlap temporally and composite bottom-to-top in `box.patches` order (audio-channel overlap remains disallowed). Bypassed patches may overlap freely so you can keep competing ideas over the same frames; un-bypassing one automatically bypasses any conflicting overlapping active patch, DAW-style.
 - **Tray header buttons:** **+ Layer take** opens the clip's **Takes** tab to add a comp lane; **Bake edits** flattens active edits into a single clip take; the collapse button folds the tray out of the way when you want more Timeline space.
 
 ### DAW-style take comping (`Add to Comp`) and `Promote to Clip`
