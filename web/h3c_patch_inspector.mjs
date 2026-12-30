@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=5650d7e769b3';
+import * as model from './h3c_timeline_model.mjs?v=94aa7e72e515';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=87a96fd61648';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=74f9ec2094e3';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -428,11 +428,25 @@ function nextAvailableMaskKeyframeFrame(patch, preferredFrame = null) {
 function clipLocalPlayhead(inspector, editor, boxIndex) {
   const box = editor?.state?.boxes?.[boxIndex];
   if (!box) return null;
-  const globalFrame = inspector?.studio?.currentPlayheadFrame?.() ?? editor.playheadFrame;
+  const studio = inspector?.studio;
+  const globalFrame = studio?.currentPlayheadFrame?.() ?? editor.playheadFrame;
   if (!Number.isFinite(globalFrame)) return null;
+  const video = studio?.activeVideo?.();
+  const isChosenNonClip = video?.dataset?.view === 'chosen' && (studio?.chosen?.bridge || studio?.chosen?.patch);
+  if (video && video.dataset?.box === box.id
+    && ['take', 'chosen'].includes(video.dataset?.view)
+    && !isChosenNonClip
+    && video.dataset?.stacked !== '1') {
+    const videoTimelineFrame = studio?.timelineFrameOf?.(video);
+    if (Number.isFinite(videoTimelineFrame) && Math.round(videoTimelineFrame) === Math.round(globalFrame)) {
+      if (typeof studio?.clipLocalFrameFor === 'function') {
+        return studio.clipLocalFrameFor(box.id);
+      }
+      return Math.max(0, Math.round((Number(video.currentTime) || 0) * model.FPS));
+    }
+  }
   const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => model.visibleFrames(editor.state, i));
-  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-  return trimIn + Math.round(globalFrame - clipStart);
+  return model.timelineOffsetToSourceFrame(editor.state, boxIndex, globalFrame - clipStart, { inclusive: true });
 }
 
 function computeSnappedWindow(editor, boxIndex, patch, exitModeOverride = null) {
