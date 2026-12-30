@@ -1063,9 +1063,11 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False), item.get("layer")] for item in saved]
+          item.get("new_scene", False), item.get("layer"),
+          item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False), item.get("layer")] for item in memories]):
+                 item.get("new_scene", False), item.get("layer"),
+                 item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
@@ -2575,20 +2577,67 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
             return None, None, None, 0
         c_dir, c_entry = pair
         c_id = parsed.boxes[c_idx].id
-        t_in, t_end, _ = stacks._box_trim(parsed, c_idx)
-        vis = max(1, t_end - t_in)
+        t_in, t_end, base_frames = stacks._box_trim(parsed, c_idx)
+        vis = max(1, rules.visible_frames(parsed, c_idx))
         active_p = stacks._active_patches(folder, parsed, manifest, c_idx, c_entry)
+        has_layers = c_id in parsed.layers and bool(parsed.layers[c_id])
+        has_freeze = stacks._box_freeze(parsed, c_idx) is not None
+        has_patch_audio = any(
+            stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original" for p, _, _ in active_p
+        )
+        is_retimed = stacks._is_retimed(parsed, c_idx)
+        has_audio_take = stacks._box_audio_source_take(parsed, c_idx) is not None
         has_audio_edits = (
-            (c_id in parsed.layers and bool(parsed.layers[c_id]))
-            or stacks._box_freeze(parsed, c_idx) is not None
-            or any(stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original" for p, _, _ in active_p)
+            has_layers
+            or has_freeze
+            or has_patch_audio
+            or is_retimed
+            or has_audio_take
         )
         if has_audio_edits:
-            st = stacks.ensure_clip_stack(folder, parsed, manifest, c_idx, crf=FULL_VIDEO_CRF)
-            if st is not None and st.get("audio_sample_rate"):
-                w = store.load_waveform(folder, st)
-                if w is not None:
-                    return st, w, int(st["audio_sample_rate"]), 0
+            if has_layers or has_freeze:
+                st = stacks.ensure_clip_stack(folder, parsed, manifest, c_idx, crf=FULL_VIDEO_CRF)
+                if st is not None and st.get("audio_sample_rate"):
+                    w = store.load_waveform(folder, st)
+                    if w is not None:
+                        return st, w, int(st["audio_sample_rate"]), 0
+            else:
+                patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_p]
+                audio_pair = stacks._resolve_audio_base_entry(
+                    folder, parsed, manifest, c_idx, base_pair=(c_dir, c_entry)
+                )
+                audio_override = (
+                    audio_pair
+                    if audio_pair is not None and (audio_pair[1] is not c_entry or audio_pair[0] != c_dir)
+                    else None
+                )
+                sound = stacks._sound(
+                    folder,
+                    c_id,
+                    None,
+                    {c_id: c_entry},
+                    base_frames,
+                    patch_spans=patch_spans,
+                    trim=(t_in, t_end),
+                    entry_dirs={c_id: c_dir},
+                    audio_base=audio_override,
+                    keep_context=False,
+                    speed=stacks._box_speed(parsed, c_idx),
+                    reverse=stacks._box_reverse(parsed, c_idx),
+                    pitch_preserve=stacks._box_audio_pitch_preserve(parsed, c_idx),
+                    target_frames=vis if is_retimed else None,
+                )
+                if sound is not None:
+                    w, sound_sr = sound
+                    synth_entry = {
+                        "stack": c_id,
+                        "frames": vis,
+                        "context_frames": 0,
+                        "played": vis,
+                        "audio_sample_rate": int(sound_sr),
+                    }
+                    return synth_entry, w, int(sound_sr), 0
+                return c_entry, None, None, 0
         sr = c_entry.get("audio_sample_rate")
         w = store.load_waveform(c_dir, c_entry) if sr else None
         if w is not None and sr:
