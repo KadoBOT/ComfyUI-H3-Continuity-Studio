@@ -61,7 +61,7 @@ def _retimed_frame_indices(record, entry, entry_dir, delivered):
     has_latents = store.has_segment_latents(entry_dir, entry)
     context = 0 if (is_imported or not has_latents) else int(entry.get("context_frames") or 0)
     played = max(1, store.played_frames(entry))
-    trim_in = max(0, int(record.get("trim_in", 0)))
+    trim_in = min(played - 1, max(0, int(record.get("trim_in", 0))))
     trim_end = min(played, int(record["trim_end"])) if record.get("trim_end") is not None else played
     trim_end = max(trim_in + 1, trim_end)
     start_local = max(trim_in, int(record["frame"]) - context)
@@ -141,6 +141,11 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
     from . import stacks
     result = []
     is_selected = timeline.boxes[index].memory == "selected"
+    user_selected = (
+        {(m.get("box"), m.get("frame"), m.get("label") or "visual continuity")
+         for m in timeline.boxes[index].memories}
+        if is_selected else set()
+    )
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
         whole = number == 0 and rules.replays_previous(timeline, index)
         trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
@@ -148,8 +153,9 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
         reverse = rules.clip_reverse(timeline, source)
         is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
         if is_retimed:
+            item_is_selected = is_selected and (timeline.boxes[source].id, frame, label) in user_selected
             clamped_frame = _map_retimed_moment(
-                frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=is_selected
+                frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=item_is_selected
             )
         else:
             clamped_frame = frame

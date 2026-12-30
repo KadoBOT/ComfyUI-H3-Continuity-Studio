@@ -8,9 +8,13 @@ import av
 import numpy as np
 import torch
 
-from h3_continuity import stacks, store, timeline as rules, timeline_node, timing, visual_memory
+from tests.continuity_support import enable_comfy_cpu
 
-from .helpers import box, parse
+enable_comfy_cpu()
+
+from h3_continuity import stacks, store, timeline as rules, timeline_node, timing, visual_memory  # noqa: E402
+
+from .helpers import box, parse  # noqa: E402
 
 
 def _write_ramp_mp4(path: str, frame_count: int, width: int = 32, height: int = 32, fps: int = 24) -> list[int]:
@@ -746,14 +750,6 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
                 2, "b2", 90, context=22, played=68, width=32, height=32,
                 video={"file": mp4_name, "fps": 24, "width": 32, "height": 32, "frames": 68, "color_space": "sRGB"},
             )
-            tl = parse(
-                [
-                    box("b1", 68, prompt="Start.", cut=True, new_scene=True, memory="off"),
-                    box("b2", 68, prompt="Cont.", cut=False, memory="off", reverse=True, trim_in=5, trim_out=60),
-                    box("b3", 68, prompt="Next.", cut=True, new_scene=False, memory="scene"),
-                ],
-                requires=["clip-edits-1"],
-            )
             entries = {2: entry}
             # Latent-less continuing clip record stores clip-local start frame (trim_in=5), not context+5.
             recs = [{
@@ -786,6 +782,107 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
             self.assertEqual(timestamps, [0.0, 21 / timing.FPS])
             self.assertAlmostEqual(float(sampled[0].mean()) * 255.0, levels[26], delta=4.0)
             self.assertAlmostEqual(float(sampled[1].mean()) * 255.0, levels[5], delta=4.0)
+
+    def test_speaking_same_scene_cut_selected_memory_preserves_retimed_cut_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            entry = _make_entry(1, "b1", 90, context=0, played=90, width=32, height=32)
+            store.save_segment(
+                folder,
+                entry,
+                torch.zeros(1, 24, timing.tokens_for_frames(90), 2, 2),
+                torch.zeros(1, 32, 2, 10),
+                None,
+            )
+            entries = {1: entry}
+
+            # Case 1: slowed predecessor (speed=0.5, played=90, visible=180) and user selects visible frame 85
+            # (which collides numerically with raw played - 5 == 85). Speaking same-scene cut must keep BOTH
+            # the user-selected mid-clip frame and the auto-appended cut-tail moment mapped to the true tail.
+            tl_slow = parse(
+                [
+                    box("b1", 90, prompt="Wide shot in hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                    box(
+                        "b2",
+                        68,
+                        prompt='Alice says "<d>Hello there.</d>"',
+                        cut=True,
+                        new_scene=False,
+                        memory="selected",
+                        memories=[{"box": "b1", "frame": 85}],
+                    ),
+                ],
+                requires=["clip-edits-1"],
+            )
+            self.assertFalse(rules.replays_previous(tl_slow, 1))
+            sources_slow = rules.memory_sources(tl_slow, 1)
+            self.assertEqual(
+                sources_slow,
+                [(0, 85, "visual continuity"), (0, 85, "the moment before this cut")],
+            )
+            recs_slow = visual_memory.records(tl_slow, 1, folder, entries, lambda _i, _e: True, width=32, height=32)
+            self.assertEqual(len(recs_slow), 2)
+            # User-selected visible frame 85 at 0.5x maps to mid-clip (~42).
+            self.assertEqual(recs_slow[0]["label"], "visual continuity")
+            self.assertEqual(recs_slow[0]["frame"], 42)
+            # Auto-appended cut tail maps to true tail: 90 - _retimed_window_span(5, 0.5) = 90 - 3 = 87.
+            self.assertEqual(recs_slow[1]["label"], "the moment before this cut")
+            self.assertEqual(recs_slow[1]["frame"], 87)
+
+            # Case 2: reversed + trimmed predecessor (reverse=True, trim_in=10, trim_out=80).
+            # Auto-appended cut tail must map to trim_in=10 (true reversed cut tail), while user-selected
+            # visible frame 20 maps via reversed visible offset (80 - 20 - 5 = 55).
+            tl_rev = parse(
+                [
+                    box(
+                        "b1",
+                        90,
+                        prompt="Wide shot in hall.",
+                        cut=True,
+                        new_scene=True,
+                        memory="off",
+                        reverse=True,
+                        trim_in=10,
+                        trim_out=80,
+                    ),
+                    box(
+                        "b2",
+                        68,
+                        prompt='Alice says "<d>Hello there.</d>"',
+                        cut=True,
+                        new_scene=False,
+                        memory="selected",
+                        memories=[{"box": "b1", "frame": 20}],
+                    ),
+                ],
+                requires=["clip-edits-1"],
+            )
+            self.assertFalse(rules.replays_previous(tl_rev, 1))
+            recs_rev = visual_memory.records(tl_rev, 1, folder, entries, lambda _i, _e: True, width=32, height=32)
+            self.assertEqual(len(recs_rev), 2)
+            self.assertEqual(recs_rev[0]["label"], "visual continuity")
+            self.assertEqual(recs_rev[0]["frame"], 55)
+            self.assertEqual(recs_rev[1]["label"], "the moment before this cut")
+            self.assertEqual(recs_rev[1]["frame"], 10)
+
+    def test_retimed_frame_indices_clamps_trim_in_on_short_source_take(self):
+        with tempfile.TemporaryDirectory() as folder:
+            entry = _make_entry(1, "b1", 40, context=0, played=40, width=32, height=32)
+            record = {
+                "box": "b1",
+                "index": 1,
+                "frame": 50,
+                "tokens": 2,
+                "frames": 5,
+                "whole": False,
+                "label": "visual continuity",
+                "speed": 1.0,
+                "reverse": True,
+                "trim_in": 50,
+                "trim_end": 80,
+            }
+            local_indices, ctx = visual_memory._retimed_frame_indices(record, entry, folder, 5)
+            self.assertEqual(ctx, 0)
+            self.assertEqual(local_indices, [39, 39, 39, 39, 39])
 
 
 if __name__ == "__main__":
