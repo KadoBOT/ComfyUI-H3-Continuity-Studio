@@ -75,6 +75,11 @@ def timeline_frame(data, frame):
             if span else dict(frame=duration_frames(data), bridgeId=None))
 
 
+def _clip_disabled(parsed, index):
+    flags = getattr(parsed, "disabled", None) or ()
+    return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
 def document(parsed):
     """Validated frame layout for consumers that own a parsed Timeline rather than its raw JSON."""
     from . import timeline as rules
@@ -85,7 +90,7 @@ def document(parsed):
                 track=parsed.placements[b.id]["track"],
                 start=parsed.placements[b.id]["start"],
                 frames=parsed.placements[b.id]["end"] - parsed.placements[b.id]["start"],
-                **({"disabled": True} if rules.clip_disabled(parsed, i) else {}),
+                **({"disabled": True} if _clip_disabled(parsed, i) else {}),
             )
             for i, b in enumerate(parsed.boxes)
         ]
@@ -100,7 +105,7 @@ def document(parsed):
                 track="legacy",
                 start=cursor,
                 frames=vis,
-                **({"disabled": True} if rules.clip_disabled(parsed, i) else {}),
+                **({"disabled": True} if _clip_disabled(parsed, i) else {}),
             )
         )
         cursor += vis

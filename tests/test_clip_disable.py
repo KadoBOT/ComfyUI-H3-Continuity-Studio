@@ -463,6 +463,153 @@ class ClipDisableBackendTests(unittest.TestCase):
             # _is_soundtrack_audible aligned with delivery.is_audio_clip_audible
             self.assertFalse(nle_interchange._is_soundtrack_audible({"slot": "a1", "disabled": True}, []))
 
+    def test_stacks_waiting_skips_disabled_clips_with_unrendered_layers(self):
+        import ast
+        from h3_continuity import layers, stacks
+
+        if hasattr(stacks, "waiting"):
+            waiting_fn = stacks.waiting
+        else:
+            src = (ROOT / "h3_continuity" / "stacks.py").read_text(encoding="utf-8")
+            tree = ast.parse(src)
+            fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "waiting")
+            ns = {
+                "rules": timeline,
+                "layers": layers,
+                "_takes": lambda _folder, tl_obj, _manifest, cid: ({}, [item["id"] for item in tl_obj.layers.get(cid, ())]),
+            }
+            exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "stacks.py", "exec"), ns)
+            waiting_fn = ns["waiting"]
+
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "video-layers-1"],
+            "prompt": "Layered clips",
+            "boxes": [
+                {"id": "c1", "frames": 39, "prompt": "Enabled", "seed": 1},
+                {
+                    "id": "c2",
+                    "frames": 22,
+                    "cut": True,
+                    "prompt": "Disabled layered",
+                    "seed": 2,
+                    "disabled": True,
+                    "layers": [{"id": "alt", "prompt": "Unrendered alt take", "seed": 99}],
+                    "switch": {"sound": "screen", "fade": 0, "cuts": [{"at": 10, "to": "alt"}]},
+                },
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        manifest = {"segments": [{"box": "c1", "video": {"file": "c1.mp4", "frames": 39}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            # Disabled c2 has an unrendered layer, so stacks.waiting() must return empty
+            self.assertEqual(waiting_fn(tmp, tl, manifest, len(tl.boxes)), [])
+            # When c2 is enabled, stacks.waiting() reports the unrendered layer
+            tl.disabled[1] = False
+            notes = waiting_fn(tmp, tl, manifest, len(tl.boxes))
+            self.assertEqual(len(notes), 1)
+            self.assertIn("Clip 2", notes[0])
+
+    def test_fcpxml_unrendered_disabled_gap_parent_offsets_ignore_trim_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "c1.mp4").write_bytes(b"mp4")
+            (Path(tmp) / "c3.mp4").write_bytes(b"mp4")
+            (Path(tmp) / "v2.mp4").write_bytes(b"mp4")
+
+            doc = {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1"],
+                "prompt": "Trimmed unrendered disabled gap with child and marker",
+                "tracks": [
+                    {"id": "t1", "type": "video", "name": "V1"},
+                    {"id": "t2", "type": "video", "name": "V2"},
+                ],
+                "boxes": [
+                    {"id": "c1", "track": "t1", "start": 0, "frames": 22, "prompt": "A", "seed": 1},
+                    {"id": "c2", "track": "t1", "start": 22, "frames": 39, "trim_in": 12, "prompt": "Dis", "seed": 2, "disabled": True},
+                    {"id": "c3", "track": "t1", "start": 49, "frames": 22, "prompt": "C", "seed": 3},
+                    {"id": "v2", "track": "t2", "start": 28, "frames": 22, "prompt": "Overlay", "seed": 4},
+                ],
+                "markers": [
+                    {"id": "m1", "frame": 32, "label": "Mid-gap marker"},
+                ],
+            }
+            tl = timeline.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"box": "c1", "video": {"file": "c1.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}},
+                    {"box": "c3", "video": {"file": "c3.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}},
+                    {"box": "v2", "video": {"file": "v2.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}},
+                ],
+            }
+            xml_text, _ = nle_interchange.build_fcpxml(tmp, "GapOffsets", tl, manifest)
+            root = ET.fromstring(xml_text)
+            gap = root.find(".//spine/gap")
+            self.assertIsNotNone(gap)
+            self.assertEqual(gap.attrib["start"], "0s")
+            # Connected clip starts at frame 28 on timeline; gap starts at 22 -> parent-relative offset must be 6f (not 12+6=18f)
+            child_clip = gap.find("asset-clip")
+            self.assertIsNotNone(child_clip)
+            self.assertEqual(child_clip.attrib["offset"], nle_interchange.rational_time(6, 24))
+            # Marker at frame 32 on timeline; gap starts at 22 -> parent-relative start must be 10f (not 12+10=22f)
+            marker = gap.find("marker")
+            self.assertIsNotNone(marker)
+            self.assertEqual(marker.attrib["start"], nle_interchange.rational_time(10, 24))
+
+    def test_multitrack_range_scope_skips_insert_bridge_adjacent_to_disabled(self):
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1", "join-bridges-1"],
+            "prompt": "MT range scope with disabled clip bridge",
+            "tracks": [{"id": "t1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "c1", "track": "t1", "start": 0, "frames": 22, "prompt": "A", "seed": 1},
+                {"id": "c2", "track": "t1", "start": 22, "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                {"id": "c3", "track": "t1", "start": 44, "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "insert", "frames": 12, "seed": 7, "prompt": "BridgeToDisabled"},
+                {"before": "c3", "mode": "insert", "frames": 12, "seed": 8, "prompt": "BridgeFromDisabled"},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        manifest = {
+            "segments": [],
+            "bridges": [
+                {"box": "c2", "video": {"file": "b1.mp4", "frames": 12}},
+                {"box": "c3", "video": {"file": "b2.mp4", "frames": 12}},
+            ],
+        }
+        total_frames, range_boxes = nle_interchange.multitrack_range_scope(tl, manifest, {"c2", "c3"}, 0, 66)
+        # Neither insert bridge adjacent to disabled c2 should inflate total_frames beyond 66
+        self.assertEqual(total_frames, 66)
+        self.assertEqual(range_boxes, {0, 1, 2})
+
+    def test_nle_interchange_coverage_parts_omit_disabled_clips(self):
+        # Multi-track coverage parts skip disabled placements
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "prompt": "MT coverage",
+            "tracks": [
+                {"id": "t1", "type": "video", "name": "V1"},
+                {"id": "t2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {"id": "v1", "track": "t1", "start": 0, "frames": 30, "prompt": "Main", "seed": 1},
+                {"id": "v2", "track": "t2", "start": 10, "frames": 10, "prompt": "Disabled overlay", "seed": 2, "disabled": True},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        box_assets = {
+            "v1": {"audio_trim_in": 0, "disabled": False},
+            "v2": {"audio_trim_in": 0, "disabled": True},
+        }
+        projector = nle_interchange._BridgeProjector([], 30)
+        parts = nle_interchange._build_multitrack_coverage_parts(tl, box_assets, projector)
+        covered_boxes = {c["box"] for p in parts for c in p.get("coverage", ())}
+        self.assertEqual(covered_boxes, {"v1"})
+
 
 if __name__ == "__main__":
     unittest.main()

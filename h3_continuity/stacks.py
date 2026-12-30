@@ -802,7 +802,9 @@ def waiting(folder, timeline, manifest, count, *, indices=None):
     return [
         f"Clip {index + 1}'s video {layers.label(timeline, index, video)} has no take yet."
         for index, clip in enumerate(timeline.boxes[:count])
-        if (indices is None or index in indices) and clip.id in timeline.layers
+        if (indices is None or index in indices)
+        and not rules.clip_disabled(timeline, index)
+        and clip.id in timeline.layers
         for video in _takes(folder, timeline, manifest, clip.id)[1]
     ]
 

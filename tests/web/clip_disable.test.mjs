@@ -368,3 +368,157 @@ test('TrackEditor.clip renders disabled styling, badge, and aria-label on compac
   assert.match(disabledClip.getAttribute('aria-label') ?? '', /disabled/i);
   assert.ok(findAll(disabledClip, (n) => n.classList?.contains('h3ct-disabled-badge')).length > 0);
 });
+
+test('tracks.outputSpans skips insert/flf2va bridges adjacent to disabled clips (Python parity)', () => {
+  const single = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'join-bridges-1'],
+    boxes: [
+      { id: 'c1', frames: 24, prompt: 'A', seed: 1 },
+      { id: 'c2', frames: 24, cut: true, prompt: 'B', seed: 2, disabled: true },
+      { id: 'c3', frames: 24, cut: true, prompt: 'C', seed: 3 },
+      { id: 'c4', frames: 24, cut: true, prompt: 'D', seed: 4 },
+    ],
+    bridges: [
+      { before: 'c2', mode: 'insert', frames: 15, prompt: 'ToDisabled', seed: 7 },
+      { before: 'c3', mode: 'flf2va', frames: 15, prompt: 'FromDisabled', seed: 8 },
+      { before: 'c4', mode: 'insert', frames: 15, prompt: 'EnabledPair', seed: 9 },
+    ],
+  }));
+  const spans = tracks.outputSpans(single);
+  const bridgeIds = spans.filter((s) => s.bridgeId).map((s) => s.bridgeId);
+  assert.deepEqual(bridgeIds, ['c4']);
+  assert.equal(spans.at(-1).outputEnd, 24 * 4 + 15);
+});
+
+test('model.isLoopTrimActive returns false when trailing looped clip is disabled (Python parity)', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'c1', frames: 24, prompt: 'A', seed: 1 },
+      { id: 'c2', frames: 24, cut: true, prompt: 'B', seed: 2, loop_to_start: true },
+    ],
+  }));
+  assert.equal(model.isLoopTrimActive(state), true);
+  model.setClipDisabled(state, 1, true);
+  assert.equal(model.isLoopTrimActive(state), false);
+});
+
+test('Studio Export Dialog does not block export on disabled unrendered or missing clips (full and range scope)', async () => {
+  installDom();
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth ??= 1280;
+  globalThis.innerHeight ??= 800;
+  globalThis.window ??= {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: globalThis.matchMedia,
+    innerWidth: 1280,
+    innerHeight: 800,
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  const baseCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = baseCreateElement(tag);
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    node.focus ??= () => { document.activeElement = node; };
+    node.matches = (sel) => sel.startsWith('.') ? node.classList.contains(sel.slice(1)) : tag === sel;
+    node.querySelectorAll = (sel) => findAll(node, (child) => child !== node && Boolean(child.matches?.(sel)));
+    node.querySelector = (sel) => node.querySelectorAll(sel)[0] ?? null;
+    return node;
+  };
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  const makeStudio = (state, statusMap, markedRange = null) => {
+    const studio = Object.create(Studio.prototype);
+    for (const name of [
+      'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'exportDialogButton', 'exportInterchangeButton',
+      'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
+      'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+    ]) {
+      studio[name] = document.createElement('div');
+    }
+    studio.root = document.createElement('div');
+    studio.root.hidden = false;
+    studio.mobileMedia = { matches: false };
+    studio.view = null;
+    studio.sequencePlayer = null;
+    const editor = {
+      selected: 0,
+      state,
+      status: {
+        ok: true,
+        boxes: state.boxes.map((b) => ({ id: b.id, ...(statusMap[b.id] ?? { status: 'waiting' }) })),
+        interchange: { fcpxml: true, edl: true },
+      },
+      statusOf(box) { return statusMap[box.id] ?? { status: 'waiting' }; },
+      host: { projectAttached: false },
+      box() { return this.state.boxes[this.selected]; },
+      cast: { pinTargets: () => [] },
+    };
+    studio.host = {
+      editor,
+      runningBox: () => null,
+      viewUrl: (f) => `/view/${f?.filename ?? f}`,
+      buildVideo: () => Promise.resolve({ ok: true }),
+      exportStems: () => Promise.resolve({ ok: true }),
+      exportInterchange: () => Promise.resolve({ ok: true }),
+    };
+    if (markedRange) {
+      studio.markedRange = () => markedRange;
+    }
+    return studio;
+  };
+
+  // Full scope: c2 is unrendered & disabled, c3 is missing & disabled -> export must remain unblocked
+  const fullState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'c1', frames: 24, prompt: 'A', seed: 1 },
+      { id: 'c2', frames: 24, cut: true, prompt: 'B', seed: 2, disabled: true },
+      { id: 'c3', frames: 24, cut: true, prompt: 'C', seed: 3, disabled: true },
+    ],
+  }));
+  const fullStudio = makeStudio(fullState, {
+    c1: { status: 'done', video: { file: { filename: 'c1.mp4' } } },
+    c2: { status: 'waiting' },
+    c3: { status: 'missing' },
+  });
+  const fullDialog = fullStudio.openExportDialog();
+  const fullVideoBtn = findAll(fullDialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const fullStemsBtn = findAll(fullDialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const fullInterchangeBtn = findAll(fullDialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  assert.equal(fullVideoBtn.disabled, false);
+  assert.equal(fullStemsBtn.disabled, false);
+  assert.equal(fullInterchangeBtn.disabled, false);
+
+  // Range scope with edit bridge touching disabled unrendered c2 -> export must remain unblocked
+  const rangeState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'join-bridges-1'],
+    boxes: [
+      { id: 'c1', frames: 24, prompt: 'A', seed: 1 },
+      { id: 'c2', frames: 24, cut: true, prompt: 'B', seed: 2, disabled: true },
+    ],
+    bridges: [
+      { before: 'c2', mode: 'edit', left: 6, right: 6, prompt: 'EditBr', seed: 5 },
+    ],
+  }));
+  const rangeStudio = makeStudio(
+    rangeState,
+    {
+      c1: { status: 'done', video: { file: { filename: 'c1.mp4' } } },
+      c2: { status: 'waiting' },
+    },
+    { inFrame: 0, outFrame: 30 },
+  );
+  const rangeDialog = rangeStudio.openExportDialog();
+  const rangeVideoBtn = findAll(rangeDialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(rangeVideoBtn.disabled, false);
+});
+

@@ -219,8 +219,18 @@ export function followingIndex(state, index, durationOrIndex = null) {
 }
 export function outputSpans(state, durationOrIndex = null) {
   const idx = typeof durationOrIndex === 'function' ? buildIndex(state, durationOrIndex) : (durationOrIndex ?? buildIndex(state));
+  const disabledIds = new Set((state?.boxes ?? []).filter(b => b?.disabled === true).map(b => b.id));
+  const bridgeAdjacentDisabled = (b) => {
+    if (!disabledIds.size) return false;
+    const bid = b?.before;
+    if (disabledIds.has(bid)) return true;
+    const afterIdx = idx.indexById.get(bid);
+    if (afterIdx == null) return false;
+    const prevIdx = previousIndex(state, afterIdx, true, idx);
+    return prevIdx != null && disabledIds.has(state.boxes[prevIdx]?.id);
+  };
   const events=(state.bridges??[])
-    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true)
+    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true && !bridgeAdjacentDisabled(b))
     .map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before}))
     .sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;

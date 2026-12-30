@@ -509,11 +509,23 @@ def multitrack_range_scope(
     _, bridge_map = _manifest_entries(manifest)
     active_brs = _active_bridges_list(parsed, active_bridges)
     mt_inserted_events: list[dict[str, Any]] = []
+    doc = tracks.document(parsed)
+    disabled_list = getattr(parsed, "disabled", None) or []
+    disabled_ids = {
+        box.id
+        for idx, box in enumerate(getattr(parsed, "boxes", None) or ())
+        if idx < len(disabled_list) and disabled_list[idx]
+    }
     placements = getattr(parsed, "placements", None) or {}
     for br in active_brs:
         bid = br["before"]
         b_mode = br.get("mode", "insert")
         if b_mode in ("insert", "flf2va") and bid in placements:
+            if bid in disabled_ids:
+                continue
+            prev_bid = tracks.predecessor(doc, bid)
+            if prev_bid and prev_bid in disabled_ids:
+                continue
             b_entry = bridge_map.get(bid)
             b_played = _entry_played_frames(b_entry) if b_entry else 0
             b_frames = int(br.get("frames") or b_played or 1)
@@ -522,7 +534,6 @@ def multitrack_range_scope(
                 "frames": b_frames,
                 "id": bid,
             })
-    doc = tracks.document(parsed)
     projector = _BridgeProjector(mt_inserted_events, tracks.duration_frames(doc))
     total_frames = projector.output_end
     if out_frame > total_frames:
@@ -682,7 +693,11 @@ def _build_multitrack_coverage_parts(
 ) -> list[dict[str, Any]]:
     """Build non-overlapping output coverage parts matching `track_output.py`'s active owning box per span."""
     priority = {t["id"]: i for i, t in enumerate(getattr(parsed, "tracks", None) or ())}
-    placements = list((getattr(parsed, "placements", None) or {}).values())
+    placements = [
+        p
+        for p in (getattr(parsed, "placements", None) or {}).values()
+        if not (box_assets.get(p["id"]) or {}).get("disabled")
+    ]
     switches_by_box: dict[str, list[dict[str, Any]]] = {}
     for sw in getattr(parsed, "overlap_switches", None) or ():
         if isinstance(sw, dict) and sw.get("from") and sw.get("to"):
@@ -1230,12 +1245,15 @@ def _collect_interchange_model(
             elif item["kind"] == "clip":
                 bid = item["box_id"]
                 ba = box_assets[bid]
-                first = ba["audio_trim_in"] + edit_left_trim.get(bid, 0)
-                coverage_parts.append({
-                    "frames": dur,
-                    "coverage": [{"box": bid, "first": first, "frames": dur}],
-                    "inserted": False,
-                })
+                if ba.get("disabled"):
+                    coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
+                else:
+                    first = ba["audio_trim_in"] + edit_left_trim.get(bid, 0)
+                    coverage_parts.append({
+                        "frames": dur,
+                        "coverage": [{"box": bid, "first": first, "frames": dur}],
+                        "inserted": False,
+                    })
             else:
                 coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
     else:
@@ -2041,7 +2059,12 @@ def build_fcpxml(
         out_dur = _scale_frames(item["duration"], fps)
         out_src_start = _scale_frames(item.get("source_start", 0), fps)
 
-        if item["kind"] == "gap" or (item["kind"] == "clip" and item.get("disabled") and not item.get("asset_id")):
+        is_gap_el = item["kind"] == "gap" or (
+            item["kind"] == "clip" and item.get("disabled") and not item.get("asset_id")
+        )
+        parent_src_start = 0 if is_gap_el else item.get("source_start", 0)
+
+        if is_gap_el:
             gap_name = item["name"] if item["kind"] == "gap" else f"{item['name']} (Disabled)"
             el = ET.SubElement(
                 spine,
@@ -2108,7 +2131,7 @@ def build_fcpxml(
             if kind_tag == "video" and child.get("disabled") and not child.get("asset_id"):
                 continue
             # FCPXML 1.11 parent-relative offset: parent.start + (child.timeline_start - parent.timeline_start)
-            parent_rel_tl = item.get("source_start", 0) + (child["timeline_start"] - item["timeline_start"])
+            parent_rel_tl = parent_src_start + (child["timeline_start"] - item["timeline_start"])
             child_offset_out = _scale_frames(parent_rel_tl, fps)
             child_src_start = _scale_frames(child["source_start"], fps)
             child_dur = _scale_frames(child["duration"], fps)
@@ -2225,7 +2248,7 @@ def build_fcpxml(
         for sw in switches_by_clip.get(item.get("box_id", ""), ()):
             if not (item["timeline_start"] <= sw["at"] < item["timeline_start"] + item["duration"]):
                 continue
-            sw_rel = _scale_frames(item.get("source_start", 0) + (sw["at"] - item["timeline_start"]), fps)
+            sw_rel = _scale_frames(parent_src_start + (sw["at"] - item["timeline_start"]), fps)
             ET.SubElement(
                 el,
                 "marker",
@@ -2240,7 +2263,7 @@ def build_fcpxml(
         for mk in markers_by_anchor.get(idx, ()):
             max_tl = item["timeline_start"] + max(0, item["duration"] - 1)
             clamped_tl = min(max(mk["frame"], item["timeline_start"]), max_tl)
-            mk_rel = _scale_frames(item.get("source_start", 0) + (clamped_tl - item["timeline_start"]), fps)
+            mk_rel = _scale_frames(parent_src_start + (clamped_tl - item["timeline_start"]), fps)
             mk_label = str(mk.get("label") or "").strip() or str(mk.get("id") or "").strip() or "Marker"
             mk_attrs = {
                 "start": rational_time(max(0, mk_rel), fps),

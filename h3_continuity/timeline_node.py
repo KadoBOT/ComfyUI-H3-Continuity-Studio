@@ -511,7 +511,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         status['export_error'] = note
                     video_export = {
                         'mode': 'full', 'can_build': bool(complete and not waiting),
-                        'boxes': count, 'total': count, 'ready': record is not None,
+                        'boxes': len(enabled_indices), 'total': len(enabled_indices), 'ready': record is not None,
                         'quality': t_quality, 'master_ready': master_rec is not None,
                         'needs_master': bool(complete and not waiting and master_rec is None),
                         'building': t_building, 'building_quality': t_bld_q,
@@ -530,10 +530,10 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     if record:
                         if mode == 'partial':
                             status['partial_video'] = dict(file=_view(name, record['file'], record['sources']),
-                                                           rendered=len(done | kept), boxes=count, note=note, clock=record['clock'])
+                                                           rendered=len((done | kept) & enabled_indices), boxes=len(enabled_indices), note=note, clock=record['clock'])
                         else:
                             status['preview_video'] = dict(file=_view(name, record['file'], record['sources']),
-                                                           boxes=len(done | kept), total=count, clock=record['clock'])
+                                                           boxes=len((done | kept) & enabled_indices), total=len(enabled_indices), clock=record['clock'])
                     if t_building:
                         status['preview_video_building'] = True
                     if note:
@@ -3207,9 +3207,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 if not complete:
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
-                    enabled_waiting = stacks.waiting(folder, parsed, manifest, count, indices=enabled_indices) if rules.has_disabled_clips(parsed) else waiting
-                    if enabled_waiting:
-                        return {"ok": False, "error": " ".join(enabled_waiting)}
+                    return {"ok": False, "error": " ".join(waiting)}
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
@@ -3567,9 +3565,12 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
         if waiting:
             return {"ok": False, "error": " ".join(waiting)}
         layers_map = getattr(parsed, "layers", None) or {}
+        disabled_list = getattr(parsed, "disabled", None) or ()
         stacked_indices = set()
         candidate_indices = range_boxes if has_range else range(count)
         for i in candidate_indices:
+            if i < len(disabled_list) and disabled_list[i]:
+                continue
             box = parsed.boxes[i]
             if (
                 bool(layers_map.get(box.id))
