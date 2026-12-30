@@ -2,6 +2,7 @@
 H3's audio."""
 
 import hashlib
+import math
 import os
 
 import av
@@ -17,7 +18,7 @@ from . import audio_windows
 from . import delivery
 from .timing import FPS, sample_at_frame
 
-MIX_KEYS = ("gain_db", "fade_in_sec", "fade_out_sec", "muted", "solo")
+MIX_KEYS = ("gain_db", "fade_in_sec", "fade_out_sec", "muted", "solo", "volume_keyframes")
 SOUNDTRACK_KEYS = ("slot", "file", "start", "source_start", "duration", *MIX_KEYS)
 
 
@@ -33,6 +34,25 @@ def _mix_fields(clip):
     fade_out = clip.get("fade_out_sec", 0.0)
     if isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0:
         out["fade_out_sec"] = float(fade_out)
+    kfs = clip.get("volume_keyframes")
+    if isinstance(kfs, list) and len(kfs) > 0:
+        cleaned = []
+        for kf in kfs:
+            if not isinstance(kf, dict):
+                continue
+            t_val = kf.get("t_sec")
+            g_val = kf.get("gain_db")
+            if (
+                isinstance(t_val, (int, float))
+                and type(t_val) is not bool
+                and isinstance(g_val, (int, float))
+                and type(g_val) is not bool
+                and math.isfinite(float(t_val))
+                and math.isfinite(float(g_val))
+            ):
+                cleaned.append({"t_sec": float(t_val), "gain_db": float(g_val)})
+        if cleaned:
+            out["volume_keyframes"] = cleaned
     if clip.get("muted") is True:
         out["muted"] = True
     if clip.get("solo") is True:
@@ -319,6 +339,7 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=
             gain_db=float(clip.get('gain_db', 0.0) or 0.0),
             fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
             fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
+            volume_keyframes=clip.get('volume_keyframes'),
         )
         out += chunk
     joins, position = [], 0
@@ -382,6 +403,7 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=
                         gain_db=float(clip.get('gain_db', 0.0) or 0.0),
                         fade_in_sec=float(clip.get('fade_in_sec', 0.0) or 0.0),
                         fade_out_sec=float(clip.get('fade_out_sec', 0.0) or 0.0),
+                        volume_keyframes=clip.get('volume_keyframes'),
                     )
                     tail += tail_chunk
             if has_tail_coverage:

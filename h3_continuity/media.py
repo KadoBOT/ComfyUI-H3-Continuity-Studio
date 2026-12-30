@@ -407,7 +407,8 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
     Tracks cumulative decoded sample positions and applies `carried_local_sample` across contiguous
     continuations (`break_seam=False`, `continues_prev=True`, `first == 0`, matching `played` end of previous entry).
     When `cut_audio` is provided (sequence aligned with `items` of `{"offset_frames", "crossfade_frames"}` or None),
-    applies per-cut J/L audio split offsets and raised-cosine crossfades using available trim handles first.
+    applies per-cut J/L audio split offsets and raised-cosine crossfades strictly bounded to real audio handles
+    (with +/-3 ms de-click fallback when no real overlap exists).
     When `loop_wrap=True`, cyclically crossfades the loop wrap boundary using any extra tail samples remaining
     past the final trimmed frame (or falls back to +/-3 ms symmetric wrap de-clicking).
     """
@@ -638,18 +639,20 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         waves.append(w)
         locals_.append(loc)
 
-    # Resolve shifted cut boundaries and raised-cosine fade widths per boundary.
+    # Resolve shifted cut boundaries and raised-cosine fade spans per boundary.
     cuts = [0] + [orig_starts[i] for i in range(1, n)] + [total]
-    fades = [0] * n
-    shifts = [0] * (n + 1)
+    is_custom = [False] * n
+    fade_lefts = [0] * n
+    fade_rights = [0] * n
     for i in range(1, n):
         ca = normalized[i][5]
         if not isinstance(ca, dict):
             continue
         offset_frames = int(ca.get("offset_frames") or 0)
         fade_frames = int(ca.get("crossfade_frames") or 0)
-        if offset_frames == 0 and fade_frames == 0:
+        if offset_frames == 0 and fade_frames <= 0:
             continue
+        is_custom[i] = True
         prev_vis = max(0, orig_ends[i - 1] - cuts[i - 1])
         curr_vis = max(0, orig_ends[i] - orig_starts[i])
         prev_w = waves[i - 1]
@@ -669,8 +672,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         shift = resolved["shift_samples"]
         cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
         cuts[i] = cut_pos
-        shifts[i] = cut_pos - orig_starts[i]
-        fades[i] = resolved["fade_samples"]
+        fade_lefts[i] = resolved["fade_left_samples"]
+        fade_rights[i] = resolved["fade_right_samples"]
 
     def _source_pos_for(idx, out_sample):
         """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
@@ -678,42 +681,28 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
 
     # Fill each segment's non-overlapping primary span `[cuts[i], cuts[i+1])`.
     real_end = 0
+    taper_ends: set[int] = set()
+    std_fade_lefts = [0] * n
+    pending_declicks = []
     for i in range(n):
         seg_s, seg_e = cuts[i], cuts[i + 1]
         span = max(0, seg_e - seg_s)
         w = waves[i]
         if w is None or w.shape[1] <= 0 or span <= 0:
             if w is None and crossfade_seconds > 0 and 0 < real_end <= seg_s:
-                _taper_tail(out, real_end, sample_rate)
+                taper_ends.add(real_end)
             continue
         src_start = _source_pos_for(i, seg_s)
-        head_def = min(span, max(0, -src_start))
-        take_head = 0
-        if head_def > 0:
-            take_head = min(head_def, w.shape[1])
-            out[:, seg_s:seg_s + take_head] = w[:, :take_head]
-            if take_head < head_def:
-                _taper_tail(out, seg_s + take_head, sample_rate)
-        main_s = seg_s + head_def
+        pad_left = min(span, max(0, -src_start))
+        main_s = seg_s + pad_left
         main_src = max(0, src_start)
         avail_main = max(0, min(seg_e - main_s, w.shape[1] - main_src))
         if avail_main > 0:
             out[:, main_s:main_s + avail_main] = w[:, main_src:main_src + avail_main]
-        if head_def > 0 and avail_main > 0 and crossfade_seconds > 0:
-            _declick_cut(out, main_s, avail_main, main_s + avail_main, sample_rate)
-        tail_s = main_s + avail_main
-        tail_def = seg_e - tail_s
-        take_tail = 0
-        if tail_def > 0 and shifts[i + 1] > 0:
-            take_tail = min(tail_def, w.shape[1])
-            out[:, tail_s:tail_s + take_tail] = w[:, w.shape[1] - take_tail:w.shape[1]]
-            if crossfade_seconds > 0 and avail_main > 0:
-                _declick_cut(out, tail_s, take_tail, tail_s + take_tail, sample_rate)
-            if take_tail < tail_def:
-                _taper_tail(out, tail_s + take_tail, sample_rate)
-        # If no custom cut_audio on boundary i, preserve standard continuation crossfade or declick.
-        ca = normalized[i][5]
-        if i > 0 and not (isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)):
+            if main_s + avail_main < seg_e and crossfade_seconds > 0:
+                taper_ends.add(main_s + avail_main)
+        # If no custom cut_audio on boundary i, preserve standard continuation crossfade or defer declick.
+        if i > 0 and not is_custom[i]:
             fade = min(round(crossfade_seconds * sample_rate), locals_[i], seg_s) if w.shape[1] >= locals_[i] else 0
             if fade > 0:
                 valid_fade = max(0, min(fade, real_end - (seg_s - fade)))
@@ -724,60 +713,82 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                     out[:, fstart:fstart + valid_fade] = (
                         out[:, fstart:fstart + valid_fade] * (1 - ramp) + pre * ramp
                     )
+                    std_fade_lefts[i] = fade
             elif crossfade_seconds > 0 and real_end >= seg_s:
-                _declick_cut(out, seg_s, span, seg_e, sample_rate)
-        if avail_main > 0 or take_tail > 0:
-            real_end = min(total, tail_s + take_tail)
-        elif take_head > 0:
-            real_end = min(total, seg_s + take_head)
+                pending_declicks.append((seg_s, span, seg_e))
+        if avail_main > 0:
+            real_end = min(total, main_s + avail_main)
 
-    # Apply per-cut raised-cosine crossfades (or declick when crossfade_frames == 0) at shifted/custom boundaries.
+    # Pre-compute per-cut crossfade windows bounded by actual decoded waveforms and segment spans.
+    eff_fade_l = [0] * n
+    eff_fade_r = [0] * n
     for i in range(1, n):
-        ca = normalized[i][5]
-        if not isinstance(ca, dict):
+        if not is_custom[i]:
             continue
-        if int(ca.get("offset_frames") or 0) == 0 and int(ca.get("crossfade_frames") or 0) == 0:
+        if (fade_lefts[i] + fade_rights[i]) < 2 or waves[i - 1] is None or waves[i] is None:
             continue
         cut_pos = cuts[i]
-        fade_len = fades[i]
-        applied_fade = False
-        if fade_len >= 2 and waves[i - 1] is not None and waves[i] is not None:
-            left_cap = max(0, cut_pos - cuts[i - 1])
-            right_cap = max(0, cuts[i + 1] - cut_pos)
-            actual_fade = min(fade_len, left_cap + right_cap, waves[i - 1].shape[1], waves[i].shape[1])
-            if actual_fade >= 2:
-                half_l = actual_fade // 2
-                half_r = actual_fade - half_l
-                fade_l = min(half_l, left_cap)
-                fade_r = min(half_r, right_cap)
-                rem = actual_fade - (fade_l + fade_r)
-                if rem > 0 and fade_l < left_cap:
-                    add = min(rem, left_cap - fade_l)
-                    fade_l += add
-                    rem -= add
-                if rem > 0 and fade_r < right_cap:
-                    add = min(rem, right_cap - fade_r)
-                    fade_r += add
-                c0 = cut_pos - fade_l
-                c1 = cut_pos + fade_r
-                actual_fade = c1 - c0
-                if actual_fade >= 2:
-                    a_src = _source_pos_for(i - 1, c0)
-                    b_src = _source_pos_for(i, c0)
-                    a_start = max(0, min(a_src, waves[i - 1].shape[1] - actual_fade))
-                    b_start = max(0, min(b_src, waves[i].shape[1] - actual_fade))
-                    a_slice = waves[i - 1][:, a_start:a_start + actual_fade]
-                    b_slice = waves[i][:, b_start:b_start + actual_fade]
-                    t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
-                    w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
-                    w_out = 1.0 - w_in
-                    out[:, c0:c1] = a_slice * w_out + b_slice * w_in
-                    applied_fade = True
-        if not applied_fade and crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
-            _declick_cut(out, cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1], sample_rate)
+        len_a = waves[i - 1].shape[1]
+        len_b = waves[i].shape[1]
+        a_cut = _source_pos_for(i - 1, cut_pos)
+        b_cut = _source_pos_for(i, cut_pos)
+        if 0 <= a_cut <= len_a and 0 <= b_cut <= len_b:
+            avail_l = min(max(0, cut_pos - cuts[i - 1]), a_cut, b_cut)
+            avail_r = min(max(0, cuts[i + 1] - cut_pos), len_a - a_cut, len_b - b_cut)
+            eff_fade_l[i] = min(fade_lefts[i], avail_l)
+            eff_fade_r[i] = min(fade_rights[i], avail_r)
 
+    # Clamp adjacent fade pairs so windows stay disjoint (`c1[j] <= c0[j + 1]`) and never clobber Loop-1 fades.
+    for j in range(1, n - 1):
+        span_mid = max(0, cuts[j + 1] - cuts[j])
+        r = eff_fade_r[j]
+        if r <= 0:
+            continue
+        if not is_custom[j + 1]:
+            l_std = std_fade_lefts[j + 1]
+            if r + l_std > span_mid:
+                eff_fade_r[j] = max(0, span_mid - l_std)
+        else:
+            l = eff_fade_l[j + 1]
+            if l > 0 and r + l > span_mid:
+                new_r = (span_mid * r) // (r + l)
+                new_l = min(l, span_mid - new_r)
+                eff_fade_r[j] = new_r
+                eff_fade_l[j + 1] = new_l
+
+    # Write all custom raised-cosine crossfades; queue de-click fallbacks for boundaries with no real overlap.
+    for i in range(1, n):
+        if not is_custom[i]:
+            continue
+        ca = normalized[i][5]
+        fade_frames = int(ca.get("crossfade_frames") or 0)
+        cut_pos = cuts[i]
+        fade_l = eff_fade_l[i]
+        fade_r = eff_fade_r[i]
+        actual_fade = fade_l + fade_r
+        if actual_fade >= 2 and waves[i - 1] is not None and waves[i] is not None:
+            c0 = cut_pos - fade_l
+            c1 = cut_pos + fade_r
+            a_src = _source_pos_for(i - 1, c0)
+            b_src = _source_pos_for(i, c0)
+            a_slice = waves[i - 1][:, a_src:a_src + actual_fade]
+            b_slice = waves[i][:, b_src:b_src + actual_fade]
+            t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
+            w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
+            w_out = 1.0 - w_in
+            out[:, c0:c1] = a_slice * w_out + b_slice * w_in
+        elif (crossfade_seconds > 0 or fade_frames > 0) and waves[i - 1] is not None and waves[i] is not None:
+            pending_declicks.append((cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1]))
+
+    # Apply deferred de-click fallbacks after all crossfades so adjacent fades cannot overwrite them.
+    for cut_pos, span, seg_e in pending_declicks:
+        _declick_cut(out, cut_pos, span, seg_e, sample_rate)
+
+    # Apply deficit/silence tail tapers once per unique end after all crossfades and de-clicks finish.
     if crossfade_seconds > 0 and 0 < real_end < total:
-        _taper_tail(out, real_end, sample_rate)
+        taper_ends.add(real_end)
+    for end in sorted(taper_ends):
+        _taper_tail(out, end, sample_rate)
     return out, sample_rate
 
 
@@ -1084,6 +1095,56 @@ def _picks(start, count, source_rate, rate, begin):
             for number in range(wanted)], end
 
 
+_BT709_KR = 0.2126
+_BT709_KG = 0.7152
+_BT709_KB = 0.0722
+_BT709_U_SCALE = 2.0 * (1.0 - _BT709_KB)  # 1.8556
+_BT709_V_SCALE = 2.0 * (1.0 - _BT709_KR)  # 1.5748
+_BT709_G_U = (_BT709_KB * _BT709_U_SCALE) / _BT709_KG  # 0.18732427...
+_BT709_G_V = (_BT709_KR * _BT709_V_SCALE) / _BT709_KG  # 0.46812427...
+
+
+def _yuv420p_bt709_to_rgb(frame):
+    """Exact float32 BT.709 limited-range YUV420p -> sRGB [0, 1] avoiding libswscale floor-truncation bias."""
+    h, w = frame.height, frame.width
+    y = np.asarray(frame.planes[0], dtype=np.uint8).reshape(h, frame.planes[0].line_size)[:, :w].astype(np.float32)
+    u = np.asarray(frame.planes[1], dtype=np.uint8).reshape(h // 2, frame.planes[1].line_size)[:, :w // 2].astype(np.float32)
+    v = np.asarray(frame.planes[2], dtype=np.uint8).reshape(h // 2, frame.planes[2].line_size)[:, :w // 2].astype(np.float32)
+    u_up = np.repeat(np.repeat(u, 2, axis=0), 2, axis=1)
+    v_up = np.repeat(np.repeat(v, 2, axis=0), 2, axis=1)
+    yn = (y - np.float32(16.0)) * np.float32(1.0 / 219.0)
+    un = (u_up - np.float32(128.0)) * np.float32(1.0 / 224.0)
+    vn = (v_up - np.float32(128.0)) * np.float32(1.0 / 224.0)
+    r = yn + np.float32(_BT709_V_SCALE) * vn
+    g = yn - np.float32(_BT709_G_U) * un - np.float32(_BT709_G_V) * vn
+    b = yn + np.float32(_BT709_U_SCALE) * un
+    return np.clip(np.stack((r, g, b), axis=-1), 0.0, 1.0)
+
+
+def _rgb_to_yuv420p_bt709_frame(rgb, width, height, target_space):
+    """Exact float32 sRGB [0, 1] -> BT.709 limited-range YUV420p PyAV frame matching `_yuv420p_bt709_to_rgb`."""
+    arr = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
+    r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+    y_lin = np.float32(_BT709_KR) * r + np.float32(_BT709_KG) * g + np.float32(_BT709_KB) * b
+    y_u8 = np.clip(np.rint(np.float32(16.0) + np.float32(219.0) * y_lin), 16.0, 235.0).astype(np.uint8)
+    r2 = r.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    g2 = g.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    b2 = b.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    y2 = np.float32(_BT709_KR) * r2 + np.float32(_BT709_KG) * g2 + np.float32(_BT709_KB) * b2
+    u_u8 = np.clip(
+        np.rint(np.float32(128.0) + np.float32(224.0 / _BT709_U_SCALE) * (b2 - y2)), 16.0, 240.0
+    ).astype(np.uint8)
+    v_u8 = np.clip(
+        np.rint(np.float32(128.0) + np.float32(224.0 / _BT709_V_SCALE) * (r2 - y2)), 16.0, 240.0
+    ).astype(np.uint8)
+    frame = av.VideoFrame(width, height, "yuv420p")
+    for plane, data in zip(frame.planes, (y_u8, u_u8, v_u8)):
+        buf = np.frombuffer(plane, dtype=np.uint8).reshape(data.shape[0], plane.line_size)
+        buf[:, :data.shape[1]] = data
+    set_video_color_properties(frame, target_space)
+    return frame
+
+
 def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
     """Decode PyAV `frame` into float32 [H, W, 3] in [0, 1] in `target_space` at `(width, height)`."""
     hdr_src = source_space in color_mod.HDR_SPACES
@@ -1096,6 +1157,25 @@ def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
                 rgb.permute(2, 0, 1).unsqueeze(0), size=(height, width), mode="bilinear", align_corners=False
             )[0].permute(1, 2, 0)
         return rgb.clamp(0.0, 1.0).numpy()
+    if (
+        not hdr_dst
+        and target_space == "sRGB"
+        and frame.format.name == "yuv420p"
+        and (frame.width % 2 == 0)
+        and (frame.height % 2 == 0)
+        and frame.color_range != 2
+        and frame.colorspace in (0, 1, 2)
+    ):
+        rgb_np = _yuv420p_bt709_to_rgb(frame)
+        if (frame.width, frame.height) != (width, height):
+            t_rgb = torch.from_numpy(rgb_np).permute(2, 0, 1).unsqueeze(0)
+            rgb_np = (
+                torch.nn.functional.interpolate(t_rgb, size=(height, width), mode="bilinear", align_corners=False)[0]
+                .permute(1, 2, 0)
+                .clamp(0.0, 1.0)
+                .numpy()
+            )
+        return rgb_np
     if (frame.width, frame.height) != (width, height):
         frame = frame.reformat(width=width, height=height)
     high_bit_depth = hdr_dst or _is_high_bit_depth_pix_fmt(frame.format)
@@ -1108,6 +1188,17 @@ def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
 
 def _rgb_to_frame(rgb, video_stream, target_space, hdr):
     rgb = np.clip(rgb, 0.0, 1.0)
+    if (
+        not hdr
+        and target_space == "sRGB"
+        and video_stream.pix_fmt == "yuv420p"
+        and rgb.shape[0] == video_stream.height
+        and rgb.shape[1] == video_stream.width
+        and (video_stream.width % 2 == 0)
+        and (video_stream.height % 2 == 0)
+        and getattr(video_stream.codec_context, "color_range", 1) != 2
+    ):
+        return _rgb_to_yuv420p_bt709_frame(rgb, video_stream.width, video_stream.height, target_space)
     if bool(hdr) or _is_high_bit_depth_pix_fmt(video_stream.pix_fmt):
         array = np.rint(rgb * 65535.0).astype(np.uint16)
         frame = av.VideoFrame.from_ndarray(array, format="rgb48le")
@@ -1229,8 +1320,9 @@ def _active_transitions(windows, transitions):
 
 
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
-                     preset="medium", report=None, codec=None, container_format=None, video_bitrate=None,
-                     audio_format="aac", audio_bitrate=None, caption_burn_in=None, check_cancel=None):
+                     preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
+                     container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
+                     caption_burn_in=None, check_cancel=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1261,6 +1353,19 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     active_trs = _active_transitions(windows, transitions)
     has_seams = any(item is not None for item in active_seams)
     has_transitions = any(item is not None for item in active_trs)
+    window_graders = None
+    graded_clips = 0
+    if color_match != "off":
+        from . import sequence_mastering
+        if color_match not in sequence_mastering.COLOR_MATCH_MODES:
+            raise ValueError(
+                f"H3 Timeline: color_match must be one of {', '.join(repr(m) for m in sequence_mastering.COLOR_MATCH_MODES)}"
+            )
+        window_graders = sequence_mastering.prepare_window_graders(
+            windows, signatures, width, height, color, color_match=color_match, window_scenes=window_scenes
+        )
+        graded_clips = sum(1 for g in window_graders if not g.is_identity or g.boundary_ramp_frames > 0)
+    has_color_grade = graded_clips > 0
     source_codec = CODEC_OF_STREAM.get(first[0], "H.264")
     target_codec = codec or source_codec
     target_ext = os.path.splitext(path)[1].lower() or ".mp4"
@@ -1279,7 +1384,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams and not has_transitions and not custom_encode
+    copy = formats_match and not has_seams and not has_transitions and not has_color_grade and not custom_encode
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -1359,6 +1464,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         if convert:
                             converted.add(os.path.basename(video))
                         next_seam = active_seams[idx + 1] if idx + 1 < len(active_seams) else None
+                        grader = window_graders[idx] if window_graders is not None else None
                         next_tr = active_trs[idx + 1] if idx + 1 < len(active_trs) else None
                         next_left, next_right = tr_spans[idx + 1] if idx + 1 < len(tr_spans) else (0, 0)
                         if next_tr is not None and next_left + next_right > 0:
@@ -1439,16 +1545,24 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     in_a_flushed = True
                                     applied_transitions += 1
 
+                                needs_grade = grader is not None and (
+                                    not grader.is_identity
+                                    or (grader.boundary_ramp_frames > 0 and position < grader.boundary_ramp_frames)
+                                )
                                 in_b_blend = in_tr is not None and position < in_right
                                 needs_gain = incoming_gain != 1.0 and position < decay_len
                                 in_tail = tail_keep > 0 and position >= tail_start
                                 in_tr_tail = tr_tail_keep > 0 and position >= tr_tail_start
                                 need_last_rgb = (next_tr is not None and next_left == 0 and next_right > 0 and position == len(picks) - 1)
                                 needs_caption = has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
-                                if in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
+                                if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     rgb = rgb_cached
+                                    if needs_grade:
+                                        rgb = grader.grade_in_space(
+                                            rgb, space, color, frame_idx=position, total_frames=len(picks)
+                                        )
                                     if in_b_blend:
                                         tr_info = in_tr["tr"]
                                         progress = (in_left + position + 0.5) / max(1, in_total)
@@ -1524,6 +1638,22 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             }
                         elif next_seam is not None and tail_buf:
                             overlap_rgb = _decode_overlap(next_seam["overlap"], space, width, height, rate, color)
+                            next_grader = (
+                                window_graders[idx + 1]
+                                if (window_graders is not None and idx + 1 < len(window_graders))
+                                else None
+                            )
+                            if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
+                                steady_idx = max(0, int(next_grader.boundary_ramp_frames))
+                                overlap_rgb = np.stack(
+                                    [
+                                        next_grader.grade_in_space(
+                                            o_frame, space, color, frame_idx=steady_idx, total_frames=steady_idx + 1
+                                        )
+                                        for o_frame in overlap_rgb
+                                    ],
+                                    axis=0,
+                                )
                             blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                             if applied:
                                 blended_seams += 1
@@ -1576,6 +1706,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         report["copy"] = bool(copy)
         report["frames"] = int(encoded)
         report["blended_seams"] = int(blended_seams)
+        if color_match != "off":
+            report["color_graded_clips"] = int(graded_clips)
         report["applied_transitions"] = int(applied_transitions)
     if not copy:
         details = []
@@ -1587,7 +1719,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             details.append(f"scaled to {width}x{height}")
         if blended_seams:
             details.append(f"blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}")
-        if formats_match and blended_seams:
+        if graded_clips:
+            details.append(f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})")
+        if formats_match and blended_seams and graded_clips:
+            joined = (
+                f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''} and "
+                f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+            )
+        elif formats_match and graded_clips:
+            joined = f"Color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+        elif formats_match and blended_seams:
             joined = f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}."
         elif formats_match:
             joined = "Skipped mismatched continuation seam overlap; re-encoded full video."

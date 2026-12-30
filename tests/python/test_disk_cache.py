@@ -680,6 +680,141 @@ class ProtectionSchedulerTest(unittest.TestCase):
                 seg2_cm_live['timeline']['degradation_protection'],
             )
 
+    def test_protected_polish_and_wavelet_ot_save_segment_end_to_end_on_live_and_cache_hit(self):
+        from h3_continuity import learned_continuity, timing
+        from tests.python.test_protection_sampling import run as run_protected_sampler
+
+        seq_dir = tempfile.mkdtemp(prefix='h3c-prot-polish-e2e-')
+        self.addCleanup(shutil.rmtree, seq_dir, True)
+        root_tokens = timing.tokens_for_frames(124)
+        root_video = torch.randn(1, 24, root_tokens, 4, 4) * 0.4 + 0.2
+        root_audio = torch.randn(1, 32, 2, timing.ticks_for_frames(124)) * 0.2
+        root_entry = {
+            'index': 1, 'stem': 'seg_0001', 'frames': 124, 'context_frames': 0,
+            'carried_audio': False, 'latent_width': 64, 'latent_height': 64,
+            'video': None, 'audio_sample_rate': None, 'description': 'root',
+            'created': '2026-12-29T00:00:01', 'timeline': {'box': 'b1', 'layout': 'v1'},
+        }
+        store.save_segment(seq_dir, root_entry, root_video, root_audio, None)
+        store.write_manifest(seq_dir, {'segments': [root_entry]})
+
+        def make_cont_tl(width, box, manifest):
+            with torch.random.fork_rng():
+                torch.manual_seed(77)
+                latent, seg, _ = self.carried()
+            current_root = store.load_manifest(seq_dir)['segments'][0]
+            seg.sequence = continuity.SequenceRef('seq_polish_e2e', seq_dir, 2, current_root, root_video, root_audio)
+            seg.timeline = {'box': 'b2', 'seed': 7}
+            seg.box_order = ['b1', 'b2']
+            seg.protection_source = dict(
+                status='ready', mode='continuation', same_shot=True,
+                source=dict(current_root), context_noise=False, capstone_suppressed='guide',
+            )
+            return ([[torch.zeros(1, 3), {}]], latent, 7, seg)
+
+        def real_sampler(model, positive, latent, seed, steps):
+            outputs, _ = run_protected_sampler(model, latent, steps=max(2, int(steps)))
+            return (outputs[0],)
+
+        real_polish_execute = learned_continuity.H3C_SeamLatentPolish.execute
+
+        def tracked_polish(cls, *args, **kwargs):
+            RAN.append('H3C_SeamLatentPolish')
+            return real_polish_execute(*args, **kwargs)
+
+        e2e_nodes = {
+            'TestE2ETimeline': stand_in(
+                'TestE2ETimeline', dict(width='INT', box='INT', manifest='STRING'),
+                ('CONDITIONING', 'LATENT', 'INT', 'H3C_SEGMENT'), make_cont_tl,
+            ),
+            'TestE2ESampler': stand_in(
+                'TestE2ESampler',
+                dict(model='MODEL', positive='CONDITIONING', latent='LATENT', seed='INT', steps='INT'),
+                ('LATENT',), real_sampler,
+            ),
+            'H3C_SeamLatentPolish': learned_continuity.H3C_SeamLatentPolish,
+        }
+
+        def build_polish_graph(manifest_tag, second_pass_size):
+            return {
+                'cfg': {'class_type': 'TestSettings', 'inputs': {'width': 64, 'steps': 4, 'second_pass': second_pass_size}},
+                'tl': {'class_type': 'TestE2ETimeline', 'inputs': {'width': ['cfg', 0], 'box': 2, 'manifest': manifest_tag}},
+                'model': {'class_type': 'TestProtectionModel', 'inputs': {}},
+                'protect': {
+                    'class_type': 'H3C_ContinuityProtection',
+                    'inputs': {
+                        'model': ['model', 0], 'latent': ['tl', 1], 'segment': ['tl', 3],
+                        'enabled': True, 'strength': 0.70, 'mode': 'wavelet_ot',
+                        'feature_guard': 0.55, 'tail_noise_aug': 0.0, 'seam_adapter_strength': 0.0,
+                    },
+                },
+                's1': {
+                    'class_type': 'TestE2ESampler',
+                    'inputs': {
+                        'model': ['protect', 0], 'positive': ['tl', 0],
+                        'latent': ['protect', 1], 'seed': ['tl', 2], 'steps': ['cfg', 1],
+                    },
+                },
+                'polish': {
+                    'class_type': 'H3C_SeamLatentPolish',
+                    'inputs': {
+                        'latent': ['s1', 0], 'segment': ['protect', 2],
+                        'enable_seam_adapter': True,
+                        'adapter_weights': learned_continuity.SEAM_ADAPTER_FILENAME,
+                        'seam_adapter_strength': 0.60,
+                        'enable_phase_deflicker': True, 'deflicker_strength': 0.35,
+                        'enable_audio_stabilizer': True, 'audio_stabilizer_strength': 0.50,
+                    },
+                },
+                'cache': {
+                    'class_type': 'H3C_DiskCache',
+                    'inputs': {
+                        'result': ['polish', 0],
+                        'keys.key0': ['tl', 0], 'keys.key1': ['tl', 1], 'keys.key2': ['tl', 2],
+                        'mode': 'use', 'namespace': 'e2e_polish_first_pass',
+                    },
+                },
+                's2': {'class_type': 'TestSecondPass', 'inputs': {'latent': ['cache', 0], 'size': ['cfg', 2]}},
+                'out': {
+                    'class_type': 'H3C_SaveSegment',
+                    'inputs': {
+                        'segment': ['protect', 2], 'latent': ['s2', 0],
+                        'fps': 24.0, 'write_full_video': False, 'crf': 16,
+                    },
+                },
+            }
+
+        with mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, e2e_nodes), \
+                mock.patch.object(learned_continuity.H3C_SeamLatentPolish, 'execute', classmethod(tracked_polish)), \
+                mock.patch.object(self.protection, 'load_anchors', side_effect=self._real_load_anchors), \
+                mock.patch('h3_continuity.timeline_api.service.authorize_sequence', return_value=None):
+            # Run 1 (live Pass-1 + Polish + DiskCache save + SaveSegment)
+            run(build_polish_graph('run1', 768), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+            self.assertIn('H3C_SeamLatentPolish', RAN)
+            seg2_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            dp_live = seg2_live['timeline']['degradation_protection']
+            self.assertEqual(dp_live['method'], self.protection.METHOD)
+            self.assertEqual(dp_live['protection_mode'], 'wavelet_ot')
+            self.assertEqual(dp_live['source_box'], 'b1')
+
+            # Run 2 (Pass-2 size raised -> DiskCache hit skips sampler & polish, SaveSegment validates cached receipt)
+            run(build_polish_graph('run2', 1536), cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestE2ESampler', RAN)
+            self.assertNotIn('H3C_SeamLatentPolish', RAN)
+            self.assertEqual(SEEN['TestSecondPass']['size'], 1536)
+            seg2_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertEqual(seg2_cached['timeline']['degradation_protection'], dp_live)
+
+            # Run 3 (re-render root Box 1 anchor on disk -> DiskCache auto-invalidates and re-samples Box 2)
+            store.save_segment(seq_dir, root_entry, root_video + 0.25, root_audio, None)
+            lat_path = store._latent_path(seq_dir, root_entry)
+            st = os.stat(lat_path)
+            os.utime(lat_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            run(build_polish_graph('run3', 1536), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+            self.assertIn('H3C_SeamLatentPolish', RAN)
+
     def test_context_windows_single_vs_multi_window_and_error_policy_with_disk_cache(self):
         class FakeCore:
             @staticmethod
@@ -1021,7 +1156,15 @@ class ClipLoraRouterTest(unittest.TestCase):
             "cont": {"class_type": "LoraLoaderModelOnly",
                      "inputs": {"model": ["base", 0], "lora_name": "cont.safetensors", "strength_model": cont_strength}},
             "clip_loader": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name}},
-            "stack_loader": {"class_type": "LoraStacker", "inputs": {"tag": stack_tag}},
+            "stack_loader": {
+                "class_type": "LoraStacker",
+                "inputs": {
+                    "lora_name_1": f"stack_{stack_tag}.safetensors",
+                    "strength_model_1": 0.5,
+                    "strength_clip_1": 0.5,
+                    "switch_1": "On",
+                },
+            },
             "tl": {"class_type": "TestTimeline", "inputs": {}},
             "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
             "s1": {"class_type": "Sampler", "inputs": {"model": ["router", 0], "latent": ["tl", 1]}},
@@ -1035,6 +1178,8 @@ class ClipLoraRouterTest(unittest.TestCase):
     def test_hashes_active_branch_preserved_links_and_normalized_lora_overrides(self):
         self._write_lora("clip_style.safetensors", b"style-v1" * 16)
         self._write_lora("disabled.safetensors", b"off-v1" * 16)
+        self._write_lora("stack_s1.safetensors", b"stack-s1" * 16)
+        self._write_lora("stack_s2.safetensors", b"stack-s2" * 16)
 
         fresh_empty = types.SimpleNamespace(carried_video=None, lora_overrides=[])
         fresh_ignored = types.SimpleNamespace(
@@ -1072,6 +1217,13 @@ class ClipLoraRouterTest(unittest.TestCase):
 
             self._write_lora("clip_style.safetensors", b"style-v2" * 16, bump_ns=2_000_000)
             self.assertNotEqual(k_active, key_for(fresh_active))
+
+            # An opaque dynamic LoraStacker without static LoRA inputs/keys safely refuses caching
+            opaque_graph = self._graph()
+            opaque_graph.get_node("stack_loader")["inputs"] = {"tag": "opaque"}
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(opaque_graph, "cache", "ns", {"key0": latent_for(1)},
+                                        self._exec_list(fresh_empty))
 
     def test_missing_or_invalid_segment_raises_uncacheable(self):
         with mock.patch.object(disk_cache, "node_class", lambda name: None):
@@ -1715,6 +1867,257 @@ class HardeningTest(unittest.TestCase):
             self.assertIn("queue the run again", str(ctx.exception))
             self.assertFalse(os.path.exists(path))
             self.assertFalse(os.path.exists(sidecar))
+
+    def test_steady_state_under_cap_saves_skip_scandir_and_rmdir(self):
+        import hashlib
+
+        sample = latent_for(1)
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "211",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            # Warm the namespace tracker with a single initial save.
+            warm_key = hashlib.sha256(b"warm").hexdigest()
+            disk_cache.save("ns", warm_key, sample, self._record(warm_key, "warm"))
+
+            # Subsequent 210 steady-state saves reach the exact cap (211) without scanning shards or calling os.rmdir.
+            with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
+                    mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                for idx in range(210):
+                    key = hashlib.sha256(f"steady-{idx}".encode()).hexdigest()
+                    disk_cache.save("ns", key, sample, self._record(key, f"s{idx}"))
+
+            self.assertEqual(scandir_spy.call_count, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+            # Removing an entry decrements in-memory accounting from 211 -> 210 so a replacement save stays at cap 211 without scanning.
+            disk_cache.remove("ns", warm_key)
+            with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
+                    mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                extra_key = hashlib.sha256(b"steady-extra").hexdigest()
+                disk_cache.save("ns", extra_key, sample, self._record(extra_key, "extra"))
+            self.assertEqual(scandir_spy.call_count, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+            # Hot load() hit on an already-tracked key avoids redundant os.path.getsize calls.
+            with mock.patch.object(disk_cache.os.path, "getsize", wraps=os.path.getsize) as getsize_spy:
+                disk_cache.load("ns", extra_key)
+            self.assertEqual(getsize_spy.call_count, 0)
+
+    def test_evict_namespace_zero_evictions_skips_rmdir_and_cap_enforcement_evicts_exact_lru(self):
+        keys = [f"{i:02x}" + f"{i:062x}" for i in range(5)]
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            for idx, key in enumerate(keys):
+                disk_cache.save("ns", key, latent_for(idx + 1), self._record(key, f"v{idx}"))
+
+            # Refresh recency of keys[0] so exact LRU order (oldest -> newest) is keys[1], keys[2], keys[3], keys[4], keys[0].
+            disk_cache.load("ns", keys[0])
+
+            # Zero evictions must execute zero os.rmdir calls.
+            with mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                evicted = disk_cache.evict_namespace("ns")
+            self.assertEqual(evicted, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+        # Lowering ENV_MAX_ENTRIES evicts the exact 2 oldest entries and runs os.rmdir only on their dirty shards.
+        rmdir_targets = []
+        real_rmdir = os.rmdir
+
+        def spy_rmdir(path):
+            rmdir_targets.append(os.path.normcase(os.path.abspath(path)))
+            return real_rmdir(path)
+
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "3",
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }), mock.patch.object(disk_cache.os, "rmdir", side_effect=spy_rmdir):
+            evicted = disk_cache.evict_namespace("ns")
+
+        self.assertEqual(evicted, 2)
+        self.assertFalse(disk_cache.has("ns", keys[1]))
+        self.assertFalse(disk_cache.has("ns", keys[2]))
+        self.assertTrue(disk_cache.has("ns", keys[0]))
+        self.assertTrue(disk_cache.has("ns", keys[3]))
+        self.assertTrue(disk_cache.has("ns", keys[4]))
+        expected_dirty = {
+            os.path.normcase(os.path.abspath(os.path.dirname(disk_cache.entry_paths("ns", keys[1])[0]))),
+            os.path.normcase(os.path.abspath(os.path.dirname(disk_cache.entry_paths("ns", keys[2])[0]))),
+        }
+        self.assertEqual(set(rmdir_targets), expected_dirty)
+
+        # Saving one more entry under the lowered entry cap triggers lazy eviction and evicts the next oldest (keys[3]).
+        k5 = "05" + "5" * 62
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "3",
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", k5, latent_for(6), self._record(k5, "v5"))
+        self.assertFalse(disk_cache.has("ns", keys[3]))
+        self.assertTrue(disk_cache.has("ns", keys[4]))
+        self.assertTrue(disk_cache.has("ns", keys[0]))
+        self.assertTrue(disk_cache.has("ns", k5))
+
+    def test_distinct_namespaces_do_not_block_each_other_on_shared_lock(self):
+        import threading
+
+        key_a = "aa" + "1" * 62
+        key_b1 = "bb" + "1" * 62
+        key_b2 = "bb" + "2" * 62
+        disk_cache.save("ns_a", key_a, latent_for(1), self._record(key_a, "a"))
+
+        ns_a_root = os.path.normcase(os.path.abspath(os.path.join(self.root, "ns_a")))
+        entered_a = threading.Event()
+        release_a = threading.Event()
+        b_done = threading.Event()
+        errors = []
+        real_scandir = os.scandir
+
+        def blocking_scandir(path, *args, **kwargs):
+            norm = os.path.normcase(os.path.abspath(path))
+            if norm == ns_a_root and not entered_a.is_set():
+                entered_a.set()
+                release_a.wait(timeout=5.0)
+            return real_scandir(path, *args, **kwargs)
+
+        def worker_a():
+            try:
+                disk_cache.evict_namespace("ns_a")
+            except Exception as exc:
+                errors.append(exc)
+
+        def worker_b():
+            try:
+                disk_cache.save("ns_b", key_b1, latent_for(2), self._record(key_b1, "b1"))
+                disk_cache.save("ns_b", key_b2, latent_for(3), self._record(key_b2, "b2"))
+                disk_cache.evict_namespace("ns_b")
+                b_done.set()
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(disk_cache.os, "scandir", side_effect=blocking_scandir):
+            t_a = threading.Thread(target=worker_a)
+            t_b = None
+            t_a.start()
+            try:
+                self.assertTrue(entered_a.wait(timeout=5.0), "ns_a did not enter evict_namespace")
+
+                t_b = threading.Thread(target=worker_b)
+                t_b.start()
+                self.assertTrue(
+                    b_done.wait(timeout=5.0),
+                    "writes/eviction to ns_b blocked while ns_a held its eviction lock",
+                )
+            finally:
+                release_a.set()
+                t_a.join(timeout=5.0)
+                if t_b is not None:
+                    t_b.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertTrue(disk_cache.has("ns_b", key_b1))
+        self.assertTrue(disk_cache.has("ns_b", key_b2))
+
+    def test_evict_namespace_permission_error_keeps_locked_entry_accounted(self):
+        keys = [f"{i:02x}" + f"{i:062x}" for i in range(4)]
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            for idx in range(3):
+                disk_cache.save("ns", keys[idx], latent_for(idx + 1), self._record(keys[idx], f"v{idx}"))
+
+        locked_path, locked_sidecar = disk_cache.entry_paths("ns", keys[0])
+        locked_size = os.path.getsize(locked_path)
+        norm_locked = os.path.normcase(os.path.abspath(locked_path))
+        real_remove = os.remove
+
+        def guarded_remove(target):
+            if os.path.normcase(os.path.abspath(target)) == norm_locked:
+                raise PermissionError("simulated WinError 32 file lock")
+            return real_remove(target)
+
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "2",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }), mock.patch.object(disk_cache.os, "remove", side_effect=guarded_remove):
+            evicted = disk_cache.evict_namespace("ns")
+
+        # keys[0]'s .safetensors stayed locked, so only its sidecar was deleted; eviction continued and evicted keys[1].
+        self.assertEqual(evicted, 1)
+        self.assertTrue(os.path.isfile(locked_path))
+        self.assertFalse(os.path.exists(locked_sidecar))
+        self.assertFalse(disk_cache.has("ns", keys[1]))
+        self.assertTrue(disk_cache.has("ns", keys[2]))
+
+        # Accounting must still include keys[0] with its remaining locked bytes, and must not bypass caps on next save.
+        scope = disk_cache._namespace_scope("ns")
+        state = disk_cache._NAMESPACE_STATES[scope]
+        k2_path, k2_sidecar = disk_cache.entry_paths("ns", keys[2])
+        expected_k2_size = os.path.getsize(k2_path) + os.path.getsize(k2_sidecar)
+        self.assertIn(keys[0], state.entries)
+        self.assertEqual(state.entries[keys[0]], locked_size)
+        self.assertNotIn(keys[1], state.entries)
+        self.assertEqual(state.entries[keys[2]], expected_k2_size)
+        self.assertEqual(state.total_bytes, locked_size + expected_k2_size)
+
+        # Saving keys[3] under cap=2 must trigger eviction (now unlocked, keys[0] is evicted first).
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "2",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", keys[3], latent_for(4), self._record(keys[3], "v3"))
+
+        self.assertFalse(os.path.exists(locked_path))
+        self.assertNotIn(keys[0], disk_cache._NAMESPACE_STATES[scope].entries)
+        self.assertTrue(disk_cache.has("ns", keys[2]))
+        self.assertTrue(disk_cache.has("ns", keys[3]))
+
+    def test_missing_entry_not_resurrected_and_failed_remove_preserves_accounting(self):
+        key = "cc" + "1" * 62
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", key, latent_for(1), self._record(key, "v1"))
+
+        path, sidecar = disk_cache.entry_paths("ns", key)
+        path_size = os.path.getsize(path)
+        norm_path = os.path.normcase(os.path.abspath(path))
+        real_remove = os.remove
+
+        def guarded_remove(target):
+            if os.path.normcase(os.path.abspath(target)) == norm_path:
+                raise PermissionError("simulated WinError 32 file lock")
+            return real_remove(target)
+
+        # Failed remove() on .safetensors keeps key accounted with remaining on-disk size.
+        with mock.patch.object(disk_cache.os, "remove", side_effect=guarded_remove):
+            disk_cache.remove("ns", key)
+
+        scope = disk_cache._namespace_scope("ns")
+        state = disk_cache._NAMESPACE_STATES[scope]
+        self.assertIn(key, state.entries)
+        self.assertEqual(state.entries[key], path_size)
+        self.assertEqual(state.total_bytes, path_size)
+
+        # Real remove() deletes remaining file and pops key from accounting.
+        disk_cache.remove("ns", key)
+        self.assertNotIn(key, state.entries)
+        self.assertEqual(state.total_bytes, 0)
+
+        # Recording an already-deleted entry must not resurrect it as a phantom 0-byte entry.
+        disk_cache._record_namespace_entry("ns", key, path, sidecar)
+        self.assertNotIn(key, state.entries)
+        self.assertEqual(state.total_bytes, 0)
 
 
 if __name__ == "__main__":

@@ -353,9 +353,15 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
         self.assertEqual(legacy_local, prev_end_sample - round(56 * sr / timing.AUDIO_TICKS_PER_SECOND))
 
         # H3C_ContextAVDecode lookback uses carried_audio_source_start=57
+        from h3_continuity import vae_streaming_fusion
+
         vae = _LinearVideoVAE()
         audio_vae = _LinearAudioVAE(sample_rate=32000, hop=800)
-        with mock.patch.object(audio_halo, "decode_audio_halo", wraps=audio_halo.decode_audio_halo) as spy_decode:
+        with mock.patch.object(
+            vae_streaming_fusion,
+            "decode_audio_halo_streaming",
+            wraps=vae_streaming_fusion.decode_audio_halo_streaming,
+        ) as spy_decode:
             continuous_decode.decode_context_av(
                 out_lat, vae, audio_vae=audio_vae, segment=plan, halo_ticks=40, video_output="full_clip"
             )

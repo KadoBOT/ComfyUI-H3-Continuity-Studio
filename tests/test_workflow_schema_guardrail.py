@@ -206,7 +206,7 @@ def _extract_input_call_widgets(
         and call.func.attr == "Input"
         and isinstance(call.func.value, ast.Attribute)
         and isinstance(call.func.value.value, ast.Name)
-        and call.func.value.value.id == "io"
+        and call.func.value.value.id in ("io", "_comfy_io")
     ):
         return []
 
@@ -281,7 +281,7 @@ def _extract_node_widgets_ast(cls_name: str, path: Path, cache: _AstModuleCache)
     tree = cache.parse(path)
     env = cache.module_env(path)
 
-    for node in tree.body:
+    for node in ast.walk(tree):
         if not (isinstance(node, ast.ClassDef) and node.name == cls_name):
             continue
         for item in node.body:
@@ -593,8 +593,8 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
         cls.ast_schemas = discover_ast_schemas()
         cls.workflows = discover_litegraph_workflows()
 
-    def test_ast_discovers_all_26_extension_nodes(self) -> None:
-        self.assertEqual(len(self.ast_schemas), 26)
+    def test_ast_discovers_all_29_extension_nodes(self) -> None:
+        self.assertEqual(len(self.ast_schemas), 29)
         self.assertEqual(
             [w.name for w in self.ast_schemas["H3C_MiniMaxH3ImageStill"]],
             [
@@ -662,13 +662,61 @@ class WorkflowSchemaGuardrailTest(unittest.TestCase):
                     "(move non-workflow project JSON files into examples/projects/)",
                 )
         names = [path.name for path, _ in self.workflows]
-        self.assertEqual(len(names), 14, f"Expected 14 LiteGraph workflows in examples/, found: {names}")
-        self.assertEqual(len(top_level_json), 14, f"Expected all 14 top-level examples/*.json to be workflows")
+        self.assertEqual(len(names), 15, f"Expected 15 LiteGraph workflows in examples/, found: {names}")
+        self.assertEqual(len(top_level_json), 15, f"Expected all 15 top-level examples/*.json to be workflows")
         self.assertIn("h3c_first_sequence_starter.json", names)
+        self.assertIn("default_workflow_v3.1.0_rc1_continuity.json", names)
         self.assertNotIn("memory_demo.json", names)
         self.assertNotIn("whisper-source30.json", names)
         self.assertTrue((EXAMPLES_DIR / "projects" / "memory_demo.json").is_file())
         self.assertTrue((EXAMPLES_DIR / "projects" / "whisper-source30.json").is_file())
+
+    def test_v3_0_3_positional_widget_prefixes_preserved_on_existing_nodes(self) -> None:
+        """v3.0.3 saved workflows index widgets_values positionally; new v3.1 widgets must be appended."""
+        v3_0_3_prefixes = {
+            "H3C_ContextAVDecode": [
+                "audio_normalize",
+                "halo_ticks",
+                "core_ticks",
+                "video_output",
+                "vae_calibrator_strength",
+            ],
+            "H3C_ExportContinuousLatent": [
+                "name",
+                "crf",
+                "codec",
+                "audio_normalize",
+                "first_segment",
+                "last_segment",
+                "output_suffix",
+                "audio_core_ticks",
+                "audio_halo_ticks",
+                "loop_trim",
+                "container",
+                "audio_format",
+                "vae_calibrator_strength",
+            ],
+            "H3C_ContinuationModel": [
+                "seam_lora_strength",
+                "seam_lora_scoped",
+            ],
+            "H3C_ContextWindows": [
+                "context_length",
+                "context_overlap",
+                "fuse_method",
+                "freenoise",
+                "split_conds_to_windows",
+                "min_frames",
+            ],
+        }
+        for node_type, expected_prefix in v3_0_3_prefixes.items():
+            with self.subTest(node_type=node_type):
+                actual_names = [w.name for w in self.ast_schemas[node_type]]
+                self.assertEqual(
+                    actual_names[: len(expected_prefix)],
+                    expected_prefix,
+                    f"{node_type} shifted v3.0.3 positional widgets_values prefix: got {actual_names}",
+                )
 
     def test_model_loader_widgets_use_forward_slashes(self) -> None:
         for path, data in self.workflows:
