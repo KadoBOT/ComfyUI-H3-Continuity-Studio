@@ -74,6 +74,15 @@ class TrackOutputParityTests(unittest.TestCase):
         saved = {}
         saved_attrs = {}
         _missing = object()
+        before_h3_mods = {
+            k: v for k, v in sys.modules.items()
+            if k == "h3_continuity" or k.startswith("h3_continuity.")
+        }
+        before_h3_attrs = (
+            dict(sys.modules["h3_continuity"].__dict__)
+            if "h3_continuity" in sys.modules
+            else None
+        )
 
         def _sync_parent(name, mod):
             if "." in name:
@@ -111,6 +120,21 @@ class TrackOutputParityTests(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = prev
+            for name in [
+                k for k in list(sys.modules)
+                if k == "h3_continuity" or k.startswith("h3_continuity.")
+            ]:
+                if name not in before_h3_mods:
+                    sys.modules.pop(name, None)
+            for name, prev in before_h3_mods.items():
+                sys.modules[name] = prev
+            if before_h3_attrs is not None and "h3_continuity" in sys.modules:
+                pkg = sys.modules["h3_continuity"]
+                for attr in list(pkg.__dict__):
+                    if attr not in before_h3_attrs:
+                        delattr(pkg, attr)
+                for attr, val in before_h3_attrs.items():
+                    setattr(pkg, attr, val)
 
         self.addCleanup(_restore)
 
@@ -1240,7 +1264,7 @@ class EditListIntervalSweepParityTests(unittest.TestCase):
         self.assertEqual(rows_sw[-1]["outputEnd"], 108)
         self.assertTrue(any(r["bridgeId"] == "a2" for r in rows_sw))
 
-    def test_build_occluded_bridge_keeps_subtitles_and_soundtrack_synced(self):
+    def test_build_occluded_bridge_keeps_subtitles_and_clock_synced(self):
         track_output, _ = TrackOutputParityTests._load_track_output(self)
         _load_module("h3_continuity.subtitles", "h3_continuity/subtitles.py")
         from h3_continuity import subtitles as _subtitles

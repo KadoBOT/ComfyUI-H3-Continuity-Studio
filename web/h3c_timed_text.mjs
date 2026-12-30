@@ -637,7 +637,7 @@ function buildSequenceLayout(state) {
   const durationFn = (box, i) => visibleFrames(state, i);
   const trackIndex = tracks.buildIndex(state, durationFn);
   const activeBridges = keptBridges(state)
-    .filter((b) => !isZeroTimeBridge(b) && !isBypassedBridge(b) && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0)
+    .filter((b) => !isZeroTimeBridge(b) && !isBypassedBridge(b) && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0 && !tracks.isBridgeOccluded(state, b.before, trackIndex))
     .map((b) => ({
       before: b.before,
       mode: bridgeMode(b),
