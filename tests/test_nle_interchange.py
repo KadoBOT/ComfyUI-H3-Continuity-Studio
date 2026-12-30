@@ -3118,6 +3118,67 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             self.assertEqual(aud_mt[0].attrib["start"], "0s")
             self.assertEqual(aud_mt[0].attrib["duration"], "9600/2400s")
 
+    def test_collect_captions_inverts_reversed_box_windows_cues(self):
+        """Reversed clip with synced box_windows timed_text cues inverts caption output timestamps."""
+        from h3_continuity import timeline as rules
+
+        rec_file = {"filename": "dialog.wav", "subfolder": "", "type": "input"}
+        parsed = rules.Timeline(
+            prompt="",
+            boxes=[rules.Box(id="b1", frames=96, prompt="Reversed", seed=0, first="", last="", cut=True)],
+            exact=[True],
+            trim_in=[0],
+            trim_out=[96],
+            freeze=[None],
+            speed=[1.0],
+            reverse=[True],
+            audio_pitch_preserve=[True],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "in_full_video": True,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+            timed_text={
+                "version": 1,
+                "source_name": "sub.srt",
+                "source_sha256": "a" * 64,
+                "direction": "",
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "cues": [
+                    {"id": "c1", "start": 0.5, "end": 1.5, "text": "Early"},
+                    {"id": "c2", "start": 2.5, "end": 3.5, "text": "Late"},
+                ],
+            },
+        )
+        cov = nle_interchange._cover_for_box(parsed, "b1", {"index": 0, "source_frames": 96, "audio_trim_in": 0}, 0, 96)
+        parts = [{"frames": 96, "inserted": False, "coverage": [cov]}]
+        projector = nle_interchange._BridgeProjector([], 96)
+        cues = nle_interchange._resolve_output_captions(parsed, projector, coverage_parts=parts)
+        self.assertEqual(len(cues), 2)
+        # In reversed 4.0s clip: Late [2.5, 3.5] -> [0.5, 1.5], Early [0.5, 1.5] -> [2.5, 3.5]
+        self.assertEqual(cues[0]["text"], "Late")
+        self.assertAlmostEqual(cues[0]["start_sec"], 0.5, places=3)
+        self.assertAlmostEqual(cues[0]["end_sec"], 1.5, places=3)
+        self.assertEqual(cues[1]["text"], "Early")
+        self.assertAlmostEqual(cues[1]["start_sec"], 2.5, places=3)
+        self.assertAlmostEqual(cues[1]["end_sec"], 3.5, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

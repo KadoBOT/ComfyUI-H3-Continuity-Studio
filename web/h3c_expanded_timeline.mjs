@@ -786,15 +786,13 @@ export function heardAudioSlices(state, index, renderIndex = null) {
   if (!box || !state?.audio_clips?.length) return [];
 
   const ri = renderIndex ?? model.buildAudioIndex(state);
-  const active = model.activeAudioClips(state, index, 0, ri);
-  if (!active.length) return [];
-
   const expanded = computeExpandedSpans(state, ri.trackIndex);
   const clipSpan = expanded.boxSpans[box.id];
   if (!clipSpan || clipSpan.frames <= 0) return [];
 
   const outStart = clipSpan.startFrame / model.FPS;
   const outEnd = clipSpan.endFrame / model.FPS;
+  const clipDur = outEnd - outStart;
   const baseClipStart = clipSpan.baseStartFrame / model.FPS;
   const parts = tracks.enabled(state) ? null : timelineAudioParts(state);
   const keptInserting = parts ? [] : Object.values(expanded.bridgeSpans);
@@ -804,14 +802,6 @@ export function heardAudioSlices(state, index, renderIndex = null) {
     for (const b of keptInserting) if (b.baseFrame <= frame) added += b.frames;
     return sec + added / model.FPS;
   };
-  const slices = [];
-
-  for (const clip of active) {
-    const resolved = resolveWindows(clip, ri.spans);
-    const locked = Object.hasOwn(clip, 'box_windows');
-    const windows = parts ? outputWindows(clip, resolved, parts) : resolved;
-    const title = clip.title || clip.file?.filename || clip.slot;
-
   const trimInSec = (!model.isClipRetimed(box) && Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0) / model.FPS;
   const pausedShiftFrames = (clipStartSec) => {
     const startFrame = clipStartSec * model.FPS;
@@ -821,34 +811,49 @@ export function heardAudioSlices(state, index, renderIndex = null) {
     }
     return paused / model.FPS;
   };
-  for (const w of windows) {
-    if ((locked || w.box != null) && w.box !== box.id) continue;
-    const winStart = parts
-      ? w.start
-      : ((locked || w.box != null) ? outStart + w.offset - trimInSec : shiftAudioStart(w.start));
-    const left = Math.max(outStart, winStart);
-    const right = Math.min(outEnd, winStart + w.duration);
-    if (right - left <= 1e-6) continue;
-    const delta = left - winStart;
-    const pausedSec = (!parts && !locked && w.box == null && clip.through_bridges !== true)
-      ? pausedShiftFrames(w.start)
-      : 0;
-    const baseOffset = left - outStart;
-    slices.push({
-      slot: clip.slot,
-      title,
-      start: left,
-      end: right,
-      duration: right - left,
-      sourceStart: Math.max(0, w.source_start + delta - pausedSec),
-      sourceEnd: Math.max(0, w.source_start + delta - pausedSec + (right - left)),
-      baseStart: baseClipStart + baseOffset,
-      baseEnd: baseClipStart + baseOffset + (right - left),
-      locked,
-      inFullVideo: Boolean(clip.in_full_video),
-      shifted: Math.abs(left - (baseClipStart + baseOffset)) > 1e-3,
-    });
-  }
+  const slices = [];
+
+  for (const clip of state.audio_clips) {
+    if (!clip || !model.referenceEnabled(state, clip.slot)) continue;
+    const resolved = resolveWindows(clip, ri.spans);
+    const locked = Object.hasOwn(clip, 'box_windows');
+    const windows = parts ? outputWindows(clip, resolved, parts) : resolved;
+    const title = clip.title || clip.file?.filename || clip.slot;
+
+    for (const w of windows) {
+      if ((locked || w.box != null) && w.box !== box.id) continue;
+      let winStart;
+      if (parts) {
+        winStart = w.start;
+      } else if (locked || w.box != null) {
+        const effOffset = box.reverse === true ? (clipDur - w.offset - w.duration) : w.offset;
+        winStart = outStart + effOffset - trimInSec;
+      } else {
+        winStart = shiftAudioStart(w.start);
+      }
+      const left = Math.max(outStart, winStart);
+      const right = Math.min(outEnd, winStart + w.duration);
+      if (right - left <= 1e-6) continue;
+      const delta = left - winStart;
+      const pausedSec = (!parts && !locked && w.box == null && clip.through_bridges !== true)
+        ? pausedShiftFrames(w.start)
+        : 0;
+      const baseOffset = left - outStart;
+      slices.push({
+        slot: clip.slot,
+        title,
+        start: left,
+        end: right,
+        duration: right - left,
+        sourceStart: Math.max(0, w.source_start + delta - pausedSec),
+        sourceEnd: Math.max(0, w.source_start + delta - pausedSec + (right - left)),
+        baseStart: baseClipStart + baseOffset,
+        baseEnd: baseClipStart + baseOffset + (right - left),
+        locked,
+        inFullVideo: Boolean(clip.in_full_video),
+        shifted: Math.abs(left - (baseClipStart + baseOffset)) > 1e-3,
+      });
+    }
   }
   return slices;
 }
@@ -6738,9 +6743,11 @@ export class ExpandedTimeline {
           const boxSpan = spans.boxSpans[w.box];
           const b = state.boxes.find((item) => item.id === w.box);
           const trimInSec = (!model.isClipRetimed(b) && Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
-          const rawStart = boxSpan ? (boxSpan.startFrame / model.FPS) + w.offset - trimInSec : shiftAudioStart(w.start);
-          const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : rawStart;
-          const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : rawStart + w.duration;
+          const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : shiftAudioStart(w.start);
+          const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : clipStart + w.duration;
+          const clipDur = clipEnd - clipStart;
+          const effOffset = b?.reverse === true ? (clipDur - w.offset - w.duration) : w.offset;
+          const rawStart = boxSpan ? clipStart + effOffset - trimInSec : shiftAudioStart(w.start);
           const left = Math.max(clipStart, rawStart);
           const right = Math.min(clipEnd, rawStart + w.duration);
           if (right - left <= 1e-6) continue;

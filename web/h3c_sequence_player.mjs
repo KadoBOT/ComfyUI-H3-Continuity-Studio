@@ -634,7 +634,14 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
     const rFirst = byBox.get(firstW.box);
     let spanStartSec;
     if (rFirst) {
-      const firstTl = (Number(rFirst.start) || 0) + ((Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0));
+      let firstTl;
+      if (firstW.reverse) {
+        const rFirstEndOff = (Number(rFirst.offset) || 0) + (Number(rFirst.duration) || 0);
+        const wFirstEndOff = (Number(firstW.offset) || 0) + (Number(firstW.duration) || 0);
+        firstTl = (Number(rFirst.start) || 0) + (rFirstEndOff - wFirstEndOff);
+      } else {
+        firstTl = (Number(rFirst.start) || 0) + ((Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0));
+      }
       spanStartSec = (Number(firstW.start) || 0) - (firstTl - resStart);
     } else {
       const resSrcStart = Math.min(...boxResolved.map((w) => Number(w.source_start) || 0));
@@ -643,9 +650,16 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
     const rLast = byBox.get(lastW.box);
     let spanEndSec;
     if (rLast) {
-      const lastTlEnd = (Number(rLast.start) || 0)
-        + ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0))
-        + (Number(lastW.duration) || 0);
+      let lastTlEnd;
+      if (lastW.reverse) {
+        lastTlEnd = (Number(rLast.start) || 0)
+          + (Number(rLast.duration) || 0)
+          - ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0));
+      } else {
+        lastTlEnd = (Number(rLast.start) || 0)
+          + ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0))
+          + (Number(lastW.duration) || 0);
+      }
       spanEndSec = lastEnd + (resEnd - lastTlEnd);
     } else {
       const resSrcEnd = Math.max(...boxResolved.map((w) => (Number(w.source_start) || 0) + (Number(w.duration) || 0)));

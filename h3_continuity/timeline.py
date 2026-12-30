@@ -1849,11 +1849,11 @@ def frame_movie_time(timeline, index, frame, context):
 def frame_text(timeline, index, frame, context):
     if timeline.text_lanes:
         at=frame_movie_time(timeline,index,frame,context)
-        parts=[timed_text.anchor_metadata(lane['attachment'],timeline.audio_clips,at,placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
+        parts=[timed_text.anchor_metadata(lane['attachment'],timeline.audio_clips,at,placements=_base_resolved_audio(timeline)) for lane in timeline.text_lanes]
         visible=[text for part in parts for text in part['visible_text']]
         return dict(visible_text=visible,text_contract=hashlib.sha256(json.dumps(parts,sort_keys=True).encode()).hexdigest())
     return timed_text.anchor_metadata(timeline.timed_text, timeline.audio_clips,
-                                      frame_movie_time(timeline, index, frame, context), placements=resolved_audio(timeline))
+                                      frame_movie_time(timeline, index, frame, context), placements=_base_resolved_audio(timeline))
 
 
 def frame_guides(timeline, index, context):

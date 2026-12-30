@@ -613,6 +613,63 @@ test('heardAudioSlices handles continuous audio across inserted bridges, box_win
   assert.equal(trackC4Through[0].shifted, true);
 });
 
+test('heardAudioSlices includes slowed-clip extended tail audio and inverts tracks-mode reversed box_windows', () => {
+  // 1. Slowed clip (frames=48 -> 2.0s rendered, speed=0.5 -> 96 visible frames = 4.0s)
+  // Audio clip starts at 2.5s..3.5s (entirely inside the extended tail [2.0, 4.0))
+  const slowState = model.normalize({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 48, exact: true, speed: 0.5, prompt: 'Slow shot' },
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: { filename: 'tail.wav', subfolder: '', type: 'input' },
+        start: 2.5,
+        source_start: 0,
+        duration: 1.0,
+        in_full_video: true,
+      },
+    ],
+  });
+  const slowSlices = heardAudioSlices(slowState, 0);
+  assert.equal(slowSlices.length, 1);
+  assert.ok(Math.abs(slowSlices[0].start - 2.5) < 1e-6);
+  assert.ok(Math.abs(slowSlices[0].end - 3.5) < 1e-6);
+  assert.ok(Math.abs(slowSlices[0].sourceStart - 0.0) < 1e-6);
+
+  // 2. Tracks-mode reversed clip (frames=96 -> 4.0s, reverse=true) with box_windows at offset=0.5, duration=1.0
+  // Reversed placement must invert offset: 4.0 - 0.5 - 1.0 = 2.5s..3.5s
+  const revState = model.normalize({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 96, exact: true, reverse: true, prompt: 'Reversed shot' },
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: { filename: 'rev.wav', subfolder: '', type: 'input' },
+        start: 0.5,
+        source_start: 0,
+        duration: 1.0,
+        in_full_video: true,
+        box_windows: {
+          version: 1,
+          source: { file: { filename: 'rev.wav', subfolder: '', type: 'input' } },
+          placement: { start: 0.5, source_start: 0, duration: 1.0 },
+          by_box: { b1: { offset: 0.5, source_start: 0, duration: 1.0 } },
+        },
+      },
+    ],
+  });
+  tracks.enableTracks(revState);
+  const revSlices = heardAudioSlices(revState, 0);
+  assert.equal(revSlices.length, 1);
+  assert.equal(revSlices[0].locked, true);
+  assert.ok(Math.abs(revSlices[0].start - 2.5) < 1e-6);
+  assert.ok(Math.abs(revSlices[0].end - 3.5) < 1e-6);
+});
+
 test('cardWidthTier classifies normal (>=196), tight (168..195), and compact (<168)', () => {
   assert.equal(cardWidthTier(260), 'normal');
   assert.equal(cardWidthTier(196), 'normal');

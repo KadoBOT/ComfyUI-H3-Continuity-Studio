@@ -1,4 +1,5 @@
 """Behavioral tests for retimed/reversed edit-bridge audio pinning and visual memory mapping/loading."""
+import json
 import os
 import tempfile
 import unittest
@@ -938,12 +939,14 @@ class RetimedAudioExportAndLayoutKeyTest(unittest.TestCase):
                 "cues": [{"id": "t1", "start": 2.5, "end": 3.5, "text": "Late title"}],
             },
         }
-        tl_1x = parse(base_doc)
+        tl_1x = rules.parse(json.dumps(base_doc))
         fast_doc = {**base_doc, "boxes": [{**base_doc["boxes"][0], "speed": 2.0}]}
-        tl_2x = parse(fast_doc)
+        tl_2x = rules.parse(json.dumps(fast_doc))
 
         self.assertEqual(rules.layout_key(tl_1x, 0, 39), rules.layout_key(tl_2x, 0, 39))
         self.assertEqual(rules.text_window(tl_1x, 0, 39)["cues"], rules.text_window(tl_2x, 0, 39)["cues"])
+        self.assertEqual(rules.frame_text(tl_1x, 0, 72, 0)["visible_text"], ["Late title"])
+        self.assertEqual(rules.frame_text(tl_1x, 0, 72, 0), rules.frame_text(tl_2x, 0, 72, 0))
         self.assertEqual(dialogue.box_events(tl_1x, 0, 39), dialogue.box_events(tl_2x, 0, 39))
         self.assertTrue(dialogue.speaks(tl_1x, 0))
         self.assertTrue(dialogue.speaks(tl_2x, 0))
@@ -951,12 +954,14 @@ class RetimedAudioExportAndLayoutKeyTest(unittest.TestCase):
     def test_nodes_audio_parts_retimed_stack_omits_trim_in_and_emits_retime_metadata(self):
         from h3_continuity import nodes
 
-        tl = parse(
-            {
-                "version": 1,
-                "requires": ["clip-edits-1"],
-                "boxes": [{"id": "b1", "frames": 96, "exact": True, "trim_in": 24, "trim_out": 72, "speed": 0.5, "prompt": "Slow"}],
-            }
+        tl = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "requires": ["clip-edits-1"],
+                    "boxes": [{"id": "b1", "frames": 96, "exact": True, "trim_in": 24, "trim_out": 72, "speed": 0.5, "prompt": "Slow"}],
+                }
+            )
         )
         entry = {
             "index": 1,

@@ -972,6 +972,7 @@ def _resolve_output_captions(
             w_src_s = float(win["source_start"])
             w_src_e = w_src_s + float(win["duration"])
             w_out_s = float(win["start"])
+            is_rev = bool(win.get("reverse"))
             for item in raw_cues:
                 if not isinstance(item, dict):
                     continue
@@ -979,8 +980,12 @@ def _resolve_output_captions(
                 c_e = min(_finite_float(item.get("end"), 0.0), w_src_e)
                 text_val = str(item.get("text") or "").strip()
                 if c_e > c_s + 1e-6 and text_val:
-                    out_s = max(0.0, w_out_s + (c_s - w_src_s))
-                    out_e = max(out_s + 1.0 / float(FPS), w_out_s + (c_e - w_src_s))
+                    if is_rev:
+                        out_s = max(0.0, w_out_s + (w_src_e - c_e))
+                        out_e = max(out_s + 1.0 / float(FPS), w_out_s + (w_src_e - c_s))
+                    else:
+                        out_s = max(0.0, w_out_s + (c_s - w_src_s))
+                        out_e = max(out_s + 1.0 / float(FPS), w_out_s + (c_e - w_src_s))
                     start_f = max(0, int(round(out_s * float(FPS))))
                     end_f = max(start_f + 1, int(round(out_e * float(FPS))))
                     cues_out.append({
