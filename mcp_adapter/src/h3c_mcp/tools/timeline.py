@@ -774,6 +774,10 @@ def _validate_box_freeze_and_trims(box: dict[str, Any], label: str, *, fresh: bo
         if freeze is not None and pitch_preserve is False:
             raise StudioError(f'{label} cannot combine freeze with audio_pitch_preserve=False.', code='invalid_arguments')
 
+    disabled = box.get('disabled')
+    if disabled is not None and type(disabled) is not bool:
+        raise StudioError(f'{label} disabled must be a boolean.', code='invalid_arguments')
+
 
 def _box_has_clip_edits(box: dict[str, Any]) -> bool:
     patches = box.get('patches')
@@ -790,6 +794,7 @@ def _box_has_clip_edits(box: dict[str, Any]) -> bool:
         or box.get('freeze') is not None
         or box.get('source_take') is not None
         or box.get('audio_source_take') is not None
+        or box.get('disabled') is True
         or is_retimed
     )
 
@@ -1833,6 +1838,10 @@ def apply_timeline_operations(
                     candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
                     candidate['loop_to_start'] = True
+                if 'disabled' in payload and payload['disabled'] is False:
+                    candidate.pop('disabled', None)
+                elif 'disabled' in payload and payload['disabled'] is None:
+                    candidate.pop('disabled', None)
                 candidate_fresh = _box_is_fresh_with_candidate(tl, existing_idx, candidate, replacing=True)
                 _validate_box_freeze_and_trims(candidate, f'box:{box_id}', fresh=candidate_fresh)
                 if 'patches' in payload and payload['patches'] is not None:
@@ -1862,6 +1871,8 @@ def apply_timeline_operations(
                         payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
+                if 'disabled' in payload and (payload['disabled'] is False or payload['disabled'] is None):
+                    payload.pop('disabled', None)
                 insert_idx = item.index if item.index is not None else item.box_index
                 candidate_fresh = _box_is_fresh_with_candidate(tl, insert_idx, payload, replacing=False)
                 _validate_box_freeze_and_trims(payload, f'box:{box_id}', fresh=candidate_fresh)
