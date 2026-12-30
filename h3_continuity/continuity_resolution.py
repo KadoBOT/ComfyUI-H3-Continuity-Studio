@@ -33,6 +33,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "model": "model_branch",
         "continuation_model": "model_branch",
         "segment": "segment_selector",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
     },
@@ -65,6 +70,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
+        "riflex_extrapolation": "window_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -525,10 +531,31 @@ def normalize_lora_overrides(lora_overrides: Any) -> tuple[NormalizedLoraOverrid
     return tuple(result)
 
 
-def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> ResolvedContinuityNode:
-    """Resolve active inputs and optional bundled seam LoRA for H3C_ContinuationModel."""
+def _has_invalid_seam_lora_strength(inputs: dict[str, Any], continues: bool) -> bool:
+    """Return True when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link literal."""
+    if not continues:
+        return False
+    raw_strength = inputs.get("seam_lora_strength")
+    return raw_strength is not None and not is_link(raw_strength) and _finite_float(raw_strength) is None
+
+
+def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> ResolvedContinuityNode | None:
+    """Resolve active inputs and optional bundled seam LoRA for H3C_ContinuationModel.
+
+    Returns ``None`` when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link
+    literal (e.g. ``bool``, ``NaN``, ``inf``, or non-numeric), signaling ``GraphHasher`` to raise
+    ``Uncacheable``.
+    """
+    if _has_invalid_seam_lora_strength(inputs, continues):
+        return None
     active = active_model_input(inputs, continues)
     filtered = {key: value for key, value in inputs.items() if key == active}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:
@@ -561,8 +588,15 @@ def resolve_clip_lora_router(
     inputs: dict[str, Any],
     continues: bool,
     lora_overrides: Any = None,
-) -> ResolvedContinuityNode:
-    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter."""
+) -> ResolvedContinuityNode | None:
+    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter.
+
+    Returns ``None`` when ``continues`` is True and ``seam_lora_strength`` is an invalid non-link
+    literal (e.g. ``bool``, ``NaN``, ``inf``, or non-numeric), signaling ``GraphHasher`` to raise
+    ``Uncacheable``.
+    """
+    if _has_invalid_seam_lora_strength(inputs, continues):
+        return None
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
@@ -923,4 +957,127 @@ def resolve_sigmas_tail(
             return None
         active["tail_steps"] = tail_steps
     return active
+
+
+_CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
+
+
+def _is_lora_stack_link_key(key: str) -> bool:
+    if not isinstance(key, str):
+        return False
+    low = key.lower()
+    return "stack" in low and ("lora" in low or low in ("stack", "prev_stack", "optional_stack"))
+
+
+def _extract_static_lora_names_from_inputs(inputs: dict, class_type: str | None) -> tuple[bool, list[str]]:
+    """Extract LoRA filenames from a statically inspected node's inputs.
+
+    Returns ``(recognized, names)`` where ``recognized`` is True if the node declares at least one
+    recognized LoRA input slot (even if currently set to None/Off).
+    """
+    from . import run_record
+
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_name):
+        if isinstance(raw_name, str):
+            cleaned = raw_name.strip()
+            if cleaned and cleaned != "None" and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+
+    for lora in run_record._loras(inputs, class_type):
+        _add(lora.get("name"))
+
+    recognized = False
+    for key, value in inputs.items():
+        if is_link(value):
+            continue
+        match = run_record._LORA_INPUT.fullmatch(key) if isinstance(key, str) else None
+        is_lora_key = run_record._is_lora_input(key) and not _is_lora_stack_link_key(key)
+        if match and isinstance(value, str):
+            recognized = True
+            if inputs.get("switch" + (match.group(1) or "")) != "Off":
+                suffix = match.group(1) or ""
+                clip_strength = next(
+                    (inputs[ck + suffix] for ck in _CLIP_STRENGTH_INPUTS if ck + suffix in inputs),
+                    None,
+                )
+                clip_num = run_record._number(clip_strength)
+                if clip_num is not None and clip_num != 0.0:
+                    _add(value)
+        elif (match or is_lora_key) and isinstance(value, (dict, list, tuple)):
+            recognized = True
+            if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
+                rows = value["__value__"]
+            elif isinstance(value, (list, tuple)):
+                rows = value
+            else:
+                rows = [value]
+            for row in rows:
+                if isinstance(row, dict):
+                    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in run_record._LORA_SWITCH_KEYS):
+                        continue
+                    clip_strength = next((row[ck] for ck in _CLIP_STRENGTH_INPUTS if ck in row), None)
+                    clip_num = run_record._number(clip_strength)
+                    if clip_num is not None and clip_num != 0.0:
+                        raw_name = next(
+                            (row[nk] for nk in run_record._LORA_NAME_KEYS if isinstance(row.get(nk), str)),
+                            None,
+                        )
+                        _add(raw_name)
+                elif isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str):
+                    clip_num = run_record._number(row[2])
+                    if clip_num is not None and clip_num != 0.0:
+                        _add(row[0])
+        elif match or (is_lora_key and isinstance(value, str)):
+            recognized = True
+    return recognized, names
+
+
+def resolve_static_lora_stack_names(dynprompt, start_node_id: str) -> list[str] | None:
+    """Statically resolve LoRA filenames from an upstream ``LORA_STACK`` chain in ``dynprompt``.
+
+    Returns an ordered deduplicated list of LoRA filenames, or ``None`` if any upstream node in
+    the stack chain cannot be statically resolved.
+    """
+    visited: set[str] = set()
+    stack = [str(start_node_id)]
+    names: list[str] = []
+    seen_names: set[str] = set()
+
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            return None
+        visited.add(nid)
+        if not dynprompt.has_node(nid):
+            return None
+        node = dynprompt.get_node(nid)
+        if not isinstance(node, dict):
+            return None
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            return None
+
+        chained_links: list[str] = []
+        for key, value in inputs.items():
+            if is_link(value):
+                if _is_lora_stack_link_key(key):
+                    chained_links.append(str(value[0]))
+                else:
+                    return None
+
+        recognized, node_names = _extract_static_lora_names_from_inputs(inputs, node.get("class_type"))
+        if not recognized and not chained_links:
+            return None
+        for name in node_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                names.append(name)
+        for linked_id in reversed(chained_links):
+            stack.append(linked_id)
+
+    return names
 

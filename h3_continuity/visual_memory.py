@@ -113,6 +113,11 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             manifest=None, take_index=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
     the whole-video replay reads the closing one, from `layer_entries` (the up-to-date layer renders, by layer id)."""
+    if timeline.boxes[index].memory == "framepack":
+        from . import framepack_memory
+        return framepack_memory.build_records(
+            timeline, index, folder, entries, is_done, width=width, height=height, layer_entries=layer_entries
+        )
     from . import stacks
     result = []
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
@@ -253,6 +258,11 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
 def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None,
          manifest=None, take_index=None):
     """Read just the selected slices; lazily VAE-encode 5-frame or capped-whole windows for imported clips."""
+    if any("framepack_tier" in record for record in records):
+        from . import framepack_memory
+        return framepack_memory.load_packed_latents(
+            folder, entries, records, layer_entries=layer_entries, vae=vae, width=width, height=height
+        )
     from . import imported_videos, stacks
     windows = []
     for record in records:
@@ -432,13 +442,31 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
                     pass
 
         results.append(None)
+    if any(record.get("spatial_scale", 1) > 1 for record in records):
+        from . import framepack_memory
+        results = [
+            framepack_memory.downsample_pixels_for_record(rec, item)
+            for rec, item in zip(records, results)
+        ]
     return results
 
 
-def with_note(prompt, records, first_video, cast=False):
+_CONTINUATION_LABELS = (
+    "outgoing state of the current scene",
+    "scene environment and lighting anchor",
+    "latest state of the current scene",
+    "earlier view of the current scene",
+)
+
+
+def with_note(prompt, records, first_video, cast=False, *, continuing=None, same_scene_cut=None):
     """`prompt` with the windows defined where H3 reads reference roles: in subject_definitions, else before
     [Shot 1]. H3 knows nothing of Timeline boxes. On Cast memory, a label that says what the window is "showing"
     ends the sentence; every other label is in brackets."""
+    if continuing is None:
+        continuing = any(item.get("label") in _CONTINUATION_LABELS for item in records)
+    if same_scene_cut is None:
+        same_scene_cut = not continuing and any(item.get("label") == "the moment before this cut" for item in records)
     note = "\n".join(f"<Video {first_video + i}> is an earlier moment of this film "
                      + (item["label"] if cast and item["label"].startswith("showing ") else f"({item['label']})") + "."
                      for i, item in enumerate(records))
@@ -458,6 +486,31 @@ def with_note(prompt, records, first_video, cast=False):
     elif is_new_scene:
         note += ("\nThis is a new scene: keep only the carried people, clothing and subject details shown in these videos; "
                  "this description defines the new setting, time, lighting, style, camera, composition and action.")
+    elif continuing:
+        has_env_anchor = any(
+            "environment" in item.get("label", "") or "establishing" in item.get("label", "")
+            for item in records
+        )
+        if has_env_anchor:
+            note += (
+                "\nContinue seamlessly from the outgoing state: preserve the environment, lighting and color palette "
+                "from the scene anchor without re-introducing exited people or resetting the outgoing camera framing; "
+                "only subjects currently active in the outgoing state or explicitly entering in this description appear, "
+                "and camera movement, composition and action follow this description."
+            )
+        else:
+            note += (
+                "\nContinue seamlessly from the outgoing state: keep the active subjects' appearance, clothing, "
+                "environment, lighting and color palette shown in these videos without re-introducing exited people or "
+                "resetting the outgoing camera framing; camera movement, composition and action follow this description."
+            )
+    elif same_scene_cut:
+        note += (
+            "\nKeep the scene's active people, clothing, object appearance, room layout, spatial relationships and "
+            "lighting shown in these videos without introducing unscheduled people; the camera, composition and action "
+            "follow this description. Do not retain the reference camera or composition: begin the new shot immediately "
+            "at the requested camera position and framing."
+        )
     else:
         note += ("\nThe target video keeps the people, clothing, setting, lighting and style these videos show; "
                  "its camera, composition and action follow this description.")
@@ -475,8 +528,22 @@ def with_note(prompt, records, first_video, cast=False):
 def box_prompt(timeline, index, context, plan, records, *, trigger_words=""):
     """What H3 receives for box `index` planned as `plan`, with `records` noted before its timed text and dialogue."""
     slots = plan.slots
+    box = timeline.boxes[index]
     prose = rules.inject_trigger_words(rules.rewrite(rules.assemble_prompt(timeline, index, context), slots.tags),
                                        trigger_words)
-    prose = with_note(prose, records, 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods),
-                      cast=timeline.boxes[index].memory == "cast")
+    first_video = 1 + len(slots.video_inputs) + sum(ref["kind"] == "video" for ref in slots.refmods)
+    if box.memory == "framepack":
+        from . import framepack_memory
+        prose = framepack_memory.format_prompt_note(
+            prose, records, first_video, continuing=not rules.is_fresh(timeline, index), new_scene=bool(box.cut and box.new_scene)
+        )
+        return rules.timed_prompt(timeline, index, context, prose, slots.mode, plan.text_window)
+    prose = with_note(
+        prose,
+        records,
+        first_video,
+        cast=box.memory == "cast",
+        continuing=not plan.fresh,
+        same_scene_cut=bool(box.cut and not box.new_scene),
+    )
     return rules.timed_prompt(timeline, index, context, prose, slots.mode, plan.text_window)

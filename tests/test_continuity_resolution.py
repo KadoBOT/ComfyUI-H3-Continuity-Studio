@@ -311,7 +311,7 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 "base": {"class_type": "UNETLoader", "inputs": {"unet_name": base_tag}},
                 "cont": {"class_type": "UNETLoader", "inputs": {"unet_name": cont_tag}},
                 "clip_node": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_tag}},
-                "stack_node": {"class_type": "LoraStacker", "inputs": {"tag": stack_tag}},
+                "stack_node": {"class_type": "LoraStacker", "inputs": {"lora_name_1": stack_tag, "lora_wt_1": 1.0}},
                 "tl": {"class_type": "H3C_Timeline", "inputs": {}},
                 "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
             }
@@ -1920,6 +1920,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                 with (
                     mock.patch.object(continuity_resolution, path_fn_by_kind[kind], return_value=weight_file),
                     mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}),
+                    mock.patch.object(sys.modules["h3_continuity"], "protection", fake_prot_mod, create=True),
                 ):
                     h1 = _hash(prompt_dict, "target", outputs_map)
                     weight_file.write_bytes(f"{kind}-v2".encode() * 16)
