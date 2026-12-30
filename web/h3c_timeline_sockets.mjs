@@ -452,6 +452,7 @@ export function computeStudioCapabilities(host, state = host?.editor?.state ?? n
   const stillData = hasStillData(state);
   const activeStillJob = hasActiveStillJob(host);
   const hasRefmods = hasNonEmptyArray(state?.refmods);
+  const hasPictures = hasNonEmptyArray(state?.pictures);
   const showStills = stillImage || activeStillJob || stillData;
 
   return {
@@ -463,7 +464,7 @@ export function computeStudioCapabilities(host, state = host?.editor?.state ?? n
     stillImage,
     stillData,
     activeStillJob,
-    showReferencesSidebarDefault: connectedReferences || hasRefmods,
+    showReferencesSidebarDefault: connectedReferences || hasRefmods || hasPictures,
     showStoryTab: textAi || storyData,
     showCastTab: castData || stillImage,
     showReferencesTab: referencesData || stillImage,
