@@ -2281,7 +2281,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(
                 cal_entry["compatible_nodes"],
-                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline"],
+                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline", "H3C_LearnedContinuity"],
             )
 
             lora_entry = train_pkg.package_artifact(
@@ -2295,7 +2295,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(
                 lora_entry["compatible_nodes"],
-                ["H3C_ContinuationModel", "H3C_ClipLoraRouter"],
+                ["H3C_ContinuationModel", "H3C_ClipLoraRouter", "H3C_LearnedContinuity"],
             )
 
             # Verify drift detection across compatible_nodes, kind, storage, comfyui_loader, and base_checkpoints
