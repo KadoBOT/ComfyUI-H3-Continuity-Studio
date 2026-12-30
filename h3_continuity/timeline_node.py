@@ -1953,7 +1953,8 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     raise ValueError(
                         f"H3 Timeline: connect audio_vae to carry composited tail audio from clip {previous_index + 1}"
                     )
-                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+                from . import chunked_encode
+
                 wave = stack_wave.float().cpu()
                 s_ctx = int(stack_entry.get("context_frames") or 0)
                 if not stack_entry.get("stack"):
@@ -1964,23 +1965,12 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
-                want_src = timing.sample_at_frame(context, int(stack_sr))
+                want_src = math.ceil(expected_ticks * int(stack_sr) / timing.AUDIO_TICKS_PER_SECOND)
                 if wave.shape[1] >= want_src:
                     wave = wave[:, -want_src:]
-                if int(stack_sr) != vae_sr:
-                    import comfy.audio
-                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
-                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-                want_samples = timing.sample_at_frame(context, vae_sr)
-                if wave.shape[1] < want_samples:
-                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-                elif wave.shape[1] > want_samples:
-                    wave = wave[:, -want_samples:]
-                tail_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-                if tail_a.shape[-1] < expected_ticks:
-                    tail_a = torch.nn.functional.pad(tail_a, (0, expected_ticks - tail_a.shape[-1]))
-                elif tail_a.shape[-1] > expected_ticks:
-                    tail_a = tail_a[..., -expected_ticks:]
+                tail_a = chunked_encode.encode_audio_chunked(
+                    audio_vae, wave, int(stack_sr), context, align="end"
+                )
             else:
                 tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
     return tail_v, tail_a, guide

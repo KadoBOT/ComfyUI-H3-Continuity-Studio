@@ -6,6 +6,7 @@ fast path when an unfaded full-clip AI patch applies, otherwise YUV 4:2:0 fade b
 resolution, or freeze-frame holds) at the main video's size, colour space, and frame rate; the sound follows the active
 audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sources or edit metadata change."""
 
+import bisect
 import copy
 import datetime
 import hashlib
@@ -14,6 +15,7 @@ import math
 import os
 import re
 import tempfile
+from collections import OrderedDict
 from fractions import Fraction
 
 import av
@@ -540,6 +542,94 @@ def _dilate_mask_array(arr: np.ndarray, radius: int) -> np.ndarray:
     return win_x.max(axis=-1)
 
 
+EVALUATED_MASK_CACHE_MAX_ENTRIES = 16
+
+
+def _get_lru_bucket(cache: dict, bucket_key: str) -> OrderedDict:
+    bucket = cache.get(bucket_key)
+    if not isinstance(bucket, OrderedDict):
+        bucket = OrderedDict()
+        cache[bucket_key] = bucket
+    return bucket
+
+
+def _lru_get(bucket: OrderedDict, key):
+    if key in bucket:
+        bucket.move_to_end(key)
+        return bucket[key]
+    return None
+
+
+def _lru_put(
+    bucket: OrderedDict,
+    key,
+    value,
+    max_entries: int = EVALUATED_MASK_CACHE_MAX_ENTRIES,
+) -> None:
+    bucket[key] = value
+    bucket.move_to_end(key)
+    while len(bucket) > max_entries:
+        bucket.popitem(last=False)
+
+
+def _resolve_spatial_mask_key(
+    spatial_mask: dict,
+    width: int,
+    height: int,
+    frame: float | None = None,
+    *,
+    apply_feather: bool = True,
+    apply_dilation: bool = False,
+    ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
+    image_cache: dict | None = None,
+) -> tuple[dict, str, tuple]:
+    """Resolve the active mask path and exact transform/filter cache key tuple."""
+    resolved = patches.resolve_spatial_mask_at_frame(
+        spatial_mask,
+        frame,
+        ordered_keyframes=ordered_keyframes,
+    )
+    file_ref = resolved["file"]
+    if image_cache is not None and isinstance(file_ref, dict):
+        path_key = (
+            file_ref.get("filename"),
+            "" if file_ref.get("subfolder") is None else file_ref.get("subfolder"),
+            "output" if file_ref.get("type") is None else file_ref.get("type"),
+        )
+        path_cache = image_cache.get("_path_cache")
+        if not isinstance(path_cache, dict):
+            path_cache = {}
+            image_cache["_path_cache"] = path_cache
+        mask_path = path_cache.get(path_key)
+        if mask_path is None:
+            mask_path = shot_preview.resolve_patch_mask_path(file_ref)
+            path_cache[path_key] = mask_path
+    else:
+        mask_path = shot_preview.resolve_patch_mask_path(file_ref)
+    tx = float(resolved["tx"])
+    ty = float(resolved["ty"])
+    sx = float(resolved["sx"])
+    sy = float(resolved["sy"])
+    rot_deg = float(resolved["rot_deg"])
+    invert = bool(spatial_mask.get("invert"))
+    dilation_px = float(spatial_mask.get("dilation_px") or 0.0) if apply_dilation else 0.0
+    feather_px = float(spatial_mask.get("feather_px") or 0.0) if apply_feather else 0.0
+    eval_key = (
+        mask_path,
+        width,
+        height,
+        tx,
+        ty,
+        sx,
+        sy,
+        rot_deg,
+        invert,
+        dilation_px,
+        feather_px,
+    )
+    return resolved, mask_path, eval_key
+
+
 def evaluate_spatial_mask_luma(
     spatial_mask: dict,
     width: int,
@@ -549,10 +639,31 @@ def evaluate_spatial_mask_luma(
     apply_feather: bool = True,
     apply_dilation: bool = False,
     _image_cache: dict | None = None,
+    _ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
+    _resolved_params: tuple[dict, str, tuple] | None = None,
+    _copy_cached: bool = True,
 ) -> Image.Image:
     """Evaluate a patch `spatial_mask` at clip-local `frame` and size `(width, height)` as an 8-bit `L` image."""
-    resolved = patches.resolve_spatial_mask_at_frame(spatial_mask, frame)
-    mask_path = shot_preview.resolve_patch_mask_path(resolved["file"])
+    if _resolved_params is None:
+        resolved, mask_path, eval_key = _resolve_spatial_mask_key(
+            spatial_mask,
+            width,
+            height,
+            frame=frame,
+            apply_feather=apply_feather,
+            apply_dilation=apply_dilation,
+            ordered_keyframes=_ordered_keyframes,
+            image_cache=_image_cache,
+        )
+    else:
+        resolved, mask_path, eval_key = _resolved_params
+
+    luma_cache = _get_lru_bucket(_image_cache, "_luma_cache") if _image_cache is not None else None
+    if luma_cache is not None:
+        cached_luma = _lru_get(luma_cache, eval_key)
+        if cached_luma is not None:
+            return cached_luma.copy() if _copy_cached else cached_luma
+
     cache_key = (mask_path, width, height)
     mask_img = _image_cache.get(cache_key) if _image_cache is not None else None
     if mask_img is None:
@@ -596,6 +707,10 @@ def evaluate_spatial_mask_luma(
         if feather_px > 0.0:
             mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
 
+    if luma_cache is not None:
+        _lru_put(luma_cache, eval_key, mask_img)
+        return mask_img.copy() if _copy_cached else mask_img
+
     return mask_img
 
 
@@ -606,9 +721,27 @@ def _load_spatial_mask_yuv420(
     *,
     frame: float | None = None,
     _image_cache: dict | None = None,
+    _ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
 ) -> np.ndarray:
     """Load a patch spatial_mask PNG, apply per-frame affine transform, invert, and Gaussian feathering,
     and pack into 4:2:0 `[H * 3 // 2, W]` float32 alpha."""
+    resolved_params = _resolve_spatial_mask_key(
+        spatial_mask,
+        width,
+        height,
+        frame=frame,
+        apply_feather=True,
+        apply_dilation=False,
+        ordered_keyframes=_ordered_keyframes,
+        image_cache=_image_cache,
+    )
+    eval_key = resolved_params[2]
+    yuv_cache = _get_lru_bucket(_image_cache, "_yuv420_cache") if _image_cache is not None else None
+    if yuv_cache is not None:
+        cached_yuv = _lru_get(yuv_cache, eval_key)
+        if cached_yuv is not None:
+            return cached_yuv
+
     mask_img = evaluate_spatial_mask_luma(
         spatial_mask,
         width,
@@ -617,6 +750,9 @@ def _load_spatial_mask_yuv420(
         apply_feather=True,
         apply_dilation=False,
         _image_cache=_image_cache,
+        _ordered_keyframes=_ordered_keyframes,
+        _resolved_params=resolved_params,
+        _copy_cached=False,
     )
     alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
     # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
@@ -627,7 +763,11 @@ def _load_spatial_mask_yuv420(
         + alpha_y[1:height:2, 1:width:2]
     ) * 0.25
     packed = np.concatenate((alpha_y.reshape(-1), alpha_uv.reshape(-1), alpha_uv.reshape(-1)))
-    return packed.reshape((height * 3 // 2, width))
+    packed = packed.reshape((height * 3 // 2, width))
+    if yuv_cache is not None:
+        packed.setflags(write=False)
+        _lru_put(yuv_cache, eval_key, packed)
+    return packed
 
 
 def _blend_patch_yuv(
@@ -1027,6 +1167,128 @@ def restacker(timeline, count, partial=False):
 _NON_MONOTONIC_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
 
+def _estimate_frame_bytes(size, fmt) -> int:
+    """Return exact decoded ndarray byte size for a `(width, height)` frame in pixel format `fmt`."""
+    pixels = max(1, int(size[0]) * int(size[1]))
+    raw_fmt = getattr(fmt, "name", fmt)
+    name = (str(raw_fmt) if raw_fmt is not None else "").lower()
+    if name in ("yuv420p", "yuvj420p", "nv12", "nv21"):
+        return max(1, pixels * 3 // 2)
+    if name in (
+        "yuv420p10le", "yuv420p10be", "yuv420p12le", "yuv420p12be", "yuv420p16le", "yuv420p16be",
+        "p010le", "p010be", "p016le", "p016be",
+    ):
+        return max(1, pixels * 3)
+    if name in ("yuv422p10le", "yuv422p10be", "yuv422p12le", "yuv422p12be", "yuv422p16le", "yuv422p16be"):
+        return max(1, pixels * 4)
+    if name in ("yuva420p10le", "yuva420p10be", "yuva420p16le", "yuva420p16be"):
+        return max(1, pixels * 5)
+    if name in (
+        "yuv444p10le", "yuv444p10be", "yuv444p12le", "yuv444p12be", "yuv444p16le", "yuv444p16be",
+        "rgb48le", "rgb48be", "bgr48le", "bgr48be",
+    ):
+        return max(1, pixels * 6)
+    if name in ("rgba64le", "rgba64be", "bgra64le", "bgra64be"):
+        return max(1, pixels * 8)
+    if name in ("rgb24", "bgr24", "yuv444p", "yuvj444p"):
+        return max(1, pixels * 3)
+    if name in ("rgba", "bgra", "argb", "abgr", "yuva420p"):
+        return max(1, pixels * 4)
+    if name in ("yuv422p", "yuvj422p", "yuyv422", "uyvy422", "gray16le", "gray16be"):
+        return max(1, pixels * 2)
+    if name in ("gray", "gray8"):
+        return pixels
+    return max(1, pixels * 3)
+
+
+def _build_video_pts_index(container):
+    """Build a presentation-order PTS and keyframe index without decoding.
+
+    Returns `(video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts)` or `None` if the container cannot
+    be indexed cleanly (non-keyframe start, leading RASL B-frames, missing/duplicate/discarded/corrupt PTS,
+    unexpected 0-byte coded packets, or demux error).
+    """
+    av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+    index_errors = (av_error, OSError, ValueError, RuntimeError) if isinstance(av_error, type) else (OSError, ValueError, RuntimeError)
+    try:
+        video_streams = getattr(getattr(container, "streams", None), "video", None)
+        if not video_streams:
+            return None
+        video_stream = video_streams[0]
+        pts_list = []
+        keyframes = []
+        first_kf_pts = None
+        for packet in container.demux(video_stream):
+            if packet.dts is None and packet.pts is None and getattr(packet, "size", 0) == 0:
+                continue
+            if packet.pts is None or getattr(packet, "size", 1) == 0:
+                return None
+            if getattr(packet, "is_discard", False) or getattr(packet, "is_corrupt", False):
+                return None
+            pkt_pts = int(packet.pts)
+            is_kf = bool(getattr(packet, "is_keyframe", False))
+            if first_kf_pts is None:
+                if not is_kf:
+                    return None
+                first_kf_pts = pkt_pts
+            elif pkt_pts < first_kf_pts:
+                return None
+            pts_list.append(pkt_pts)
+            if is_kf:
+                pkt_dts = int(packet.dts) if packet.dts is not None else pkt_pts
+                keyframes.append((pkt_pts, pkt_dts))
+    except index_errors:
+        return None
+    if not pts_list or not keyframes:
+        return None
+    sorted_pts = sorted(pts_list)
+    pts_to_index = {}
+    for idx, pts in enumerate(sorted_pts):
+        if pts in pts_to_index:
+            return None
+        pts_to_index[pts] = idx
+    keyframes.sort(key=lambda item: item[0])
+    kf_pts = [item[0] for item in keyframes]
+    kf_dts = [item[1] for item in keyframes]
+    return video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts
+
+
+def _decode_batch_sequential(path, batch, batch_needed, size, fmt, *, container=None):
+    """Decode a single non-monotonic batch sequentially from frame 0, preserving out-of-range tail clamping."""
+    max_pick = max(batch_needed)
+    cached = {}
+    last_arr = None
+    last_frame = None
+
+    def _scan(active_container):
+        nonlocal last_arr, last_frame
+        for number, frame in enumerate(active_container.decode(video=0)):
+            if number > max_pick:
+                break
+            if number in batch_needed:
+                arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+                cached[number] = arr
+                last_arr = arr
+                last_frame = None
+            else:
+                last_frame = frame
+        if last_frame is not None:
+            last_arr = last_frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+            last_frame = None
+
+    if container is not None:
+        _scan(container)
+    else:
+        with av.open(path) as seq_container:
+            _scan(seq_container)
+
+    if last_arr is None:
+        raise ValueError(f"{os.path.basename(path)} has no frames")
+    for pick in batch:
+        yield cached.get(pick, last_arr)
+    cached.clear()
+
+
 def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_BYTES):
     """The frames of the video at `path` at source numbers `picks` (repeats and arbitrary order allowed), at `size`.
     A pick past the end gets the last frame."""
@@ -1034,8 +1296,9 @@ def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_
         return
     monotonic = all(picks[i] <= picks[i + 1] for i in range(len(picks) - 1))
     if not monotonic:
-        est_frame_bytes = max(1, int(size[0]) * int(size[1]) * 3)
+        est_frame_bytes = _estimate_frame_bytes(size, fmt)
         max_cached_frames = max(1, int(max_cache_bytes) // est_frame_bytes)
+        batches = []
         pos = 0
         total_picks = len(picks)
         while pos < total_picks:
@@ -1048,29 +1311,114 @@ def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_
                 batch.append(p)
                 batch_needed.add(p)
                 pos += 1
-            max_pick = max(batch_needed)
-            cached = {}
-            last_arr = None
-            last_frame = None
-            with av.open(path) as container:
-                for number, frame in enumerate(container.decode(video=0)):
-                    if number > max_pick:
-                        break
-                    if number in batch_needed:
-                        arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-                        cached[number] = arr
-                        last_arr = arr
-                        last_frame = None
-                    else:
-                        last_frame = frame
-                if last_frame is not None:
-                    last_arr = last_frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-                    last_frame = None
-            if last_arr is None:
-                raise ValueError(f"{os.path.basename(path)} has no frames")
-            for pick in batch:
-                yield cached.get(pick, last_arr)
-            cached.clear()
+            batches.append((batch, batch_needed))
+
+        av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+        seek_errors = (av_error, OSError, ValueError, RuntimeError) if isinstance(av_error, type) else (OSError, ValueError, RuntimeError)
+        batch_idx = 0
+        with av.open(path) as container:
+            can_index = (
+                hasattr(container, "demux")
+                and hasattr(container, "seek")
+                and bool(getattr(getattr(container, "streams", None), "video", None))
+            )
+            if not can_index:
+                batch, batch_needed = batches[0]
+                yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt, container=container)
+                batch_idx = 1
+            else:
+                index = _build_video_pts_index(container)
+                if index is not None:
+                    video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts = index
+                    total_frames = len(sorted_pts)
+                    while batch_idx < len(batches):
+                        batch, batch_needed = batches[batch_idx]
+                        if any(p < 0 for p in batch_needed):
+                            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+                            batch_idx += 1
+                            continue
+                        effective_needed = {min(p, total_frames - 1) for p in batch_needed}
+                        min_needed = min(effective_needed)
+                        max_needed = max(effective_needed)
+                        kf_idx = max(0, bisect.bisect_right(kf_pts, sorted_pts[min_needed]) - 1)
+                        seek_candidates = [kf_pts[kf_idx]]
+                        alt_ts = min(kf_pts[kf_idx], kf_dts[kf_idx])
+                        if alt_ts < seek_candidates[-1]:
+                            seek_candidates.append(alt_ts)
+                        if kf_idx > 0:
+                            prev_ts = min(kf_pts[kf_idx - 1], kf_dts[kf_idx - 1])
+                            if prev_ts < seek_candidates[-1]:
+                                seek_candidates.append(prev_ts)
+
+                        cached = {}
+                        fatal_seek_error = False
+                        batch_ok = False
+                        for seek_ts in seek_candidates:
+                            cached.clear()
+                            overshot = False
+                            stream_ok = True
+                            try:
+                                container.seek(
+                                    seek_ts,
+                                    backward=True,
+                                    any_frame=False,
+                                    stream=video_stream,
+                                )
+                                prev_pts = None
+                                for frame in container.decode(video_stream):
+                                    if frame.pts is None:
+                                        stream_ok = False
+                                        break
+                                    frame_pts = int(frame.pts)
+                                    is_first = prev_pts is None
+                                    if not is_first and frame_pts <= prev_pts:
+                                        stream_ok = False
+                                        break
+                                    prev_pts = frame_pts
+                                    number = pts_to_index.get(frame_pts)
+                                    if number is None:
+                                        stream_ok = False
+                                        break
+                                    if is_first and number > min_needed:
+                                        overshot = True
+                                        break
+                                    if number > max_needed:
+                                        break
+                                    if number in effective_needed:
+                                        cached[number] = frame.reformat(
+                                            width=size[0], height=size[1], format=fmt
+                                        ).to_ndarray()
+                                        if len(cached) == len(effective_needed):
+                                            break
+                            except seek_errors:
+                                fatal_seek_error = True
+                                stream_ok = False
+                            if fatal_seek_error or not stream_ok:
+                                fatal_seek_error = True
+                                break
+                            if len(cached) == len(effective_needed):
+                                batch_ok = True
+                                break
+                            if not overshot:
+                                break
+
+                        if fatal_seek_error:
+                            cached.clear()
+                            break
+                        if not batch_ok:
+                            cached.clear()
+                            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+                            batch_idx += 1
+                            continue
+                        for pick in batch:
+                            yield cached[min(pick, total_frames - 1)]
+                        cached.clear()
+                        batch_idx += 1
+
+        while batch_idx < len(batches):
+            batch, batch_needed = batches[batch_idx]
+            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+            batch_idx += 1
         return
     position, last = 0, None
     with av.open(path) as container:
@@ -1739,13 +2087,16 @@ def build(
             if spatial_mask is None:
                 spatial_alpha = None
                 mask_cache = None
+                ordered_kfs = None
             elif spatial_mask.get("keyframes"):
                 spatial_alpha = None
                 mask_cache = {}
+                ordered_kfs = sorted(spatial_mask["keyframes"], key=lambda kf: kf["frame"])
             else:
                 spatial_alpha = _load_spatial_mask_yuv420(spatial_mask, width, height)
                 mask_cache = None
-            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache))
+                ordered_kfs = None
+            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache, ordered_kfs))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1772,7 +2123,7 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter, spatial_alpha, mask_cache in patch_streams:
+                    for patch, p_iter, spatial_alpha, mask_cache, ordered_kfs in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
@@ -1785,6 +2136,7 @@ def build(
                                 height,
                                 frame=frame_time,
                                 _image_cache=mask_cache,
+                                _ordered_keyframes=ordered_kfs,
                             )
                         picture = _blend_patch_yuv(picture, incoming, weight, frame_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)

@@ -8,7 +8,7 @@ import comfy.nested_tensor
 
 from .latent_handover import ZeroVaeCarryWindow, offgrid_window_video, snap_zero_vae_carry_window
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
-                     frames_for_tokens, sample_at_frame, ticks_for_frames, tokens_for_frames)
+                     frames_for_tokens, ticks_for_frames, tokens_for_frames)
 
 AUDIO_LATENT_CROSSFADE_TICKS = 4
 AUDIO_LATENT_EXACT_TOLERANCE = 1e-5
@@ -204,9 +204,10 @@ def pin_target_audio(latent, audio, audio_vae, node="H3 Timeline"):
     with `audio_mask = 0.0` (seg_t["audio"] = 1.0), preserving any existing `video_mask` and exact L/R stereo channels."""
     if audio_vae is None:
         raise ValueError(f"{node}: connect audio_vae to use pin_target_audio")
+    from . import chunked_encode
+
     video, audio_lat = split_h3_latent(latent, node)
     expected_ticks = int(audio_lat.shape[-1])
-    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
 
     wave = audio["waveform"].detach().float().cpu()
     if wave.ndim == 3:
@@ -214,19 +215,11 @@ def pin_target_audio(latent, audio, audio_vae, node="H3 Timeline"):
     elif wave.ndim == 1:
         wave = wave.unsqueeze(0)
     sr = int(audio["sample_rate"])
-    if sr != vae_sr:
-        from comfy import audio as comfy_audio
-        wave = comfy_audio.resample(wave, sr, vae_sr)
-    # Preserve exact stereo L/R channel separation (e.g. Stereo-Stem AudioLock L=Vocals, R=Rhythm).
-    wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-    hop = max(1, vae_sr // AUDIO_TICKS_PER_SECOND)
-    want_samples = max(sample_at_frame(frames_for_tokens(video.shape[2]), vae_sr), expected_ticks * hop)
-    if wave.shape[1] < want_samples:
-        wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-    elif wave.shape[1] > want_samples:
-        wave = wave[:, :want_samples]
 
-    pinned_audio = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+    # Preserve exact stereo L/R channel separation (e.g. Stereo-Stem AudioLock L=Vocals, R=Rhythm).
+    pinned_audio = chunked_encode.encode_audio_chunked(
+        audio_vae, wave, sr, frames_for_tokens(video.shape[2])
+    )
     if pinned_audio.shape[-1] < expected_ticks:
         pinned_audio = torch.nn.functional.pad(pinned_audio, (0, expected_ticks - pinned_audio.shape[-1]))
     elif pinned_audio.shape[-1] > expected_ticks:
@@ -281,6 +274,7 @@ def project_spatial_mask_to_latent(
     run_frames: int,
     *,
     start_clip_frame: int = 0,
+    _slice_cache: dict | None = None,
 ) -> torch.Tensor:
     """Project a static or keyframed `spatial_mask` to the H3 video latent grid `[1, 1, T, H//16, W//16]`.
 
@@ -288,6 +282,8 @@ def project_spatial_mask_to_latent(
     temporal token bucket (`FRAME_PER_TOKEN = (1, 4, 4, 4, 4)`), with optional `dilation_px`
     applied before downsampling and NO Gaussian feathering. Strictly binarizes output to `0.0` or `1.0`.
     """
+    from collections import OrderedDict
+
     import numpy as np
     from . import stacks
     from .timing import FRAME_PER_TOKEN
@@ -297,7 +293,27 @@ def project_spatial_mask_to_latent(
     tokens = tokens_for_frames(run_frames)
     h_lat, w_lat = height // 16, width // 16
 
-    def _frame_to_latent_slice(frame_num: float | None, cache: dict) -> np.ndarray:
+    keyframes = spatial_mask.get("keyframes")
+    ordered_keyframes = sorted(keyframes, key=lambda kf: kf["frame"]) if keyframes else None
+    image_cache: dict = {}
+    slice_cache = _slice_cache if isinstance(_slice_cache, OrderedDict) else OrderedDict()
+
+    def _frame_to_latent_slice(frame_num: float | None) -> np.ndarray:
+        resolved_params = stacks._resolve_spatial_mask_key(
+            spatial_mask,
+            width,
+            height,
+            frame=frame_num,
+            apply_feather=False,
+            apply_dilation=True,
+            ordered_keyframes=ordered_keyframes,
+            image_cache=image_cache,
+        )
+        eval_key = resolved_params[2]
+        cached_slice = stacks._lru_get(slice_cache, eval_key)
+        if cached_slice is not None:
+            return cached_slice
+
         luma = stacks.evaluate_spatial_mask_luma(
             spatial_mask,
             width,
@@ -305,15 +321,20 @@ def project_spatial_mask_to_latent(
             frame=frame_num,
             apply_feather=False,
             apply_dilation=True,
-            _image_cache=cache,
+            _image_cache=image_cache,
+            _ordered_keyframes=ordered_keyframes,
+            _resolved_params=resolved_params,
+            _copy_cached=False,
         )
         arr = np.asarray(luma, dtype=np.uint8)
         pooled = arr.reshape(h_lat, 16, w_lat, 16).max(axis=(1, 3))
-        return (pooled > 0).astype(np.float32)
+        slice_bin = (pooled > 0).astype(np.float32)
+        slice_bin.setflags(write=False)
+        stacks._lru_put(slice_cache, eval_key, slice_bin)
+        return slice_bin
 
-    image_cache: dict = {}
-    if not spatial_mask.get("keyframes"):
-        single = _frame_to_latent_slice(None, image_cache)
+    if not keyframes:
+        single = _frame_to_latent_slice(None)
         grid = np.broadcast_to(single[None, None, None, :, :], (1, 1, tokens, h_lat, w_lat)).copy()
         return torch.from_numpy(grid)
 
@@ -324,7 +345,7 @@ def project_spatial_mask_to_latent(
         bucket_max = np.zeros((h_lat, w_lat), dtype=np.float32)
         for offset in range(bucket_len):
             clip_frame = start_clip_frame + run_frame + offset
-            slice_bin = _frame_to_latent_slice(clip_frame, image_cache)
+            slice_bin = _frame_to_latent_slice(clip_frame)
             np.maximum(bucket_max, slice_bin, out=bucket_max)
         grid[0, 0, token_idx] = (bucket_max > 0.0).astype(np.float32)
         run_frame += bucket_len

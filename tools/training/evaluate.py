@@ -424,11 +424,11 @@ def evaluate_seam_adapter(
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
     pairs_all = list(cont_pairs or [])
-    eval_pairs = [p for p in pairs_all if p.get("split") == "test"] + [
-        p for p in pairs_all if p.get("split") != "test" and "noguide" in str(p.get("seq", ""))
-    ]
-    if not eval_pairs:
+    eval_pairs = [p for p in pairs_all if p.get("split") == "test"]
+    used_train_pair_fallback = False
+    if not eval_pairs and pairs_all:
         eval_pairs = pairs_all
+        used_train_pair_fallback = True
 
     real_pop_before: list[float] = []
     real_pop_after: list[float] = []
@@ -475,6 +475,7 @@ def evaluate_seam_adapter(
     if details_out is not None:
         details_out["clips_evaluated"] = len(test_long)
         details_out["real_pairs_evaluated"] = real_pairs_evaluated
+        details_out["used_train_pair_fallback"] = used_train_pair_fallback
 
     return {
         "max_carry_err": max_carry_err,
@@ -624,13 +625,19 @@ def _load_eval_splits(
         path,
         recipe=recipe,
     )
+    used_train_clips_fallback = (not test_clips) and bool(train_clips)
     selected_clips = test_clips if test_clips else train_clips
     test_latents = [c["video"] for c in selected_clips]
     cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    used_train_pairs_fallback = False
     if not cont_pairs:
         cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
+        used_train_pairs_fallback = bool(cont_pairs)
 
-    return test_latents, cont_pairs, dict(dataset_summary)
+    summary = dict(dataset_summary)
+    summary["used_train_clips_fallback"] = used_train_clips_fallback
+    summary["used_train_pairs_fallback"] = used_train_pairs_fallback
+    return test_latents, cont_pairs, summary
 
 
 class _LoRALinearEvalSidecar(nn.Module):
@@ -1048,6 +1055,8 @@ def evaluate_vae_calibrator_dataset(
 
     from tools.training.package import sha256_file
 
+    used_train_split_fallback = bool(ds_meta.get("used_train_clips_fallback", False))
+
     return {
         "recipe": recipe.name,
         "kind": "vae_calibrator",
@@ -1058,6 +1067,7 @@ def evaluate_vae_calibrator_dataset(
         "evaluation_config": {
             "eval_hops": list(eval_hops),
             "max_eval_clips": max_eval_clips,
+            "used_train_split_fallback": used_train_split_fallback,
         },
         "clips_evaluated": details.get("clips_evaluated", 0),
         "stage_a1": details.get("stage_a1"),
@@ -1123,6 +1133,12 @@ def evaluate_seam_adapter_dataset(
 
     from tools.training.package import sha256_file
 
+    used_train_split_fallback = bool(
+        ds_meta.get("used_train_clips_fallback", False)
+        or ds_meta.get("used_train_pairs_fallback", False)
+        or details.get("used_train_pair_fallback", False)
+    )
+
     return {
         "recipe": recipe.name,
         "kind": "seam_adapter",
@@ -1134,6 +1150,7 @@ def evaluate_seam_adapter_dataset(
             "max_eval_clips": max_eval_clips,
             "max_real_pairs": max_real_pairs,
             "window_tokens": window_tokens,
+            "used_train_split_fallback": used_train_split_fallback,
         },
         "clips_evaluated": details.get("clips_evaluated", 0),
         "real_pairs_evaluated": details.get("real_pairs_evaluated", 0),
