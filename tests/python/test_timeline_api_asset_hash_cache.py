@@ -89,10 +89,6 @@ class AssetHashCacheTest(unittest.TestCase):
         if existing is not None:
             return existing, existing.Artifacts(self.records, self.out_root)
 
-        if os.environ.get("COMFY_ROOT"):
-            mod = importlib.import_module("h3_continuity.timeline_api.artifacts")
-            return mod, mod.Artifacts(self.records, self.out_root)
-
         import h3_continuity
         import h3_continuity.timeline_api as timeline_api_pkg
 
@@ -110,13 +106,10 @@ class AssetHashCacheTest(unittest.TestCase):
             planning_stub.native_status = lambda *a, **kw: {}
             stubbed["h3_continuity.timeline_api.planning"] = planning_stub
 
-        patcher = mock.patch.dict(sys.modules, stubbed)
-        patcher.start()
-
         def _restore():
-            patcher.stop()
             for mod_name in set(sys.modules) - before_modules:
-                sys.modules.pop(mod_name, None)
+                if mod_name == "h3_continuity" or mod_name.startswith("h3_continuity."):
+                    sys.modules.pop(mod_name, None)
             for pkg, before_attrs in (
                 (h3_continuity, before_h3_attrs),
                 (timeline_api_pkg, before_tapi_attrs),
@@ -128,6 +121,7 @@ class AssetHashCacheTest(unittest.TestCase):
                         setattr(pkg, attr, val)
 
         self.addCleanup(_restore)
+        sys.modules.update(stubbed)
         mod = importlib.import_module("h3_continuity.timeline_api.artifacts")
         return mod, mod.Artifacts(self.records, self.out_root)
 
