@@ -2299,4 +2299,551 @@ test('buildSequencePlaylist computes unsliced soundtrack spanStartSec/spanEndSec
   assert.equal(computeTrackMixGain(boxBoundPl.audioTracks[0], boxBoundPl.audioTracks, 1.5), 1);
 });
 
+// ============================================================================
+// Part D: Client-side Web Audio dual-deck cut transition scheduler
+// ============================================================================
+
+function makeCutAudioContext({withCurve = false} = {}) {
+  const connections = [];
+  const gainNodes = [];
+  const curveCalls = [];
+  const cancelCalls = [];
+  class CutFakeAudioContext {
+    constructor() {
+      this.destination = {kind: 'destination'};
+      this.currentTime = 1.0;
+      this.state = 'running';
+    }
+    createGain() {
+      const gainParam = {
+        value: 1,
+        setValueAtTime(v) { this.value = v; },
+        cancelScheduledValues(t) { cancelCalls.push({node, t}); },
+        ...(withCurve ? {
+          setValueCurveAtTime(values, startTime, duration) {
+            curveCalls.push({node, values: Array.from(values), startTime, duration});
+          },
+        } : {}),
+      };
+      const node = {
+        kind: 'gain',
+        gain: gainParam,
+        connect(dest) { connections.push([node, dest]); },
+        disconnect() {},
+      };
+      gainNodes.push(node);
+      return node;
+    }
+    createMediaElementSource(el) {
+      return {
+        kind: 'source',
+        el,
+        connect(dest) { connections.push([`source:${el.tagName}`, dest]); },
+        disconnect() {},
+      };
+    }
+    createChannelSplitter() {
+      return {kind: 'splitter', connect() {}, disconnect() {}};
+    }
+    createAnalyser() {
+      return {kind: 'analyser', fftSize: 1024, smoothingTimeConstant: 0, getFloatTimeDomainData() {}, disconnect() {}};
+    }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+  }
+  return {CutFakeAudioContext, connections, gainNodes, curveCalls, cancelCalls};
+}
+
+test('buildSequencePlaylist resolves active cut_transitions with handle clamping and distinct playlist.key', async () => {
+  const {resolveAudioCut, raisedCosineWeightsAt} = await import('../../web/h3c_sequence_player.mjs');
+
+  const baseState = {
+    version: 1,
+    boxes: [
+      // 72f rendered, trimmed to [0..48) -> 48f visible, 24f tail handle
+      {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+      // 72f rendered, trimmed to [24..72) -> 48f visible, 24f head handle
+      {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'clip_a.mp4', {frames: 72}),
+      makeStatusBox('b', 'clip_b.mp4', {frames: 72}),
+    ],
+  };
+
+  const plNone = buildSequencePlaylist(baseState, status, viewUrl);
+  assert.deepEqual(plNone.cutTransitions, []);
+
+  // J-cut (-12f) + 8f crossfade
+  const jState = {
+    ...baseState,
+    cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8}],
+  };
+  const plJ = buildSequencePlaylist(jState, status, viewUrl);
+  assert.notEqual(plJ.key, plNone.key, 'Active J-cut must change playlist.key');
+  assert.equal(plJ.cutTransitions.length, 1);
+  const trJ = plJ.cutTransitions[0];
+  assert.equal(trJ.boundaryIndex, 1);
+  assert.equal(trJ.prevBoxId, 'a');
+  assert.equal(trJ.currBoxId, 'b');
+  assert.equal(trJ.cutSec, 2);
+  assert.ok(Math.abs(trJ.shiftSec - (-0.5)) < 1e-6);
+  assert.ok(Math.abs(trJ.audioCutSec - 1.5) < 1e-6);
+  assert.ok(Math.abs(trJ.fadeSec - (8 / 24)) < 1e-6);
+  assert.ok(Math.abs(trJ.fadeStartSec - (1.5 - 4 / 24)) < 1e-6);
+  assert.ok(Math.abs(trJ.fadeEndSec - (1.5 + 4 / 24)) < 1e-6);
+  assert.ok(Math.abs(trJ.usedHandleSec - 0.5) < 1e-6);
+  assert.equal(plJ.segments[1].audioTransition, trJ);
+
+  // Changing audio_crossfade changes playlist.key
+  const jState2 = {
+    ...baseState,
+    cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 12}],
+  };
+  const plJ2 = buildSequencePlaylist(jState2, status, viewUrl);
+  assert.notEqual(plJ2.key, plJ.key, 'Changing audio_crossfade must change playlist.key');
+
+  // Changing audio_offset changes playlist.key
+  const lState = {
+    ...baseState,
+    cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: 12, audio_crossfade: 8}],
+  };
+  const plL = buildSequencePlaylist(lState, status, viewUrl);
+  assert.notEqual(plL.key, plJ.key, 'Changing audio_offset must change playlist.key');
+  assert.ok(Math.abs(plL.cutTransitions[0].shiftSec - 0.5) < 1e-6);
+  assert.ok(Math.abs(plL.cutTransitions[0].usedHandleSec - 0.5) < 1e-6);
+
+  // Bypassed cut transition produces distinct key from active and emits no active audio transitions
+  const bypassedState = {
+    ...baseState,
+    cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8, bypass: true}],
+  };
+  const plBypass = buildSequencePlaylist(bypassedState, status, viewUrl);
+  assert.equal(plBypass.cutTransitions.length, 0);
+  assert.notEqual(plBypass.key, plJ.key, 'Bypassing cut transition must change playlist.key');
+  assert.equal(plBypass.key, plNone.key);
+
+  // Clamping parity with h3_continuity/cut_transitions.py:resolve_audio_cut
+  // Extreme J-cut (-96f) on 24f prev clip with only 6f head handle clamps shift to prevVis - 1 sample, usedHandle to 6f.
+  const clamped = resolveAudioCut(-96, 60, 24, 24, 0, 6);
+  assert.equal(clamped.shiftSamples, -(24 * 2000 - 1));
+  assert.equal(clamped.usedHandleSamples, 6 * 2000);
+  assert.equal(clamped.fadeLeftSamples, 1);
+  assert.ok(clamped.fadeSamples <= 24 * 2000);
+
+  // Raised-cosine weights always sum to 1.0
+  for (const p of [0, 0.25, 0.5, 0.75, 1]) {
+    const {wOut, wIn} = raisedCosineWeightsAt(p);
+    assert.ok(Math.abs((wOut + wIn) - 1.0) < 1e-12);
+  }
+  assert.ok(Math.abs(raisedCosineWeightsAt(0.5).wIn - 0.5) < 1e-12);
+});
+
+test('SequencePlayer plays J-cut early on standby deck with raised-cosine Web Audio gain ramps', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        // 72f rendered, trim_in = 24 -> 24f (1.0s) head handle, sourceStartSec = 1.0
+        {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+      ],
+      cut_transitions: [
+        // J-cut -12f (-0.5s), crossfade 12f (0.5s) -> fadeStart=1.25s, audioCut=1.5s, fadeEnd=1.75s, cut=2.0s
+        {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 12},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'clip_a.mp4', {frames: 48}),
+        makeStatusBox('b', 'clip_b.mp4', {frames: 72}),
+      ],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+    assert.equal(player.root.querySelectorAll('video').length, 2, 'Must keep strict 2-<video> limit');
+
+    const active = player._activeSlot();
+    const standby = player._standbySlot();
+    active.readyState = 4;
+    standby.readyState = 4;
+
+    player.play();
+
+    // Before J-cut window (t = 1.0s): active gain = 1, standby gain = 0, standby paused
+    active.currentTime = 1.0;
+    stepRaf(16);
+    const activeChain = player._videoNodes.get(active);
+    const standbyChain = player._videoNodes.get(standby);
+    assert.ok(activeChain?.gainNode && standbyChain?.gainNode, 'Both video decks must attach to Web Audio');
+    assert.equal(activeChain.gainNode.gain.value, 1);
+    assert.equal(standbyChain.gainNode.gain.value, 0);
+    assert.equal(standby.paused, true);
+
+    // Mid-crossfade of J-cut (t = 1.5s, 0.5s before visual cut):
+    // standby starts playing at head handle offset: sourceStartSec(1.0) + (1.5 - 2.0) = 0.5s
+    active.currentTime = 1.5;
+    stepRaf(16);
+    assert.equal(standby.paused, false, 'Standby video must start playing before visual cut during J-cut');
+    assert.ok(Math.abs(standby.currentTime - 0.5) < 1e-3, `Expected standby at 0.5s head handle, got ${standby.currentTime}`);
+    assert.ok(Math.abs(activeChain.gainNode.gain.value - 0.5) < 1e-6);
+    assert.ok(Math.abs(standbyChain.gainNode.gain.value - 0.5) < 1e-6);
+    assert.ok(Math.abs(activeChain.gainNode.gain.value + standbyChain.gainNode.gain.value - 1.0) < 1e-9);
+
+    // After crossfade finishes but before visual cut (t = 1.85s): active gain = 0, standby gain = 1
+    active.currentTime = 1.85;
+    standby.currentTime = 0.85;
+    stepRaf(16);
+    assert.equal(activeChain.gainNode.gain.value, 0);
+    assert.equal(standbyChain.gainNode.gain.value, 1);
+    assert.equal(player._activeSlot(), active, 'Visual focus stays on Clip 1 until visual cut');
+
+    // Visual cut at t = 2.0s: swaps cleanly to standby (Clip 2)
+    active.currentTime = 2.0;
+    standby.currentTime = 1.0;
+    stepRaf(16);
+    assert.equal(player._activeSlot(), standby, 'Visual focus swaps to Clip 2 at visual cut');
+    assert.equal(standby.classList.contains('h3csp-active'), true);
+    assert.equal(active.classList.contains('h3csp-standby'), true);
+    assert.equal(active.paused, true, 'Outgoing deck pauses immediately at visual cut for J-cut');
+    assert.equal(player._videoNodes.get(standby).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(active).gainNode.gain.value, 0);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
+test('SequencePlayer plays L-cut trailing outgoing audio past visual cut and defers next-clip preload until window ends', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        // 72f rendered, trim_out = 48 -> 24f (1.0s) tail handle
+        {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+        {id: 'b', frames: 48, exact: true, cut: true},
+        {id: 'c', frames: 48, exact: true, cut: true},
+      ],
+      cut_transitions: [
+        // L-cut +12f (+0.5s), crossfade 8f (0.3333s) -> cut=2.0s, fadeStart=2.3333s, audioCut=2.5s, fadeEnd=2.6667s
+        {before: 'b', type: 'none', frames: 0, audio_offset: 12, audio_crossfade: 8},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'clip_a.mp4', {frames: 72}),
+        makeStatusBox('b', 'clip_b.mp4', {frames: 48}),
+        makeStatusBox('c', 'clip_c.mp4', {frames: 48}),
+      ],
+    };
+    const pl = buildSequencePlaylist(state, status, viewUrl);
+    const player = new SequencePlayer(pl);
+
+    const slotA = player._activeSlot();
+    const slotB = player._standbySlot();
+    slotA.readyState = 4;
+    slotB.readyState = 4;
+
+    player.play();
+    // Preload Clip B before cut
+    slotA.currentTime = 1.5;
+    stepRaf(16);
+    assert.equal(slotB.getAttribute('src'), '/view/clip_b.mp4');
+
+    // Cross visual cut at t = 2.0s -> visual focus moves to slotB, slotA keeps playing audibly!
+    slotA.currentTime = 2.0;
+    stepRaf(16);
+    assert.equal(player._activeSlot(), slotB);
+    assert.equal(slotB.classList.contains('h3csp-active'), true);
+    assert.equal(slotA.classList.contains('h3csp-standby'), true);
+    assert.equal(slotA.paused, false, 'Outgoing deck must keep playing past visual cut during L-cut');
+    assert.equal(slotA.getAttribute('src'), '/view/clip_a.mp4', 'Trailing L-cut deck must NOT be overwritten by Clip C preload');
+    assert.equal(player._videoNodes.get(slotA).gainNode.gain.value, 1, 'Outgoing deck stays at full gain before L-cut fade');
+    assert.equal(player._videoNodes.get(slotB).gainNode.gain.value, 0, 'Incoming deck stays silent before L-cut fade');
+
+    // Mid-crossfade of L-cut at t = 2.5s (slotB.currentTime = 0.5s)
+    slotB.currentTime = 0.5;
+    slotA.currentTime = 2.5;
+    stepRaf(16);
+    assert.equal(slotA.paused, false);
+    assert.equal(slotA.getAttribute('src'), '/view/clip_a.mp4', 'Standby still holds trailing Clip A during fade');
+    assert.ok(Math.abs(player._videoNodes.get(slotA).gainNode.gain.value - 0.5) < 1e-6);
+    assert.ok(Math.abs(player._videoNodes.get(slotB).gainNode.gain.value - 0.5) < 1e-6);
+
+    // After L-cut window ends at t = 2.75s (slotB.currentTime = 0.75s):
+    // trailing slotA pauses, gain resets to 0, and Clip C is now preloaded into standby!
+    slotB.currentTime = 0.75;
+    stepRaf(16);
+    assert.equal(slotA.paused, true, 'Trailing deck must pause after L-cut window finishes');
+    assert.equal(slotA.getAttribute('src'), '/view/clip_c.mp4', 'Clip C must be preloaded once L-cut window finishes');
+    assert.equal(player._videoNodes.get(slotB).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(slotA).gainNode.gain.value, 0);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
+test('SequencePlayer schedules raised-cosine setValueCurveAtTime for pure crossfades and cancels on playbackRate change', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext, curveCalls, cancelCalls} = makeCutAudioContext({withCurve: true});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 60, exact: true, trim_in: 0, trim_out: 48},
+        {id: 'b', frames: 60, exact: true, cut: true, trim_in: 12, trim_out: 60},
+      ],
+      cut_transitions: [
+        // Pure crossfade: offset 0, crossfade 12f (0.5s) -> fade [1.75s..2.25s)
+        {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 12},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 60}),
+        makeStatusBox('b', 'b.mp4', {frames: 60}),
+      ],
+    };
+    const player = new SequencePlayer(buildSequencePlaylist(state, status, viewUrl));
+    const slotA = player._activeSlot();
+    const slotB = player._standbySlot();
+    slotA.readyState = 4;
+    slotB.readyState = 4;
+
+    player.play();
+    // Enter pure crossfade window at t = 1.85s (0.1s into 0.5s fade -> remaining 0.4s)
+    slotA.currentTime = 1.85;
+    stepRaf(16);
+    assert.equal(slotB.paused, false);
+    assert.equal(curveCalls.length, 2, 'Should schedule complementary raised-cosine curves on both decks');
+    const [outCall, inCall] = curveCalls;
+    assert.ok(Math.abs(outCall.duration - 0.4) < 1e-3);
+    assert.ok(Math.abs(inCall.duration - 0.4) < 1e-3);
+    for (let i = 0; i < outCall.values.length; i += 1) {
+      assert.ok(Math.abs((outCall.values[i] + inCall.values[i]) - 1.0) < 1e-5, 'Complementary curves must sum to 1.0');
+    }
+
+    // Changing playbackRate cancels previous envelopes and reschedules with scaled duration (2x -> 0.2s)
+    const prevCancels = cancelCalls.length;
+    player.playbackRate = 2;
+    assert.ok(cancelCalls.length > prevCancels, 'playbackRate change must cancel active scheduled envelopes');
+    assert.equal(curveCalls.length, 4, 'playbackRate change must reschedule fade curves at new rate');
+    assert.ok(Math.abs(curveCalls[2].duration - 0.2) < 1e-3);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
+test('SequencePlayer seeks into J-cut/L-cut/crossfade overlap windows with synced offsets & gains, and cleans up on pause/seek-away', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    const state = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+        {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+      ],
+      cut_transitions: [
+        // Pure crossfade 24f (1.0s) across cut at 2.0s -> [1.5s..2.5s)
+        {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 24},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 72}),
+        makeStatusBox('b', 'b.mp4', {frames: 72}),
+      ],
+    };
+    const player = new SequencePlayer(buildSequencePlaylist(state, status, viewUrl));
+    player.play(); // Arm Web Audio
+
+    // 1. Seek directly into pre-cut overlap (t = 1.75s, progress = 0.25)
+    player.seek(1.75);
+    let active = player._activeSlot();
+    let standby = player._standbySlot();
+    assert.equal(active.getAttribute('src'), '/view/a.mp4');
+    assert.equal(standby.getAttribute('src'), '/view/b.mp4');
+    assert.ok(Math.abs(active.currentTime - 1.75) < 1e-3);
+    // Clip B sourceStartSec = 1.0, 0.25s before cut -> 0.75s
+    assert.ok(Math.abs(standby.currentTime - 0.75) < 1e-3);
+    const expectedWIn25 = 0.5 * (1 - Math.cos(Math.PI * 0.25));
+    const expectedWOut25 = 1 - expectedWIn25;
+    assert.ok(Math.abs(player._videoNodes.get(active).gainNode.gain.value - expectedWOut25) < 1e-5);
+    assert.ok(Math.abs(player._videoNodes.get(standby).gainNode.gain.value - expectedWIn25) < 1e-5);
+    assert.equal(active.paused, false);
+    assert.equal(standby.paused, false);
+
+    // 2. Seek directly into post-cut overlap (t = 2.25s, progress = 0.75)
+    player.seek(2.25);
+    active = player._activeSlot();
+    standby = player._standbySlot();
+    assert.equal(active.getAttribute('src'), '/view/b.mp4');
+    assert.equal(standby.getAttribute('src'), '/view/a.mp4');
+    // Clip B at 1.0 + 0.25 = 1.25s; Clip A trailing at 2.25s
+    assert.ok(Math.abs(active.currentTime - 1.25) < 1e-3);
+    assert.ok(Math.abs(standby.currentTime - 2.25) < 1e-3);
+    const expectedWIn75 = 0.5 * (1 - Math.cos(Math.PI * 0.75));
+    const expectedWOut75 = 1 - expectedWIn75;
+    assert.ok(Math.abs(player._videoNodes.get(active).gainNode.gain.value - expectedWIn75) < 1e-5);
+    assert.ok(Math.abs(player._videoNodes.get(standby).gainNode.gain.value - expectedWOut75) < 1e-5);
+
+    // 3. Pause stops both decks and resets gain nodes cleanly
+    player.pause();
+    assert.equal(active.paused, true);
+    assert.equal(standby.paused, true);
+    assert.equal(player._videoNodes.get(active).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(standby).gainNode.gain.value, 0);
+
+    // 4. Seeking away from overlap window clears trailing state and resets standby gain to 0
+    player.play();
+    player.seek(2.25);
+    assert.equal(player._standbySlot().paused, false);
+    player.seek(0.2);
+    assert.equal(player._activeSlot().getAttribute('src'), '/view/a.mp4');
+    assert.equal(player._standbySlot().paused, true);
+    assert.equal(player._videoNodes.get(player._activeSlot()).gainNode.gain.value, 1);
+    assert.equal(player._videoNodes.get(player._standbySlot()).gainNode.gain.value, 0);
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
+test('SequencePlayer live updatePlaylist updates cut transitions without reloading active clip, respects replacesClipAudio, and falls back when Web Audio is unavailable or cross-origin', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevWebkit = globalThis.webkitAudioContext;
+  const prevLocation = globalThis.location;
+  useFakeClock(1000);
+
+  try {
+    // Part 1: updatePlaylist live cut transition tweak without reloading active clip
+    const {CutFakeAudioContext} = makeCutAudioContext({withCurve: false});
+    globalThis.AudioContext = CutFakeAudioContext;
+
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 72}),
+      ],
+    };
+    const state1 = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+      ],
+    };
+    const state2 = {
+      ...state1,
+      cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 12}],
+    };
+    const player = new SequencePlayer(buildSequencePlaylist(state1, status, viewUrl));
+    const slotA = player._activeSlot();
+    slotA.readyState = 4;
+    player.play();
+    player.seek(1.5);
+    const srcCountBefore = slotA.srcHistory.length;
+
+    player.updatePlaylist(buildSequencePlaylist(state2, status, viewUrl));
+    assert.equal(slotA.srcHistory.length, srcCountBefore, 'updatePlaylist must NOT reload unchanged active clip');
+    assert.equal(player._standbySlot().paused, false, 'Live J-cut update starts standby immediately inside overlap window');
+    assert.ok(Math.abs(player._videoNodes.get(slotA).gainNode.gain.value - 0.5) < 1e-5);
+    assert.ok(Math.abs(player._videoNodes.get(player._standbySlot()).gainNode.gain.value - 0.5) < 1e-5);
+    player.destroy();
+
+    // Part 2: replacesClipAudio soundtrack override keeps clip audio silent and skips cut transitions
+    const soundtrackState = {
+      ...state2,
+      audio_clips: [
+        {
+          slot: 'audio1',
+          file: {filename: 'score.wav', subfolder: 'h3_sequences/seq', type: 'output'},
+          start: 0,
+          source_start: 0,
+          duration: 4,
+          in_full_video: true,
+        },
+      ],
+    };
+    const stPl = buildSequencePlaylist(soundtrackState, status, viewUrl);
+    assert.equal(stPl.replacesClipAudio, true);
+    const stPlayer = new SequencePlayer(stPl);
+    stPlayer.play();
+    stPlayer.seek(1.5);
+    assert.equal(stPlayer._standbySlot().paused, true, 'Soundtrack override must not start standby early for J-cut');
+    assert.equal(stPlayer._videoNodes.get(stPlayer._activeSlot()).gainNode.gain.value, 0);
+    assert.equal(stPlayer._videoNodes.get(stPlayer._standbySlot()).gainNode.gain.value, 0);
+    stPlayer.destroy();
+
+    // Part 3: Web Audio unavailable fallback uses HTMLMediaElement.volume & muted without throwing
+    globalThis.AudioContext = undefined;
+    globalThis.webkitAudioContext = undefined;
+    const fbPlayer = new SequencePlayer(buildSequencePlaylist(state2, status, viewUrl));
+    fbPlayer.volume = 0.8;
+    fbPlayer.play();
+    fbPlayer.seek(1.5);
+    assert.equal(fbPlayer._activeSlot().muted, false);
+    assert.equal(fbPlayer._standbySlot().muted, false);
+    assert.ok(Math.abs(fbPlayer._activeSlot().volume - 0.4) < 1e-5);
+    assert.ok(Math.abs(fbPlayer._standbySlot().volume - 0.4) < 1e-5);
+    fbPlayer.destroy();
+
+    // Part 4: Cross-origin media blocked by _isWebAudioOriginAllowed falls back cleanly
+    globalThis.AudioContext = CutFakeAudioContext;
+    globalThis.location = {origin: 'http://127.0.0.1:8188', href: 'http://127.0.0.1:8188/'};
+    const crossPl = buildSequencePlaylist(state2, status, (f) => `https://cdn.example.com/${f.filename}`);
+    const crossPlayer = new SequencePlayer(crossPl);
+    crossPlayer.play();
+    crossPlayer.seek(1.5);
+    assert.equal(crossPlayer._videoNodes.size, 0, 'Cross-origin videos must not attach to Web Audio');
+    assert.equal(crossPlayer._activeSlot().muted, false);
+    assert.equal(crossPlayer._standbySlot().muted, false);
+    assert.ok(Math.abs(crossPlayer._activeSlot().volume - 0.5) < 1e-5);
+    assert.ok(Math.abs(crossPlayer._standbySlot().volume - 0.5) < 1e-5);
+    crossPlayer.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    globalThis.webkitAudioContext = prevWebkit;
+    if (prevLocation === undefined) delete globalThis.location;
+    else globalThis.location = prevLocation;
+    restoreClock();
+  }
+});
+
+
 
