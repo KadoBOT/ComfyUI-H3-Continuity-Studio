@@ -870,5 +870,239 @@ class RenderScenePortableDefaultsTest(unittest.TestCase):
             render_scene.resolve_sequences_root(None, "src_proj", env={})
 
 
+class SmokeGateAndManifestParityTest(unittest.TestCase):
+    def test_cli_parses_gate_and_regression_gate_without_numpy(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s2_baseline.json"
+        buf = io.StringIO()
+        with mock.patch.object(smoke, "_load_benchmark_module", return_value=None), contextlib.redirect_stdout(buf):
+            rc = smoke.main([
+                "--check-weights",
+                "--spec", str(spec_path),
+                "--gate", "max_delta_e=10",
+                "--regression-gate", "max_delta_e=1.5",
+                "--min-ssim", "0.9",
+            ])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+
+    def test_cli_rejects_non_finite_gate_thresholds_without_numpy(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s2_baseline.json"
+        for bad_args in (
+            ["--max-delta-e", "nan"],
+            ["--max-delta-e", "inf"],
+            ["--gate", "max_delta_e=nan"],
+            ["--regression-gate", "max_delta_e=-inf"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                err = io.StringIO()
+                with mock.patch.object(smoke, "_load_benchmark_module", return_value=None), \
+                        contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    smoke.main(["--check-weights", "--spec", str(spec_path), *bad_args])
+                self.assertNotEqual(ctx.exception.code, 0)
+                self.assertIn("finite", err.getvalue().lower())
+
+    def test_bundled_weight_checks_case_insensitive_sha_size_and_symlink(self):
+        from h3_continuity import weights_manifest
+
+        here = Path(__file__).resolve().parents[1]
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+        fname = "h3_seam_continuity_lora_v1.safetensors"
+        spec = {"scene": SCENE, "arms": {"a": {"lora": fname}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            payload = b"synthetic-bundled-weight-bytes"
+            weight_fp = tmp_dir / fname
+            weight_fp.write_bytes(payload)
+            digest_upper = weights_manifest.sha256_file(weight_fp).upper()
+
+            # Uppercase SHA-256 and exact size_bytes succeed
+            m_upper = json.loads(json.dumps(base_manifest))
+            m_upper["artifacts"][fname]["sha256"] = digest_upper
+            m_upper["artifacts"][fname]["size_bytes"] = len(payload)
+            mp = tmp_dir / "manifest.json"
+            mp.write_text(json.dumps(m_upper), encoding="utf-8")
+            report = smoke.validate_spec_weights(spec, manifest_path=mp, root=here)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["weights"][0]["status"], "verified")
+
+            # size_bytes mismatch fails with ValueError
+            m_bad_size = json.loads(json.dumps(m_upper))
+            m_bad_size["artifacts"][fname]["size_bytes"] = len(payload) + 1
+            mp_bad_size = tmp_dir / "manifest_bad_size.json"
+            mp_bad_size.write_text(json.dumps(m_bad_size), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Size mismatch"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_bad_size, root=here)
+
+            # Symlinked bundled weight is rejected with ValueError
+            outside = tmp_dir / "outside_target.safetensors"
+            outside.write_bytes(payload)
+            sym_dir = tmp_dir / "sym_weights"
+            sym_dir.mkdir()
+            (sym_dir / fname).symlink_to(outside)
+            mp_sym = sym_dir / "manifest.json"
+            mp_sym.write_text(json.dumps(m_upper), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_sym, root=here)
+
+    def test_external_weight_statuses_and_missing_published_fail_closed(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from h3_continuity import weights_manifest
+
+        here = Path(__file__).resolve().parents[1]
+        env_without_comfy = {k: v for k, v in os.environ.items() if k != "COMFY_ROOT"}
+        fname = "h3_antiburn_universal_v1.safetensors"
+        spec = {"scene": SCENE, "arms": {"a": {"lora": fname}}}
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env_without_comfy, clear=True):
+            tmp_dir = Path(tmp)
+            ext_dir = tmp_dir / "ext_present"
+            ext_dir.mkdir()
+            empty_ext_dir = tmp_dir / "ext_empty"
+            empty_ext_dir.mkdir()
+            ext_file = ext_dir / fname
+            ext_file.write_bytes(b"published-external-lora-payload")
+            ext_sha = weights_manifest.sha256_file(ext_file).upper()
+
+            pub_manifest = json.loads(json.dumps(base_manifest))
+            pub_manifest["artifacts"][fname].update({
+                "external_status": "published",
+                "size_bytes": ext_file.stat().st_size,
+                "sha256": ext_sha,
+                "download_url": "https://example.com/h3_antiburn_universal_v1.safetensors",
+            })
+            mp_pub = tmp_dir / "manifest_pub.json"
+            mp_pub.write_text(json.dumps(pub_manifest), encoding="utf-8")
+
+            # Present published external weight -> ok=True, status='verified_local', local_verified=True
+            rep_ok = smoke.validate_spec_weights(spec, manifest_path=mp_pub, root=here, external_dir=ext_dir)
+            self.assertTrue(rep_ok["ok"])
+            self.assertEqual(rep_ok["weights"][0]["status"], "verified_local")
+            self.assertTrue(rep_ok["weights"][0]["local_verified"])
+
+            # Metadata-only (no external_dir) -> ok=True, status='published_metadata_only', local_verified=False
+            rep_meta = smoke.validate_spec_weights(spec, manifest_path=mp_pub, root=here)
+            self.assertTrue(rep_meta["ok"])
+            self.assertEqual(rep_meta["weights"][0]["status"], "published_metadata_only")
+            self.assertFalse(rep_meta["weights"][0]["local_verified"])
+
+            # Missing published external weight with --external-dir -> ok=False, status='missing_published'
+            rep_missing = smoke.validate_spec_weights(
+                spec, manifest_path=mp_pub, root=here, external_dir=empty_ext_dir
+            )
+            self.assertFalse(rep_missing["ok"])
+            self.assertEqual(rep_missing["weights"][0]["status"], "missing_published")
+            self.assertFalse(rep_missing["weights"][0]["local_verified"])
+            self.assertIn("remediation", rep_missing["weights"][0])
+            self.assertTrue(rep_missing.get("errors"))
+
+            # Shared helper with raise_on_missing_published=True matches package.py FileNotFoundError contract
+            with self.assertRaises(FileNotFoundError) as ctx_pkg:
+                weights_manifest.verify_external_weight_entry(
+                    fname,
+                    pub_manifest["artifacts"][fname],
+                    local_path=None,
+                    external_dir=empty_ext_dir,
+                    require_manifest_hash_for_local=True,
+                    raise_on_missing_published=True,
+                )
+            self.assertIn("missing from external_dir", str(ctx_pkg.exception))
+
+            # Unpublished local unhashed file sets non-empty status
+            mp_unpub = tmp_dir / "manifest_unpub.json"
+            mp_unpub.write_text(json.dumps(base_manifest), encoding="utf-8")
+            rep_unpub_local = smoke.validate_spec_weights(
+                spec, manifest_path=mp_unpub, root=here, external_dir=ext_dir
+            )
+            self.assertTrue(rep_unpub_local["ok"])
+            self.assertTrue(rep_unpub_local["weights"][0]["status"])
+            self.assertFalse(rep_unpub_local["weights"][0]["local_verified"])
+
+            # CLI exit code is 1 when published external weight is missing from --external-dir
+            spec_path = tmp_dir / "pub_spec.json"
+            spec_path.write_text(json.dumps(spec), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(smoke, "MANIFEST_PATH", mp_pub), contextlib.redirect_stdout(buf):
+                rc = smoke.main(["--check-weights", "--spec", str(spec_path), "--external-dir", str(empty_ext_dir)])
+            self.assertEqual(rc, 1)
+            cli_payload = json.loads(buf.getvalue())
+            self.assertFalse(cli_payload["ok"])
+            self.assertEqual(cli_payload["weights"][0]["status"], "missing_published")
+
+    def test_extract_typed_weight_references_scans_arm_boxes_lora_overrides(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "clip_override_arm": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [
+                                {"name": "loras/clip_style_a.safetensors", "strength_model": 0.6, "enabled": True},
+                                {"name": "None", "strength_model": 0.5},
+                                {"lora_name": "sub\\clip_style_b.safetensors", "strength_model": 0.4},
+                            ]
+                        },
+                        "b2": {
+                            "lora_overrides": ["direct_string_lora.safetensors"],
+                        },
+                    }
+                }
+            },
+            "matrix": {
+                "base_arm": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [
+                                {"name": "matrix_box_lora.safetensors", "strength_model": 0.7}
+                            ]
+                        }
+                    }
+                },
+                "checkpoints": ["minimax-h3/base_ckpt.safetensors"],
+            },
+        }
+        typed = smoke.extract_typed_weight_references(spec)
+        self.assertEqual(
+            typed["managed"],
+            [
+                "clip_style_a.safetensors",
+                "clip_style_b.safetensors",
+                "direct_string_lora.safetensors",
+                "matrix_box_lora.safetensors",
+            ],
+        )
+        self.assertEqual(typed["base_checkpoint"], ["base_ckpt.safetensors"])
+
+        # validate_spec_weights rejects unregistered LoRA inside arm["boxes"][*]["lora_overrides"]
+        bad_spec = {
+            "scene": SCENE,
+            "arms": {
+                "a": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [{"name": "unregistered_box_lora.safetensors", "strength_model": 0.8}]
+                        }
+                    }
+                }
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "unregistered_box_lora.safetensors"):
+            smoke.validate_spec_weights(bad_spec)
+
+
 if __name__ == "__main__":
     unittest.main()

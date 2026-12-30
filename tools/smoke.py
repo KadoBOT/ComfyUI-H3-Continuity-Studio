@@ -13,7 +13,6 @@ ps-<scenario>-<arm>; run the batch inside one shared GPU-queue turn."""
 
 import argparse
 import copy
-import hashlib
 import itertools
 import json
 import os
@@ -89,9 +88,21 @@ def extract_typed_weight_references(spec, *, arms=None):
     selected_arms = set(arms) if arms else None
 
     def _add_weight(value, *, is_base_checkpoint=False):
-        if isinstance(value, str) and value.endswith(".safetensors"):
-            target = base_checkpoint if is_base_checkpoint else managed
-            target.add(Path(value).name)
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if cleaned.endswith(".safetensors"):
+                target = base_checkpoint if is_base_checkpoint else managed
+                target.add(Path(cleaned.replace("\\", "/")).name)
+
+    def _scan_lora_overrides(overrides):
+        if not isinstance(overrides, (list, tuple)):
+            return
+        for override in overrides:
+            if isinstance(override, str):
+                _add_weight(override, is_base_checkpoint=False)
+            elif isinstance(override, dict):
+                _add_weight(override.get("name"), is_base_checkpoint=False)
+                _add_weight(override.get("lora_name"), is_base_checkpoint=False)
 
     for arm_name, arm in expand_arms(spec).items():
         if selected_arms is not None and arm_name not in selected_arms:
@@ -135,6 +146,16 @@ def extract_typed_weight_references(spec, *, arms=None):
             _add_weight(lora, is_base_checkpoint=False)
         elif isinstance(lora, dict):
             _add_weight(lora.get("lora_name"), is_base_checkpoint=False)
+        boxes = arm.get("boxes")
+        if isinstance(boxes, dict):
+            for box_patch in boxes.values():
+                if isinstance(box_patch, dict):
+                    _scan_lora_overrides(box_patch.get("lora_overrides"))
+        timeline = arm.get("timeline")
+        if isinstance(timeline, dict) and isinstance(timeline.get("boxes"), list):
+            for box in timeline["boxes"]:
+                if isinstance(box, dict):
+                    _scan_lora_overrides(box.get("lora_overrides"))
     return {
         "managed": sorted(managed),
         "base_checkpoint": sorted(base_checkpoint),
@@ -145,9 +166,6 @@ def extract_weight_references(spec, *, arms=None):
     """Return sorted unique ``.safetensors`` filenames referenced across expanded arms."""
     typed = extract_typed_weight_references(spec, arms=arms)
     return sorted(set(typed["managed"]) | set(typed["base_checkpoint"]))
-
-
-_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
@@ -166,9 +184,14 @@ def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
 
 
 def validate_spec_weights(
-    spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None, allow_unpublished=False, arms=None
+    spec, *, manifest_path=None, root=ROOT, external_dir=None, allow_unpublished=False, arms=None
 ):
     """Verify managed ``.safetensors`` weights against ``manifest.json`` and report base checkpoints."""
+    from h3_continuity.weights_manifest import (
+        verify_bundled_weight_entry,
+        verify_external_weight_entry,
+    )
+
     typed = extract_typed_weight_references(spec, arms=arms)
     managed_refs = typed["managed"]
     base_refs = typed["base_checkpoint"]
@@ -180,12 +203,14 @@ def validate_spec_weights(
     all_ok = True
 
     if managed_refs:
-        mpath = Path(manifest_path)
+        mpath = Path(MANIFEST_PATH if manifest_path is None else manifest_path)
         if not mpath.is_file():
             raise FileNotFoundError(f"Weight manifest not found: {mpath}")
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
         artifacts = manifest.get("artifacts") or {}
         root_path = Path(root)
+        weights_dir = mpath.parent
+        resolved_weights_dir = weights_dir.resolve() if weights_dir.exists() else None
         for filename in managed_refs:
             entry = artifacts.get(filename)
             if not entry:
@@ -195,76 +220,49 @@ def validate_spec_weights(
                 raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
             storage = entry.get("storage")
             if storage == "bundled":
-                wpath = mpath.parent / filename
-                if not wpath.is_file():
-                    raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
-                actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
-                if actual_sha != entry.get("sha256"):
-                    raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
+                bundled_result = verify_bundled_weight_entry(
+                    filename,
+                    entry,
+                    weights_dir=weights_dir,
+                    resolved_weights_dir=resolved_weights_dir,
+                )
                 checked.append({
                     "filename": filename,
                     "recipe": recipe_rel,
                     "storage": storage,
-                    "status": "verified",
+                    "status": bundled_result["status"],
                 })
             elif storage == "external":
-                ext_status = entry.get("external_status") or "unpublished"
-                if ext_status not in ("published", "unpublished"):
-                    raise ValueError(
-                        f"Unknown external_status {ext_status!r} for external weight {filename!r} in {mpath}"
-                    )
-                expected_sha = entry.get("sha256")
-                expected_size = entry.get("size_bytes")
-                download_url = entry.get("download_url")
-                if ext_status == "published":
-                    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                        raise ValueError(f"Published external weight {filename!r} has invalid size_bytes: {expected_size!r}")
-                    if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.match(expected_sha):
-                        raise ValueError(f"Published external weight {filename!r} has invalid sha256: {expected_sha!r}")
-                    if not isinstance(download_url, str) or not download_url.strip():
-                        raise ValueError(f"Published external weight {filename!r} is missing download_url")
                 local_path = _find_local_external_weight(filename, manifest_path=mpath, external_dir=external_dir)
-                local_verified = False
-                if local_path is not None:
-                    if isinstance(expected_sha, str) and expected_sha:
-                        actual_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
-                        if actual_sha.lower() != expected_sha.lower():
-                            raise ValueError(
-                                f"SHA-256 mismatch for local external weight {filename!r}: "
-                                f"expected {expected_sha}, got {actual_sha}"
-                            )
-                        if expected_size is not None and local_path.stat().st_size != int(expected_size):
-                            raise ValueError(
-                                f"Size mismatch for local external weight {filename!r}: "
-                                f"expected {expected_size}, got {local_path.stat().st_size}"
-                            )
-                        local_verified = True
-                    elif local_path.stat().st_size <= 0:
-                        raise ValueError(f"Local external weight {filename!r} is empty at {local_path}")
+                ext_result = verify_external_weight_entry(
+                    filename,
+                    entry,
+                    local_path=local_path,
+                    external_dir=external_dir,
+                    recipe_rel=recipe_rel,
+                    allow_unpublished=allow_unpublished,
+                    strict_external=False,
+                    default_unpublished=True,
+                    require_manifest_hash_for_local=False,
+                    raise_on_missing_published=False,
+                )
                 item = {
                     "filename": filename,
                     "recipe": recipe_rel,
                     "storage": storage,
-                    "external_status": ext_status,
-                    "local_verified": local_verified,
+                    "external_status": ext_result["external_status"],
+                    "local_verified": ext_result["local_verified"],
+                    "status": ext_result["status"],
                 }
-                if download_url:
-                    item["download_url"] = download_url
-                if local_path is not None:
-                    item["local_path"] = str(local_path)
-                if ext_status == "unpublished" and local_path is None:
-                    remediation = (
-                        f"External weight {filename!r} is unpublished and was not found locally. "
-                        f"Train or package it from {recipe_rel} and pass --external-dir <dir> "
-                        "(or pass --allow-unpublished-external for metadata-only checks)."
-                    )
-                    item["remediation"] = remediation
-                    if allow_unpublished:
-                        item["status"] = "unpublished_allowed"
-                    else:
-                        item["status"] = "missing_unpublished"
-                        all_ok = False
-                        errors.append(remediation)
+                if "download_url" in ext_result:
+                    item["download_url"] = ext_result["download_url"]
+                if "local_path" in ext_result:
+                    item["local_path"] = ext_result["local_path"]
+                if "remediation" in ext_result:
+                    item["remediation"] = ext_result["remediation"]
+                if not ext_result["ok"]:
+                    all_ok = False
+                    errors.append(ext_result["remediation"])
                 checked.append(item)
             else:
                 raise ValueError(f"Unknown storage {storage!r} for weight {filename!r} in {mpath}")
@@ -1253,35 +1251,14 @@ def main(argv=None):
                         help="Allow unpublished external weights without local files (for metadata-only CI checks)")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
-    bench = _load_benchmark_module()
-    if bench is not None:
-        bench.add_gate_arguments(parser)
-    else:
-        parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
-        parser.add_argument("--max-mean-delta-e", type=float, default=None, help="threshold gate: mean ΔE76")
-        parser.add_argument("--max-crackle", type=float, default=None, help="threshold gate: mean crackle")
-        parser.add_argument("--max-crush16", type=float, default=None, help="threshold gate: mean crush16 fraction (0..1)")
-        parser.add_argument("--max-seam-luma-step", type=float, default=None, help="threshold gate: max |seam L* step|")
-        parser.add_argument("--max-overlap-mad", type=float, default=None, help="threshold gate: max latent overlap MAD")
-        parser.add_argument("--allow-missing-metrics", action="store_true",
-                            help="opt in to skip missing optional metrics instead of failing closed")
+    from h3_continuity import benchmark_gates
+
+    benchmark_gates.add_gate_arguments(parser)
     args = parser.parse_args(argv)
-    if bench is not None:
-        try:
-            thresholds, regression_thresholds, allow_missing = bench.parse_gate_arguments(args)
-        except ValueError as exc:
-            parser.error(str(exc))
-    else:
-        thresholds = {
-            "max_delta_e": args.max_delta_e,
-            "max_mean_delta_e": args.max_mean_delta_e,
-            "max_crackle": args.max_crackle,
-            "max_crush16": args.max_crush16,
-            "max_seam_luma_step": args.max_seam_luma_step,
-            "max_overlap_mad": args.max_overlap_mad,
-        }
-        regression_thresholds = {}
-        allow_missing = bool(args.allow_missing_metrics)
+    try:
+        thresholds, regression_thresholds, allow_missing = benchmark_gates.parse_gate_arguments(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     has_thresholds = any(v is not None for v in (thresholds or {}).values())
     has_regressions = any(v is not None for v in (regression_thresholds or {}).values())
     if args.no_measure and (has_thresholds or has_regressions or args.gate_arm):
