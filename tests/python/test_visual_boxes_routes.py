@@ -365,6 +365,53 @@ class VisualBoxesRoutesTest(unittest.TestCase):
             self.assertEqual(resp_bad.status, 400)
             self.assertFalse(json.loads(resp_bad.text)["ok"])
 
+            # Oversized width, pixel count, frame span, and keyframes -> 400 without calling stills.import_mask
+            oversized_requests = [
+                {
+                    "visual_boxes": [boxes_payload[0]],
+                    "width": visual_boxes.MAX_MASK_DIMENSION + 1,
+                    "height": 90,
+                    "in_frame": 10,
+                    "out_frame": 40,
+                },
+                {
+                    "visual_boxes": [boxes_payload[0]],
+                    "width": visual_boxes.MAX_MASK_DIMENSION,
+                    "height": visual_boxes.MAX_MASK_DIMENSION,
+                    "in_frame": 10,
+                    "out_frame": 40,
+                },
+                {
+                    "visual_boxes": [boxes_payload[0]],
+                    "width": 160,
+                    "height": 90,
+                    "in_frame": 0,
+                    "out_frame": visual_boxes.MAX_MASK_FRAME_SPAN + 1,
+                },
+                {
+                    "visual_boxes": [
+                        {
+                            "id": 1,
+                            "intent": "change",
+                            "keyframes": [
+                                {"frame": f, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True}
+                                for f in range(visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 1)
+                            ],
+                        }
+                    ],
+                    "width": 160,
+                    "height": 90,
+                    "in_frame": 0,
+                    "out_frame": visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 10,
+                },
+            ]
+            for req_body in oversized_requests:
+                with mock.patch.object(stills, "import_mask", wraps=stills.import_mask) as spy_reject:
+                    resp_reject = await routes.patch_mask_from_boxes(_FakeRequest(req_body))
+                self.assertEqual(resp_reject.status, 400)
+                self.assertFalse(json.loads(resp_reject.text)["ok"])
+                self.assertEqual(spy_reject.call_count, 0)
+
         asyncio.run(run_requests())
 
     def test_expand_clip_attaches_rendered_media_only_when_visual_boxes_non_empty(self):
