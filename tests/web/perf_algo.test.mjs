@@ -7,6 +7,7 @@ import * as shotPreview from '../../web/h3c_shot_preview.mjs';
 import {overlapPairs, visibleSpans} from '../../web/h3c_track_editor.mjs';
 import {captureWindows, resolveWindows, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
 import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
+import {applyBulkFrames, applyBulkExact, summarizeBulkSelection} from '../../web/h3c_bulk_inspector.mjs';
 
 installDom();
 const element = Object.getPrototypeOf(document.createElement('div'));
@@ -1733,3 +1734,264 @@ test('outputWindows, timelineAudioParts, and buildSequencePlaylist scale near-li
   const playRatio = play400 / Math.max(play50, 0.5);
   assert.ok(playRatio < 25, `buildSequencePlaylist scaling 50->400 should be near-linear, got ${playRatio.toFixed(1)}x (${play50.toFixed(2)}ms -> ${play400.toFixed(2)}ms)`);
 });
+
+function makeTwoTrackBulkState(count, {exact = true, frames = 49} = {}) {
+  const boxes = [];
+  let c1 = 0;
+  let c2 = 0;
+  for (let i = 0; i < count; i++) {
+    const isV2 = i % 2 === 1;
+    const track = isV2 ? 'v2' : 'v1';
+    const start = isV2 ? c2 : c1;
+    boxes.push({
+      id: `b${i + 1}`,
+      track,
+      start,
+      frames,
+      exact,
+      cut: i < 2 || i % 6 === 0,
+      prompt: `Clip ${i + 1}`,
+      seed: 1000 + i,
+    });
+    if (isV2) c2 += frames;
+    else c1 += frames;
+  }
+  return model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes,
+  }));
+}
+
+test('applyBulkFrames and applyBulkExact preserve exact multi-track placements, overlap switches, loop flags, and markers', () => {
+  const makeRichTwoTrack = () => model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 49, exact: true, cut: true, prompt: 'v1-1', seed: 1},
+      {id: 'b2', track: 'v2', start: 12, frames: 49, exact: true, cut: true, prompt: 'v2-1', seed: 2},
+      {id: 'b3', track: 'v1', start: 49, frames: 49, exact: true, cut: false, prompt: 'v1-2', seed: 3, loop_to_start: true},
+      {id: 'b4', track: 'v2', start: 61, frames: 30, cut: true, prompt: 'freeze', seed: 4, freeze: {source_take: 'take_a', source_frame: 0, frames: 30}},
+      {id: 'b5', track: 'v1', start: 98, frames: 60, cut: true, imported: true, imported_frames: 60, prompt: 'imp', seed: 5},
+      {id: 'b6', track: 'v2', start: 91, frames: 68, trim_in: 6, trim_out: 54, cut: true, prompt: 'trimmed', seed: 6},
+      {id: 'b7', track: 'v1', start: 158, frames: 49, exact: true, cut: true, prompt: 'v1-last', seed: 7, loop_to_start: true},
+      {id: 'b8', track: 'v2', start: 139, frames: 49, exact: true, cut: false, prompt: 'v2-last', seed: 8},
+    ],
+    overlap_switches: [
+      {id: 'sw1', from: 'b1', to: 'b2', at: 24, fade: 4, sound: 'screen'},
+      {id: 'sw2', from: 'b7', to: 'b8', at: 170, fade: 2, sound: 'b7'},
+    ],
+    markers: [
+      {id: 'm1', frame: 20, label: 'Beat 1', color: '#4EA1F3'},
+      {id: 'm2', frame: 65, label: 'Beat 2', color: '#4FD1C5'},
+      {id: 'm3', frame: 175, label: 'Beat 3', color: '#52C48A'},
+    ],
+  }));
+
+  // Verify indexed renderedFrames / visibleFrames match 2-arg versions across all clips
+  const probe = makeRichTwoTrack();
+  const ti = tracks.buildIndex(probe, (_, i, partial) => model.visibleFrames(probe, i, partial));
+  for (let i = 0; i < probe.boxes.length; i++) {
+    assert.equal(model.renderedFrames(probe, i, ti), model.renderedFrames(probe, i));
+    assert.equal(model.visibleFrames(probe, i, ti), model.visibleFrames(probe, i));
+  }
+
+  // Reference sequential single-clip applyBulkFrames
+  const runSequentialFrames = (state, indices, num, context) => {
+    const beforeMarkers = model.snapshotClipPlacements(state);
+    const duration = (_, i) => model.visibleFrames(state, i);
+    model.withSuppressedMarkerReconcile(state, () => {
+      for (const idx of indices) {
+        const box = state.boxes[idx];
+        if (model.isImported(state, idx)) continue;
+        if (box.freeze) {
+          const prevVis = model.visibleFrames(state, idx);
+          box.freeze.frames = Math.min(model.IMPORTED_MAX_FRAMES, Math.max(1, Math.round(num)));
+          if (model.visibleFrames(state, idx) > prevVis) tracks.resolveOverlaps(state, {trackId: box.track, duration});
+          continue;
+        }
+        if (Number.isInteger(box.trim_in) && box.trim_in > 0) continue;
+        model.setFrames(state, idx, num, context);
+      }
+      tracks.reconcileOverlapSwitches(state, {duration});
+      model.clearNonLastLoop(state);
+      model.normalize(state, context);
+    });
+    model.reconcileMarkers(state, beforeMarkers);
+  };
+
+  // Reference sequential single-clip applyBulkExact
+  const runSequentialExact = (state, indices, flag, context) => {
+    const beforeMarkers = model.snapshotClipPlacements(state);
+    const duration = (_, i) => model.visibleFrames(state, i);
+    model.withSuppressedMarkerReconcile(state, () => {
+      for (const idx of indices) {
+        const box = state.boxes[idx];
+        if (model.isImported(state, idx) || box.freeze) continue;
+        if (Number.isInteger(box.trim_in) && box.trim_in > 0) continue;
+        model.setExact(state, idx, flag, context);
+      }
+      tracks.reconcileOverlapSwitches(state, {duration});
+      model.clearNonLastLoop(state);
+      model.normalize(state, context);
+    });
+    model.reconcileMarkers(state, beforeMarkers);
+  };
+
+  const all = [0, 1, 2, 3, 4, 5, 6, 7];
+
+  // Grow frames 49 -> 65 (and freeze 30 -> 65)
+  const bulkGrow = makeRichTwoTrack();
+  const seqGrow = makeRichTwoTrack();
+  const growRes = applyBulkFrames(bulkGrow, all, 65, 22);
+  runSequentialFrames(seqGrow, all, 65, 22);
+  assert.equal(growRes.changed, true);
+  assert.equal(growRes.skippedImported, 1);
+  assert.equal(growRes.skippedProtected, 1);
+  assert.equal(growRes.updatedFreeze, 1);
+  assert.deepEqual(bulkGrow.boxes, seqGrow.boxes);
+  assert.deepEqual(bulkGrow.overlap_switches, seqGrow.overlap_switches);
+  assert.deepEqual(bulkGrow.markers, seqGrow.markers);
+
+  // Shrink frames 65 -> 39
+  const bulkShrink = structuredClone(bulkGrow);
+  const seqShrink = structuredClone(seqGrow);
+  applyBulkFrames(bulkShrink, all, 39, 22);
+  runSequentialFrames(seqShrink, all, 39, 22);
+  assert.deepEqual(bulkShrink.boxes, seqShrink.boxes);
+  assert.deepEqual(bulkShrink.overlap_switches, seqShrink.overlap_switches);
+  assert.deepEqual(bulkShrink.markers, seqShrink.markers);
+
+  // Toggle exact true -> false (snaps 49 -> 56 for fresh, 49 -> 51 for continuing -> grows both tracks)
+  const bulkExactOff = makeRichTwoTrack();
+  const seqExactOff = makeRichTwoTrack();
+  const exactRes = applyBulkExact(bulkExactOff, all, false, 22);
+  runSequentialExact(seqExactOff, all, false, 22);
+  assert.equal(exactRes.changed, true);
+  assert.equal(exactRes.skippedImported, 1);
+  assert.equal(exactRes.skippedFreeze, 1);
+  assert.equal(exactRes.skippedProtected, 1);
+  assert.deepEqual(bulkExactOff.boxes, seqExactOff.boxes);
+  assert.deepEqual(bulkExactOff.overlap_switches, seqExactOff.overlap_switches);
+  assert.deepEqual(bulkExactOff.markers, seqExactOff.markers);
+
+  // Toggle exact false -> true
+  const bulkExactOn = structuredClone(bulkExactOff);
+  const seqExactOn = structuredClone(seqExactOff);
+  applyBulkExact(bulkExactOn, all, true, 22);
+  runSequentialExact(seqExactOn, all, true, 22);
+  assert.deepEqual(bulkExactOn.boxes, seqExactOn.boxes);
+  assert.deepEqual(bulkExactOn.overlap_switches, seqExactOn.overlap_switches);
+  assert.deepEqual(bulkExactOn.markers, seqExactOn.markers);
+});
+
+test('applyBulkFrames and applyBulkExact run resolveOverlaps and normalize at most once per call and summarizeBulkSelection avoids quadratic box scans', () => {
+  const instrumentState = (state) => {
+    const counts = {resolveOverlaps: 0, normalize: 0};
+    const origTracks = state.tracks;
+    state.tracks = new Proxy(origTracks, {
+      get(target, prop, receiver) {
+        if (prop === Symbol.iterator) counts.resolveOverlaps += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    Object.defineProperty(state, 'cut_transitions', {
+      configurable: true,
+      enumerable: false,
+      get() {
+        counts.normalize += 1;
+        return undefined;
+      },
+    });
+    return counts;
+  };
+
+  const count = 60;
+  const indices = Array.from({length: count}, (_, i) => i);
+
+  // Growing frames across both tracks: resolveOverlaps <= 1, normalize <= 1
+  const sFramesGrow = makeTwoTrackBulkState(count, {exact: true, frames: 49});
+  const cFramesGrow = instrumentState(sFramesGrow);
+  const resFramesGrow = applyBulkFrames(sFramesGrow, indices, 65, 22);
+  assert.equal(resFramesGrow.changed, true);
+  assert.equal(cFramesGrow.resolveOverlaps, 1, `applyBulkFrames should run resolveOverlaps once, ran ${cFramesGrow.resolveOverlaps} times`);
+  assert.equal(cFramesGrow.normalize, 1, `applyBulkFrames should run normalize once, ran ${cFramesGrow.normalize} times`);
+
+  // Shrinking frames across both tracks: resolveOverlaps === 0, normalize === 1
+  const sFramesShrink = makeTwoTrackBulkState(count, {exact: true, frames: 65});
+  const cFramesShrink = instrumentState(sFramesShrink);
+  const resFramesShrink = applyBulkFrames(sFramesShrink, indices, 39, 22);
+  assert.equal(resFramesShrink.changed, true);
+  assert.equal(cFramesShrink.resolveOverlaps, 0, `shrinking applyBulkFrames should not run resolveOverlaps, ran ${cFramesShrink.resolveOverlaps} times`);
+  assert.equal(cFramesShrink.normalize, 1, `shrinking applyBulkFrames should run normalize once, ran ${cFramesShrink.normalize} times`);
+
+  // Toggling exact true -> false (grows clips on both tracks): resolveOverlaps === 1, normalize === 1
+  const sExactOff = makeTwoTrackBulkState(count, {exact: true, frames: 49});
+  const cExactOff = instrumentState(sExactOff);
+  const resExactOff = applyBulkExact(sExactOff, indices, false, 22);
+  assert.equal(resExactOff.changed, true);
+  assert.equal(cExactOff.resolveOverlaps, 1, `applyBulkExact should run resolveOverlaps once, ran ${cExactOff.resolveOverlaps} times`);
+  assert.equal(cExactOff.normalize, 1, `applyBulkExact should run normalize once, ran ${cExactOff.normalize} times`);
+
+  // Verify summarizeBulkSelection does not scan state.boxes quadratically
+  const countBoxReads = (n) => {
+    const s = makeTwoTrackBulkState(n, {exact: true, frames: 49});
+    const allIdx = Array.from({length: n}, (_, i) => i);
+    let boxReads = 0;
+    s.boxes = new Proxy(s.boxes, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) boxReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const summary = summarizeBulkSelection(s, allIdx);
+    assert.equal(summary.count, n);
+    assert.equal(summary.joinEligible.length, n - 2);
+    assert.equal(summary.continueEligible.length, n - 2);
+    assert.deepEqual(summary.frames, {mixed: false, value: 49});
+    return boxReads;
+  };
+  const reads50 = countBoxReads(50);
+  const reads200 = countBoxReads(200);
+  const readRatio = reads200 / reads50;
+  // 4x more clips: linear grows ~4x, quadratic would grow ~16x
+  assert.ok(readRatio < 6, `summarizeBulkSelection box reads 50->200 should scale linearly, got ${readRatio.toFixed(2)}x (${reads50} -> ${reads200})`);
+  assert.ok(reads200 < 50 * 200, `summarizeBulkSelection should stay O(N) box reads, got ${reads200} for N=200`);
+});
+
+test('applyBulkFrames and applyBulkExact stay under 20ms at 300 clips with near-linear scaling', () => {
+  const measureMedian = (makeArg, fn, runs = 5) => {
+    for (let w = 0; w < 2; w++) fn(makeArg());
+    const times = [];
+    for (let r = 0; r < runs; r++) {
+      const arg = makeArg();
+      const t0 = performance.now();
+      fn(arg);
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  const idx50 = Array.from({length: 50}, (_, i) => i);
+  const idx300 = Array.from({length: 300}, (_, i) => i);
+
+  const frames50 = measureMedian(() => makeTwoTrackBulkState(50, {exact: true, frames: 49}), (s) => applyBulkFrames(s, idx50, 65, 22));
+  const frames300 = measureMedian(() => makeTwoTrackBulkState(300, {exact: true, frames: 49}), (s) => applyBulkFrames(s, idx300, 65, 22));
+  assert.ok(frames300 < 20, `applyBulkFrames at 300 clips should be under 20ms, got ${frames300.toFixed(2)}ms`);
+  assert.ok(frames300 / Math.max(frames50, 0.25) < 25, `applyBulkFrames scaling 50->300 should be near-linear (${frames50.toFixed(2)}ms -> ${frames300.toFixed(2)}ms)`);
+
+  const exact50 = measureMedian(() => makeTwoTrackBulkState(50, {exact: true, frames: 49}), (s) => applyBulkExact(s, idx50, false, 22));
+  const exact300 = measureMedian(() => makeTwoTrackBulkState(300, {exact: true, frames: 49}), (s) => applyBulkExact(s, idx300, false, 22));
+  assert.ok(exact300 < 20, `applyBulkExact at 300 clips should be under 20ms, got ${exact300.toFixed(2)}ms`);
+  assert.ok(exact300 / Math.max(exact50, 0.25) < 25, `applyBulkExact scaling 50->300 should be near-linear (${exact50.toFixed(2)}ms -> ${exact300.toFixed(2)}ms)`);
+});
+

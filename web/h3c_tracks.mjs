@@ -42,12 +42,43 @@ export function buildIndex(state, duration = length) {
   const nextIndex = new Array(n).fill(null);
   const prevById = new Map();
   const nextById = new Map();
+  if (!isTracks) {
+    const legacyGroup = new Array(n);
+    for (let i = 0; i < n; i++) {
+      legacyGroup[i] = i;
+      posInTrack[i] = i;
+      const before = i > 0 ? i - 1 : null;
+      const after = i + 1 < n ? i + 1 : null;
+      prevIndex[i] = before;
+      prevAnyIndex[i] = before;
+      nextIndex[i] = after;
+      prevById.set(boxes[i].id, before != null ? boxes[before].id : null);
+      nextById.set(boxes[i].id, after != null ? boxes[after].id : null);
+    }
+    if (n > 0) byTrack.set('legacy', legacyGroup);
+  } else {
+    for (let i = 0; i < n; i++) {
+      const groupKey = boxes[i].track ?? 'legacy';
+      let group = byTrack.get(groupKey);
+      if (!group) { group = []; byTrack.set(groupKey, group); }
+      group.push(i);
+    }
+    for (const group of byTrack.values()) {
+      group.sort((a, b) => boxes[a].start - boxes[b].start);
+      for (let p = 0; p < group.length; p++) {
+        const i = group[p];
+        posInTrack[i] = p;
+        prevAnyIndex[i] = p > 0 ? group[p - 1] : null;
+      }
+    }
+  }
+  const partialIndex = {enabled: isTracks, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex};
   let cursor = 0;
   let maxEnd = 0;
   for (let i = 0; i < n; i++) {
     const box = boxes[i];
     const start = isTracks ? box.start : cursor;
-    const count = duration(box, i);
+    const count = duration(box, i, partialIndex);
     const end = start + count;
     cursor = end;
     if (end > maxEnd) maxEnd = end;
@@ -58,31 +89,13 @@ export function buildIndex(state, duration = length) {
     startById.set(box.id, start);
     endById.set(box.id, end);
     indexById.set(box.id, i);
-    const groupKey = isTracks ? track : 'legacy';
-    let group = byTrack.get(groupKey);
-    if (!group) { group = []; byTrack.set(groupKey, group); }
-    group.push(i);
   }
-  if (!isTracks) {
-    for (let i = 0; i < n; i++) {
-      posInTrack[i] = i;
-      const before = i > 0 ? i - 1 : null;
-      const after = i + 1 < n ? i + 1 : null;
-      prevIndex[i] = before;
-      prevAnyIndex[i] = before;
-      nextIndex[i] = after;
-      prevById.set(boxes[i].id, before != null ? boxes[before].id : null);
-      nextById.set(boxes[i].id, after != null ? boxes[after].id : null);
-    }
-  } else {
+  if (isTracks) {
     for (const group of byTrack.values()) {
-      group.sort((a, b) => boxes[a].start - boxes[b].start);
       for (let p = 0; p < group.length; p++) {
         const i = group[p];
-        posInTrack[i] = p;
         const before = p > 0 ? group[p - 1] : null;
         const after = p + 1 < group.length ? group[p + 1] : null;
-        prevAnyIndex[i] = before;
         const adjBefore = before != null && list[before].end === list[i].start ? before : null;
         const adjAfter = after != null && list[i].end === list[after].start ? after : null;
         prevIndex[i] = adjBefore;
@@ -343,11 +356,12 @@ export function retargetSplitOverlapSwitches(state, originalId, targetOrLeftId, 
   }
   return retargeted;
 }
-export function reconcileOverlapSwitches(state, { duration = length } = {}) {
+export function reconcileOverlapSwitches(state, { duration = length, trackIndex = null } = {}) {
   if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) {
     return { clamped: 0, removed: 0, changed: false };
   }
-  const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? buildIndex(state, duration);
+  const byId = ti.placementById;
   const usedIds = new Set([
     ...(state.tracks ?? []).map((t) => t?.id).filter((id) => typeof id === 'string' && id),
     ...(state.boxes ?? []).flatMap((b) => [b?.id, ...(b?.layers ?? []).map((l) => l?.id)]).filter((id) => typeof id === 'string' && id),
@@ -408,14 +422,22 @@ export function reconcileOverlapSwitches(state, { duration = length } = {}) {
   if (summary.changed) recordReconcileSummary(state, summary);
   return summary;
 }
-export function resolveOverlaps(state, { trackId = null, duration = length } = {}) {
+export function resolveOverlaps(state, { trackId = null, trackIds = null, duration = length, trackIndex = null, reconcileSwitches = true } = {}) {
   if (!enabled(state)) return [];
+  const allowedTracks = trackIds != null
+    ? (trackIds instanceof Set ? trackIds : new Set(trackIds))
+    : null;
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? buildIndex(state, duration);
   const moved = [];
   for (const track of state.tracks) {
     if (track?.type !== 'video') continue;
     if (trackId != null && track.id !== trackId) continue;
+    if (allowedTracks && !allowedTracks.has(track.id)) continue;
+    const indices = ti.byTrack.get(track.id);
+    if (!indices || !indices.length) continue;
     const items = [];
-    for (let i = 0; i < state.boxes.length; i++) {
+    for (let k = 0; k < indices.length; k++) {
+      const i = indices[k];
       const box = state.boxes[i];
       if (box?.track === track.id && Number.isSafeInteger(box.start) && box.start >= 0) {
         items.push({ box, index: i });
@@ -429,10 +451,12 @@ export function resolveOverlaps(state, { trackId = null, duration = length } = {
         box.start = cursor;
         moved.push({ id: box.id, index, track: track.id, trackName: track.name, from, to: cursor, delta: cursor - from });
       }
-      cursor = box.start + Math.max(0, duration(box, index));
+      cursor = box.start + Math.max(0, duration(box, index, ti));
     }
   }
-  reconcileOverlapSwitches(state, { duration });
+  if (reconcileSwitches) {
+    reconcileOverlapSwitches(state, { duration, trackIndex: moved.length ? null : ti });
+  }
   return moved;
 }
 export function validate(state, duration = length) {

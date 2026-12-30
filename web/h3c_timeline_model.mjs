@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=8bade480d8dd';
+import * as tracks from './h3c_tracks.mjs?v=0ff9eca5fb74';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=76e0df498aff';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=11baa95580bd';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=11baa95580bd';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -110,7 +110,7 @@ export function lastClipIndex(state, trackIndex = null) {
   const boxes = state?.boxes;
   if (!Array.isArray(boxes) || !boxes.length) return null;
   if (!tracks.enabled(state)) return boxes.length - 1;
-  const ti = trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, (item, i) => visibleFrames(state, i));
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, (item, i, partial) => visibleFrames(state, i, partial));
   const spans = ti.placements;
   let maxEnd = -Infinity;
   for (const p of spans) if (p.end > maxEnd) maxEnd = p.end;
@@ -244,12 +244,13 @@ export function droppedFrames(state, index, trackIndex = null) {
 }
 
 // The full rendered/base length of box `index` before non-destructive trim_in/trim_out.
-export function renderedFrames(state, index) {
+export function renderedFrames(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
   if (box.freeze && Number.isInteger(box.freeze.frames) && box.freeze.frames > 0) return box.freeze.frames;
   if (!Number.isFinite(Number(box.frames)) || box.frames === null) return 0;
-  return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index));
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index, ti));
 }
 
 export function clipSpeed(box) {
@@ -293,10 +294,10 @@ export function retimedFrames(trimmedFrames, speed = DEFAULT_CLIP_SPEED) {
 }
 
 // The frames box `index` visibly plays after non-destructive trim_in/trim_out, speed retiming, or freeze hold, mirroring timeline.visible_frames.
-export function visibleFrames(state, index) {
+export function visibleFrames(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
-  const rendered = renderedFrames(state, index);
+  const rendered = renderedFrames(state, index, trackIndex);
   const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
   const trimmed = Math.max(0, trimOut - trimIn);
@@ -312,7 +313,7 @@ function hasTrimOutOrPatches(state, index) {
   return hasTrimOut || (Array.isArray(box.patches) && box.patches.length > 0);
 }
 
-export function hasRenderableClipEdits(state, index) {
+export function hasRenderableClipEdits(state, index, trackIndex = null) {
   const box = state?.boxes?.[index];
   if (!box) return false;
   if (box.imported === true) return true;
@@ -320,7 +321,7 @@ export function hasRenderableClipEdits(state, index) {
   if (isClipRetimed(box) || box.audio_pitch_preserve === false) return true;
   if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
   if (typeof box.audio_source_take === 'string' && box.audio_source_take.trim()) return true;
-  const rendered = renderedFrames(state, index);
+  const rendered = renderedFrames(state, index, trackIndex);
   const hasTrimIn = Number.isInteger(box.trim_in) && box.trim_in > 0;
   const hasTrimOut = Number.isInteger(box.trim_out) && box.trim_out < rendered;
   return hasTrimIn || hasTrimOut;
@@ -585,29 +586,40 @@ export function commitClipEditsForRender(state, index, context) {
   return true;
 }
 
-export function setExact(state, index, exact, context) {
+export function setExact(state, index, exact, context, { deferReconcile = false, trackIndex = null } = {}) {
   const beforeMarkers = captureMarkersBefore(state);
-  const hadEdits = hasRenderableClipEdits(state, index);
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const hadEdits = hasRenderableClipEdits(state, index, ti);
   const boxId = state?.boxes?.[index]?.id;
   if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
-  if (exact) state.boxes[index].exact = true;
-  else delete state.boxes[index].exact;
-  normalize(state, context);
+  const box = state.boxes[index];
+  if (exact) box.exact = true;
+  else delete box.exact;
+  if (deferReconcile) {
+    const safeContext = context != null && context !== '' && Number.isFinite(Number(context)) ? Number(context) : 0;
+    const fresh = isFresh(state, index, ti);
+    box.frames = box.frames == null ? defaultFrames(fresh, safeContext) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
+    clampSwitch(state, index);
+  } else {
+    normalize(state, context);
+  }
   autoReconcileMarkers(state, beforeMarkers, hadEdits && boxId ? { bakedTrimIds: new Set([boxId]) } : undefined);
 }
 
-export function setFrames(state, index, frames, context) {
+export function setFrames(state, index, frames, context, { deferReconcile = false, trackIndex = null } = {}) {
   const beforeMarkers = captureMarkersBefore(state);
-  const hadEdits = hasRenderableClipEdits(state, index);
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const hadEdits = hasRenderableClipEdits(state, index, ti);
   const boxId = state?.boxes?.[index]?.id;
-  const prevVisible = tracks.enabled(state) ? visibleFrames(state, index) : 0;
+  const isTracks = tracks.enabled(state);
+  const prevVisible = isTracks && !deferReconcile ? visibleFrames(state, index, ti) : 0;
   if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
-  const box = state.boxes[index], fresh = isFresh(state, index);
+  const box = state.boxes[index], fresh = isFresh(state, index, ti);
   const most = maxFrames(state);
   box.frames = box.exact ? fitExact(frames, fresh, context, most) : snapFrames(frames, fresh, context, most);
   if (hadEdits) rebaseAfterLengthChange(box, 0, box.frames, fresh);
-  if (tracks.enabled(state) && visibleFrames(state, index) > prevVisible) {
-    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+  if (!deferReconcile && isTracks && visibleFrames(state, index, ti) > prevVisible) {
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i, idx) => visibleFrames(state, i, idx), trackIndex: ti });
     clearNonLastLoop(state);
   }
   autoReconcileMarkers(state, beforeMarkers, hadEdits && boxId ? { bakedTrimIds: new Set([boxId]) } : undefined);
@@ -1851,29 +1863,38 @@ export function renumberEntities(state) {
   return true;
 }
 
-export function normalize(state, context = 0) {
+export function normalize(state, context = 0, { trackIndex = null } = {}) {
   const safeContext = context != null && context !== '' && Number.isFinite(Number(context)) ? Number(context) : 0;
   reconcileSceneAnchors(state);
   const isTracks = tracks.enabled(state);
+  const duration = (_, i, ti) => visibleFrames(state, i, ti);
+  let ti = isTracks ? (trackIndex?.trackIndex ?? trackIndex ?? tracks.buildIndex(state, duration)) : null;
   const grewTracks = new Set();
+  let anyDurationChanged = false;
   state.boxes.forEach((box, index) => {
     const prevVisible = isTracks ? tracks.visibleLength(box) : 0;
-    const fresh = isFresh(state, index);
+    const fresh = isFresh(state, index, ti);
     // Only what the box already plays: normalizing never shortens or lengthens a box (lip sync and beat cuts depend
     // on its length). A box past the limit keeps its length and reports the problem.
     box.frames = box.frames == null ? defaultFrames(fresh, safeContext) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
     clampSwitch(state, index);
-    if (isTracks && box.track && visibleFrames(state, index) > prevVisible) {
-      grewTracks.add(box.track);
+    if (isTracks) {
+      const nextVisible = visibleFrames(state, index, ti);
+      if (nextVisible !== prevVisible) anyDurationChanged = true;
+      if (box.track && nextVisible > prevVisible) {
+        grewTracks.add(box.track);
+      }
     }
   });
-  for (const trackId of grewTracks) {
-    tracks.resolveOverlaps(state, { trackId, duration: (_, i) => visibleFrames(state, i) });
+  if (isTracks && grewTracks.size > 0) {
+    const moved = tracks.resolveOverlaps(state, { trackIds: grewTracks, duration, trackIndex: ti, reconcileSwitches: false });
+    if (moved.length) ti = null;
   }
   if (isTracks) {
-    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    if (anyDurationChanged || !ti) ti = tracks.buildIndex(state, duration);
+    tracks.reconcileOverlapSwitches(state, { duration, trackIndex: ti });
   }
-  clearNonLastLoop(state);
+  clearNonLastLoop(state, ti);
   if (state.bridges) state.bridges = keptBridges(state);
   if (state.cut_transitions) state.cut_transitions = keptCutTransitions(state);
   return state;
