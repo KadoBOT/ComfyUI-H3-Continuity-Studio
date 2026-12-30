@@ -33,6 +33,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "model": "model_branch",
         "continuation_model": "model_branch",
         "segment": "segment_selector",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
     },
@@ -65,6 +70,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
+        "riflex_extrapolation": "window_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -553,6 +559,12 @@ def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> Resol
         return None
     active = active_model_input(inputs, continues)
     filtered = {key: value for key, value in inputs.items() if key == active}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:

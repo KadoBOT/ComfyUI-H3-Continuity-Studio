@@ -87,6 +87,20 @@ def _file_sha256(path: str | os.PathLike[str]) -> str:
     return file_sha256(path)
 
 
+def verify_file_sha256(path: Path | str, expected_sha256: str) -> str:
+    """Verify ``path`` against ``expected_sha256`` using the 5-tuple stat-cached SHA-256 helper."""
+    src = Path(path)
+    expected = expected_sha256.strip().lower() if isinstance(expected_sha256, str) else ""
+    if not expected:
+        raise ValueError(f"No SHA-256 digest recorded in weights manifest for {src.name!r}")
+    actual = file_sha256(src)
+    if actual.lower() != expected:
+        raise ValueError(
+            f"SHA-256 mismatch for {src.name!r}: expected {expected_sha256}, got {actual}"
+        )
+    return actual
+
+
 def _load_manifest_cached(manifest_path: Path) -> dict[str, Any]:
     """Load and parse a weights manifest JSON dict using a bounded 5-tuple stat-keyed cache."""
     if not manifest_path.is_file():
@@ -121,6 +135,11 @@ def load_weights_manifest(
         root = Path(weights_dir) if weights_dir is not None else DEFAULT_WEIGHTS_DIR
         src = root / MANIFEST_FILENAME
     return copy.deepcopy(_load_manifest_cached(src))
+
+
+def load_manifest(path: Path | str | None = None) -> dict[str, Any]:
+    """Load and parse the weights manifest JSON file (alias for ``load_weights_manifest``)."""
+    return load_weights_manifest(path=path)
 
 
 def resolve_bundled_weight(

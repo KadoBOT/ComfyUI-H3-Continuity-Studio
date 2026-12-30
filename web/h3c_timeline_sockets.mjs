@@ -439,7 +439,9 @@ export function hasStillData(state) {
 
 export function hasActiveStillJob(host) {
   if (!host || typeof host !== 'object') return false;
-  return Boolean(host.stillBatch?.() || host.stillPromptJob?.());
+  const stillBatch = typeof host.stillBatch === 'function' ? host.stillBatch() : host.stillBatch;
+  const stillPromptJob = typeof host.stillPromptJob === 'function' ? host.stillPromptJob() : host.stillPromptJob;
+  return Boolean(stillBatch || stillPromptJob);
 }
 
 export function computeStudioCapabilities(host, state = host?.editor?.state ?? null) {
@@ -452,6 +454,7 @@ export function computeStudioCapabilities(host, state = host?.editor?.state ?? n
   const stillData = hasStillData(state);
   const activeStillJob = hasActiveStillJob(host);
   const hasRefmods = hasNonEmptyArray(state?.refmods);
+  const hasPictures = hasNonEmptyArray(state?.pictures);
   const showStills = stillImage || activeStillJob || stillData;
 
   return {
@@ -463,7 +466,7 @@ export function computeStudioCapabilities(host, state = host?.editor?.state ?? n
     stillImage,
     stillData,
     activeStillJob,
-    showReferencesSidebarDefault: connectedReferences || hasRefmods,
+    showReferencesSidebarDefault: connectedReferences || hasRefmods || hasPictures,
     showStoryTab: textAi || storyData,
     showCastTab: castData || stillImage,
     showReferencesTab: referencesData || stillImage,
