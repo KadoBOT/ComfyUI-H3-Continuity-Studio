@@ -205,7 +205,8 @@ def _manifest_entries(manifest: dict[str, Any]) -> tuple[dict[str, dict[str, Any
                     cur_idx = entry.get("index")
                     if isinstance(cur_idx, int) and (not isinstance(prev_idx, int) or cur_idx < prev_idx):
                         seg_map[bid] = entry
-        seg_map[f"__idx_{idx}"] = entry
+        else:
+            seg_map[f"__idx_{idx}"] = entry
     bridge_map: dict[str, dict[str, Any]] = {}
     for entry in manifest.get("bridges") or ():
         if not isinstance(entry, dict):
@@ -549,8 +550,8 @@ def _finite_float(val: Any, default: float = 0.0) -> float:
 
 
 def _is_soundtrack_audible(clip: dict[str, Any], clips: list[dict[str, Any]]) -> bool:
-    """Whether `clip` is audible given per-clip `muted` and timeline-wide `solo` flags."""
-    if clip.get("muted") is True:
+    """Whether `clip` is audible given per-clip `muted`/`disabled` and timeline-wide `solo` flags."""
+    if clip.get("muted") is True or clip.get("disabled") is True:
         return False
     any_solo = any(isinstance(c, dict) and c.get("solo") is True for c in clips)
     if any_solo and clip.get("solo") is not True:
@@ -946,10 +947,17 @@ def _collect_interchange_model(
             return ba
         entry = ba["entry"]
         if not entry or not isinstance(entry.get("video"), dict):
+            if ba["disabled"]:
+                return ba
             raise ValueError(
                 f"H3 Interchange: clip {box_id!r} (box {ba['index'] + 1}) has no rendered video in the sequence manifest."
             )
-        media_path = _validate_media_file(folder, entry["video"].get("file"), f"clip {box_id!r}")
+        try:
+            media_path = _validate_media_file(folder, entry["video"].get("file"), f"clip {box_id!r}")
+        except ValueError:
+            if ba["disabled"]:
+                return ba
+            raise
         aid = register_asset(
             f"clip:{box_id}",
             media_path,
@@ -972,14 +980,21 @@ def _collect_interchange_model(
         bid = br["before"]
         b_mode = br.get("mode", "insert")
         is_zero_time = b_mode in ("edit", "replace")
-        # Zero-time edit/replace bridges require a preceding clip on the same track
-        if is_zero_time:
-            if is_multitrack:
-                if bid not in parsed.placements or tracks.predecessor(mt_doc, bid) is None:
-                    continue
-            else:
-                if box_index_by_id.get(bid, 0) <= 0:
-                    continue
+        # Skip any bridge whose target or preceding clip is disabled
+        if bid in box_assets and box_assets[bid]["disabled"]:
+            continue
+        if is_multitrack:
+            prev_bid = tracks.predecessor(mt_doc, bid) if bid in parsed.placements else None
+            if prev_bid and prev_bid in box_assets and box_assets[prev_bid]["disabled"]:
+                continue
+            if is_zero_time and (bid not in parsed.placements or prev_bid is None):
+                continue
+        else:
+            after_idx = box_index_by_id.get(bid, 0)
+            if after_idx > 0 and box_assets[boxes[after_idx - 1].id]["disabled"]:
+                continue
+            if is_zero_time and after_idx <= 0:
+                continue
         b_entry = bridge_map.get(bid)
         b_played = _entry_played_frames(b_entry) if b_entry else 0
         if is_zero_time:
@@ -1148,7 +1163,13 @@ def _collect_interchange_model(
                 "audio_offset_out": 0,
                 "audio_crossfade": 0,
             }
-            if tr is not None and spine_items and spine_items[-1]["kind"] == "clip":
+            if (
+                tr is not None
+                and not item.get("disabled")
+                and spine_items
+                and spine_items[-1]["kind"] == "clip"
+                and not spine_items[-1].get("disabled")
+            ):
                 prev_item = spine_items[-1]
                 if cut_transitions.is_visual_active(tr):
                     left, right = cut_transitions.transition_span(
@@ -1390,8 +1411,10 @@ def _collect_interchange_model(
             # Check same-track cut transition from immediately preceding spine clip
             if (
                 row["kind"] == "clip"
+                and not row.get("disabled")
                 and spine_items
                 and spine_items[-1]["kind"] == "clip"
+                and not spine_items[-1].get("disabled")
                 and spine_items[-1]["timeline_start"] + spine_items[-1]["duration"] == row["timeline_start"]
             ):
                 tr = tr_by_box.get(row["box_id"])
@@ -2018,12 +2041,13 @@ def build_fcpxml(
         out_dur = _scale_frames(item["duration"], fps)
         out_src_start = _scale_frames(item.get("source_start", 0), fps)
 
-        if item["kind"] == "gap":
+        if item["kind"] == "gap" or (item["kind"] == "clip" and item.get("disabled") and not item.get("asset_id")):
+            gap_name = item["name"] if item["kind"] == "gap" else f"{item['name']} (Disabled)"
             el = ET.SubElement(
                 spine,
                 "gap",
                 {
-                    "name": item["name"],
+                    "name": gap_name,
                     "offset": rational_time(out_offset, fps),
                     "start": "0s",
                     "duration": rational_time(out_dur, fps),
@@ -2081,6 +2105,8 @@ def build_fcpxml(
         # Attach connected clips anchored to this spine element BEFORE <marker> children
         # (FCPXML 1.11 DTD requires connected clips to precede marker elements).
         for kind_tag, child in connected_by_anchor.get(idx, ()):
+            if kind_tag == "video" and child.get("disabled") and not child.get("asset_id"):
+                continue
             # FCPXML 1.11 parent-relative offset: parent.start + (child.timeline_start - parent.timeline_start)
             parent_rel_tl = item.get("source_start", 0) + (child["timeline_start"] - item["timeline_start"])
             child_offset_out = _scale_frames(parent_rel_tl, fps)
@@ -2264,7 +2290,8 @@ def build_fcpxml(
         "fps": fps,
         "width": model["width"],
         "height": model["height"],
-        "clips": sum(1 for s in model["spine"] if s["kind"] != "gap") + len(model["connected_video"]),
+        "clips": sum(1 for s in model["spine"] if s["kind"] != "gap" and s.get("asset_id"))
+        + sum(1 for c in model["connected_video"] if c.get("asset_id")),
         "tracks": model["track_count"],
         "transitions": len(model["transitions"]),
         "audio_clips": len(model["connected_audio"]),
@@ -2349,7 +2376,7 @@ def build_edl(
         src_dur_f = _scale_frames(item.get("source_duration", item["duration"]), fps)
         src_out_f = src_in_f + (src_dur_f if (item_speed != 1.0 or item_reverse) else dur_f)
 
-        if item["kind"] == "gap":
+        if item["kind"] == "gap" or (item["kind"] == "clip" and item.get("disabled")):
             lines.append(
                 f"{event_num:03d}  {'BL':<8s} V     C        "
                 f"{frames_to_timecode(0, fps)} {frames_to_timecode(dur_f, fps)} "
@@ -2358,9 +2385,6 @@ def build_edl(
             _append_event_markers(idx, item, rec_in_f)
             lines.append("")
             event_num += 1
-            continue
-
-        if item["kind"] == "clip" and item.get("disabled"):
             continue
 
         clip_count += 1

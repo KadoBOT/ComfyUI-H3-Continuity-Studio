@@ -1016,7 +1016,7 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
 
 def restacker(timeline, count, partial=False):
     """`substitute` bound to a Timeline, for nodes.rebuild_full_video: (folder, manifest, crf, make) -> manifest."""
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or rules.has_disabled_clips(timeline):
         from . import track_output
         return track_output.restacker(timeline)
     return lambda folder, manifest, crf, make=True: substitute(folder, timeline, manifest, count, crf, partial, make)[0]

@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=5ed23b700b01';
 import * as tracks from './h3c_tracks.mjs?v=215543ade12d';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=74743c8817ca';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=712c24d1d669';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=c8bedcccdb6a';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -8954,6 +8954,16 @@ export class Studio {
     if (this.isTimelineExpanded?.()) {
       const et = editor.expandedTimeline;
       if (et?.isCalmDeselected?.()) return false;
+      const audioSlot = et?.selectedAudioSlot?.();
+      if (audioSlot) {
+        const clip = (editor.state?.audio_clips ?? []).find((c) => c && c.slot === audioSlot);
+        if (!clip) return false;
+        this.host?.undoStep?.();
+        setAudioClipMix(clip, { muted: clip.muted !== true });
+        editor.commit();
+        this.host?.undoStep?.();
+        return true;
+      }
       const bridgeBefore = et?.selectedBridgeBefore?.();
       if (bridgeBefore) {
         const bridge = (editor.state?.bridges ?? []).find((b) => b && b.before === bridgeBefore);

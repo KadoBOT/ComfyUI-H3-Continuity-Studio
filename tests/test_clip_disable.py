@@ -329,8 +329,139 @@ class ClipDisableBackendTests(unittest.TestCase):
             self.assertIn("Clip 1 (c1)", edl_text)
             self.assertNotIn("Clip 2 (c2)", edl_text)
             self.assertIn("Clip 3 (c3)", edl_text)
+            # Disabled spine Clip 2 must emit a BL filler event to keep record timecodes contiguous
+            self.assertIn("002  BL", edl_text)
             # No dissolve should attach from skipped disabled Clip 2 onto Clip 3
             self.assertNotIn("V     D", edl_text)
+            # FCPXML must suppress transition adjacent to disabled clip
+            self.assertEqual(root.findall(".//transition"), [])
+
+    def test_single_track_disabled_legacy_synthesis_insert_bridges_and_loop_trim(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "join-bridges-1"],
+            "prompt": "Legacy single-track",
+            "boxes": [
+                {"id": "c1", "frames": 39, "prompt": "A", "seed": 1},
+                {"id": "c2", "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                {"id": "c3", "frames": 22, "cut": True, "prompt": "C", "seed": 3, "loop_to_start": True},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "insert", "frames": 12, "seed": 10, "prompt": "Br1"},
+                {"before": "c3", "mode": "insert", "frames": 12, "seed": 11, "prompt": "Br2"},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        self.assertTrue(timeline.has_disabled_clips(tl))
+        self.assertTrue(timeline.is_loop_trim_active(tl))
+
+        # Both insert bridges are adjacent to disabled c2 and must be skipped
+        spans = sys.modules["h3_continuity.tracks"].output_spans(sys.modules["h3_continuity.tracks"].document(tl))
+        self.assertEqual([s["bridgeId"] for s in spans if s["bridgeId"]], [])
+
+        manifest = {
+            "segments": [
+                {"box": "c1", "video": {"file": "c1.mp4", "frames": 39}},
+                {"box": "c3", "video": {"file": "c3.mp4", "frames": 22}},
+            ]
+        }
+        rows = track_output.edit_list(tl, manifest)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["sources"][0]["id"], "c1")
+        self.assertEqual(rows[1]["sources"], [])
+        self.assertIsNone(rows[1]["sound"])
+        self.assertEqual(rows[2]["sources"][0]["id"], "c3")
+
+        # Disabling the loop-closing last clip must deactivate loop trim
+        doc["boxes"][2]["disabled"] = True
+        tl_last_dis = timeline.parse(json.dumps(doc))
+        self.assertFalse(timeline.is_loop_trim_active(tl_last_dis))
+
+    def test_all_clips_disabled_build_returns_clear_message(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "All disabled",
+            "boxes": [
+                {"id": "c1", "frames": 39, "prompt": "A", "seed": 1, "disabled": True},
+                {"id": "c2", "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        manifest = {"segments": []}
+        subtitles_stub = sys.modules["h3_continuity.subtitles"]
+        subtitles_stub.make_burn_in_renderer = lambda *a, **kw: None
+        media_stub = sys.modules["h3_continuity.media"]
+        media_stub.resolve_delivery_spec = lambda *a, **kw: {"crf": 16}
+        with tempfile.TemporaryDirectory() as tmp:
+            rec, note = track_output.build(tmp, "AllDis", tl, manifest, 16, mode="full")
+            self.assertIsNone(rec)
+            self.assertEqual(note, "All clips are disabled.")
+
+    def test_nle_interchange_unrendered_disabled_clips_markers_bl_and_suppressed_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "c1.mp4").write_bytes(b"mp4")
+            (Path(tmp) / "c3.mp4").write_bytes(b"mp4")
+            (Path(tmp) / "br.mp4").write_bytes(b"mp4")
+
+            doc = {
+                "version": 1,
+                "requires": ["clip-edits-1", "cut-transitions-1", "join-bridges-1"],
+                "prompt": "Unrendered disabled middle and tail",
+                "boxes": [
+                    {"id": "c1", "frames": 39, "prompt": "A", "seed": 1},
+                    {"id": "c2", "frames": 24, "cut": True, "prompt": "Unrendered Disabled Mid", "seed": 2, "disabled": True},
+                    {"id": "c3", "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+                    {"id": "c4", "frames": 24, "cut": True, "prompt": "Unrendered Disabled Tail", "seed": 4, "disabled": True},
+                ],
+                "bridges": [
+                    {"before": "c2", "mode": "edit", "left": 6, "right": 6, "seed": 9, "prompt": "EditBridge"},
+                ],
+                "cut_transitions": [
+                    {"before": "c3", "type": "cross_dissolve", "frames": 8, "audio_offset": -4, "audio_crossfade": 4},
+                ],
+                "markers": [
+                    {"id": "m1", "frame": 90, "label": "Note on disabled tail"},
+                ],
+            }
+            tl = timeline.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"box": "c1", "video": {"file": "c1.mp4", "frames": 39, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                    {"box": "c3", "video": {"file": "c3.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [
+                    {"box": "c2", "video": {"file": "br.mp4", "frames": 12}, "timeline": {"mode": "edit", "left": 6, "right": 6}},
+                ],
+            }
+
+            xml_text, xml_stats = nle_interchange.build_fcpxml(tmp, "UnrenderedDis", tl, manifest)
+            root = ET.fromstring(xml_text)
+            self.assertEqual(xml_stats["clips"], 2)
+            self.assertEqual(xml_stats["transitions"], 0)
+            self.assertEqual(root.findall(".//transition"), [])
+            # Unrendered disabled spine clips emit <gap> elements and suppress J/L audio offsets and edit bridges
+            gaps = root.findall(".//spine/gap")
+            self.assertEqual(len(gaps), 2)
+            self.assertTrue(all("Disabled" in g.attrib.get("name", "") for g in gaps))
+            for ac in root.findall(".//spine/asset-clip"):
+                self.assertNotIn("audioStart", ac.attrib)
+                self.assertNotIn("audioDuration", ac.attrib)
+            # Zero-time edit bridge before disabled c2 must not trim c1
+            c1_el = root.findall(".//spine/asset-clip")[0]
+            self.assertEqual(c1_el.attrib["duration"], nle_interchange.rational_time(39, 24))
+
+            edl_text, edl_stats = nle_interchange.build_edl(tmp, "UnrenderedDis", tl, manifest)
+            self.assertEqual(edl_stats["clips"], 2)
+            self.assertEqual(edl_stats["markers"], 1)
+            self.assertIn("002  BL", edl_text)
+            self.assertIn("004  BL", edl_text)
+            self.assertIn("Note on disabled tail", edl_text)
+            # Total duration preserved (39 + 24 + 22 + 24 = 109 frames -> 00:00:04:13 at 24fps)
+            self.assertIn("00:00:04:13", edl_text)
+
+            # _is_soundtrack_audible aligned with delivery.is_audio_clip_audible
+            self.assertFalse(nle_interchange._is_soundtrack_audible({"slot": "a1", "disabled": True}, []))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
-import {TrackEditor} from './h3c_track_editor.mjs?v=36ff41b1678a';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8c108162220f';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=7fbb762b669f';
 import * as tracks from './h3c_tracks.mjs?v=215543ade12d';
@@ -36,7 +36,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=ac34e286480e';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=695e46f7a195';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=1dcd313eb6b5';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=42acc8a75c0a';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=9f5e88f69a12';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=753eb722bba8';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
@@ -532,16 +532,16 @@ const CSS = `
 .h3ct-box.warning:not(.problem) { border-color: #d9a04a; }
 .h3ct-box.selected { z-index: 2; outline: 2px solid #7aa2f7; outline-offset: 1px; }
 .h3ct-box.h3ct-dimmed { opacity: 0.28; filter: saturate(0.45); }
-.h3ct-box.is-disabled { background: #1a1e27; border-style: dashed; border-color: #7d899e; }
+.h3ct-box.is-disabled { background: var(--h3c-surface-low, #181c23); border-style: dashed; border-color: var(--h3c-border-control, #6b768c); }
 .h3ct-box.is-disabled img { filter: grayscale(0.85) brightness(0.48); }
-.h3ct-box.is-disabled .h3ct-boxlabel { color: #9aa6ba; }
+.h3ct-box.is-disabled .h3ct-boxlabel { color: var(--h3c-text-muted, #9ca5b5); }
 .h3ct-disabled-badge { position: absolute; left: 5px; bottom: 3px; z-index: 2; pointer-events: none;
   display: inline-flex; align-items: center; padding: 0 5px; border-radius: 999px;
-  background: #2b303c; border: 1px dashed #9aa6ba; color: #e2e8f2; font-size: 10px; font-weight: 600; line-height: 14px; }
+  background: var(--h3c-surface-elevated, #222630); border: 1px dashed var(--h3c-border-control, #6b768c); color: var(--h3c-text-strong, #f0f3f8); font-size: 10px; font-weight: 600; line-height: 14px; }
 .h3ct-clip-enable-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 10px; border: 1px solid #2c313c; border-radius: 6px; background: #161920; }
-.h3ct-clip-enable-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #dfe3ea; cursor: pointer; }
-.h3ct-clip-enable-hint { font-size: 11px; color: #9aa4b4; }
+  padding: 6px 10px; border: 1px solid var(--h3c-border, #2c313c); border-radius: var(--h3c-control-radius, 6px); background: var(--h3c-surface-recessed, #12151b); }
+.h3ct-clip-enable-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--h3c-text, #dfe3ea); cursor: pointer; }
+.h3ct-clip-enable-hint { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); }
 .h3ct-box.multi-selected { z-index: 2; outline: 2px dashed #9dbef1; outline-offset: 1px; }
 .h3ct-box.trimmed-left { border-left: 2px dotted #9dbef1; }
 .h3ct-box.trimmed-right { border-right: 2px dotted #9dbef1; }
@@ -1928,8 +1928,9 @@ export class TimelineEditor {
     this.clipEnabledInput.checked = true;
     this.clipEnabledInput.setAttribute('aria-label', 'Enable clip');
     this.clipEnabledInput.addEventListener('change', () => {
-      if (this.readOnly.length) return;
-      this.setClipsDisabled([this.selected], !this.clipEnabledInput.checked);
+      if (this.readOnly.length || !this.setClipsDisabled([this.selected], !this.clipEnabledInput.checked)) {
+        this.clipEnabledInput.checked = !model.clipDisabled(this.state?.boxes?.[this.selected]);
+      }
     });
     const clipEnabledLabel = el('label', 'h3ct-clip-enable-label');
     clipEnabledLabel.append(this.clipEnabledInput, el('span', null, 'Clip enabled'));

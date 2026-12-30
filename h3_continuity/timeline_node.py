@@ -294,8 +294,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             else:
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=True,
                                                   make=materialize, take_index=take_index)
-        complete = bool(count) and len(done | kept) == count and not missing and next_index is None
-        track_mode = parsed.tracks is not None
+        enabled_indices = {i for i in range(count) if not rules.clip_disabled(parsed, i)}
+        enabled_missing = missing & enabled_indices
+        enabled_next = next((i for i in rules.render_order(parsed) if i in enabled_indices and i not in done and i not in kept and i not in enabled_missing), None)
+        complete = bool(enabled_indices) and enabled_indices.issubset(done | kept) and not enabled_missing and enabled_next is None
+        track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
         loop_trim = rules.is_loop_trim_active(parsed)
         current = complete and not waiting and not track_mode
         joined = {**view, "segments": store.placed(view, count)}
@@ -309,8 +312,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             soundtrack = None
         if unchecked and not export_error:
             export_error = unchecked
-        if missing and not export_error:
-            export_error = _missing_media_error(parsed, missing)
+        if enabled_missing and not export_error:
+            export_error = _missing_media_error(parsed, enabled_missing)
         if complete and waiting and not export_error:
             export_error = " ".join(waiting)
 
@@ -535,10 +538,10 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                         status['preview_video_building'] = True
                     if note:
                         status['preview_error'] = note
-                    can_build_t = len(done | kept) >= 1 or (mode == 'partial' and bool(manifest.get('source')))
+                    can_build_t = len((done | kept) & enabled_indices) >= 1 or (mode == 'partial' and bool(manifest.get('source')))
                     video_export = {
                         'mode': mode if can_build_t else 'none', 'can_build': can_build_t,
-                        'boxes': len(done | kept), 'total': count, 'ready': record is not None,
+                        'boxes': len((done | kept) & enabled_indices), 'total': len(enabled_indices), 'ready': record is not None,
                         'quality': 'draft' if record is not None else None,
                         'master_ready': False, 'needs_master': False,
                         'building': t_building, 'building_quality': 'draft' if t_building else None,
@@ -2674,7 +2677,7 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
         carried_audio_start=0,
         box_order=[item.id for item in parsed.boxes],
         restack=(stacks.restacker(parsed, len(parsed.boxes))
-                 if (parsed.layers or parsed.tracks is not None
+                 if (parsed.layers or parsed.tracks is not None or rules.has_disabled_clips(parsed)
                      or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))))
                  else None),
         audio_vae=audio_vae,
@@ -2753,7 +2756,7 @@ def _inspect_materialize_write(folder, parsed, manifest, aligned, is_done, bridg
         precomputed_stacks = (view, waiting)
     if not materialize_video:
         return False, precomputed_stacks
-    if parsed.tracks is not None:
+    if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         return True, None
     if not count:
         return False, precomputed_stacks
@@ -2937,7 +2940,7 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
 def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
     """Compute `(total_frames, box_indices, range_spliced, range_replaced)` overlapping `[in_frame, out_frame)`."""
     box_idx_by_id = {box.id: idx for idx, box in enumerate(parsed.boxes)}
-    if parsed.tracks is not None:
+    if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         from . import tracks as _tracks
         active_bridge_ids = {e["box"] for e in spliced}
         spans = _tracks.output_spans(_tracks.document(parsed))
@@ -3030,7 +3033,7 @@ def expected_video_export(body, manifest, delivery_spec):
     )
     keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
     spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
-    track_mode = parsed.tracks is not None
+    track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
     if track_mode:
         active_bridge_ids = {e["box"] for e in spliced}
         if not is_default_mp4:
@@ -3160,8 +3163,11 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             if parsed.layers or has_edits:
                 restack = stacks.restacker(parsed, count, partial=True)
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
-            complete = bool(count) and len(done | kept) == count and not missing and next_index is None
-            track_mode = parsed.tracks is not None
+            enabled_indices = {i for i in range(count) if not rules.clip_disabled(parsed, i)}
+            enabled_missing = missing & enabled_indices
+            enabled_next = next((i for i in rules.render_order(parsed) if i in enabled_indices and i not in done and i not in kept and i not in enabled_missing), None)
+            complete = bool(enabled_indices) and enabled_indices.issubset(done | kept) and not enabled_missing and enabled_next is None
+            track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             if unchecked:
                 return {"ok": False, "error": unchecked}
@@ -3174,11 +3180,11 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                         "ok": False,
                         "error": f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames).",
                     }
-                range_missing = missing & range_boxes
+                range_missing = enabled_missing & range_boxes
                 if range_missing:
                     return {"ok": False, "error": _missing_media_error(parsed, range_missing)}
                 range_unrendered = sorted(
-                    i for i in range_boxes if i not in done and i not in kept and i not in missing
+                    i for i in range_boxes if i in enabled_indices and i not in done and i not in kept and i not in missing
                 )
                 if range_unrendered:
                     labels = [f"clip {i + 1} ({parsed.boxes[i].id})" for i in range_unrendered]
@@ -3188,18 +3194,22 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                         "error": f"Cannot export range [{in_frame}, {out_frame}): render {noun} {', '.join(labels)} first.",
                     }
                 range_waiting = (
-                    stacks.waiting(folder, parsed, manifest, count, indices=range_boxes)
+                    stacks.waiting(folder, parsed, manifest, count, indices=range_boxes & enabled_indices)
                     if parsed.layers else []
                 )
                 if range_waiting:
                     return {"ok": False, "error": " ".join(range_waiting)}
             elif quality == "master" or not is_default_mp4:
-                if missing:
-                    return {"ok": False, "error": _missing_media_error(parsed, missing)}
+                if not enabled_indices:
+                    return {"ok": False, "error": "All clips are disabled."}
+                if enabled_missing:
+                    return {"ok": False, "error": _missing_media_error(parsed, enabled_missing)}
                 if not complete:
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
-                    return {"ok": False, "error": " ".join(waiting)}
+                    enabled_waiting = stacks.waiting(folder, parsed, manifest, count, indices=enabled_indices) if rules.has_disabled_clips(parsed) else waiting
+                    if enabled_waiting:
+                        return {"ok": False, "error": " ".join(enabled_waiting)}
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
@@ -3374,7 +3384,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 _, waiting = stacks.substitute(
                     folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=False
                 )
-            track_mode = parsed.tracks is not None
+            track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
             if unchecked:
@@ -4732,7 +4742,7 @@ class H3C_Timeline(io.ComfyNode):
         )
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
-        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
+        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or rules.has_disabled_clips(parsed) or has_edits else None
         segment.description = box.prompt
         effective_seed = render_seed if render_seed is not None else box.box.seed
         box_layout = box.layout
@@ -5761,7 +5771,7 @@ class H3C_Timeline(io.ComfyNode):
         segment.preserve_following = True
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
-        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
+        segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or rules.has_disabled_clips(parsed) or has_edits else None
         segment.description = plan.prompt
         segment.timeline = bridges.record(
             folder, parsed, bridge_spec, plan, before, after, known, manifest=manifest,
@@ -6096,7 +6106,7 @@ class H3C_Timeline(io.ComfyNode):
         has_edits_after = any(stacks.has_clip_edits(parsed_after, i) for i in range(len(parsed_after.boxes)))
         restack_after = (
             stacks.restacker(parsed_after, len(parsed_after.boxes))
-            if parsed_after.layers or parsed_after.tracks is not None or has_edits_after
+            if parsed_after.layers or parsed_after.tracks is not None or rules.has_disabled_clips(parsed_after) or has_edits_after
             else None
         )
 

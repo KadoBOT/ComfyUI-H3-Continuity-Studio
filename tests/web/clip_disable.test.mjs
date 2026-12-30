@@ -4,7 +4,7 @@ import { installDom, findAll } from './fake_dom.mjs';
 
 const model = await import('../../web/h3c_timeline_model.mjs');
 const tracks = await import('../../web/h3c_tracks.mjs');
-const { buildSequencePlaylist } = await import('../../web/h3c_sequence_player.mjs');
+const { buildSequencePlaylist, hasPlayableSequence, isAudioTrackAudible } = await import('../../web/h3c_sequence_player.mjs');
 const { CHARACTER_SHORTCUTS, STUDIO_SHORTCUTS, matchesCharacterShortcut } = await import('../../web/h3c_shortcuts.mjs');
 const { applyBulkDisabled, summarizeBulkSelection } = await import('../../web/h3c_bulk_inspector.mjs');
 
@@ -231,9 +231,140 @@ test('Studio.key D toggles disabled on video clips, muted on audio clips, bypass
   editor.expandedTimeline = {
     isCalmDeselected: () => false,
     selectedBridgeBefore: () => 'c2',
+    selectedAudioSlot: () => null,
   };
   assert.equal(studio.toggleSelectedDisabled(), true);
   assert.equal(editor.state.bridges[0].bypass, true);
   assert.equal(studio.toggleSelectedDisabled(), true);
   assert.equal(editor.state.bridges[0].bypass, undefined);
+
+  // 6. Audio popover/focus active in expanded timeline while inspectorTarget is still 'clip' -> D mutes audio clip
+  studio.inspectorTarget = { kind: 'clip', box: 'c1' };
+  editor.expandedTimeline = {
+    isCalmDeselected: () => false,
+    selectedBridgeBefore: () => null,
+    selectedAudioSlot: () => 'audio1',
+  };
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.audio_clips[0].muted, true);
+  assert.equal(editor.state.boxes[0].disabled, undefined);
+  assert.equal(studio.toggleSelectedDisabled(), true);
+  assert.equal(editor.state.audio_clips[0].muted, undefined);
+
+  // 7. clipEnabledInput rolls back checked state when setClipsDisabled returns false
+  const origSetClipsDisabled = editor.setClipsDisabled.bind(editor);
+  editor.setClipsDisabled = () => false;
+  editor.clipEnabledInput.checked = false;
+  editor.clipEnabledInput.dispatchEvent(new Event('change'));
+  assert.equal(editor.clipEnabledInput.checked, true);
+  editor.setClipsDisabled = origSetClipsDisabled;
+});
+
+test('hasPlayableSequence, buildSequencePlaylist full mode, insert bridges, and isAudioTrackAudible handle disabled clips', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'join-bridges-1'],
+    boxes: [
+      { id: 'c1', frames: 39, prompt: 'Disabled first', seed: 1, disabled: true },
+      { id: 'c2', frames: 22, cut: true, prompt: 'Rendered second', seed: 2 },
+    ],
+    bridges: [
+      { before: 'c2', mode: 'insert', frames: 12, seed: 9, prompt: 'Insert after disabled' },
+    ],
+  }));
+  const status = {
+    boxes: [
+      { id: 'c1', status: 'pending' },
+      { id: 'c2', status: 'done', video: { file: 'c2.mp4', frames: 22 } },
+    ],
+    bridges: [
+      { box: 'c2', video: { file: 'br.mp4', frames: 12 } },
+    ],
+  };
+
+  // Clip 1 disabled & unrendered, Clip 2 rendered -> still playable
+  assert.equal(hasPlayableSequence(state, status), true);
+
+  const playlist = buildSequencePlaylist(state, status, (f) => `/view/${f.file}`);
+  // Mode must reach 'full' when all enabled boxes are rendered, and insert bridge after disabled Clip 1 must be skipped
+  assert.equal(playlist.mode, 'full');
+  assert.equal(playlist.totalBoxes, 1);
+  assert.equal(playlist.renderedBoxes, 1);
+  assert.deepEqual(
+    playlist.segments.map((s) => ({ kind: s.kind, boxId: s.boxId ?? null, frames: s.timelineFrames })),
+    [
+      { kind: 'gap', boxId: null, frames: 39 },
+      { kind: 'box', boxId: 'c2', frames: 22 },
+    ],
+  );
+
+  // All clips disabled -> hasPlayableSequence returns false even if files exist
+  const allDisabled = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'c1', frames: 39, prompt: 'A', seed: 1, disabled: true },
+      { id: 'c2', frames: 22, cut: true, prompt: 'B', seed: 2, disabled: true },
+    ],
+  }));
+  const allRendered = {
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: 'c1.mp4', frames: 39 } },
+      { id: 'c2', status: 'done', video: { file: 'c2.mp4', frames: 22 } },
+    ],
+  };
+  assert.equal(hasPlayableSequence(allDisabled, allRendered), false);
+
+  // Audio audibility aligns with delivery.is_audio_clip_audible on disabled
+  assert.equal(isAudioTrackAudible({ slot: 'audio1', disabled: true }, []), false);
+  assert.equal(isAudioTrackAudible({ slot: 'audio1', muted: false }, []), true);
+});
+
+test('TrackEditor.clip renders disabled styling, badge, and aria-label on compact multi-track clips', async () => {
+  installDom();
+  const baseCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = baseCreateElement(tag);
+    node.querySelectorAll = (sel) => findAll(node, (n) => n !== node && (
+      sel.startsWith('.') ? n.classList?.contains(sel.slice(1)) : n.tagName === sel.toUpperCase()
+    ));
+    node.querySelector = (sel) => node.querySelectorAll(sel)[0] ?? null;
+    node.setCustomValidity = () => {};
+    node.validity = { valid: true };
+    return node;
+  };
+  const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+  const docJson = JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1', 'clip-edits-1'],
+    tracks: [{ id: 't1', type: 'video', name: 'V1' }, { id: 't2', type: 'video', name: 'V2' }],
+    boxes: [
+      { id: 'v1', track: 't1', start: 0, frames: 39, prompt: 'Main', seed: 1 },
+      { id: 'v2', track: 't2', start: 10, frames: 22, prompt: 'Cutaway', seed: 2, disabled: true },
+    ],
+  });
+  let current = docJson;
+  const host = {
+    read: () => current,
+    write: (text) => { current = text; },
+    changed: () => {},
+    context: () => 39,
+    connected: () => ({ images: [], audios: [], videos: [] }),
+    viewUrl: (f) => `/view/${f}`,
+    status: () => null,
+    undoStep: () => {},
+    size: () => ({ width: 1280, height: 720 }),
+    hasVideo: () => true,
+    feeding: () => false,
+    watch: () => null,
+  };
+  const editor = new TimelineEditor(host);
+  editor.load(docJson);
+  const trackClips = findAll(editor.root, (n) => n.classList?.contains('h3ct-track-clip'));
+  const disabledClip = trackClips.find((n) => n.dataset?.boxId === 'v2');
+  assert.ok(disabledClip, 'expected compact multi-track clip for v2');
+  assert.equal(disabledClip.classList.contains('is-disabled'), true);
+  assert.equal(disabledClip.dataset.disabled, '1');
+  assert.match(disabledClip.getAttribute('aria-label') ?? '', /disabled/i);
+  assert.ok(findAll(disabledClip, (n) => n.classList?.contains('h3ct-disabled-badge')).length > 0);
 });

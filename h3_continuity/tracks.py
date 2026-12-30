@@ -28,11 +28,24 @@ def start_frame(data, box_id):
 
 
 def output_spans(data):
+    disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+
+    def _bridge_adjacent_disabled(b):
+        if not disabled_ids:
+            return False
+        bid = b.get("before")
+        if bid in disabled_ids:
+            return True
+        pred = predecessor(data, bid)
+        return pred in disabled_ids
+
     events = sorted(
         (
             dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
             for b in data.get("bridges", [])
-            if b.get("mode", "insert") in ("insert", "flf2va") and not b.get("bypass")
+            if b.get("mode", "insert") in ("insert", "flf2va")
+            and not b.get("bypass")
+            and not _bridge_adjacent_disabled(b)
         ),
         key=lambda b: b["at"],
     )
@@ -64,9 +77,39 @@ def timeline_frame(data, frame):
 
 def document(parsed):
     """Validated frame layout for consumers that own a parsed Timeline rather than its raw JSON."""
-    return dict(tracks=parsed.tracks, boxes=[dict(id=b.id, track=parsed.placements[b.id]["track"],
-                start=parsed.placements[b.id]["start"], frames=parsed.placements[b.id]["end"]-parsed.placements[b.id]["start"])
-                for b in parsed.boxes], bridges=parsed.all_bridges, overlap_switches=parsed.overlap_switches)
+    from . import timeline as rules
+    if parsed.tracks is not None:
+        boxes = [
+            dict(
+                id=b.id,
+                track=parsed.placements[b.id]["track"],
+                start=parsed.placements[b.id]["start"],
+                frames=parsed.placements[b.id]["end"] - parsed.placements[b.id]["start"],
+                **({"disabled": True} if rules.clip_disabled(parsed, i) else {}),
+            )
+            for i, b in enumerate(parsed.boxes)
+        ]
+        return dict(tracks=parsed.tracks, boxes=boxes, bridges=parsed.all_bridges, overlap_switches=parsed.overlap_switches)
+    cursor = 0
+    boxes = []
+    for i, b in enumerate(parsed.boxes):
+        vis = rules.visible_frames(parsed, i)
+        boxes.append(
+            dict(
+                id=b.id,
+                track="legacy",
+                start=cursor,
+                frames=vis,
+                **({"disabled": True} if rules.clip_disabled(parsed, i) else {}),
+            )
+        )
+        cursor += vis
+    return dict(
+        tracks=[dict(id="legacy", type="video")],
+        boxes=boxes,
+        bridges=parsed.all_bridges,
+        overlap_switches=parsed.overlap_switches,
+    )
 
 
 def previous_entry(parsed, index, entries):

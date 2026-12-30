@@ -317,7 +317,7 @@ export function clampFadeDurations(fadeInSec, fadeOutSec, durationSec) {
 }
 
 export function isAudioTrackAudible(track, tracksList = []) {
-  if (!track || track.muted === true) return false;
+  if (!track || track.muted === true || track.disabled === true) return false;
   const anySolo = Array.isArray(tracksList) && tracksList.some((t) => t && t.solo === true);
   if (anySolo && track.solo !== true) return false;
   return true;
@@ -479,6 +479,7 @@ export function hasPlayableSequence(state, status) {
 
   if (!tracks.enabled(state)) {
     for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i]?.disabled === true) continue;
       if (visibleFrames(state, i) > 0) {
         return Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[i], i)));
       }
@@ -606,6 +607,9 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         url: toUrl(bFile),
       });
     } else {
+      if (boxes[targetIdx]?.disabled === true) continue;
+      const prevIdx = tracks.previousIndex(state, targetIdx, true, trackIndex);
+      if (prevIdx != null && boxes[prevIdx]?.disabled === true) continue;
       if (!coveredBoxIds.has(bridge.before) || seamFrame > prefixTimelineEnd) continue;
       const frames = Number.isFinite(Number(bridge.frames)) && Number(bridge.frames) > 0
         ? Math.round(Number(bridge.frames))
@@ -911,9 +915,10 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     }
   }
 
-  const totalBoxes = boxes.length;
+  const enabledBoxCount = boxes.filter((b) => b?.disabled !== true).length;
+  const totalBoxes = enabledBoxCount;
   const renderedBoxes = coveredBoxIds.size;
-  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === totalBoxes) ? 'full' : 'so_far';
+  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === enabledBoxCount) ? 'full' : 'so_far';
   const totalFrames = outputFrameCursor;
   const totalDuration = totalFrames / FPS;
 
@@ -925,8 +930,8 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   );
 
   // 7. Resolve in_full_video soundtracks & output playback windows.
-  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && !hasPendingBridge
-    && editBridges.length === 0 && !loopTrimApplied;
+  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && enabledBoxCount === boxes.length
+    && !hasPendingBridge && editBridges.length === 0 && !loopTrimApplied;
   const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
   const {audioTracks, replacesClipAudio} = buildAudioTracks(
     state, status, toUrl, trackIndex, audioParts, totalDuration,

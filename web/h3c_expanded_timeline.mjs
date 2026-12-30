@@ -49,7 +49,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=753eb722bba8';
-import { placeClip } from './h3c_track_editor.mjs?v=36ff41b1678a';
+import { placeClip } from './h3c_track_editor.mjs?v=8c108162220f';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1326,10 +1326,10 @@ const CSS = `
 .h3cet-clip-card:hover { border-color: #55627c; }
 .h3cet-clip-card.is-selected { border-color: #6ea5ff; box-shadow: 0 0 0 1px #6ea5ff; }
 .h3cet-clip-card.is-dimmed { opacity: 0.28; filter: saturate(0.45); }
-.h3cet-clip-card.is-disabled { background: #181c24; border-style: dashed; border-color: #7d899e; }
-.h3cet-clip-card.is-disabled .h3cet-clip-head { background: #1e232e; color: #9aa6ba; }
+.h3cet-clip-card.is-disabled { background: var(--h3c-surface-low, #181c23); border-style: dashed; border-color: var(--h3c-border-control, #6b768c); }
+.h3cet-clip-card.is-disabled .h3cet-clip-head { background: var(--h3c-surface, #1d2027); color: var(--h3c-text-muted, #9ca5b5); }
 .h3cet-clip-card.is-disabled .h3cet-clip-thumb img { filter: grayscale(0.85) brightness(0.46); }
-.h3cet-thumb-badge.is-disabled { color: #e2e8f2; background: #2b303c; border: 1px dashed #9aa6ba; }
+.h3cet-thumb-badge.is-disabled { color: var(--h3c-text-strong, #f0f3f8); background: var(--h3c-surface-elevated, #222630); border: 1px dashed var(--h3c-border-control, #6b768c); }
 .h3cet-prompt-cell.is-dimmed { opacity: 0.35; }
 .h3cet-clip-card.is-multi-selected:not(.is-selected) { border-color: #6ea5ff; border-style: dashed; }
 .h3cet-clip-card.is-mem-scene { border-color: #56cc8a; }
@@ -2617,6 +2617,19 @@ export class ExpandedTimeline {
 
   selectedBridgeBefore() {
     return this._selectedBridgeBefore ?? null;
+  }
+
+  selectedAudioSlot() {
+    const popKey = this._activePopover?.key;
+    if (typeof popKey === 'string' && popKey.startsWith('audio:')) {
+      return popKey.slice('audio:'.length) || null;
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && this.root?.contains?.(active)) {
+      const slot = active.dataset?.audioSlot || active.closest?.('[data-audio-slot]')?.dataset?.audioSlot;
+      if (slot) return slot;
+    }
+    return null;
   }
 
   stopInlinePlayback() {

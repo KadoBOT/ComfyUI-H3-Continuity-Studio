@@ -1890,7 +1890,7 @@ def total_timeline_frames(timeline):
     """Total visible movie frames before any loop wrap-frame trim."""
     if not timeline.boxes:
         return 0
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or has_disabled_clips(timeline):
         spans = tracks.output_spans(tracks.document(timeline))
         return spans[-1]["outputEnd"] if spans else 0
     return (
@@ -1911,6 +1911,8 @@ def is_loop_trim_active(timeline):
     if is_loop_tail_trimmed(timeline, last_idx):
         return False
     if clip_reverse(timeline, last_idx):
+        return False
+    if clip_disabled(timeline, last_idx):
         return False
     if visible_frames(timeline, last_idx) < 1:
         return False
@@ -1995,6 +1997,11 @@ def clip_disabled(timeline, index):
     """Whether box `index` is non-destructively disabled (False when unset)."""
     flags = getattr(timeline, "disabled", ())
     return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def has_disabled_clips(timeline):
+    """Whether any box in `timeline` is non-destructively disabled."""
+    return any(getattr(timeline, "disabled", ()) or ())
 
 
 def retimed_frames(trimmed_frames, speed):
