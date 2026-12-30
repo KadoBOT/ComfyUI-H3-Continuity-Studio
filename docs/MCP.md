@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (73 tools)
+## Tool catalog (77 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -518,6 +518,32 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `preset_id`
 - **Routes**: `DELETE /h3c/prompt-presets/{id}`
 - **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
+
+### Workspace Cast library tools
+
+#### `h3_list_cast_assets`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q?`, `kind` (`""` | `character` | `place` | `prop`, default `""`), `tag?`
+- **Routes**: `GET /h3c/cast-assets`
+- **Behavior**: Lists workspace-persisted Cast assets (characters, places, and props with descriptions, voice notes, tags, reference pictures, and voice clips) stored in `studio.sqlite3` with optional substring search, kind filter, and tag filter.
+
+#### `h3_save_cast_asset`
+- **Safety**: `WRITE`
+- **Parameters**: `name?`, `kind` (`character` | `place` | `prop`, optional), `description?`, `voice?`, `tags?` (list of strings), `asset_id?` (pass to update an existing workspace asset's metadata via `PUT`), `target?` + `entity_id?` (with optional `expected_revision`; copies an existing Cast entity and its reference pictures and voice clip from a saved project into persistent workspace media storage), `pictures?`, `voice_clip?`
+- **Routes**: `POST /h3c/cast-assets`, `PUT /h3c/cast-assets/{id}`
+- **Behavior**: Creates a workspace Cast asset (from a project entity or directly) or updates an existing workspace asset's metadata. Copied media lives under the workspace `cast_assets/` folder so it survives source project deletion; updates never mutate projects that previously imported the asset.
+
+#### `h3_delete_cast_asset`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `asset_id`
+- **Routes**: `DELETE /h3c/cast-assets/{id}`
+- **Behavior**: Permanently deletes a workspace Cast asset and its stored workspace media without affecting or mutating projects that previously imported it.
+
+#### `h3_import_cast_assets`
+- **Safety**: `WRITE`
+- **Parameters**: `asset_ids` (non-empty list of workspace Cast asset IDs), `target`, `expected_revision`
+- **Routes**: `POST /h3c/cast-assets/import`
+- **Behavior**: Imports one or more workspace Cast assets into a saved project as independent snapshot copies with fresh entity IDs (`eN`), copied media files in ComfyUI's `input/h3c_cast_imports/` folder, unused Studio picture slots (`image17+`), and unused voice clip slots (`audio4+`), while keeping all existing clip prompts and occupied slots unchanged.
 
 ## MCP Prompts (3)
 
