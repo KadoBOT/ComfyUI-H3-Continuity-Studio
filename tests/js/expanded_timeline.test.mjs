@@ -274,7 +274,8 @@ test('computeMemoryBuses classifies scene, scene_tail, cast, and selected with p
   // automatic cut carry-over is labeled 'Cut prev shot' (never 'End of prev'!) alongside Cast memory
   const castCutState = makeState();
   castCutState.boxes[1].prompt_spec.shots[1].dialogue = [];
-  castCutState.boxes[1].schedule = { entities: [] };
+  castCutState.boxes[1].prompt = '';
+  castCutState.boxes[1].schedule = { entities: [], place: 'e3' };
   const ccBuses = computeMemoryBuses(castCutState, 2);
   assert.ok(ccBuses.some((b) => b.memKind === 'scene_tail' && b.label === 'Cut prev shot · Clip 2' && b.badge === 'Cut prev'),
     `Cast + same-scene cut carries automatic 'Cut prev shot', got ${JSON.stringify(ccBuses)}`);
