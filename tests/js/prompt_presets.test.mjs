@@ -14,6 +14,7 @@ import {
   savePromptPreset,
 } from '../../web/h3c_prompt_presets.mjs';
 import {PromptPresetsBar} from '../../web/h3c_prompt_presets_bar.mjs';
+import {getActiveModalLayers, getFocusableElements} from '../../web/h3c_focus_trap.mjs';
 import {compilePromptSpec, createEmptyPromptSpec, lintPromptSpec} from '../../web/h3c_prompt_spec.mjs';
 import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
 
@@ -1206,7 +1207,7 @@ test('PromptPresetsBar restores focus to searchInput after save and uses window-
 
     bar.open('save');
     assert.equal(winCaptureKeydown.size, 1, 'Escape listener should attach to window in capture phase');
-    assert.equal(docCaptureKeydown.size, 1, 'document capture should only hold the pre-existing Studio listener');
+    assert.equal(docCaptureKeydown.size, 2, 'document capture should hold the pre-existing Studio listener plus the focus-trap Tab listener');
     assert.equal(searchFocused, 0);
 
     bar.els.titleInput.value = 'Post Save Look';
@@ -1236,6 +1237,7 @@ test('PromptPresetsBar restores focus to searchInput after save and uses window-
     assert.equal(studioClosed, 0, 'Studio document-capture listener must not fire after presets popover handles Escape');
     assert.equal(saveBtnFocused, 1, 'Escape should restore focus to the opener');
     assert.equal(winCaptureKeydown.size, 0, 'window-capture Escape listener should be detached on close');
+    assert.equal(docCaptureKeydown.size, 1, 'document capture should return to only the pre-existing Studio listener after close');
 
     bar.destroy();
   } finally {
@@ -1244,4 +1246,211 @@ test('PromptPresetsBar restores focus to searchInput after save and uses window-
     globalThis.document.addEventListener = origDocAdd;
     globalThis.document.removeEventListener = origDocRemove;
   }
+});
+
+test('PromptPresetsBar traps Tab/Shift+Tab focus inside aria-modal dialog, tracks mode switches, and cleans up modal layers', async () => {
+  installDom();
+  const elementProto = Object.getPrototypeOf(document.createElement('div'));
+  elementProto.focus = function focus() {
+    globalThis.document.activeElement = this;
+  };
+  const docListeners = new Map();
+  const origAdd = globalThis.document.addEventListener;
+  const origRemove = globalThis.document.removeEventListener;
+  globalThis.document.addEventListener = (type, fn, capture) => {
+    const key = `${type}:${Boolean(capture)}`;
+    if (!docListeners.has(key)) docListeners.set(key, new Set());
+    docListeners.get(key).add(fn);
+  };
+  globalThis.document.removeEventListener = (type, fn, capture) => {
+    docListeners.get(`${type}:${Boolean(capture)}`)?.delete(fn);
+  };
+
+  const dispatchDocCaptureKeydown = (key, extra = {}) => {
+    let prevented = false;
+    let stopped = false;
+    const event = {
+      key,
+      shiftKey: false,
+      ...extra,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    };
+    for (const fn of [...(docListeners.get('keydown:true') ?? [])]) fn(event);
+    return {prevented, stopped};
+  };
+
+  try {
+    const db = [
+      {id: 'ws_1', title: 'Warm Sunset', builtin: false, fields: {style: '35mm'}},
+    ];
+    const spec = makeStructuredSpec();
+    const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+    const editor = {
+      readOnly: [],
+      rawPrompt: false,
+      video: () => clip,
+      tags: () => [],
+      pickedInfo: () => ({tags: []}),
+      host: {promptPresetFetch: makePresetFetch(db), undoStep: () => {}},
+      applyPromptSpec: (nextSpec) => { clip.prompt_spec = nextSpec; return true; },
+    };
+
+    const bar = new PromptPresetsBar(editor);
+    bar.render();
+    const {trigger, saveBtn, popover, searchInput, titleInput, cancelSaveBtn} = bar.els;
+    const baseLayers = getActiveModalLayers().length;
+    assert.equal(popover.getAttribute('role'), 'dialog');
+    assert.equal(popover.getAttribute('aria-modal'), 'true');
+
+    // Opening browse mode activates focus manager and focuses searchInput
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(popover.getAttribute('aria-modal'), 'true');
+    assert.equal(getActiveModalLayers().length, baseLayers + 1);
+    assert.equal(document.activeElement, searchInput);
+
+    // Tab wraps from last focusable to first, Shift+Tab wraps from first to last
+    const browseFocusables = getFocusableElements(popover);
+    assert.ok(browseFocusables.length >= 3, 'browse popover should contain multiple focusable controls');
+    const firstBrowse = browseFocusables[0];
+    const lastBrowse = browseFocusables.at(-1);
+
+    document.activeElement = lastBrowse;
+    const tabWrap = dispatchDocCaptureKeydown('Tab');
+    assert.equal(tabWrap.prevented, true);
+    assert.equal(document.activeElement, firstBrowse, 'Tab on last control should wrap to first control');
+
+    document.activeElement = firstBrowse;
+    const shiftTabWrap = dispatchDocCaptureKeydown('Tab', {shiftKey: true});
+    assert.equal(shiftTabWrap.prevented, true);
+    assert.equal(document.activeElement, lastBrowse, 'Shift+Tab on first control should wrap to last control');
+
+    // Direct mode switch browse -> save updates previousFocus to saveBtn
+    bar.open('save');
+    assert.equal(getActiveModalLayers().length, baseLayers + 1, 'direct mode switch must not stack duplicate modal layers');
+    assert.equal(document.activeElement, titleInput, 'save mode should focus titleInput');
+    const saveFocusables = getFocusableElements(popover);
+    document.activeElement = saveFocusables.at(-1);
+    dispatchDocCaptureKeydown('Tab');
+    assert.equal(document.activeElement, saveFocusables[0], 'Tab in save mode should wrap to first save control');
+
+    // Cancel closes save mode and restores focus to saveBtn
+    cancelSaveBtn.click();
+    assert.equal(bar._open, false);
+    assert.equal(getActiveModalLayers().length, baseLayers);
+    assert.equal(document.activeElement, saveBtn, 'Cancel after browse->save switch should restore focus to saveBtn');
+
+    // Direct mode switch save -> browse updates previousFocus to trigger; Escape restores focus to trigger
+    bar.open('save');
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(getActiveModalLayers().length, baseLayers + 1);
+    dispatchDocCaptureKeydown('Escape');
+    assert.equal(bar._open, false);
+    assert.equal(getActiveModalLayers().length, baseLayers);
+    assert.equal(document.activeElement, trigger, 'Escape after save->browse switch should restore focus to trigger');
+
+    // Keyboard Apply deactivates modal layer and restores focus to trigger
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(getActiveModalLayers().length, baseLayers + 1);
+    const applyBtn = bar.els.listEl.childNodes[0].childNodes[1].childNodes[0];
+    applyBtn.dispatchEvent({type: 'click', detail: 0});
+    assert.equal(bar._open, false);
+    assert.equal(getActiveModalLayers().length, baseLayers, 'applyPreset() must deactivate modal focus layer');
+    assert.equal(document.activeElement, trigger, 'Keyboard Apply should restore focus to trigger');
+
+    // destroy() while open deactivates modal layer and detaches capture listeners
+    bar.open('browse');
+    assert.equal(getActiveModalLayers().length, baseLayers + 1);
+    bar.destroy();
+    assert.equal(getActiveModalLayers().length, baseLayers, 'destroy() while open must not leave stale modal layer');
+    assert.equal(docListeners.get('keydown:true')?.size ?? 0, 0, 'destroy() should remove all keydown capture listeners');
+    assert.equal(docListeners.get('focusin:true')?.size ?? 0, 0, 'destroy() should remove all focusin capture listeners');
+  } finally {
+    globalThis.document.addEventListener = origAdd;
+    globalThis.document.removeEventListener = origRemove;
+  }
+});
+
+test('PromptPresetsBar assigns unique WCAG-compliant aria-label values to Apply and Delete buttons in idle, deleting, and fallback states', async () => {
+  installDom();
+  let resolveDelete;
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET') {
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          presets: [
+            {id: 'ws_named', title: '  Neon Rain  ', builtin: false, fields: {style: 'Neon'}},
+            {id: 'ws_blank', title: '   ', builtin: false, fields: {style: 'Plain'}},
+            ...BUILTIN_PROMPT_PRESETS.slice(0, 2),
+          ],
+        }),
+      };
+    }
+    if (method === 'DELETE') {
+      return new Promise((resolve) => { resolveDelete = resolve; });
+    }
+    return {ok: false, status: 404, json: async () => ({})};
+  };
+
+  const spec = makeStructuredSpec();
+  const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+  const editor = {
+    readOnly: [],
+    rawPrompt: false,
+    video: () => clip,
+    tags: () => [],
+    pickedInfo: () => ({tags: []}),
+    host: {promptPresetFetch: fetchImpl, undoStep: () => {}},
+    applyPromptSpec: () => true,
+  };
+
+  const bar = new PromptPresetsBar(editor);
+  bar.render();
+  bar.open('browse');
+  await new Promise(r => setTimeout(r, 0));
+
+  const rowById = (id) => bar.els.listEl.childNodes.find(r => r.dataset?.presetId === id);
+  const namedRow = rowById('ws_named');
+  const namedApply = namedRow.childNodes[1].childNodes[0];
+  const namedDel = namedRow.childNodes[1].childNodes[1];
+
+  assert.equal(namedApply.textContent, 'Apply');
+  assert.equal(namedApply.getAttribute('aria-label'), 'Apply Neon Rain');
+  assert.equal(namedApply.title, 'Apply "  Neon Rain  " look fields to this clip');
+  assert.equal(namedDel.textContent, 'Delete');
+  assert.equal(namedDel.getAttribute('aria-label'), 'Delete Neon Rain');
+  assert.equal(namedDel.title, 'Delete workspace preset "  Neon Rain  "');
+
+  // Empty/whitespace title falls back to "preset" without trailing spaces
+  const blankRow = rowById('ws_blank');
+  const blankApply = blankRow.childNodes[1].childNodes[0];
+  const blankDel = blankRow.childNodes[1].childNodes[1];
+  assert.equal(blankApply.getAttribute('aria-label'), 'Apply preset');
+  assert.equal(blankDel.getAttribute('aria-label'), 'Delete preset');
+
+  // Built-in presets also get unique Apply aria-labels starting with visible text
+  const builtin0 = BUILTIN_PROMPT_PRESETS[0];
+  const builtinRow = rowById(builtin0.id);
+  const builtinApply = builtinRow.childNodes[1].childNodes[0];
+  assert.equal(builtinApply.getAttribute('aria-label'), `Apply ${builtin0.title.trim()}`);
+  assert.ok(builtinApply.getAttribute('aria-label').startsWith(builtinApply.textContent));
+
+  // Deleting state updates aria-label to start with visible "Deleting…" text and preserves aria-busy="true"
+  const pendingDel = bar.deletePreset(bar._presets.find(p => p.id === 'ws_named'));
+  const deletingDelBtn = rowById('ws_named').childNodes[1].childNodes[1];
+  assert.equal(deletingDelBtn.textContent, 'Deleting…');
+  assert.equal(deletingDelBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(deletingDelBtn.getAttribute('aria-label'), 'Deleting… Neon Rain');
+  assert.ok(deletingDelBtn.getAttribute('aria-label').startsWith(deletingDelBtn.textContent));
+
+  resolveDelete({ok: true, json: async () => ({ok: true, deleted: true, id: 'ws_named'})});
+  await pendingDel;
+
+  bar.destroy();
 });
