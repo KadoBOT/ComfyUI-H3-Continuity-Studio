@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=8990324dabb0';
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
+import * as model from './h3c_timeline_model.mjs?v=8cbfd4ee86e3';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=f5ca74eff725';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8990324dabb0';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=1b9fcc36b772';
+} from './h3c_partial_video.mjs?v=2be190c53fe5';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8cbfd4ee86e3';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=2d292c25a795';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=7db53d12f44a';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=7a673e016785';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=ab0df454fbcf';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=d54b67daec53';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,22 +23,22 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=4aa9c6f39d20';
+} from './h3c_audio_mix_overlay.mjs?v=b899270291d6';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=eaf4d9390dff';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a64046b954a7';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=d3c248cf73d5';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=4f292bed76ec';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=079b456fd661';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=85318efc5429';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=59ec0e06158b';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8990324dabb0';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=92f1978c74ec';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8cbfd4ee86e3';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=0f45c9018f12';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=c27f860c24c1';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=4c05d0cc546f';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -49,17 +49,17 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=599eac1efa78';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=bf56adef28e5';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=3335dad6a196';
+} from './h3c_visual_memory_diagrams.mjs?v=ae45a5328457';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=0e360b2e95f4';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=e22cb9449243';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=19683478daef';
-import { placeClip } from './h3c_track_editor.mjs?v=886f864667b2';
+} from './h3c_timeline_interactions.mjs?v=8fed6f27eebc';
+import { placeClip } from './h3c_track_editor.mjs?v=cc1adeddf2cf';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2243,7 +2243,15 @@ export class ExpandedTimeline {
         return;
       }
       // Never dismiss Floating Composer when user interacts with modal overlays (Visual Camera Picker, dialogs, lightbox).
-      if (event.target?.closest?.('.h3cam, dialog[open], .h3cr-lightbox, .h3cet-live-hover, .h3cmd-popover')) return;
+      const modalSelector = '.h3cam, dialog[open], .h3cr-lightbox, .h3cet-live-hover, .h3cmd-popover';
+      if (
+        this.editor?.promptForm?.cameraPicker?.isOpen?.()
+        || this.editor?.bridges?.cameraPicker?.isOpen?.()
+        || document.querySelector?.('.h3cam, dialog[open]')
+        || document.body?.querySelector?.('.h3cam, dialog[open]')
+        || event.target?.closest?.(modalSelector)
+        || (typeof event.composedPath === 'function' && event.composedPath().some((n) => n?.matches?.(modalSelector)))
+      ) return;
       if (this._memConnectPop?.element && !this._memConnectPop.element.contains(event.target)) {
         this._closeMemConnectPopover();
         return;
@@ -2339,7 +2347,7 @@ export class ExpandedTimeline {
 
       // Drag-and-drop files cleanly onto empty Video / Audio / Text lane rows!
       row.addEventListener('dragover', (event) => {
-        if (this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+        if (this.editor?.readOnly?.length || Boolean(this.editor?.promptForm?.hasDrafts?.())) return;
         const dt = event.dataTransfer;
         if (!dt) return;
         if (spec.type === 'video') {
@@ -3890,7 +3898,7 @@ export class ExpandedTimeline {
       this._ctxMoveRight.disabled = readOnly || maxIdx >= state.boxes.length - 1;
       setText(this._ctxDupBtn, multiCount ? `Duplicate (${multiCount})` : 'Duplicate');
       setText(this._ctxDelBtn, multiCount ? `Delete (${multiCount})` : 'Delete');
-      const draftsBlocked = editor.promptDraftsReady?.() === false;
+      const draftsBlocked = Boolean(editor.promptForm?.hasDrafts?.());
       this._ctxCopyAttrsBtn.disabled = false;
       this._ctxPasteAttrsBtn.disabled = readOnly || draftsBlocked || !editor.attributeClipboard;
       this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
@@ -4140,7 +4148,7 @@ export class ExpandedTimeline {
       handleKey: bound === 'in' ? 'expanded-range-in' : 'expanded-range-out',
       label: bound === 'in' ? 'Range In' : 'Range Out',
       hintKind: 'range',
-      isDisabled: () => (editor?.readOnly?.length ?? 0) > 0 || editor?.promptDraftsReady?.() === false,
+      isDisabled: () => (editor?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editor),
       getMin: () => (bound === 'out' && Number.isFinite(editor?.rangeIn)
         ? Math.min(getTotalFrames(), editor.rangeIn + 1)
         : 0),
@@ -6753,7 +6761,7 @@ export class ExpandedTimeline {
       };
     });
 
-    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false;
+    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0 || Boolean(this.editor?.promptForm?.hasDrafts?.());
     const structKey = JSON.stringify([readOnlyAudio, clipModels.map((m) => [
       m.clip.slot, m.title, m.isBoxLocked, m.disabled, Boolean(m.clip.in_full_video),
       Number.isFinite(Number(m.clip.gain_db)) ? Number(m.clip.gain_db) : 0,
@@ -6834,7 +6842,7 @@ export class ExpandedTimeline {
             segmentIndex: segIdx,
             touchesPrevSegment,
             handleKeyPrefix: m.segments.length > 1 ? `expanded-audio-${segIdx}` : 'expanded-audio',
-            isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
+            isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef),
             getClip: (slot) => (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot),
             getFallbackWidth: (dur) => Math.max(36, this._secToTrackX(seg.start + dur, { end: true }) - this._secToTrackX(seg.start)),
             listenerTarget: globalThis.window,
@@ -6886,7 +6894,7 @@ export class ExpandedTimeline {
                     : `expanded-audio-trim-${edge}-${slot}`,
                   label: `Audio @${slot} trim ${edge}`,
                   hintKind: 'audio',
-                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
+                  isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || this._hasPromptDrafts(editorRef),
                   getMin: () => {
                     const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
                     if (!live) return 0;
@@ -9566,6 +9574,15 @@ export class ExpandedTimeline {
     panel.style.top = `${Math.round(top)}px`;
   }
 
+  _hasPromptDrafts(editor = this.editor) {
+    if (!editor) return false;
+    if (editor.promptForm?.hasDrafts?.()) return true;
+    if (typeof editor.promptDraftsReady === 'function' && Object.hasOwn(editor, 'promptDraftsReady')) {
+      return editor.promptDraftsReady() === false;
+    }
+    return false;
+  }
+
   _openVisualCameraPicker(idx, layerId, shotNum, mode = 'framing') {
     const editor = this.editor;
     if (!editor || editor.readOnly?.length) return;
@@ -9573,7 +9590,8 @@ export class ExpandedTimeline {
     if (layerId && editor.picked !== layerId) editor.pick(layerId);
     else if (!layerId && editor.picked) editor.pick(editor.state.boxes[idx]?.id);
     this._closeSubPopover();
-    editor.promptForm?.openCameraPicker?.('shots', shotNum, mode);
+    const form = editor.ensurePromptForm?.() ?? editor.promptForm;
+    form?.openCameraPicker?.('shots', shotNum, mode);
   }
 
   _appendCameraQuickGrids(container, idx, layerId, readOnly) {

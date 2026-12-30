@@ -38,14 +38,61 @@ class TracksTest(unittest.TestCase):
   with self.assertRaises(ValueError):rules.parse(json.dumps(data))
 
  def test_tracks_share_authoring_time_and_insertion_output_clock(self):
-  data=copy.deepcopy(FIXTURE);data['bridges']=[dict(before='B',frames=12)]
+  # In FIXTURE, v2 clip C [24, 72) occludes v1's A->B cut at frame 48.
+  occluded=copy.deepcopy(FIXTURE);occluded['bridges']=[dict(before='B',frames=12)]
+  self.assertTrue(tracks.bridge_occluded(occluded,'B'))
+  self.assertEqual(tracks.output_frame(occluded,48),48)
+  self.assertEqual(tracks.timeline_frame(occluded,53),dict(frame=53,bridgeId=None))
+  self.assertEqual(tracks.output_spans(occluded)[-1]['outputEnd'],120)
+
+  # Move v2 clip C to [72, 120) so it does not cover the A->B cut at frame 48.
+  data=copy.deepcopy(FIXTURE);data['boxes'][1]['start']=72;data['bridges']=[dict(before='B',frames=12)]
   parsed=rules.parse(json.dumps(data))
-  self.assertEqual(rules.box_start(parsed,1),1)
-  self.assertEqual(rules.audio_box_spans(parsed)[1]['start'],1)
+  self.assertEqual(rules.box_start(parsed,1),3)
+  self.assertEqual(rules.audio_box_spans(parsed)[1]['start'],3)
+  self.assertFalse(tracks.bridge_occluded(data,'B'))
   self.assertEqual(tracks.output_frame(data,48),60)
   self.assertEqual(tracks.timeline_frame(data,53),dict(frame=48,bridgeId='B'))
   self.assertEqual(tracks.timeline_frame(data,84),dict(frame=72,bridgeId=None))
   self.assertEqual(tracks.output_spans(data)[-1]['outputEnd'],132)
+  # active_bridges filtering: empty excludes bridge, matching set includes it, flf2va supported
+  self.assertEqual(tracks.output_spans(data, active_bridges=set())[-1]['outputEnd'], 120)
+  self.assertEqual(tracks.output_frame(data, 48, active_bridges=set()), 48)
+  self.assertEqual(tracks.timeline_frame(data, 53, active_bridges=set()), dict(frame=53, bridgeId=None))
+  self.assertEqual(tracks.output_spans(data, active_bridges={'B'})[-1]['outputEnd'], 132)
+  self.assertEqual(tracks.output_frame(data, 48, active_bridges={'B'}), 60)
+  self.assertEqual(tracks.timeline_frame(data, 53, active_bridges={'B'}), dict(frame=48, bridgeId='B'))
+  data_flf = copy.deepcopy(data)
+  data_flf['bridges'] = [dict(before='B', mode='flf2va', frames=20)]
+  self.assertEqual(tracks.output_spans(data_flf)[-1]['outputEnd'], 140)
+  self.assertEqual(tracks.output_spans(data_flf, active_bridges=set())[-1]['outputEnd'], 120)
+  self.assertEqual(tracks.output_spans(data_flf, active_bridges={'B'})[-1]['outputEnd'], 140)
+
+  # Asymmetric cutaway end: v2 C ending at cut=48 ([0, 48)) occludes A->B bridge at cut-1=47
+  end_at_cut = copy.deepcopy(FIXTURE)
+  end_at_cut['boxes'][1]['start'] = 0  # C is [0, 48)
+  end_at_cut['bridges'] = [dict(before='B', frames=12)]
+  self.assertEqual(tracks.visible_clip_at(end_at_cut, 47), 'C')
+  self.assertEqual(tracks.visible_clip_at(end_at_cut, 48), 'B')
+  self.assertTrue(tracks.bridge_occluded(end_at_cut, 'B'))
+  self.assertEqual(tracks.output_spans(end_at_cut)[-1]['outputEnd'], 120)
+
+  # Disabled v2 cutaway does NOT occlude v1 bridge
+  disabled_cut = copy.deepcopy(occluded)
+  disabled_cut['boxes'][1]['disabled'] = True
+  self.assertFalse(tracks.bridge_occluded(disabled_cut, 'B'))
+  self.assertEqual(tracks.output_spans(disabled_cut)[-1]['outputEnd'], 132)
+
+  # overlap_switch holding v1 B visible across cut=48 prevents v2 C starting at 48 from occluding B's bridge
+  sw_hold_v1 = copy.deepcopy(FIXTURE)
+  sw_hold_v1['boxes'][1]['start'] = 48  # C is [48, 96)
+  sw_hold_v1['bridges'] = [dict(before='B', frames=12)]
+  self.assertTrue(tracks.bridge_occluded(sw_hold_v1, 'B'))
+  sw_hold_v1['overlap_switches'] = [dict(id='sw1', **{'from': 'B', 'to': 'C', 'at': 72, 'fade': 0, 'sound': 'screen'})]
+  self.assertEqual(tracks.visible_clip_at(sw_hold_v1, 47), 'A')
+  self.assertEqual(tracks.visible_clip_at(sw_hold_v1, 48), 'B')
+  self.assertFalse(tracks.bridge_occluded(sw_hold_v1, 'B'))
+  self.assertEqual(tracks.output_spans(sw_hold_v1)[-1]['outputEnd'], 132)
 
  def test_reconcile_overlap_switches_clamps_removes_and_supports_custom_duration(self):
   data = {
