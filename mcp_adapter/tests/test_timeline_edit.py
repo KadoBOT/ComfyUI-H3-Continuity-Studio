@@ -281,6 +281,32 @@ class TimelineEditTest(unittest.TestCase):
         cleared_clip = next(c for c in saved_clear['audio_clips'] if c['slot'] == clip['slot'])
         self.assertNotIn('volume_keyframes', cleared_clip)
 
+    def test_upsert_box_disabled_manages_clip_edits_and_validates(self):
+        dis_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'disabled': True})],
+        )
+        saved_dis = json.loads(dis_res['document_json'])['timeline']
+        self.assertIs(saved_dis['boxes'][0]['disabled'], True)
+        self.assertIn('clip-edits-1', saved_dis['requires'])
+
+        self.doc['timeline'] = saved_dis
+        en_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b1', box={'disabled': False})],
+        )
+        saved_en = json.loads(en_res['document_json'])['timeline']
+        self.assertNotIn('disabled', saved_en['boxes'][0])
+        self.assertNotIn('clip-edits-1', saved_en.get('requires') or [])
+
+        self.doc['timeline'] = saved_en
+        with self.assertRaises(StudioError) as err_dis_type:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_box', box_id='b1', box={'disabled': 'yes'})],
+            )
+        self.assertEqual(err_dis_type.exception.code, 'invalid_arguments')
+
     def test_retime_box_manages_clip_edits_and_validates(self):
         # Set speed, reverse, and audio_pitch_preserve
         res = self.tools.h3_timeline_edit(

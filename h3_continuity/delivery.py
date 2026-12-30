@@ -807,12 +807,12 @@ def _db_to_linear(db: float) -> float:
 
 
 def is_audio_clip_audible(clip: dict[str, Any], clips: list[dict[str, Any]]) -> bool:
-    """Whether `clip` is audible given per-clip `muted` and timeline-wide `solo` flags.
+    """Whether `clip` is audible given per-clip `muted`/`disabled` and timeline-wide `solo` flags.
 
     When any clip has `solo: True`, all non-soloed clips are silenced while individual `muted: True`
-    flags are always respected.
+    or `disabled: True` flags are always respected.
     """
-    if clip.get("muted") is True:
+    if clip.get("muted") is True or clip.get("disabled") is True:
         return False
     any_solo = any(isinstance(c, dict) and c.get("solo") is True for c in clips)
     if any_solo and clip.get("solo") is not True:
