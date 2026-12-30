@@ -1041,9 +1041,11 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False), item.get("layer")] for item in saved]
+          item.get("new_scene", False), item.get("layer"),
+          bool(item.get("reverse", False)), float(item.get("speed", 1.0))] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False), item.get("layer")] for item in memories]):
+                 item.get("new_scene", False), item.get("layer"),
+                 bool(item.get("reverse", False)), float(item.get("speed", 1.0))] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."

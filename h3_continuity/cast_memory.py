@@ -65,8 +65,8 @@ def _own(timeline, index):
 
 
 def _near_end(timeline, index):
-    """5 frames before box `index`'s end, or its first frame when it plays fewer."""
-    return max(0, _own(timeline, index) - 5)
+    """5 frames before box `index`'s visible end, mapped through trim, speed, and reverse."""
+    return rules.memory_moment_frame(timeline, index, "end")
 
 
 def _before_start(timeline, source, start):

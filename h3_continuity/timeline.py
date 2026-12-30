@@ -1402,7 +1402,7 @@ def memory_sources(timeline, index):
         final = [(previous, 0, "the previous shot before this cut"),
                  *(item for item in result if box.memory == "selected" or item[0] != previous)]
     elif previous is not None and box.cut and not box.new_scene:
-        before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
+        before = (previous, memory_moment_frame(timeline, previous, "end"), "the moment before this cut")
         final = result + [before] if not any(item[:2] == before[:2] for item in result) else result
     else:
         final = result
@@ -1434,14 +1434,21 @@ def scene_sources(timeline, index):
     position=max(p for p,i in enumerate(indices) if p==0 or (timeline.boxes[i].cut and timeline.boxes[i].new_scene) or timeline.boxes[i].plate_changes)
     start=indices[position]
     if start==index: return []
-    before=indices[-2]; previous=played_frames(timeline,before)
+    before = indices[-2]
+    start_frame = memory_moment_frame(timeline, start, "start")
     if box.cut:
-        return [(start,0,"scene establishing view"),(before,max(0,previous-5),"the moment before this cut")]
-    return [(start,0,"scene establishing view"),(before,max(0,(previous-5)//2),"earlier view of the current scene")]
+        return [
+            (start, start_frame, "scene establishing view"),
+            (before, memory_moment_frame(timeline, before, "end"), "the moment before this cut"),
+        ]
+    return [
+        (start, start_frame, "scene establishing view"),
+        (before, memory_moment_frame(timeline, before, "mid"), "earlier view of the current scene"),
+    ]
 
 
 def scene_tail_sources(timeline, index):
-    """Latest state in the current scene: 5 frames before the preceding clip's end (avoids pulling outdated
+    """Latest state in the current scene: 5 frames before the preceding clip's visible end (avoids pulling outdated
     scene-start frame 0 after posture or blocking changes across a continuation chain)."""
     box = timeline.boxes[index]
     indices = track_indices(timeline, index)
@@ -1452,9 +1459,8 @@ def scene_tail_sources(timeline, index):
     if start == index:
         return []
     before = indices[-2]
-    previous = played_frames(timeline, before)
     label = "the moment before this cut" if box.cut else "latest state of the current scene"
-    return [(before, max(0, previous - 5), label)]
+    return [(before, memory_moment_frame(timeline, before, "end"), label)]
 
 
 def _changes(value, n):
@@ -1988,6 +1994,61 @@ def retimed_frames(trimmed_frames, speed):
     if rate == 1.0:
         return int(trimmed_frames)
     return max(1, math.floor(trimmed_frames / rate + 0.5))
+
+
+def _clip_trim_bounds(timeline, index):
+    """Return `(trim_in, trim_end, trimmed_frames)` in clip-local played-frame coordinates."""
+    freeze = timeline.freeze[index] if index < len(getattr(timeline, "freeze", ())) else None
+    rendered = (freeze["frames"] if isinstance(freeze, dict) and type(freeze.get("frames")) is int
+                else played_frames(timeline, index))
+    ti_list = getattr(timeline, "trim_in", ())
+    to_list = getattr(timeline, "trim_out", ())
+    trim_in = int(ti_list[index] or 0) if index < len(ti_list) else 0
+    trim_out = to_list[index] if index < len(to_list) else None
+    trim_end = rendered if trim_out is None else min(rendered, int(trim_out))
+    return trim_in, trim_end, max(0, trim_end - trim_in)
+
+
+def retimed_source_frame(out_number, trimmed_frames, trim_in=0, speed=1.0, reverse=False):
+    """Map a visible 24 fps output frame index to its clip-local source frame index.
+
+    Uses the exact midpoint retiming formula from `stacks.py` (`_source_frame_time`) at 24 fps
+    so visual memory frames match exported playback frames.
+    """
+    if trimmed_frames <= 0:
+        return int(trim_in)
+    rate = float(speed)
+    if not reverse and rate == 1.0:
+        return int(trim_in) + min(max(0, int(out_number)), trimmed_frames - 1)
+    out_t = int(out_number) + 0.5
+    src_local = out_t * rate
+    if reverse:
+        src_local = trimmed_frames - src_local
+    src_local = min(max(0.0, src_local), max(0.0, trimmed_frames - 1e-6))
+    return int(trim_in + src_local)
+
+
+def memory_moment_frame(timeline, index, position="end", window=5):
+    """Clip-local source frame for an automatic visual-memory moment ('start', 'mid', or 'end').
+
+    Maps the visible start, midpoint, or trailing `window`-frame exit through clip trim,
+    `speed`, and `reverse`. Preserves exact legacy frame indices for untrimmed, unretimed clips.
+    """
+    trim_in, _, trimmed = _clip_trim_bounds(timeline, index)
+    speed = clip_speed(timeline, index)
+    reverse = clip_reverse(timeline, index)
+    visible = retimed_frames(trimmed, speed)
+    if visible <= 0:
+        return trim_in
+    if position == "start":
+        out_start = 0
+    elif position == "mid":
+        out_start = max(0, (visible - window) // 2)
+    else:
+        out_start = max(0, visible - window)
+    if not reverse and speed == 1.0:
+        return trim_in + out_start
+    return retimed_source_frame(out_start, trimmed, trim_in, speed, reverse)
 
 
 def visible_frames(timeline, index):

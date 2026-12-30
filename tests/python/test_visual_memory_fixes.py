@@ -601,5 +601,316 @@ class BoxPromptCarryMsTest(unittest.TestCase):
         self.assertNotIn("[Shot 2] At 00:04.125,", prompt)
 
 
+class _FrameIndexTrackingVAE:
+    """Deterministic stub VAE that encodes frame index in channel 0 so decode/resample/encode order is verifiable."""
+
+    def __init__(self, frame_count, height=64, width=64):
+        self.frame_count = frame_count
+        self.height = height
+        self.width = width
+        self.decode_calls = []
+        self.encode_calls = []
+
+    def decode(self, latent):
+        # Record token count and start frame encoded in latent[:, 0, 0, 0, 0]
+        tokens = int(latent.shape[2])
+        start_frame = int(round(float(latent[0, 0, 0, 0, 0])))
+        n_frames = timing.frames_for_tokens(tokens)
+        self.decode_calls.append((start_frame, tokens, n_frames))
+        frames = [
+            torch.full((self.height, self.width, 3), float(start_frame + i) / 255.0, dtype=torch.float32)
+            for i in range(n_frames)
+        ]
+        return torch.stack(frames, dim=0)
+
+    def encode(self, frames):
+        # Capture exact frame indices encoded (mean * 255)
+        encoded_indices = [int(round(float(frames[i, 0, 0, 0]) * 255.0)) for i in range(int(frames.shape[0]))]
+        self.encode_calls.append(encoded_indices)
+        tokens = timing.tokens_for_frames(int(frames.shape[0]))
+        out = torch.zeros((1, 24, tokens, self.height // 16, self.width // 16), dtype=torch.float32)
+        out[0, 0, 0, 0, 0] = float(encoded_indices[0])
+        return out
+
+
+def _tagged_latent(total_frames, height=64, width=64):
+    """Build a 5D H3 video latent whose token k*5 stores start_frame k*17 in channel 0."""
+    tokens = timing.tokens_for_frames(total_frames)
+    latent = torch.zeros((1, 24, tokens, height // 16, width // 16), dtype=torch.float32)
+    for tok in range(0, tokens, 5):
+        latent[0, 0, tok, :, :] = float((tok // 5) * timing.GRID_STEP)
+    return latent
+
+
+class RetimedVisualMemoryTest(unittest.TestCase):
+    """Retimed visual memory windows (reverse + constant speed) with lazy VAE encoding and staleness checks."""
+
+    def test_reversed_whole_replay_selects_exit_near_trim_in_and_encodes_in_reversed_order(self):
+        with tempfile.TemporaryDirectory(prefix="h3c-retime-rev-whole-") as folder:
+            tl = parse([
+                box("b1", 124, prompt="Walking forward.", cut=True, new_scene=True, memory="off",
+                    trim_in=17, trim_out=85, reverse=True),
+                box("b2", 56, prompt="Close-up after cut.", cut=True, new_scene=False, memory="scene"),
+            ], requires=["clip-edits-1"])
+            entry = _make_entry(1, "b1", 124, context=0, width=64, height=64)
+            store.save_segment(folder, entry, _tagged_latent(124), torch.zeros(1, 32, 2, 207), None)
+            entries = {1: entry}
+
+            recs = visual_memory.records(tl, 1, folder, entries, lambda idx, e: True, 64, 64)
+            self.assertEqual(len(recs), 1)
+            rec = recs[0]
+            self.assertTrue(rec["whole"])
+            self.assertEqual(rec["frame"], 17)  # visible exit near trim_in
+            self.assertEqual(rec["frames"], 22)
+            self.assertEqual(rec["tokens"], 7)
+            self.assertTrue(rec["reverse"])
+            self.assertNotIn("speed", rec)
+
+            # Loading a retimed record requires a connected VAE
+            with self.assertRaisesRegex(ValueError, "connect vae to load retimed visual memory"):
+                visual_memory.load(folder, entries, recs, vae=None, width=64, height=64)
+
+            vae = _FrameIndexTrackingVAE(124)
+            windows = visual_memory.load(folder, entries, recs, vae=vae, width=64, height=64)
+            self.assertEqual(len(windows), 1)
+            self.assertEqual(tuple(windows[0].shape), (1, 24, 7, 4, 4))
+            # Decoded only the minimal slice covering [17..38] (not the full 124f clip)
+            self.assertEqual(len(vae.decode_calls), 1)
+            self.assertLess(vae.decode_calls[0][2], 124)
+            # Encoded frames are [38, 37, ..., 17] in exact reversed playback order
+            self.assertEqual(vae.encode_calls, [list(range(38, 16, -1))])
+
+    def test_reversed_scene_tail_scene_and_cast_moments_map_to_visible_endpoints(self):
+        with tempfile.TemporaryDirectory(prefix="h3c-retime-moments-") as folder:
+            entry = _make_entry(1, "b1", 124, context=0, width=64, height=64)
+            store.save_segment(folder, entry, _tagged_latent(124), torch.zeros(1, 32, 2, 207), None)
+            entries = {1: entry}
+
+            # 1. scene_tail on reversed trimmed clip [10, 100): visible exit is [14, 13, 12, 11, 10]
+            tl_tail = parse([
+                box("b1", 124, prompt="Hall.", cut=True, new_scene=True, memory="off",
+                    trim_in=10, trim_out=100, reverse=True),
+                box("b2", 56, prompt="Hands.", cut=True, new_scene=False, memory="scene_tail"),
+            ], requires=["clip-edits-1"])
+            self.assertEqual(rules.memory_sources(tl_tail, 1), [(0, 14, "the moment before this cut")])
+            recs_tail = visual_memory.records(tl_tail, 1, folder, entries, lambda idx, e: True, 64, 64)
+            self.assertEqual(len(recs_tail), 1)
+            self.assertFalse(recs_tail[0].get("whole", False))
+            self.assertEqual(recs_tail[0]["frame"], 10)
+            self.assertTrue(recs_tail[0]["reverse"])
+            self.assertNotIn("speed", recs_tail[0])
+
+            vae = _FrameIndexTrackingVAE(124)
+            windows = visual_memory.load(folder, entries, recs_tail, vae=vae, width=64, height=64)
+            self.assertEqual(tuple(windows[0].shape), (1, 24, 2, 4, 4))
+            self.assertEqual(vae.encode_calls, [[14, 13, 12, 11, 10]])
+
+            # 2. scene_sources on reversed clip: establishing view targets visible start (99), cut targets visible exit (14)
+            self.assertEqual(
+                rules.scene_sources(tl_tail, 1),
+                [(0, 99, "scene establishing view"), (0, 14, "the moment before this cut")],
+            )
+
+            # 3. cast memory on reversed clip: _near_end targets visible exit (14)
+            bible = {
+                "entities": [
+                    {"id": "e1", "kind": "character", "name": "Kira", "pictures": [], "description": "Coat.", "looks": []},
+                    {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                    {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+                ]
+            }
+            tl_cast = parse([
+                box("b1", 124, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    trim_in=10, trim_out=100, reverse=True,
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+                box("b2", 56, prompt="Kira on street.", cut=True, new_scene=True, memory="cast",
+                    schedule={"entities": ["e1"], "place": "e3"}, cast={"<Subject 1>": "e1"}),
+            ], bible=bible, requires=["clip-edits-1"])
+            self.assertEqual(rules.memory_sources(tl_cast, 1), [(0, 14, "showing <Subject 1>")])
+            recs_cast = visual_memory.records(tl_cast, 1, folder, entries, lambda idx, e: True, 64, 64)
+            self.assertEqual(len(recs_cast), 1)
+            self.assertTrue(recs_cast[0]["reverse"])
+            self.assertEqual(recs_cast[0]["frame"], 10)
+
+    def test_speed_retimed_load_and_load_pixels_match_stacks_midpoint_formula(self):
+        with tempfile.TemporaryDirectory(prefix="h3c-retime-speed-") as folder:
+            entry = _make_entry(
+                1, "b1", 124, context=0, width=64, height=64,
+                video={"file": "seg_0001.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 124, "color_space": "sRGB"},
+            )
+            store.save_segment(folder, entry, _tagged_latent(124), torch.zeros(1, 32, 2, 207), None)
+            frames = torch.stack(
+                [torch.full((64, 64, 3), min(1.0, i / 124.0), dtype=torch.float32) for i in range(124)],
+                dim=0,
+            )
+            media.write_segment_video(
+                os.path.join(folder, "seg_0001.mp4"), frames, 24.0, 14, None, color_space="sRGB", codec="H.264"
+            )
+            entries = {1: entry}
+
+            # Test speed=2.0, speed=0.5, speed=1.5, and combined speed=2.0 + reverse=True
+            for speed, reverse in ((2.0, False), (0.5, False), (1.5, False), (2.0, True)):
+                with self.subTest(speed=speed, reverse=reverse):
+                    tl = parse([
+                        box("b1", 124, prompt="Shot one.", cut=True, new_scene=True, memory="off",
+                            speed=speed, reverse=reverse),
+                        box("b2", 56, prompt="Shot two.", cut=True, new_scene=False, memory="scene"),
+                    ], requires=["clip-edits-1"])
+                    recs = visual_memory.records(tl, 1, folder, entries, lambda idx, e: True, 64, 64)
+                    self.assertEqual(len(recs), 1)
+                    rec = recs[0]
+                    self.assertEqual(rec["speed"], speed)
+                    if reverse:
+                        self.assertTrue(rec["reverse"])
+                    else:
+                        self.assertNotIn("reverse", rec)
+
+                    # Compute expected source frames via the exact stacks.py midpoint formula
+                    visible = rules.retimed_frames(124, speed)
+                    delivered = min(visual_memory.MAX_REPLAY_FRAMES, visible)
+                    out_start = visible - delivered
+                    expected = []
+                    for i in range(delivered):
+                        out_t = (out_start + i) + 0.5
+                        src_local = out_t * speed
+                        if reverse:
+                            src_local = 124 - src_local
+                        src_local = min(max(0.0, src_local), 124 - 1e-6)
+                        expected.append(int(src_local))
+
+                    vae = _FrameIndexTrackingVAE(124)
+                    windows = visual_memory.load(folder, entries, recs, vae=vae, width=64, height=64)
+                    self.assertEqual(tuple(windows[0].shape), (1, 24, 7, 4, 4))
+                    self.assertEqual(vae.encode_calls, [expected])
+
+                    # load_pixels (Tier 2 MP4) samples [0, 21] in retimed playback order
+                    pixels = visual_memory.load_pixels(folder, entries, recs)
+                    self.assertEqual(len(pixels), 1)
+                    self.assertIsNotNone(pixels[0])
+                    sampled, ts = pixels[0]
+                    self.assertEqual(tuple(sampled.shape), (2, 64, 64, 3))
+                    self.assertEqual(ts, [0.0, 21 / 24.0])
+                    self.assertAlmostEqual(float(sampled[0].mean()), expected[0] / 124.0, delta=0.04)
+                    self.assertAlmostEqual(float(sampled[1].mean()), expected[-1] / 124.0, delta=0.04)
+
+            # Tier 1 (_mem.zip) hit on reversed clip: e.g. 5-frame window at raw frame 0..4?
+            # Save _mem.zip (which caches multiples of 17, 12, and last frame 123); test reversed establishing view
+            # where rel_indices=[0] -> raw index 123 (which IS cached in _mem.zip!).
+            store.save_memory_frames(folder, entry, frames)
+            tl_rev_est = parse([
+                box("b1", 124, prompt="Shot one.", cut=True, new_scene=True, memory="off", reverse=True),
+                box("b2", 56, prompt="Shot two.", cut=True, new_scene=False, memory="selected",
+                    memories=[{"box": "b1", "frame": 123, "label": "visible start"}]),
+            ], requires=["clip-edits-1"])
+            # Prevent Tier 2 MP4 fallback to prove Tier 1 _mem.zip serves the reversed frame
+            entry_pp = {**entry, "video": {**entry["video"], "fps": 48.0}}
+            recs_est = visual_memory.records(tl_rev_est, 1, folder, {1: entry_pp}, lambda idx, e: True, 64, 64)
+            # Filter to the selected moment (non-whole)
+            sel_recs = [r for r in recs_est if not r.get("whole")]
+            self.assertEqual(len(sel_recs), 1)
+            pixels_zip = visual_memory.load_pixels(folder, {1: entry_pp}, sel_recs)
+            self.assertIsNotNone(pixels_zip[0])
+            self.assertAlmostEqual(float(pixels_zip[0][0][0].mean()), 123 / 124.0, delta=0.04)
+
+    def test_unretimed_baseline_keeps_zero_schema_changes_and_zero_vae_calls(self):
+        with tempfile.TemporaryDirectory(prefix="h3c-unretimed-zero-vae-") as folder:
+            tl = parse([
+                box("b1", 39, prompt="Normal shot.", cut=True, new_scene=True, memory="off"),
+                box("b2", 56, prompt="Cut.", cut=True, new_scene=False, memory="scene"),
+            ])
+            entry = _make_entry(1, "b1", 39, context=0, width=64, height=64)
+            store.save_segment(folder, entry, _tagged_latent(39), torch.zeros(1, 32, 2, 65), None)
+            entries = {1: entry}
+
+            recs = visual_memory.records(tl, 1, folder, entries, lambda idx, e: True, 64, 64)
+            self.assertEqual(len(recs), 1)
+            self.assertNotIn("reverse", recs[0])
+            self.assertNotIn("speed", recs[0])
+            self.assertNotIn("retime_window", recs[0])
+
+            class ForbidVAE:
+                def decode(self, _):
+                    raise AssertionError("vae.decode must not be called for unretimed records")
+
+                def encode(self, _):
+                    raise AssertionError("vae.encode must not be called for unretimed records")
+
+            windows = visual_memory.load(folder, entries, recs, vae=ForbidVAE(), width=64, height=64)
+            self.assertEqual(tuple(windows[0].shape), (1, 24, 7, 4, 4))
+
+    def test_box_problem_invalidates_downstream_cut_when_reverse_or_speed_changes(self):
+        from tests.continuity_support import enable_comfy_cpu
+        enable_comfy_cpu()
+        from h3_continuity import timeline_node
+
+        with tempfile.TemporaryDirectory(prefix="h3c-retime-stale-") as folder:
+            known = {"width": 64, "height": 64, "carry_audio": True, "ref_image_size": "match", "audio_context_frames": 0}
+            tl_base = parse([
+                box("a", 39, prompt="Original shot.", cut=True, new_scene=True, memory="off"),
+                box("b", 56, prompt="Cut.", cut=True, new_scene=False, memory="scene"),
+            ])
+            e1 = {
+                **_make_entry(1, "a", 39, width=64, height=64),
+                "timeline": {
+                    "box": "a",
+                    "layout": rules.layout_key(tl_base, 0, 39),
+                    "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match"),
+                },
+            }
+            store.save_segment(folder, e1, _tagged_latent(39), torch.zeros(1, 32, 2, 65), None)
+            recs_base = visual_memory.records(tl_base, 1, folder, {1: e1}, lambda idx, e: True, 64, 64)
+            e2 = {
+                **_make_entry(2, "b", 56, width=64, height=64),
+                "timeline": {
+                    "box": "b",
+                    "layout": rules.layout_key(tl_base, 1, 39),
+                    "settings": rules.box_settings(True, "t2va", 64, 64, 39, True, "match"),
+                    "memories": recs_base,
+                },
+            }
+            store.save_segment(folder, e2, _tagged_latent(56), torch.zeros(1, 32, 2, 95), None)
+            entries = {1: e1, 2: e2}
+
+            # Unretimed: clip 2 is current
+            is_done, _ = timeline_node.status_test(tl_base, folder, entries, known, 39)
+            self.assertIsNone(timeline_node.box_problem(tl_base, 1, e2, folder, entries, known, 39, is_done))
+
+            # Toggling reverse=True on clip 1 marks clip 2 stale with "sources"
+            tl_rev = parse([
+                box("a", 39, prompt="Original shot.", cut=True, new_scene=True, memory="off", reverse=True),
+                box("b", 56, prompt="Cut.", cut=True, new_scene=False, memory="scene"),
+            ], requires=["clip-edits-1"])
+            is_done_rev, _ = timeline_node.status_test(tl_rev, folder, entries, known, 39)
+            prob_rev = timeline_node.box_problem(tl_rev, 1, e2, folder, entries, known, 39, is_done_rev)
+            self.assertIsNotNone(prob_rev)
+            self.assertEqual(prob_rev[0], "sources")
+
+            # Changing speed=2.0 on clip 1 marks clip 2 stale with "sources"
+            tl_spd = parse([
+                box("a", 39, prompt="Original shot.", cut=True, new_scene=True, memory="off", speed=2.0),
+                box("b", 56, prompt="Cut.", cut=True, new_scene=False, memory="scene"),
+            ], requires=["clip-edits-1"])
+            is_done_spd, _ = timeline_node.status_test(tl_spd, folder, entries, known, 39)
+            prob_spd = timeline_node.box_problem(tl_spd, 1, e2, folder, entries, known, 39, is_done_spd)
+            self.assertIsNotNone(prob_spd)
+            self.assertEqual(prob_spd[0], "sources")
+
+            # Re-rendering clip 2 at speed=2.0 clears staleness; changing speed to 0.5 invalidates again
+            recs_spd = visual_memory.records(tl_spd, 1, folder, {1: e1}, lambda idx, e: True, 64, 64)
+            e2_spd = {**e2, "timeline": {**e2["timeline"], "memories": recs_spd}}
+            entries_spd = {1: e1, 2: e2_spd}
+            is_done_spd2, _ = timeline_node.status_test(tl_spd, folder, entries_spd, known, 39)
+            self.assertIsNone(timeline_node.box_problem(tl_spd, 1, e2_spd, folder, entries_spd, known, 39, is_done_spd2))
+
+            tl_spd_half = parse([
+                box("a", 39, prompt="Original shot.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box("b", 56, prompt="Cut.", cut=True, new_scene=False, memory="scene"),
+            ], requires=["clip-edits-1"])
+            is_done_half, _ = timeline_node.status_test(tl_spd_half, folder, entries_spd, known, 39)
+            prob_half = timeline_node.box_problem(tl_spd_half, 1, e2_spd, folder, entries_spd, known, 39, is_done_half)
+            self.assertIsNotNone(prob_half)
+            self.assertEqual(prob_half[0], "sources")
+
+
 if __name__ == "__main__":
     unittest.main()

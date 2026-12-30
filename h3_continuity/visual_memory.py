@@ -21,6 +21,155 @@ def window_frame(entry, moment):
     return min(max((moment + context) // 17 * 17, -(-context // 17) * 17), upper)
 
 
+def _is_retimed_record(record):
+    """Whether `record` applies non-default reverse or constant-speed retiming."""
+    return bool(record.get("reverse", False)) or float(record.get("speed", 1.0)) != 1.0
+
+
+def _record_source_indices(record, entry, rel_indices):
+    """Map visible relative frame indices `rel_indices` to raw `entry` frame indices."""
+    base = int(record["frame"])
+    if not _is_retimed_record(record):
+        return [base + int(i) for i in rel_indices]
+
+    reverse = bool(record.get("reverse", False))
+    speed = float(record.get("speed", 1.0))
+    tokens = int(record.get("tokens", 2))
+    delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
+    retime_win = record.get("retime_window")
+    if isinstance(retime_win, (list, tuple)) and len(retime_win) == 3:
+        raw_lo, raw_hi, out_start = int(retime_win[0]), int(retime_win[1]), int(retime_win[2])
+        trimmed = max(0, raw_hi - raw_lo)
+        return [
+            rules.retimed_source_frame(out_start + int(i), trimmed, raw_lo, speed, reverse)
+            for i in rel_indices
+        ]
+
+    # Fallback for synthetic retimed records without `retime_window`:
+    # treat [base, base + delivered * speed) as the local source span.
+    span = max(1.0, float(delivered) * speed)
+    upper = max(0, int(entry.get("frames") or 0) - 1) if entry and entry.get("frames") else None
+    indices = []
+    for i in rel_indices:
+        out_t = int(i) + 0.5
+        src_local = out_t * speed
+        if reverse:
+            src_local = span - src_local
+        src_local = min(max(0.0, src_local), max(0.0, span - 1e-6))
+        idx = base + int(src_local)
+        if upper is not None:
+            idx = min(max(0, idx), upper)
+        indices.append(idx)
+    return indices
+
+
+def _load_retimed_video_frames(video_path, raw_indices, width, height):
+    """Stream-decode only the unique frames needed for `raw_indices` and return `[K, H, W, 3]` float32 tensor."""
+    from fractions import Fraction
+    import av
+    import numpy as np
+    import torch
+    from . import color as color_mod, media
+
+    src_w, src_h, _, _, src_rate, src_space = media._signature(video_path)
+    target_w = int(width or src_w)
+    target_h = int(height or src_h)
+    src_count = media._source_frames(video_path, 0, None)
+    picks, _ = media._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
+    if not picks:
+        raise ValueError(f"H3 Timeline: {video_path!r} has no decodable frames.")
+    mapped_picks = [picks[min(max(0, int(idx)), len(picks) - 1)] for idx in raw_indices]
+    wanted = set(mapped_picks)
+    end_pick = max(wanted)
+    found = {}
+    last_frame = None
+    with av.open(video_path) as container:
+        for number, frame in enumerate(container.decode(video=0)):
+            if number in wanted:
+                found[number] = media._frame_to_rgb(frame, src_space, "sRGB", target_w, target_h, color_mod)
+            if number >= end_pick:
+                break
+            last_frame = frame
+    missing = wanted - found.keys()
+    if missing:
+        if last_frame is None:
+            raise ValueError(f"H3 Timeline: {video_path!r} has no decodable frames.")
+        fallback = media._frame_to_rgb(last_frame, src_space, "sRGB", target_w, target_h, color_mod)
+        for p in missing:
+            found[p] = fallback
+    stacked = np.stack([found[p] for p in mapped_picks], axis=0).astype(np.float32, copy=False)
+    return torch.from_numpy(stacked)
+
+
+def _encode_retimed_window(entry_dir, entry, record, tokens, vae, width, height, is_imported):
+    """Decode only the minimal source slice, resample in retimed playback order, and VAE-encode."""
+    import os
+    import torch
+
+    if vae is None:
+        raise ValueError(
+            f"H3 Timeline: connect vae to load retimed visual memory from clip {record['index']}"
+        )
+    if record.get("whole"):
+        want_frames = min(max(1, int(record.get("frames") or store.played_frames(entry))), rules.MAX_FRAMES)
+    else:
+        want_frames = timing.frames_for_tokens(tokens)
+    grid_frames = (5 if want_frames <= 5
+                   else timing.GRID_STEP * -(-(want_frames - 5) // timing.GRID_STEP) + 5)
+    raw_indices = _record_source_indices(record, entry, range(want_frames))
+
+    if is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
+        vid = entry.get("video") or {}
+        if not vid.get("file"):
+            raise ValueError(f"H3 Timeline: memory source box {record['index']} has no video file to encode.")
+        video_path = os.path.join(entry_dir, vid["file"])
+        target_w = int(width or vid.get("width") or 0)
+        target_h = int(height or vid.get("height") or 0)
+        resampled = _load_retimed_video_frames(video_path, raw_indices, target_w, target_h)
+    else:
+        min_raw = max(0, min(raw_indices))
+        max_raw = max(min_raw, max(raw_indices))
+        slice_start_frame = (min_raw // timing.GRID_STEP) * timing.GRID_STEP
+        slice_start_tok = (slice_start_frame // timing.GRID_STEP) * 5
+        total_tok = timing.tokens_for_frames(entry["frames"])
+        needed_frames = max_raw - slice_start_frame + 1
+        slice_grid_frames = (5 if needed_frames <= 5
+                             else timing.GRID_STEP * -(-(needed_frames - 5) // timing.GRID_STEP) + 5)
+        slice_tokens = min(max(1, total_tok - slice_start_tok), timing.tokens_for_frames(slice_grid_frames))
+        raw_latent = store.load_video_window(entry_dir, entry, slice_start_tok, slice_tokens)
+        with torch.no_grad():
+            decoded = vae.decode(raw_latent)
+        decoded = decoded.reshape(-1, *decoded.shape[-3:])
+        local_picks = [min(max(0, idx - slice_start_frame), int(decoded.shape[0]) - 1) for idx in raw_indices]
+        resampled = decoded[local_picks].contiguous()
+        target_w = int(width or 0)
+        target_h = int(height or 0)
+        if target_w > 0 and target_h > 0 and (int(resampled.shape[2]) != target_w or int(resampled.shape[1]) != target_h):
+            resampled = (
+                torch.nn.functional.interpolate(
+                    resampled.permute(0, 3, 1, 2),
+                    size=(target_h, target_w),
+                    mode="bilinear",
+                    align_corners=False,
+                )
+                .permute(0, 2, 3, 1)
+                .contiguous()
+            )
+
+    if int(resampled.shape[0]) < grid_frames:
+        pad = resampled[-1:].expand(grid_frames - int(resampled.shape[0]), -1, -1, -1)
+        resampled = torch.cat([resampled, pad], dim=0)
+
+    with torch.no_grad():
+        video = vae.encode(resampled)
+    if video.ndim == 4:
+        video = video.unsqueeze(0)
+    video = video[:1]
+    if video.shape[2] > tokens:
+        video = video[:, :, :tokens]
+    return video
+
+
 def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None, *,
             manifest=None, take_index=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
@@ -70,6 +219,9 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                      or (height is not None and entry.get("latent_height") != height))):
             raise ValueError(f"H3 Timeline: memory source box {source + 1} has a different resolution; render it again")
         trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
+        speed = rules.clip_speed(timeline, source)
+        reverse = rules.clip_reverse(timeline, source)
+        retimed = reverse or speed != 1.0
         clamped_frame = frame
         if trim_in > 0 or trim_end < base_frames:
             clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
@@ -85,7 +237,46 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             record["layer"] = video
         if timeline.boxes[index].new_scene:
             record["new_scene"] = True
-        if whole:
+        if retimed:
+            context = int(entry.get("context_frames") or 0)
+            raw_base = 0 if (is_imported or not store.has_segment_latents(entry_dir, entry)) else context
+            entry_played = store.played_frames(entry)
+            effective_end = min(entry_played, trim_end) if trim_end < base_frames else entry_played
+            effective_trim_in = min(max(0, trim_in), max(0, effective_end - 1)) if effective_end > 0 else 0
+            trimmed_frames = max(0, effective_end - effective_trim_in)
+            visible = rules.retimed_frames(trimmed_frames, speed)
+            if whole:
+                delivered = min(MAX_REPLAY_FRAMES, max(1, visible))
+                out_start = max(0, visible - delivered)
+                grid_total = (5 if delivered <= 5
+                              else timing.GRID_STEP * -(-(delivered - 5) // timing.GRID_STEP) + 5)
+                tokens = timing.tokens_for_frames(grid_total)
+                src_indices = [
+                    raw_base + rules.retimed_source_frame(out_start + i, trimmed_frames, effective_trim_in, speed, reverse)
+                    for i in range(delivered)
+                ]
+                start_frame = min(src_indices) if src_indices else (raw_base + effective_trim_in)
+                record.update(frame=start_frame, tokens=tokens, frames=delivered, whole=True,
+                              new_scene=timeline.boxes[index].new_scene)
+            else:
+                win_len = min(5, max(1, visible))
+                clamped = max(effective_trim_in, min(int(frame), max(effective_trim_in, effective_end - 1)))
+                max_out = max(0, visible - win_len)
+                if reverse:
+                    out_start = min(max_out, max(0, int((effective_end - 1 - clamped) / speed)))
+                else:
+                    out_start = min(max_out, max(0, int((clamped - effective_trim_in) / speed)))
+                src_indices = [
+                    raw_base + rules.retimed_source_frame(out_start + i, trimmed_frames, effective_trim_in, speed, reverse)
+                    for i in range(win_len)
+                ]
+                record["frame"] = min(src_indices) if src_indices else (raw_base + effective_trim_in)
+            if reverse:
+                record["reverse"] = True
+            if speed != 1.0:
+                record["speed"] = speed
+            record["retime_window"] = [raw_base + effective_trim_in, raw_base + effective_end, out_start]
+        elif whole:
             # Cap silent-cut replay to a trailing phase-aligned window of the source clip's own played frames
             # (never replaying prior carried context_frames or an entire 124-209f video through Qwen3-VL + Veda).
             context = entry.get("context_frames", 0)
@@ -121,7 +312,10 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                           new_scene=timeline.boxes[index].new_scene)
         if not any(item["index"] == record["index"] and item["frame"] == record["frame"]
                    and item.get("whole", False) == record.get("whole", False)
-                   and item.get("layer") == record.get("layer") for item in result):
+                   and item.get("layer") == record.get("layer")
+                   and bool(item.get("reverse", False)) == bool(record.get("reverse", False))
+                   and float(item.get("speed", 1.0)) == float(record.get("speed", 1.0))
+                   for item in result):
             result.append(record)
     return result
 
@@ -152,7 +346,9 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
         else:
             entry = entries[record["index"]]
         is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
-        if is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
+        if _is_retimed_record(record):
+            video = _encode_retimed_window(entry_dir, entry, record, tokens, vae, width, height, is_imported)
+        elif is_imported or (not store.has_segment_latents(entry_dir, entry) and store.has_segment_media(entry_dir, entry)):
             if vae is None:
                 raise ValueError(
                     f"H3 Timeline: connect vae to load visual memory from imported clip {record['index']}"
@@ -228,7 +424,7 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
         full_video = record.get("frames") is not None or tokens > 2
         delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
         rel_indices = conditioning.sample_memory_indices(delivered, full_video)
-        raw_indices = [int(record["frame"]) + i for i in rel_indices]
+        raw_indices = _record_source_indices(record, entry, rel_indices)
         timestamps = [i / timing.FPS for i in rel_indices]
 
         # Tier 1: cached raw keyframes written by H3C_SaveSegment (<stem>_mem.zip).
