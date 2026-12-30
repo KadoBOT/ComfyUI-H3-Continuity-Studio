@@ -32,6 +32,8 @@ timeline = None
 track_output = None
 delivery = None
 nle_interchange = None
+subtitles = None
+continuous_decode = None
 
 _FALLBACK_SUBMODULES = (
     ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
@@ -47,9 +49,11 @@ _FALLBACK_SUBMODULES = (
     ("h3_continuity.scene_maps", "h3_continuity/scene_maps.py"),
     ("h3_continuity.still_scene", "h3_continuity/still_scene.py"),
     ("h3_continuity.dialogue", "h3_continuity/dialogue.py"),
+    ("h3_continuity.subtitles", "h3_continuity/subtitles.py"),
     ("h3_continuity.timeline", "h3_continuity/timeline.py"),
     ("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py"),
     ("h3_continuity.track_output", "h3_continuity/track_output.py"),
+    ("h3_continuity.continuous_decode", "h3_continuity/continuous_decode.py"),
 )
 
 
@@ -67,7 +71,7 @@ def _load_submodule(name: str, rel_path: str):
 
 
 def setUpModule():
-    global timeline, track_output, delivery, nle_interchange
+    global timeline, track_output, delivery, nle_interchange, subtitles, continuous_decode
     global _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
 
     _SAVED_SYS_MODULES = dict(sys.modules)
@@ -126,16 +130,59 @@ def setUpModule():
     sys.modules["h3_continuity.color"] = color_stub
     setattr(sys.modules["h3_continuity"], "color", color_stub)
 
-    subtitles_stub = types.ModuleType("h3_continuity.subtitles")
-    subtitles_stub.attach_subtitle_digest = lambda d, *a, **kw: d
-    sys.modules["h3_continuity.subtitles"] = subtitles_stub
-    setattr(sys.modules["h3_continuity"], "subtitles", subtitles_stub)
-
     ref_assets_stub = types.ModuleType("h3_continuity.reference_assets")
     ref_assets_stub.validate = lambda x: x
     ref_assets_stub.native_prompt = lambda tl, idx: ""
     sys.modules["h3_continuity.reference_assets"] = ref_assets_stub
     setattr(sys.modules["h3_continuity"], "reference_assets", ref_assets_stub)
+
+    # Minimal ComfyUI / sibling stubs required to import continuous_decode.py offline
+    for mod_name in (
+        "comfy",
+        "comfy.model_management",
+        "comfy_api",
+        "comfy_api.latest",
+        "comfy_api.latest._input_impl",
+        "comfy_api.latest._input_impl.video_types",
+    ):
+        if mod_name not in sys.modules:
+            sys.modules[mod_name] = types.ModuleType(mod_name)
+    comfy_io = types.SimpleNamespace(ComfyNode=object)
+    comfy_ui = types.SimpleNamespace()
+    sys.modules["comfy_api.latest"].io = comfy_io
+    sys.modules["comfy_api.latest"].ui = comfy_ui
+    sys.modules["comfy_api.latest._input_impl.video_types"].set_video_color_properties = lambda *a, **kw: None
+
+    for stub_name in (
+        "audio_halo",
+        "continuity_resolution",
+        "disk_cache",
+        "latents",
+        "validation",
+        "vram_fit",
+    ):
+        full_name = f"h3_continuity.{stub_name}"
+        if full_name not in sys.modules:
+            mod = types.ModuleType(full_name)
+            if stub_name == "audio_halo":
+                mod.DEFAULT_CORE_TICKS = 256
+                mod.DEFAULT_HALO_TICKS = 32
+                mod.AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
+            sys.modules[full_name] = mod
+            setattr(sys.modules["h3_continuity"], stub_name, mod)
+
+    interrupt_stub = types.ModuleType("h3_continuity.interrupt")
+    interrupt_stub.check_interrupted = lambda *a, **kw: None
+    sys.modules["h3_continuity.interrupt"] = interrupt_stub
+    setattr(sys.modules["h3_continuity"], "interrupt", interrupt_stub)
+
+    nodes_stub = types.ModuleType("h3_continuity.nodes")
+    nodes_stub.CATEGORY = "H3 Continuity"
+    nodes_stub.SegmentType = object
+    nodes_stub.sequence_read_lock = lambda *a, **kw: None
+    nodes_stub.sequences_root = lambda *a, **kw: ""
+    sys.modules["h3_continuity.nodes"] = nodes_stub
+    setattr(sys.modules["h3_continuity"], "nodes", nodes_stub)
 
     for name, rel in _FALLBACK_SUBMODULES:
         _load_submodule(name, rel)
@@ -144,6 +191,8 @@ def setUpModule():
     track_output = sys.modules["h3_continuity.track_output"]
     delivery = sys.modules["h3_continuity.delivery"]
     nle_interchange = sys.modules["h3_continuity.nle_interchange"]
+    subtitles = sys.modules["h3_continuity.subtitles"]
+    continuous_decode = sys.modules["h3_continuity.continuous_decode"]
 
 
 def tearDownModule():
@@ -609,6 +658,154 @@ class ClipDisableBackendTests(unittest.TestCase):
         parts = nle_interchange._build_multitrack_coverage_parts(tl, box_assets, projector)
         covered_boxes = {c["box"] for p in parts for c in p.get("coverage", ())}
         self.assertEqual(covered_boxes, {"v1"})
+
+    def test_continuous_decode_non_latent_constructs_warns_on_disabled_clips(self):
+        base_doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "Continuous preflight disable check",
+            "boxes": [
+                {"id": "c1", "frames": 24, "prompt": "A", "seed": 1},
+                {"id": "c2", "frames": 24, "prompt": "B", "seed": 2},
+                {"id": "c3", "frames": 24, "prompt": "C", "seed": 3},
+            ],
+        }
+        entries_all = [
+            {"index": 1, "timeline": {"box": "c1"}},
+            {"index": 2, "timeline": {"box": "c2"}},
+            {"index": 3, "timeline": {"box": "c3"}},
+        ]
+        tl_enabled = timeline.parse(json.dumps(base_doc))
+        self.assertEqual(
+            continuous_decode._timeline_non_latent_constructs(tl_enabled, entries_all),
+            [],
+        )
+
+        disabled_doc = json.loads(json.dumps(base_doc))
+        disabled_doc["boxes"][1]["disabled"] = True
+        tl_disabled = timeline.parse(json.dumps(disabled_doc))
+
+        # Selecting a range containing the disabled clip reports "disabled"
+        constructs = continuous_decode._timeline_non_latent_constructs(tl_disabled, entries_all)
+        self.assertIn("disabled", constructs)
+
+        warnings = continuous_decode._non_latent_constructs(
+            {}, parsed_timeline=tl_disabled, entries=entries_all
+        )
+        self.assertEqual(warnings, ["disabled"])
+        notes = continuous_decode._collect_transparency_notes(
+            {}, entries_all, scenes=[], parsed_timeline=tl_disabled
+        )
+        self.assertTrue(any("disabled" in n for n in notes))
+
+        # Selecting only enabled clips outside the disabled clip does not warn
+        entries_c1_only = [{"index": 1, "timeline": {"box": "c1"}}]
+        self.assertEqual(
+            continuous_decode._timeline_non_latent_constructs(tl_disabled, entries_c1_only),
+            [],
+        )
+
+    def test_subtitles_single_track_skips_insert_bridges_adjacent_to_disabled_clips(self):
+        base_doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "join-bridges-1"],
+            "prompt": "Single-track subtitles bridge sync",
+            "boxes": [
+                {"id": "c1", "frames": 22, "prompt": "A", "seed": 1},
+                {"id": "c2", "frames": 22, "cut": True, "prompt": "B", "seed": 2},
+                {"id": "c3", "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "insert", "frames": 12, "seed": 7, "prompt": "BridgeToC2"},
+                {"before": "c3", "mode": "insert", "frames": 12, "seed": 8, "prompt": "BridgeToC3"},
+            ],
+            "timed_text": {
+                "version": 1,
+                "source_name": "subs.srt",
+                "source_sha256": "a" * 64,
+                "enabled": True,
+                "audio_slot": "audio1",
+                "sync_audio": False,
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 3.0,
+                "direction": "",
+                "cues": [
+                    {"id": "cue3", "start": 2.0, "end": 2.5, "text": "Third shot line"},
+                ],
+            },
+        }
+        tl_enabled = timeline.parse(json.dumps(base_doc))
+        spans_enabled = subtitles._output_spans(tl_enabled)
+        self.assertEqual([s["bridgeId"] for s in spans_enabled if s.get("bridgeId")], ["c2", "c3"])
+        self.assertEqual(spans_enabled[-1]["outputEnd"], 90)
+        cues_enabled = subtitles.collect_cues(tl_enabled, source="timed_text")
+        # Both 12f bridges (+1.0s total at 24fps) shift [2.0, 2.5] -> [3.0, 3.5]
+        self.assertAlmostEqual(cues_enabled[0]["start"], 3.0, places=3)
+        self.assertAlmostEqual(cues_enabled[0]["end"], 3.5, places=3)
+
+        disabled_doc = json.loads(json.dumps(base_doc))
+        disabled_doc["boxes"][1]["disabled"] = True
+        tl_disabled = timeline.parse(json.dumps(disabled_doc))
+        spans_disabled = subtitles._output_spans(tl_disabled)
+        self.assertEqual([s["bridgeId"] for s in spans_disabled if s.get("bridgeId")], [])
+        self.assertEqual(spans_disabled[-1]["outputEnd"], 66)
+        cues_disabled = subtitles.collect_cues(tl_disabled, source="timed_text")
+        # Skipped bridges must not shift cue timestamps on c3
+        self.assertAlmostEqual(cues_disabled[0]["start"], 2.0, places=3)
+        self.assertAlmostEqual(cues_disabled[0]["end"], 2.5, places=3)
+
+    def test_subtitles_output_parts_excludes_disabled_clips_and_reveals_lower_track(self):
+        # Single-track: disabled clip emits empty coverage gap
+        single_doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "Single-track disabled gap",
+            "boxes": [
+                {"id": "c1", "frames": 22, "prompt": "A", "seed": 1},
+                {"id": "c2", "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                {"id": "c3", "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+            ],
+        }
+        tl_single = timeline.parse(json.dumps(single_doc))
+        bp_single = subtitles._box_placements(tl_single)
+        spans_single = subtitles._output_spans(tl_single)
+        parts_single = subtitles._output_parts(tl_single, bp_single, spans_single)
+        self.assertEqual(
+            [(p["frames"], [c["box"] for c in p["coverage"]]) for p in parts_single],
+            [(22, ["c1"]), (22, []), (22, ["c3"])],
+        )
+
+        # Multi-track: disabled V2 overlay reveals V1 underneath
+        mt_doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "prompt": "Multi-track disabled overlay",
+            "tracks": [
+                {"id": "t1", "type": "video", "name": "V1"},
+                {"id": "t2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {"id": "v1", "track": "t1", "start": 0, "frames": 39, "prompt": "Main", "seed": 1},
+                {"id": "v2", "track": "t2", "start": 12, "frames": 12, "prompt": "Overlay", "seed": 2, "disabled": True},
+            ],
+        }
+        tl_mt = timeline.parse(json.dumps(mt_doc))
+        bp_mt = subtitles._box_placements(tl_mt)
+        spans_mt = subtitles._output_spans(tl_mt)
+        parts_mt = subtitles._output_parts(tl_mt, bp_mt, spans_mt)
+        self.assertEqual(
+            [(p["frames"], [c["box"] for c in p["coverage"]]) for p in parts_mt],
+            [(39, ["v1"])],
+        )
+
+        # Also works when placements omit the "disabled" key (falls back to timeline.disabled)
+        bp_mt_stripped = [{k: v for k, v in p.items() if k != "disabled"} for p in bp_mt]
+        parts_mt_stripped = subtitles._output_parts(tl_mt, bp_mt_stripped, spans_mt)
+        self.assertEqual(
+            [(p["frames"], [c["box"] for c in p["coverage"]]) for p in parts_mt_stripped],
+            [(39, ["v1"])],
+        )
 
 
 if __name__ == "__main__":

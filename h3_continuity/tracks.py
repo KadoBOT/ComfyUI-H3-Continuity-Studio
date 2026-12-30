@@ -82,7 +82,6 @@ def _clip_disabled(parsed, index):
 
 def document(parsed):
     """Validated frame layout for consumers that own a parsed Timeline rather than its raw JSON."""
-    from . import timeline as rules
     if parsed.tracks is not None:
         boxes = [
             dict(
@@ -95,6 +94,7 @@ def document(parsed):
             for i, b in enumerate(parsed.boxes)
         ]
         return dict(tracks=parsed.tracks, boxes=boxes, bridges=parsed.all_bridges, overlap_switches=parsed.overlap_switches)
+    from . import timeline as rules
     cursor = 0
     boxes = []
     for i, b in enumerate(parsed.boxes):
