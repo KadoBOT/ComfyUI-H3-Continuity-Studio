@@ -2003,11 +2003,14 @@ def main(argv: list[str] | None = None) -> int:
         packaging_requested=bool(args.package),
     )
 
+    from tools.training.package import sha256_file
+
     results_path = out_dir / f"{recipe.name}_results.json"
     results = _sanitize_json_value(
         {
             "recipe": recipe.name,
             "artifact": str(out_path),
+            "sha256": sha256_file(out_path),
             "dataset": dataset_summary,
             "runtime_plan": dataclasses.asdict(plan),
             "hardware": collect_hardware_telemetry(),
@@ -2045,7 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.package:
         from tools.training.package import package_artifact
 
-        package_artifact(recipe, out_path, metrics=results["metrics"], copy_to_weights_dir=(recipe.storage == "bundled"))
+        package_artifact(recipe, out_path, metrics=results, copy_to_weights_dir=(recipe.storage == "bundled"))
 
     print(json.dumps(results, indent=2, allow_nan=False))
     return 0
