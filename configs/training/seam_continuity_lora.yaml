@@ -14,6 +14,7 @@ artifact:
   compatible_nodes:
     - H3C_ContinuationModel
     - H3C_ClipLoraRouter
+    - H3C_LearnedContinuity
 
 base_checkpoints:
   dit: Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors

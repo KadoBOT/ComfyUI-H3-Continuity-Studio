@@ -125,6 +125,85 @@ with sync_playwright() as p:
     assert overflow <= 0, f'Unexpected horizontal overflow on mobile: {overflow}px'
     assert page.locator('.h3cx-tools-wrap').is_hidden()
 
+    # Restore desktop for RC.1 capability gating + deduplication + WCAG 2.2 SC 2.1.4 shortcutMode checks
+    page.set_viewport_size(dict(width=1440, height=900))
+    page.wait_for_timeout(100)
+
+    # 6. Top bar deduplication: no duplicate Export NLE button, no duplicate command palette button
+    bar_dupes = page.evaluate("""() => ({
+      exportNleCount: document.querySelectorAll('.h3cx-bar .h3cx-export-nle-btn, .h3cx-bar [title*="Export NLE"]').length,
+      cmdPaletteCount: document.querySelectorAll('.h3cx-bar .h3cx-cmd-palette-btn').length,
+      shortcutsBtnCount: document.querySelectorAll('.h3cx-bar .h3cx-shortcuts-button').length,
+    })""")
+    assert bar_dupes == {'exportNleCount': 0, 'cmdPaletteCount': 0, 'shortcutsBtnCount': 1}, bar_dupes
+
+    # 7. Consolidated transport Capture button gated strictly on hasVideo (disabled when unrendered)
+    page.evaluate("""() => {
+      editor.setStatus({ ok: true, boxes: editor.state.boxes.map((b) => ({ id: b.id, status: 'pending' })) });
+      studio.refresh();
+    }""")
+    page.wait_for_timeout(60)
+    assert page.evaluate('Boolean(studio.transport?.frameCaptureButton?.disabled)') is True, (
+        'Capture button must be disabled on unrendered timeline'
+    )
+    # Match Frame works even when video isn't rendered if clips exist
+    assert page.evaluate('typeof studio.runMatchFrame === "function"') is True
+
+    # 8. WCAG 2.2 SC 2.1.4: shortcutMode="off" disables ALL single-char RC.1 hotkeys;
+    #    shortcutMode="modifier" requires Alt+Shift (preserving #536 Alt+Shift+P prevMarker!)
+    page.evaluate("""() => {
+      studio.setShortcutMode('off', { announce: false });
+      editor.select(0);
+      editor.setPlayhead(24);
+      studio.syncTransport();
+      studio.root.focus();
+    }""")
+    for key_evt in ('.', ',', '<', '>', '[', ']', 'p', 'f', 'F', 'd'):
+        page.keyboard.press(key_evt)
+    page.wait_for_timeout(60)
+    off_state = page.evaluate("""() => ({
+      playhead: editor.playheadFrame,
+      disabled0: Boolean(editor.state.boxes[0]?.disabled),
+      popoverOpen: Boolean(document.querySelector('.h3cfc-popover')),
+      shortcutsOpen: Boolean(studio.shortcutsModal?.isOpen),
+    })""")
+    assert off_state == {'playhead': 24, 'disabled0': False, 'popoverOpen': False, 'shortcutsOpen': False}, (
+        f'shortcutMode="off" leaked a character shortcut: {off_state}'
+    )
+
+    # Ctrl+/ still opens unified Shortcuts/Command Palette even when shortcutMode === 'off'
+    page.keyboard.press('Control+/')
+    page.wait_for_timeout(80)
+    assert page.evaluate('Boolean(studio.shortcutsModal?.isOpen)') is True, 'Ctrl+/ must open unified shortcuts modal in off mode'
+    page.keyboard.press('Escape')
+    page.wait_for_timeout(60)
+    assert page.evaluate('Boolean(studio.shortcutsModal?.isOpen)') is False
+
+    # shortcutMode="modifier": bare single-char keys do NOT fire, Alt+Shift+D toggles #533 clip disable
+    page.evaluate("""() => {
+      studio.setShortcutMode('modifier', { announce: false });
+      editor.select(0);
+      editor.setPlayhead(24);
+      studio.root.focus();
+    }""")
+    for key_evt in ('.', ',', 'p', 'd', 'f'):
+        page.keyboard.press(key_evt)
+    page.wait_for_timeout(60)
+    assert page.evaluate('Boolean(editor.state.boxes[0]?.disabled)') is False, 'Bare D must not toggle disable in modifier mode'
+    assert page.evaluate('editor.playheadFrame') == 24, 'Bare ,/. must not step playhead in modifier mode'
+    page.keyboard.press('Alt+Shift+D')
+    page.wait_for_timeout(60)
+    assert page.evaluate('Boolean(editor.state.boxes[0]?.disabled)') is True, 'Alt+Shift+D must toggle #533 clip disable in modifier mode'
+    # Restore enabled state & single mode
+    page.keyboard.press('Alt+Shift+D')
+    page.evaluate("studio.setShortcutMode('single', { announce: false })")
+    page.wait_for_timeout(40)
+    assert page.evaluate('Boolean(editor.state.boxes[0]?.disabled)') is False
+
     assert not errors, errors
-    print(json.dumps(dict(starter='pass', tools_menu='pass', still_opt_in='pass', promotion='pass', mobile_overflow=overflow, errors=errors)))
+    print(json.dumps(dict(
+        starter='pass', tools_menu='pass', still_opt_in='pass', promotion='pass',
+        mobile_overflow=overflow, bar_dedup='pass', capture_gating='pass', sc214_shortcut_modes='pass',
+        errors=errors,
+    )))
     browser.close()

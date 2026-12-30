@@ -391,6 +391,198 @@ def audit_reference_switches(page, axe: Axe) -> dict:
     return metrics
 
 
+def audit_inspector_overflow_and_mobile_bar(page) -> dict:
+    """Verify Clip Inspector 0px overflow & Delete visibility at 1440x1000 & 1280x800,
+    plus clean 2-item mobile header at 430x932 and projectActions->paneToggles ordering."""
+    results = {}
+    # Confirm duplicate Inspect seam button is removed from clipActions and return inspector to Clip view
+    page.evaluate("window.studio.inspect({ kind: 'clip', box: window.editor.box()?.id, reveal: true }); window.editor.setTab('prompt'); window.studio.refresh();")
+    page.wait_for_selector(".h3ct-clip-actions", state="visible")
+    assert page.evaluate('window.editor.inspectSeamButton === undefined || window.editor.inspectSeamButton === null'), (
+        'Duplicate inspectSeamButton must not exist on Clip Inspector clipActions'
+    )
+    for width, height in ((1440, 1000), (1280, 800)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(120)
+        metrics = page.evaluate(
+            """() => {
+                const insp = document.querySelector('.h3cx-inspector');
+                const actions = document.querySelector('.h3ct-clip-actions');
+                const delBtn = actions?.querySelector('button[aria-label*="Delete"], button[title*="Delete"], button:last-of-type');
+                const ir = insp?.getBoundingClientRect();
+                const dr = delBtn?.getBoundingClientRect();
+                return {
+                    inspectorOverflow: insp ? Math.max(0, insp.scrollWidth - insp.clientWidth) : -1,
+                    actionsOverflow: actions ? Math.max(0, actions.scrollWidth - actions.clientWidth) : -1,
+                    deleteVisible: Boolean(dr && ir && dr.width > 0 && dr.right <= ir.right + 1.5),
+                    deleteRight: dr ? Number(dr.right.toFixed(1)) : null,
+                    inspectorRight: ir ? Number(ir.right.toFixed(1)) : null,
+                };
+            }"""
+        )
+        assert metrics["inspectorOverflow"] == 0, f"Clip Inspector horizontal overflow at {width}x{height}: {metrics}"
+        assert metrics["actionsOverflow"] == 0, f"Clip actions horizontal overflow at {width}x{height}: {metrics}"
+        assert metrics["deleteVisible"] is True, f"Delete button clipped at {width}x{height}: {metrics}"
+        results[f"desktop_{width}x{height}"] = metrics
+
+    # Verify desktop bar ordering: projectActions precedes paneToggles
+    bar_order = page.evaluate(
+        """() => {
+            const pa = document.querySelector('.h3cx-project-actions');
+            const pt = document.querySelector('.h3cx-pane-toggles');
+            return Boolean(pa && pt && (pa.compareDocumentPosition(pt) & Node.DOCUMENT_POSITION_FOLLOWING));
+        }"""
+    )
+    assert bar_order is True, "Expected .h3cx-project-actions before .h3cx-pane-toggles on desktop"
+
+    # Mobile 430x932: clean 2-item header (Close, Title) + 0px horizontal overflow
+    page.set_viewport_size({"width": 430, "height": 932})
+    page.wait_for_timeout(120)
+    mobile = page.evaluate(
+        """() => {
+            const bar = document.querySelector('.h3cx-bar');
+            const visibleChildren = bar
+                ? [...bar.children].filter((c) => {
+                    if (c.hidden) return false;
+                    const s = getComputedStyle(c);
+                    if (s.display === 'none' || s.visibility === 'hidden') return false;
+                    const r = c.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                  })
+                : [];
+            return {
+                docOverflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+                visibleCount: visibleChildren.length,
+                visibleClasses: visibleChildren.map((c) => c.className || c.tagName),
+            };
+        }"""
+    )
+    assert mobile["docOverflow"] == 0, f"Mobile 430x932 overflow: {mobile}"
+    assert mobile["visibleCount"] == 2, f"Expected clean 2-item mobile header (Close + Title), got: {mobile}"
+    results["mobile_430x932"] = mobile
+
+    # Restore desktop viewport and confirm bar order stays preserved across resize
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.wait_for_timeout(120)
+    bar_order_after = page.evaluate(
+        """() => {
+            const pa = document.querySelector('.h3cx-project-actions');
+            const pt = document.querySelector('.h3cx-pane-toggles');
+            return Boolean(pa && pt && (pa.compareDocumentPosition(pt) & Node.DOCUMENT_POSITION_FOLLOWING));
+        }"""
+    )
+    assert bar_order_after is True, "Bar ordering projectActions -> paneToggles broke after mobile round-trip"
+    return results
+
+
+def audit_rc1_targets(page, axe: Axe) -> dict:
+    """Verify >= 24x24px target sizes & axe-core target-size on consolidated RC.1 modals and badges."""
+    out = {}
+
+    # 1. TakeCompareModal stars >= 24x24px with >= 4px gap & zero axe target-size violations
+    page.evaluate(
+        """async () => {
+            const { TakeCompareModal } = await import('/web/h3c_take_compare.mjs');
+            const part = {
+                in_use: { folder: 'in_use', seed: 101, created: '2026-01-01T00:00:00Z', usable: true, rating: 3, video: { filename: 'a.mp4', subfolder: 'h3_continuity', type: 'output' } },
+                takes: [{ folder: 'takes/t1', seed: 202, created: '2026-01-02T00:00:00Z', usable: true, rating: 4, video: { filename: 'b.mp4', subfolder: 'h3_continuity', type: 'output' } }],
+            };
+            const sec = { panel: { editor: window.editor, list: { box: 'a1', found: { box: part } } }, kind: 'box', drawnPart: part };
+            window.__rc1Tc = new TakeCompareModal(sec, { mount: document.body, part });
+            window.__rc1Tc.open();
+        }"""
+    )
+    page.wait_for_selector("dialog.h3ctcmp-dialog[open]", state="visible")
+    page.wait_for_timeout(100)
+    tc_metrics = page.evaluate(
+        """() => {
+            const stars = [...document.querySelectorAll('dialog.h3ctcmp-dialog .h3ctcmp-star')].map((el) => {
+                const r = el.getBoundingClientRect();
+                return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
+            });
+            return { count: stars.length, stars };
+        }"""
+    )
+    assert tc_metrics["count"] >= 10, tc_metrics
+    for st in tc_metrics["stars"]:
+        assert st["width"] >= MIN_TARGET_PX - 0.1 and st["height"] >= MIN_TARGET_PX - 0.1, f"TakeCompare star < 24px: {st}"
+    gap_0_1 = rect_gap(tc_metrics["stars"][0], tc_metrics["stars"][1])
+    assert gap_0_1 >= MIN_GAP_PX - 0.2, f"TakeCompare star gap {gap_0_1:.2f}px < {MIN_GAP_PX}px"
+    tc_viol = run_target_size_axe(axe, page, "dialog.h3ctcmp-dialog")
+    assert not tc_viol, f"TakeCompareModal axe target-size violations: {json.dumps(tc_viol, indent=2)}"
+    page.evaluate("window.__rc1Tc?.close?.()")
+    page.wait_for_timeout(60)
+    out["take_compare_stars"] = {"count": tc_metrics["count"], "minWidth": min(s["width"] for s in tc_metrics["stars"]), "gap": round(gap_0_1, 2)}
+
+    # 2. SeamInspectorModal wipe range slider >= 24px height & zero axe target-size violations
+    page.evaluate(
+        """async () => {
+            const { SeamInspectorModal } = await import('/web/h3c_seam_inspector.mjs');
+            const mk = (v) => ({ width: 16, height: 16, data: new Uint8ClampedArray(16 * 16 * 4).fill(v) });
+            window.__rc1Seam = new SeamInspectorModal(window.editor, { mount: document.body, frameLoader: async () => mk(140) });
+            window.__rc1Seam.open({ index: 1 });
+        }"""
+    )
+    page.wait_for_selector("dialog.h3csi-dialog[open]", state="visible")
+    page.wait_for_timeout(120)
+    wipe_rect = page.evaluate(
+        """() => {
+            const el = document.querySelector('dialog.h3csi-dialog .h3csi-wipe-range, dialog.h3csi-dialog input[type="range"]');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
+        }"""
+    )
+    assert wipe_rect is not None and wipe_rect["height"] >= MIN_TARGET_PX - 0.1, f"SeamInspector wipe slider < 24px height: {wipe_rect}"
+    seam_viol = run_target_size_axe(axe, page, "dialog.h3csi-dialog")
+    assert not seam_viol, f"SeamInspectorModal axe target-size violations: {json.dumps(seam_viol, indent=2)}"
+    page.evaluate("window.__rc1Seam?.close?.()")
+    page.wait_for_timeout(60)
+    out["seam_wipe_slider"] = wipe_rect
+
+    # 3. RoughCutAdvisor .h3crc-pad-input >= 24px height
+    page.evaluate(
+        """async () => {
+            const { openRoughCutAdvisorModal } = await import('/web/h3c_rough_cut_advisor.mjs');
+            window.__rc1Rough = openRoughCutAdvisorModal({ editor: window.editor, mount: document.body });
+        }"""
+    )
+    page.wait_for_selector("dialog.h3crc-dialog[open]", state="visible")
+    page.wait_for_timeout(80)
+    pad_rect = page.evaluate(
+        """() => {
+            const el = document.querySelector('dialog.h3crc-dialog .h3crc-pad-input');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { width: Number(r.width.toFixed(2)), height: Number(r.height.toFixed(2)) };
+        }"""
+    )
+    assert pad_rect is not None and pad_rect["height"] >= MIN_TARGET_PX - 0.1, f"RoughCut pad input < 24px: {pad_rect}"
+    page.evaluate("window.__rc1Rough?.close?.()")
+    page.wait_for_timeout(60)
+    out["rough_cut_pad_input"] = pad_rect
+
+    # 4. Expanded Timeline join pills have AT MOST ONE .h3cet-join-dot (no duplicate dot)
+    page.evaluate("window.studio.setTimelineExpanded(true)")
+    page.wait_for_selector(".h3cet-root", state="visible")
+    page.wait_for_timeout(140)
+    join_dots = page.evaluate(
+        """() => {
+            const pills = [...document.querySelectorAll('.h3cet-join-pill')];
+            return pills.map((p) => ({
+                text: p.textContent?.trim() || '',
+                dotCount: p.querySelectorAll('.h3cet-join-dot, .h3c-cont-dot').length,
+            }));
+        }"""
+    )
+    for item in join_dots:
+        assert item["dotCount"] <= 1, f"Duplicate continuity dot on Expanded Timeline join pill: {item}"
+    page.evaluate("window.studio.setTimelineExpanded(false)")
+    page.wait_for_timeout(80)
+    out["expanded_join_pills"] = join_dots
+    return out
+
+
 def main() -> None:
     exe = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
     if not exe and Path("/usr/bin/google-chrome").is_file():
@@ -417,6 +609,8 @@ def main() -> None:
         cam = audit_camera_picker(page, axe)
         patch = audit_patch_inspector(page, axe)
         refs = audit_reference_switches(page, axe)
+        layout_audit = audit_inspector_overflow_and_mobile_bar(page)
+        rc1_targets = audit_rc1_targets(page, axe)
 
         assert not errors, f"Uncaught page errors: {errors}"
         browser.close()
@@ -434,6 +628,8 @@ def main() -> None:
                     "renderBtn": patch["renderBtn"],
                 },
                 "reference_switches": refs,
+                "layout_and_mobile": layout_audit,
+                "rc1_targets": rc1_targets,
             },
             indent=2,
         )
