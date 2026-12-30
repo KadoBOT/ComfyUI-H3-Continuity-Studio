@@ -1401,5 +1401,245 @@ class ProtectionSamplingTest(unittest.TestCase):
             self.assertEqual(digest_spy.call_count, 1)
             self.assertFalse(receipt.accepted)
 
+    def test_tail_noise_aug_preserves_scoped_seam_lora_in_both_wrapper_orders_and_windows(self):
+        import tempfile
+        from pathlib import Path
+        from safetensors.torch import save_file
+        from h3_continuity import learned_continuity as lc
+
+        hidden_dim = 16
+
+        class _MockAttn(torch.nn.Module):
+            def __init__(self, dim):
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(dim, dim, bias=False)
+                self.out_proj = torch.nn.Linear(dim, dim, bias=False)
+
+        class _MockBlock(torch.nn.Module):
+            def __init__(self, dim):
+                super().__init__()
+                self.attn = _MockAttn(dim)
+
+        class _MockDM(torch.nn.Module):
+            def __init__(self, num_blocks, dim):
+                super().__init__()
+                self.patch_size = (1, 2, 2)
+                self.blocks = torch.nn.ModuleList([_MockBlock(dim) for _ in range(num_blocks)])
+                self.seen = []
+
+            def forward(self, x, timestep, context, transformer_options=None,
+                        minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
+                v_in = x[0]
+                t_tok = int(v_in.shape[2])
+                frame_rows = 4
+                va = 2
+                vb = va + t_tok * frame_rows
+                seq_len = vb
+                if transformer_options is not None and 'minimax_h3_layout' not in transformer_options:
+                    transformer_options['minimax_h3_layout'] = types.SimpleNamespace(
+                        segments=((0, va, 'text'), (va, vb, 'video')),
+                        signature=(1, t_tok, 2, 2),
+                        seq_len=seq_len,
+                    )
+                self.seen.append((
+                    v_in.clone(),
+                    denoise_mask.clone() if denoise_mask is not None else None,
+                    dict(transformer_options) if isinstance(transformer_options, dict) else transformer_options,
+                ))
+                # Deterministically project video latent into [seq_len, hidden_dim] so LoRA hooks run on real tensors.
+                h = torch.zeros(seq_len, hidden_dim, dtype=torch.float32)
+                h[va:vb] = v_in[0, :hidden_dim, :, :2, :2].permute(1, 2, 3, 0).reshape(t_tok * frame_rows, hidden_dim)
+                for b_idx in lc.SEAM_LORA_BLOCKS:
+                    blk = self.blocks[b_idx]
+                    h = h + blk.attn.out_proj(blk.attn.qkv_proj(h))
+                return h
+
+        def _make_patcher_with_dm(seed=701):
+            torch.manual_seed(seed)
+            dm = _MockDM(max(lc.SEAM_LORA_BLOCKS) + 1, hidden_dim)
+            for p in dm.parameters():
+                torch.nn.init.normal_(p, mean=0.0, std=0.05)
+            dm.requires_grad_(False)
+            dm.eval()
+            base = patcher()
+            base.model.diffusion_model = dm
+            return base, dm
+
+        def _invoke_dm_wrappers(patched_model, v_in, a_in, sigma_v, dmask, t_opts):
+            dm_wrappers = pe.get_all_wrappers(
+                pe.WrappersMP.DIFFUSION_MODEL, patched_model.model_options, is_model_options=True
+            )
+            dm_exec = pe.WrapperExecutor.new_executor(
+                lambda x_pair, ts, ctx, to, **kw: patched_model.model.diffusion_model(
+                    x_pair, ts, ctx, transformer_options=to, **kw
+                ),
+                dm_wrappers,
+            )
+            return dm_exec.execute(
+                [v_in.clone(), a_in.clone()],
+                torch.tensor([sigma_v * 1000.0]),
+                None,
+                t_opts,
+                denoise_mask=dmask,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            torch.manual_seed(702)
+            lora_path = Path(tmp) / 'tiny_seam_lora.safetensors'
+            lora_sd = {}
+            for b_idx in lc.SEAM_LORA_BLOCKS:
+                for proj in ('qkv_proj', 'out_proj'):
+                    prefix = f'diffusion_model.blocks.{b_idx}.attn.{proj}'
+                    lora_sd[f'{prefix}.lora_down.weight'] = torch.randn(lc.SEAM_LORA_RANK, hidden_dim) * 0.25
+                    lora_sd[f'{prefix}.lora_up.weight'] = torch.randn(hidden_dim, lc.SEAM_LORA_RANK) * 0.25
+                    lora_sd[f'{prefix}.alpha'] = torch.tensor(float(lc.SEAM_LORA_RANK))
+            save_file(lora_sd, str(lora_path))
+
+            # Unwindowed continuation: prefix_steps = 12, tail_noise_aug = 0.10, low sigma_v = 0.25
+            # -> tail_noise_aug_schedule(12, 0.10)[0] == 0.18 -> eff_mask[:, :, 0] == 0.72 >= 0.5.
+            torch.manual_seed(703)
+            latent, segment, front = carried()
+            prepared, originals = protection.prepare_latent(latent, segment, front)
+            descriptor = dict(method=protection.METHOD, source_stamp=[1, 2])
+            v_in, a_in = prepared['samples'].tensors
+            t_tok = int(v_in.shape[2])
+            dmask = torch.ones(1, 1, t_tok, int(v_in.shape[3]), int(v_in.shape[4]))
+            dmask[:, :, :int(originals.shape[2])] = 0.0
+            low_sigma = 0.25
+
+            # Baseline: protection only (no LoRA) to verify non-zero LoRA contribution on the same v_mod/eff_mask.
+            base_ref, dm_ref = _make_patcher_with_dm(seed=701)
+            with mock.patch.object(protection, '_current_source'):
+                prot_only, receipt_only = protection.patch_model(
+                    base_ref, prepared, segment, originals, front, descriptor, tail_noise_aug=0.10
+                )
+            receipt_only.schedule = [1.0, low_sigma, 0.0]
+            with torch.no_grad():
+                caller_opts_ref = {'sample_sigmas': torch.tensor([1.0, low_sigma, 0.0])}
+                out_no_lora = _invoke_dm_wrappers(prot_only, v_in, a_in, low_sigma, dmask, caller_opts_ref)
+            self.assertEqual(receipt_only.tail_noise_calls, 1)
+            seen_v_ref, seen_m_ref, _ = dm_ref.seen[-1]
+            self.assertGreaterEqual(float(seen_m_ref[:, :, 0].min().item()), 0.5)
+            self.assertFalse(torch.equal(seen_v_ref, v_in))
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, caller_opts_ref)
+
+            # Order 1: H3C_ContinuityProtection BEFORE apply_seam_continuity_lora(..., seam_scoped=True).
+            base_1, dm_1 = _make_patcher_with_dm(seed=701)
+            with mock.patch.object(protection, '_current_source'):
+                prot_first, receipt_1 = protection.patch_model(
+                    base_1, prepared, segment, originals, front, descriptor, tail_noise_aug=0.10
+                )
+            prot_then_lora = lc.apply_seam_continuity_lora(
+                prot_first, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            receipt_1.schedule = [1.0, low_sigma, 0.0]
+            caller_opts_1 = {'sample_sigmas': torch.tensor([1.0, low_sigma, 0.0])}
+            with torch.no_grad():
+                out_prot_first = _invoke_dm_wrappers(prot_then_lora, v_in, a_in, low_sigma, dmask, caller_opts_1)
+            self.assertEqual(receipt_1.tail_noise_calls, 1)
+            seen_v_1, seen_m_1, _ = dm_1.seen[-1]
+            self.assertTrue(torch.equal(seen_v_1, seen_v_ref))
+            self.assertTrue(torch.equal(seen_m_1, seen_m_ref))
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, caller_opts_1)
+            self.assertNotIn('minimax_h3_layout', caller_opts_1)
+            self.assertGreater(float((out_prot_first - out_no_lora).abs().max().item()), 1e-4)
+
+            # Order 2 (reversed): apply_seam_continuity_lora(..., seam_scoped=True) BEFORE H3C_ContinuityProtection.
+            base_2, dm_2 = _make_patcher_with_dm(seed=701)
+            lora_first = lc.apply_seam_continuity_lora(
+                base_2, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            with mock.patch.object(protection, '_current_source'):
+                lora_then_prot, receipt_2 = protection.patch_model(
+                    lora_first, prepared, segment, originals, front, descriptor, tail_noise_aug=0.10
+                )
+            receipt_2.schedule = [1.0, low_sigma, 0.0]
+            caller_opts_2 = {'sample_sigmas': torch.tensor([1.0, low_sigma, 0.0])}
+            with torch.no_grad():
+                out_lora_first = _invoke_dm_wrappers(lora_then_prot, v_in, a_in, low_sigma, dmask, caller_opts_2)
+            self.assertEqual(receipt_2.tail_noise_calls, 1)
+            seen_v_2, seen_m_2, _ = dm_2.seen[-1]
+            self.assertTrue(torch.equal(seen_v_2, seen_v_ref))
+            self.assertTrue(torch.equal(seen_m_2, seen_m_ref))
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, caller_opts_2)
+            self.assertNotIn('minimax_h3_layout', caller_opts_2)
+            self.assertTrue(torch.allclose(out_prot_first, out_lora_first, atol=1e-6))
+
+            # Windowed sampling: context_window present in transformer_options.
+            torch.manual_seed(704)
+            long_lat, long_seg, long_front = self._carried_long(total_frames=413, context=39)
+            long_prep, long_orig = protection.prepare_latent(long_lat, long_seg, long_front)
+            full_v, full_a = long_prep['samples'].tensors
+            full_dmask = torch.ones(1, 1, int(full_v.shape[2]), int(full_v.shape[3]), int(full_v.shape[4]))
+            full_dmask[:, :, :int(long_orig.shape[2])] = 0.0  # 12 prefix tokens
+
+            base_w_ref, _ = _make_patcher_with_dm(seed=701)
+            base_w_ref.model_options['context_handler'] = object()
+            with mock.patch.object(protection, '_current_source'):
+                prot_w_only, rec_w_only = protection.patch_model(
+                    base_w_ref, long_prep, long_seg, long_orig, long_front, descriptor,
+                    tail_noise_aug=0.10, windowed=True,
+                )
+            rec_w_only.schedule = [1.0, 0.25, 0.04, 0.0]
+
+            base_w, dm_w = _make_patcher_with_dm(seed=701)
+            base_w.model_options['context_handler'] = object()
+            with mock.patch.object(protection, '_current_source'):
+                prot_w, rec_w = protection.patch_model(
+                    base_w, long_prep, long_seg, long_orig, long_front, descriptor,
+                    tail_noise_aug=0.10, windowed=True,
+                )
+            prot_w_lora = lc.apply_seam_continuity_lora(
+                prot_w, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+            rec_w.schedule = [1.0, 0.25, 0.04, 0.0]
+
+            # Window 0 [0..19]: 12 local prefix tokens; sigma=0.25 raises eff_mask[:,:,0] >= 0.5.
+            w0 = types.SimpleNamespace(index_list=list(range(0, 20)))
+            w0_opts = {'context_window': w0}
+            with torch.no_grad():
+                out_w0_base = _invoke_dm_wrappers(
+                    prot_w_only, full_v[:, :, w0.index_list], full_a, 0.25, full_dmask[:, :, w0.index_list],
+                    {'context_window': w0},
+                )
+                out_w0_lora = _invoke_dm_wrappers(
+                    prot_w_lora, full_v[:, :, w0.index_list], full_a, 0.25, full_dmask[:, :, w0.index_list],
+                    w0_opts,
+                )
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, w0_opts)
+            self.assertGreaterEqual(float(dm_w.seen[-1][1][:, :, 0].min().item()), 0.5)
+            self.assertGreater(float((out_w0_lora - out_w0_base).abs().max().item()), 1e-4)
+
+            # Overlapping window [10..29]: 2 local prefix tokens (global 10, 11); sigma=0.04 raises eff_mask[:,:,0] >= 0.5.
+            w_ov = types.SimpleNamespace(index_list=list(range(10, 30)))
+            w_ov_opts = {'context_window': w_ov}
+            with torch.no_grad():
+                out_wov_base = _invoke_dm_wrappers(
+                    prot_w_only, full_v[:, :, w_ov.index_list], full_a, 0.04, full_dmask[:, :, w_ov.index_list],
+                    {'context_window': w_ov},
+                )
+                out_wov_lora = _invoke_dm_wrappers(
+                    prot_w_lora, full_v[:, :, w_ov.index_list], full_a, 0.04, full_dmask[:, :, w_ov.index_list],
+                    w_ov_opts,
+                )
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, w_ov_opts)
+            self.assertGreaterEqual(float(dm_w.seen[-1][1][:, :, 0].min().item()), 0.5)
+            self.assertGreater(float((out_wov_lora - out_wov_base).abs().max().item()), 1e-4)
+
+            # Later window [20..39]: 0 prefix tokens (all-ones mask) -> strict no-op, no key leakage.
+            w_late = types.SimpleNamespace(index_list=list(range(20, 40)))
+            w_late_opts = {'context_window': w_late}
+            with torch.no_grad():
+                out_wlate_base = _invoke_dm_wrappers(
+                    prot_w_only, full_v[:, :, w_late.index_list], full_a, 0.04, full_dmask[:, :, w_late.index_list],
+                    {'context_window': w_late},
+                )
+                out_wlate_lora = _invoke_dm_wrappers(
+                    prot_w_lora, full_v[:, :, w_late.index_list], full_a, 0.04, full_dmask[:, :, w_late.index_list],
+                    w_late_opts,
+                )
+            self.assertNotIn(protection.PRE_AUG_DENOISE_MASK_KEY, w_late_opts)
+            self.assertTrue(torch.equal(out_wlate_lora, out_wlate_base))
+
 
 if __name__=='__main__':unittest.main()
