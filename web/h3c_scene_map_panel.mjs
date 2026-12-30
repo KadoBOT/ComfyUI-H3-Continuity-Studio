@@ -1,13 +1,20 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
-import * as maps from './h3c_scene_maps.mjs?v=4e71d96a506d';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=50adc6469cce';
-import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
+import * as maps from './h3c_scene_maps.mjs?v=1d05c83f1b4b';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=ebe747340fa7';
+import {drawLayout, setLayoutAxisResolver} from './h3c_scene_map_draw.mjs?v=993368fe424e';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
+import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {focusSurface} from './h3c_focus.mjs?v=6ff91d818c20';
 import {createAsyncResource, renderAsyncStatus} from './h3c_async.mjs?v=7a073b12620f';
+import {
+  CinematographyDirectorBar,
+  analyzeClipContinuity,
+  applyCameraPresetToState,
+  applyEyelineClauseToBox,
+  buildCanvasAxisGuide,
+} from './h3c_eyeline_axis.mjs?v=39ee9364e5bb';
 
 let nextSceneMapPageId = 0;
 
@@ -120,6 +127,7 @@ export class SceneMapSection {
     this.editor = editor;
     this.destroyed = false;
     this.preview = null;
+    this.continuity = null;
     this.timer = null;
     this.pending = null;
     this.block = new SwitchSection('Scene map', {onToggle: on => {
@@ -138,6 +146,32 @@ export class SceneMapSection {
         if (typeof opened.focus === 'function') opened.focus();
         else if (opened.root) focusSurface(opened.root);
       }
+    });
+    this.director = new CinematographyDirectorBar({
+      onToggleAxis: () => this.drawPreview(),
+      onPairChange: () => {
+        const locked = editor.readOnly.length > 0;
+        const resolved = maps.resolve(editor.state, editor.selected);
+        const phase = this.previewPhase(resolved);
+        this.continuity = this.director.update(editor.state, editor.selected, {
+          phase,
+          locked,
+          phaseNote: resolved?.source !== null ? 'Rigs animate clip end' : '',
+        });
+        this.drawPreview();
+      },
+      onPreset: (preset, pair) => {
+        if (editor.readOnly.length) return;
+        const resolved = maps.resolve(editor.state, editor.selected);
+        if (!resolved) return;
+        const targetPhase = resolved.source !== null ? 'end' : 'opening';
+        const res = applyCameraPresetToState(editor.state, editor.selected, targetPhase, preset, pair);
+        if (res.changed) editor.commit();
+      },
+      onInsertClause: clause => {
+        if (editor.readOnly.length) return;
+        if (applyEyelineClauseToBox(editor.state, editor.selected, clause)) editor.commit();
+      },
     });
     this.sendInput = el('input', {type: 'checkbox'});
     this.sendInput.addEventListener('change', () => {
@@ -200,7 +234,11 @@ export class SceneMapSection {
         this.render();
       },
     });
-    this.block.body.append(this.canvas, this.editButton, this.sendField, this.sendNote, this.shotNote, this.stillNote, this.promptDetails);
+    this.block.body.append(this.canvas, this.editButton, this.director.root, this.sendField, this.sendNote, this.shotNote, this.stillNote, this.promptDetails);
+  }
+
+  previewPhase(resolved) {
+    return resolved?.source !== null && this.editor.box()?.scene_map?.end?.camera ? 'end' : 'opening';
   }
 
   cancelPendingPreview() {
@@ -233,10 +271,19 @@ export class SceneMapSection {
     const info = panelState(editor.state, index, preview);
     this.block.set(info.on, {disabled: locked, state: info.on && info.linkedTo ? `Continues clip ${info.linkedTo}` : ''});
     if (!info.on) {
+      this.director.root.hidden = true;
+      this.continuity = null;
       this.cancelPendingPreview();
       return;
     }
-    this.drawPreview();
+    const resolved = maps.resolve(editor.state, index);
+    const phase = this.previewPhase(resolved);
+    this.continuity = this.director.update(editor.state, index, {
+      phase,
+      locked,
+      phaseNote: info.linkedTo ? 'Rigs animate clip end' : '',
+    });
+    this.drawPreview(phase);
     this.editButton.disabled = false;
     this.sendField.hidden = !info.sendVisible;
     this.sendInput.checked = !!box.scene_map.video_picture;
@@ -298,8 +345,10 @@ export class SceneMapSection {
     if (this.editor.box()?.id === boxId) this.render();
   }
 
-  drawPreview() {
-    const editor = this.editor, layout = maps.layoutFor(editor.state, editor.selected, 'opening');
+  drawPreview(phase = null) {
+    const editor = this.editor, resolved = maps.resolve(editor.state, editor.selected);
+    const activePhase = phase ?? this.previewPhase(resolved);
+    const layout = maps.layoutFor(editor.state, editor.selected, activePhase);
     const ratio = globalThis.devicePixelRatio || 1, box = this.canvas.getBoundingClientRect?.();
     if (!layout || !box?.width) return;
     this.canvas.width = Math.round(box.width * ratio);
@@ -311,7 +360,7 @@ export class SceneMapSection {
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.translate((this.canvas.width - width * scale) / 2, (this.canvas.height - height * scale) / 2);
     ctx.scale(scale, scale);
-    const picture = maps.resolve(editor.state, editor.selected).picture, api = editor.host.api;
+    const picture = resolved?.picture, api = editor.host.api;
     const url = picture && api ? viewUrl(api, picture) : null;
     if (url && this.picture?.url === url && this.picture.image.complete) ctx.drawImage(this.picture.image, 0, 0, width, height);
     else {
@@ -324,7 +373,8 @@ export class SceneMapSection {
         image.src = url;
       }
     }
-    drawLayout(ctx, parsed, width, height, {editor: false});
+    const axis = buildCanvasAxisGuide(this.continuity, {show: this.director.showAxis});
+    drawLayout(ctx, parsed, width, height, {editor: false, axis});
   }
 }
 
@@ -340,6 +390,16 @@ export class SceneMapPage {
       tab.addEventListener('click', () => { this.phase = phase; this.refresh(this.timeline); });
       return [phase, tab];
     }));
+    this.director = new CinematographyDirectorBar({
+      onToggleAxis: () => this.editor?.draw(),
+      onPairChange: () => this.refresh(this.timeline),
+      onPreset: (preset, pair) => this.edit(() => (
+        applyCameraPresetToState(this.timeline.state, this.timeline.selected, this.phase, preset, pair).changed
+      )),
+      onInsertClause: clause => this.edit(() => (
+        applyEyelineClauseToBox(this.timeline.state, this.timeline.selected, clause)
+      )),
+    });
     this.message = el('p', {className: 'h3cx-note'});
     this.absentRow = el('div', {className: 'h3csm-page-head'});
     const tabTrack = el('div', {className: 'h3csm-tabs'}, ...Object.values(this.tabs));
@@ -354,7 +414,7 @@ export class SceneMapPage {
       label: 'Scene map phase',
       onSelect: (phase) => { this.phase = phase; this.refresh(this.timeline); },
     });
-    this.root.append(this.head, this.absentRow, this.message, this.holder);
+    this.root.append(this.head, this.absentRow, this.director.root, this.message, this.holder);
   }
 
   focus() {
@@ -369,6 +429,7 @@ export class SceneMapPage {
     this.head.hidden = this.holder.hidden = this.absentRow.hidden = !resolved;
     this.message.hidden = !!resolved;
     if (!resolved) {
+      this.director.root.hidden = true;
       this.message.textContent = box ? 'Turn on Scene map in this clip’s settings to give it a map.' : 'No clip selected.';
       return;
     }
@@ -381,6 +442,7 @@ export class SceneMapPage {
     const notice = this.phase === 'opening' && resolved.source !== null ? `Shared with clip ${resolved.source + 1}’s end` : '';
     const layout = resolved[this.phase], ghost = resolved[other], image = pictureName(resolved.picture);
     const locked = timeline.readOnly.length > 0;
+    this.director.update(state, index, {phase: this.phase, locked});
     if (!this.editor) {
       this.editor = new SceneMapEditor({api: timeline.host.api, height: 0, layout, image, ghost, notice,
         onLayout: changed => this.changed(changed), onImage: name => this.picked(name),
@@ -392,6 +454,20 @@ export class SceneMapPage {
       this.editor.setLayout(layout, {ghost, notice, force: this.shown !== `${box.id}:${this.phase}`});
       if (this.editor.image !== image) this.editor.setImage(image);
     }
+    setLayoutAxisResolver(this.editor.layout, liveLayout => {
+      const pair = this.director.pairSelection(box.id);
+      const liveContinuity = analyzeClipContinuity(state, index, {
+        phase: this.phase,
+        subjectAId: pair.subjectAId,
+        subjectBId: pair.subjectBId,
+        layoutOverride: liveLayout,
+      });
+      if (this.editor?.drag) {
+        this.director.update(state, index, {phase: this.phase, locked, layoutOverride: liveLayout});
+      }
+      return buildCanvasAxisGuide(liveContinuity, {show: this.director.showAxis});
+    });
+    this.editor.draw();
     this.shown = `${box.id}:${this.phase}`;
     this.editor.root.inert = locked;
     this.renderAbsent(state, index, resolved, locked);

@@ -855,6 +855,18 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         # Source 3.5..4.0 is 0.5s into b2 => output 4.5..5.0s.
         self.assertEqual((by_id["d_b2"]["start_ms"], by_id["d_b2"]["end_ms"]), (4500, 5000))
 
+        # When a higher-priority V2 cutaway covers the b1->b2 seam at frame 72 ([48, 80)), b2's bridge is occluded
+        # and does NOT shift d_b2 (at timeline [84, 96)) even if 'b2' is in active_bridges.
+        timeline.tracks.append({"id": "v2", "type": "video", "name": "V2"})
+        timeline.boxes.append(SimpleNamespace(id="c1", frames=32))
+        timeline.placements["c1"] = {"id": "c1", "track": "v2", "start": 48, "end": 80}
+        timeline.trim_in.append(0)
+        timeline.trim_out.append(None)
+        cues_occ = subtitles.collect_cues(timeline, source="dialogue", active_bridges={"b2"})
+        by_id_occ = {c["id"]: c for c in cues_occ}
+        self.assertEqual((by_id_occ["d_b1"]["start_ms"], by_id_occ["d_b1"]["end_ms"]), (1500, 2000))
+        self.assertEqual((by_id_occ["d_b2"]["start_ms"], by_id_occ["d_b2"]["end_ms"]), (3500, 4000))
+
     def test_unrendered_bridge_active_bridges_empty_does_not_shift_through_bridges(self):
         from h3_continuity import subtitles
 
@@ -1111,9 +1123,10 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         from h3_continuity import subtitles
 
         rec_file = {"type": "input", "subfolder": "", "filename": "track_range.wav"}
-        # Track mode: b1 [0, 48) (2.0s), unrendered insert bridge 24f (1.0s) before b2, b2 [48, 96) (2.0s).
-        # tracks.output_spans allocates output frames [0, 48) for b1, [48, 72) for bridge, [72, 120) for b2
-        # regardless of active_bridges (matching track_output.py and _range_scope()).
+        # Track mode: b1 [0, 48) (2.0s), insert bridge 24f (1.0s) before b2, b2 [48, 96) (2.0s).
+        # With active_bridges=set() (unrendered bridge), tracks.output_spans excludes the bridge so
+        # b2 sits at [48, 96) and d_b2 sits at [2.5, 3.0). With active_bridges={"b2"}, the bridge
+        # shifts b2 to [72, 120) and d_b2 to [3.5, 4.0).
         timeline = SimpleNamespace(
             tracks=[{"id": "v1", "type": "video", "name": "V1"}],
             placements={
@@ -1162,19 +1175,31 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             text_lanes=[],
         )
 
-        # Even with active_bridges=set() (bridge unrendered), track mode allocates [48, 72) for the bridge,
-        # so d_b2 sits at output [3.5, 4.0) (frames 84..96).
-        # Exporting range [in_frame=72, out_frame=120) (output [3.0, 5.0)) zero-shifts d_b2 to [0.5, 1.0).
-        cues = subtitles.collect_cues(
+        # With active_bridges=set() (bridge unrendered), b2 sits at output [48, 96) (2.0..4.0s),
+        # so d_b2 sits at [2.5, 3.0). Exporting [48, 96) zero-shifts d_b2 to [0.5, 1.0).
+        cues_inactive = subtitles.collect_cues(
+            timeline,
+            source="dialogue",
+            in_frame=48,
+            out_frame=96,
+            active_bridges=set(),
+        )
+        self.assertEqual(len(cues_inactive), 1)
+        self.assertEqual(cues_inactive[0]["id"], "d_b2")
+        self.assertEqual((cues_inactive[0]["start_ms"], cues_inactive[0]["end_ms"]), (500, 1000))
+
+        # With active_bridges={"b2"} (bridge active), b2 shifts to [72, 120) (3.0..5.0s),
+        # so d_b2 sits at [3.5, 4.0). Exporting [72, 120) zero-shifts d_b2 to [0.5, 1.0).
+        cues_active = subtitles.collect_cues(
             timeline,
             source="dialogue",
             in_frame=72,
             out_frame=120,
-            active_bridges=set(),
+            active_bridges={"b2"},
         )
-        self.assertEqual(len(cues), 1)
-        self.assertEqual(cues[0]["id"], "d_b2")
-        self.assertEqual((cues[0]["start_ms"], cues[0]["end_ms"]), (500, 1000))
+        self.assertEqual(len(cues_active), 1)
+        self.assertEqual(cues_active[0]["id"], "d_b2")
+        self.assertEqual((cues_active[0]["start_ms"], cues_active[0]["end_ms"]), (500, 1000))
 
     def test_caption_burn_in_hdr_pq_and_hlg_luminance_mapping_and_cache(self):
         try:

@@ -318,28 +318,279 @@ def _timeline_downstream_nodes(api, timeline_node_id):
     return visited, outgoing
 
 
-def _upstream_has_class(api, link, class_types):
-    """Return True if walking upstream model/continuation_model links reaches any class in class_types."""
+def _node_id_sort_key(nid):
+    """Return a deterministic sort key for ComfyUI API node IDs."""
+    text = str(nid)
+    return (0, int(text), text) if text.isascii() and text.isdigit() else (1, 0, text)
+
+
+def _segment_link_reaches_timeline(api, link, timeline_node_id):
+    """Return True if link traces to [timeline_node_id, 3] directly or via H3C_ContinuityProtection slot 2."""
     visited = set()
-    stack = [link[0]] if _is_valid_link(link) else []
+    cur = link
+    while _is_valid_link(cur, api):
+        if cur == [timeline_node_id, 3]:
+            return True
+        nid, slot = cur[0], cur[1]
+        if slot != 2 or nid in visited:
+            return False
+        visited.add(nid)
+        node = api.get(nid)
+        if not isinstance(node, dict) or node.get("class_type") != "H3C_ContinuityProtection":
+            return False
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            return False
+        cur = inputs.get("segment")
+    return False
+
+
+def _active_save_subgraph(workflow, api, timeline_node_id):
+    """Return node IDs upstream of the active save/execution output(s), or None if no save node exists."""
+    roots = []
+    exec_outputs = workflow.get("execution_outputs")
+    if isinstance(exec_outputs, list):
+        for nid in exec_outputs:
+            if isinstance(nid, str) and isinstance(api.get(nid), dict) and nid not in roots:
+                roots.append(nid)
+    save_node = workflow.get("save_node")
+    if isinstance(save_node, str) and isinstance(api.get(save_node), dict) and save_node not in roots:
+        roots.append(save_node)
+    if not roots:
+        timeline_saves = [
+            nid
+            for nid, node in api.items()
+            if isinstance(node, dict)
+            and node.get("class_type") == "H3C_SaveSegment"
+            and isinstance(node.get("inputs"), dict)
+            and _segment_link_reaches_timeline(api, node["inputs"].get("segment"), timeline_node_id)
+        ]
+        if len(timeline_saves) == 1:
+            roots = timeline_saves
+    if not roots:
+        return None
+    active = set()
+    stack = list(roots)
     while stack:
         nid = stack.pop()
-        if nid in visited:
+        if nid in active:
             continue
-        visited.add(nid)
         node = api.get(nid)
         if not isinstance(node, dict):
             continue
-        if node.get("class_type") in class_types:
-            return True
+        active.add(nid)
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for val in inputs.values():
+            if _is_valid_link(val, api):
+                stack.append(val[0])
+    return active
+
+
+def _nodes_reaching_downstream(downstream, outgoing, timeline_node_id):
+    """Return node IDs in downstream or transitively feeding into downstream without crossing H3C_Timeline."""
+    incoming = {}
+    for src, dsts in outgoing.items():
+        for dst in dsts:
+            incoming.setdefault(dst, set()).add(src)
+    reaching = set(downstream)
+    queue = list(downstream)
+    while queue:
+        cur = queue.pop(0)
+        for prev in incoming.get(cur, ()):
+            if prev != timeline_node_id and prev not in reaching:
+                reaching.add(prev)
+                queue.append(prev)
+    return reaching
+
+
+def _upstream_model_nodes(api, link):
+    """Return node IDs reachable by walking upstream model/continuation_model links."""
+    visited = set()
+    stack = [link] if _is_valid_link(link, api) else []
+    while stack:
+        cur = stack.pop()
+        nid, slot = cur[0], cur[1]
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        if node.get("class_type") == "H3C_ClipLoraRouter" and slot != 0:
+            continue
+        if nid in visited:
+            continue
+        visited.add(nid)
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
         for key in ("model", "continuation_model"):
             val = inputs.get(key)
-            if _is_valid_link(val):
-                stack.append(val[0])
+            if _is_valid_link(val, api):
+                stack.append(val)
+    return visited
+
+
+def _upstream_has_class(api, link, class_types):
+    """Return True if walking upstream model/continuation_model links reaches any class in class_types."""
+    for nid in _upstream_model_nodes(api, link):
+        node = api.get(nid)
+        if isinstance(node, dict) and node.get("class_type") in class_types:
+            return True
     return False
+
+
+def _active_continuation_nodes(api, scoped_nodes, timeline_node_id):
+    """Return active continuation branch node IDs (H3C_ContinuationModel and 2-branch H3C_ClipLoraRouter)
+    whose segment traces to [timeline_node_id, 3] and whose model output is consumed within scoped_nodes."""
+    consumed_model_outputs = set()
+    for nid in scoped_nodes:
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for val in inputs.values():
+            if _is_valid_link(val, api) and val[1] == 0:
+                consumed_model_outputs.add(val[0])
+
+    active = set()
+    for nid in scoped_nodes:
+        if nid not in consumed_model_outputs:
+            continue
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        ct = node.get("class_type")
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        if not _segment_link_reaches_timeline(api, inputs.get("segment"), timeline_node_id):
+            continue
+        if ct == "H3C_ContinuationModel":
+            active.add(nid)
+        elif ct == "H3C_ClipLoraRouter" and _is_valid_link(inputs.get("continuation_model"), api):
+            active.add(nid)
+    return active
+
+
+def _feeds_single_continuation_branch(api, nid, active_continuation_ids):
+    """Return True if nid feeds an active continuation branch node on only one of its model/continuation_model inputs."""
+    for cm_id in active_continuation_ids:
+        cm_node = api.get(cm_id)
+        if not isinstance(cm_node, dict):
+            continue
+        cm_inputs = cm_node.get("inputs")
+        if not isinstance(cm_inputs, dict):
+            continue
+        model_link = cm_inputs.get("model")
+        cont_link = cm_inputs.get("continuation_model")
+        if not (_is_valid_link(model_link, api) and _is_valid_link(cont_link, api)):
+            continue
+        feeds_base = nid in _upstream_model_nodes(api, model_link)
+        feeds_cont = nid in _upstream_model_nodes(api, cont_link)
+        if feeds_base != feeds_cont:
+            return True
+    return False
+
+
+def _upstream_connected_routers(api, link, timeline_node_id, active_continuation_ids=()):
+    """Return (full_routers, single_branch_routers) for H3C_ClipLoraRouter nodes upstream of link
+    whose segment traces to [timeline_node_id, 3]."""
+    full_routers = set()
+    single_branch_routers = set()
+    upstream_nodes = _upstream_model_nodes(api, link)
+    upstream_continuations = set(active_continuation_ids) & upstream_nodes if active_continuation_ids else set()
+    for nid in upstream_nodes:
+        node = api.get(nid)
+        if not isinstance(node, dict) or node.get("class_type") != "H3C_ClipLoraRouter":
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        if not _segment_link_reaches_timeline(api, inputs.get("segment"), timeline_node_id):
+            continue
+        if upstream_continuations and _feeds_single_continuation_branch(api, nid, upstream_continuations):
+            single_branch_routers.add(nid)
+        else:
+            full_routers.add(nid)
+    return full_routers, single_branch_routers
+
+
+def _upstream_has_connected_router(api, link, timeline_node_id, active_continuation_ids=()):
+    """Return True if an H3C_ClipLoraRouter wired to H3C_Timeline slot 3 sits upstream of link without being bypassed."""
+    full_routers, _ = _upstream_connected_routers(api, link, timeline_node_id, active_continuation_ids)
+    return bool(full_routers)
+
+
+def _router_is_safely_bypassable(api, router_id):
+    """Return True if an H3C_ClipLoraRouter carries no active side effects and can be safely bypassed."""
+    node = api.get(router_id)
+    if not isinstance(node, dict):
+        return False
+    inputs = node.get("inputs")
+    if not isinstance(inputs, dict):
+        return False
+    if not _is_valid_link(inputs.get("model"), api):
+        return False
+    if inputs.get("continuation_model") is not None:
+        return False
+    if inputs.get("lora_stack") not in (None, "", [], ()):
+        return False
+    if inputs.get("clip") is not None:
+        return False
+    seam = inputs.get("seam_lora_strength")
+    if seam is not None:
+        if _is_valid_link(seam, api):
+            return False
+        try:
+            if float(seam) != 0.0:
+                return False
+        except (TypeError, ValueError):
+            return False
+    for other_node in api.values():
+        if not isinstance(other_node, dict):
+            continue
+        other_inputs = other_node.get("inputs")
+        if not isinstance(other_inputs, dict):
+            continue
+        for val in other_inputs.values():
+            if _is_valid_link(val) and val[0] == router_id and val[1] == 1:
+                return False
+    return True
+
+
+def _bypass_routers_upstream(api, source_link, router_ids):
+    """Rewire model/continuation_model inputs in the upstream chain of source_link to bypass router_ids."""
+    bypass_ids = set(router_ids)
+    if not bypass_ids:
+        return source_link
+
+    def _resolve_target(link):
+        seen = set()
+        cur = link
+        while _is_valid_link(cur, api) and cur[0] in bypass_ids and cur[1] == 0 and cur[0] not in seen:
+            seen.add(cur[0])
+            cur = api[cur[0]]["inputs"].get("model")
+        return list(cur) if _is_valid_link(cur, api) else list(link)
+
+    upstream_nodes = _upstream_model_nodes(api, source_link)
+    for nid in upstream_nodes:
+        if nid in bypass_ids:
+            continue
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("model", "continuation_model"):
+            val = inputs.get(key)
+            if _is_valid_link(val, api) and val[0] in bypass_ids and val[1] == 0:
+                inputs[key] = _resolve_target(val)
+    if _is_valid_link(source_link, api) and source_link[0] in bypass_ids and source_link[1] == 0:
+        return _resolve_target(source_link)
+    return source_link
 
 
 def _find_upstream_model_link(api, link, forbidden_nodes):
@@ -408,35 +659,41 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
     if not isinstance(api, dict) or not target or target not in api:
         return workflow
 
-    # Prefer the video model chain (MiniMaxH3SigmaShift, H3C_ContinuationModel consumers, or samplers/guiders
-    # fed by or feeding into H3C_Timeline's downstream graph) over unrelated still-image samplers.
+    # Scope to the active save subgraph when a save/output node exists, and rank candidates by
+    # video-chain validity before node class preference so secondary branches and pre-continuation
+    # nodes cannot hijack LoRA injection.
+    active_nodes = _active_save_subgraph(workflow, api, target)
+    scoped_nodes = active_nodes if active_nodes is not None else set(api)
+    active_continuation_ids = _active_continuation_nodes(api, scoped_nodes, target)
     downstream, outgoing = _timeline_downstream_nodes(api, target)
+    reaches_downstream = _nodes_reaching_downstream(downstream, outgoing, target)
     candidates = []
     for nid, node in api.items():
-        if not isinstance(node, dict):
+        if nid not in scoped_nodes or not isinstance(node, dict):
             continue
         ct = node.get("class_type")
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
         model_in = inputs.get("model")
-        if ct in _MODEL_CONSUMER_TYPES and _is_valid_link(model_in):
-            if ct == "MiniMaxH3SigmaShift":
-                tier = 0
-            elif _upstream_has_class(api, model_in, ("H3C_ContinuationModel", "H3C_ClipLoraRouter")):
-                tier = 1
-            elif nid in downstream:
-                tier = 2
-            elif any(nxt in downstream for nxt in outgoing.get(nid, ())):
-                tier = 3
+        if ct not in _MODEL_CONSUMER_TYPES or not _is_valid_link(model_in, api):
+            continue
+        upstream_nodes = _upstream_model_nodes(api, model_in)
+        if active_continuation_ids:
+            if not (upstream_nodes & active_continuation_ids):
+                continue
+            if _feeds_single_continuation_branch(api, nid, active_continuation_ids):
+                continue
+            validity_tier = 0
+        else:
+            if _upstream_has_connected_router(api, model_in, target):
+                validity_tier = 0
+            elif nid in reaches_downstream:
+                validity_tier = 1
             else:
-                tier = 4
-            candidates.append((tier, nid, list(model_in)))
+                validity_tier = 2
+        class_rank = _MODEL_CONSUMER_TYPES.index(ct)
+        candidates.append((validity_tier, class_rank, _node_id_sort_key(nid), nid, list(model_in)))
 
-    has_existing_router = any(
-        isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter" for n in api.values()
-    )
-    needs_router = has_box_loras and not has_existing_router
     has_model_settings = any(float(entry.get("strength_model", 1.0)) != 0.0 for entry in active_settings)
-    needs_model_consumer = has_model_settings or needs_router
 
     tl_inputs = api[target].get("inputs") if isinstance(api[target].get("inputs"), dict) else {}
     tl_clip_link = tl_inputs.get("clip")
@@ -451,12 +708,31 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
     forbidden_clip_sources = downstream | {target}
 
     if not candidates:
-        if needs_model_consumer:
+        has_active_2branch_router_only = bool(active_continuation_ids) and all(
+            isinstance(api.get(nid), dict) and api[nid].get("class_type") == "H3C_ClipLoraRouter"
+            for nid in active_continuation_ids
+        )
+        if has_model_settings or (has_box_loras and not has_active_2branch_router_only):
             error_path = "/settings/lora_overrides" if has_model_settings else "/timeline"
             supported = ", ".join(_MODEL_CONSUMER_TYPES)
+            if active_continuation_ids:
+                branch_label = (
+                    "H3C_ClipLoraRouter"
+                    if has_active_2branch_router_only
+                    else "H3C_ContinuationModel"
+                )
+                message = (
+                    "Cannot inject LoRA overrides because the workflow graph has no recognized model consumer node "
+                    f"downstream of {branch_label} on the active video chain ({supported})."
+                )
+            else:
+                message = (
+                    "Cannot inject LoRA overrides because the workflow graph has no recognized model consumer node "
+                    f"on the active video chain ({supported})."
+                )
             raise APIError(
                 "lora_injection_unsupported",
-                f"Cannot inject LoRA overrides because the workflow graph has no recognized model consumer node ({supported}).",
+                message,
                 status=422,
                 path=error_path,
                 details={"supported_consumers": list(_MODEL_CONSUMER_TYPES)},
@@ -499,12 +775,36 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
             api[target]["inputs"]["clip"] = list(current_clip_link)
         return workflow
 
-    best_tier, _, source_link = min(candidates, key=lambda item: item[0])
+    best_validity_tier, _, _, _, source_link = min(candidates, key=lambda item: item[:3])
     consumers = [
         nid
-        for tier, nid, model_in in candidates
-        if model_in == source_link and (best_tier == 4 or tier < 4)
+        for validity_tier, _, _, nid, model_in in candidates
+        if model_in == source_link and validity_tier == best_validity_tier
     ]
+    full_routers, single_branch_routers = _upstream_connected_routers(
+        api, source_link, target, active_continuation_ids
+    )
+    has_connected_router = bool(full_routers)
+    needs_router = has_box_loras and not has_connected_router
+    if needs_router and single_branch_routers:
+        non_bypassable = [
+            rid
+            for rid in sorted(single_branch_routers, key=_node_id_sort_key)
+            if not _router_is_safely_bypassable(api, rid)
+        ]
+        if non_bypassable:
+            raise APIError(
+                "lora_injection_unsupported",
+                "Cannot inject a post-continuation H3C_ClipLoraRouter because an upstream single-branch "
+                f"H3C_ClipLoraRouter ({', '.join(non_bypassable)}) has active side effects "
+                "(lora_stack, seam_lora_strength, clip, or continuation_model) and cannot be safely bypassed "
+                "without double-applying per-clip LoRAs.",
+                status=422,
+                path="/timeline",
+                details={"conflicting_routers": non_bypassable},
+            )
+    if not active_settings and not needs_router:
+        return workflow
 
     source_is_cycle_safe = source_link[0] not in forbidden_clip_sources
     clip_model_link = None
@@ -512,6 +812,25 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         clip_model_link = _find_upstream_model_link(api, source_link, forbidden_clip_sources)
         if clip_model_link is None:
             clip_model_link = _find_cycle_safe_model_link(api, forbidden_clip_sources, downstream, outgoing)
+
+    for entry in active_settings:
+        entry_clip = float(entry.get("strength_clip") or 0.0)
+        if entry_clip != 0.0 and not (has_tl_clip and (source_is_cycle_safe or clip_model_link is not None)):
+            reason = (
+                "H3C_Timeline has no connected clip input"
+                if not has_tl_clip
+                else "no cycle-safe upstream model link was found for H3C_Timeline.clip"
+            )
+            raise APIError(
+                "lora_injection_unsupported",
+                f"Cannot inject CLIP LoRA override '{entry['name']}' because {reason}.",
+                status=422,
+                path="/settings/lora_overrides",
+            )
+
+    if needs_router and single_branch_routers:
+        source_link = _bypass_routers_upstream(api, source_link, single_branch_routers)
+        source_is_cycle_safe = source_link[0] not in forbidden_clip_sources
 
     current_link = source_link
     current_clip_link = list(tl_clip_link) if has_tl_clip else None
@@ -534,33 +853,20 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
                 current_link = [new_id, 0]
                 current_clip_link = [new_id, 1]
                 continue
-            if has_tl_clip and clip_model_link is not None:
-                clip_loader_id = _next_api_node_id(api)
-                api[clip_loader_id] = {
-                    "class_type": "LoraLoader",
-                    "inputs": {
-                        "model": clip_model_link,
-                        "clip": current_clip_link,
-                        "lora_name": entry["name"],
-                        "strength_model": 0.0,
-                        "strength_clip": entry_clip,
-                    },
-                }
-                current_clip_link = [clip_loader_id, 1]
-                if entry_model == 0.0:
-                    continue
-            else:
-                reason = (
-                    "H3C_Timeline has no connected clip input"
-                    if not has_tl_clip
-                    else "no cycle-safe upstream model link was found for H3C_Timeline.clip"
-                )
-                raise APIError(
-                    "lora_injection_unsupported",
-                    f"Cannot inject CLIP LoRA override '{entry['name']}' because {reason}.",
-                    status=422,
-                    path="/settings/lora_overrides",
-                )
+            clip_loader_id = _next_api_node_id(api)
+            api[clip_loader_id] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "model": clip_model_link,
+                    "clip": current_clip_link,
+                    "lora_name": entry["name"],
+                    "strength_model": 0.0,
+                    "strength_clip": entry_clip,
+                },
+            }
+            current_clip_link = [clip_loader_id, 1]
+            if entry_model == 0.0:
+                continue
         new_id = _next_api_node_id(api)
         api[new_id] = {
             "class_type": "LoraLoaderModelOnly",

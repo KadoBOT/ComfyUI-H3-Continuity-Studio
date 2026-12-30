@@ -5,6 +5,7 @@ plus check_lazy_status and slice_videos hardening."""
 import copy
 import datetime
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -569,7 +570,7 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertEqual(originals.shape[2], 12)
         self.assertTrue(torch.equal(originals, base_v[:, :, :12]))
 
-        # Near-start fresh clip (in_frame=0 -> no prefix pin): protection skips cleanly without crashing
+        # Near-start fresh clip with keep_ending (in_frame=0 -> suffix pin only): prefixless protection is active
         patch_near = {**patch_obj, "id": "p_near", "in_frame": 0, "out_frame": 20}
         doc_near = document([box("a", 124, "Kitchen.", cut=True, patches=[patch_near])], requires=[patches.FEATURE])
         doc_near["render_patch"] = "p_near"
@@ -584,9 +585,47 @@ class PatchRenderAndCarryTests(unittest.TestCase):
                 carry_audio=True,
                 timeline=json.dumps(doc_near),
             )
-        seg_near = out_near.args[3]
-        self.assertEqual(seg_near.protection_source["status"], "skip")
-        self.assertIsNotNone(protection.passthrough_reason(seg_near))
+        _, _, lat_near, seg_near, _, _, _ = out_near.args
+        self.assertIsNone(seg_near.carried_video)
+        self.assertIsNotNone(seg_near.ending_video)
+        self.assertEqual(seg_near.protection_source["status"], "ready")
+        self.assertEqual(seg_near.protection_source["mode"], "patch_prefixless")
+        self.assertIs(seg_near.protection_source["has_prefix_pin"], False)
+        self.assertIsNone(protection.passthrough_reason(seg_near))
+        front_n, back_n, desc_n = protection.load_anchors(seg_near)
+        self.assertEqual(desc_n["mode"], "patch_prefixless")
+        self.assertIs(desc_n["has_prefix_pin"], False)
+        self.assertIsNone(back_n)
+        prepared_n, originals_n = protection.prepare_latent(lat_near, seg_near, front_n)
+        self.assertIsNone(originals_n)
+        self.assertIn("noise_mask", prepared_n)
+
+        # Near-start fresh clip with continue_to_end and no spatial mask (no pins at all): protection skips cleanly
+        patch_unpinned = {
+            **patch_obj,
+            "id": "p_near_regen",
+            "in_frame": 0,
+            "out_frame": 20,
+            "exit_mode": "continue_to_end",
+        }
+        doc_unpinned = document(
+            [box("a", 124, "Kitchen.", cut=True, patches=[patch_unpinned])], requires=[patches.FEATURE]
+        )
+        doc_unpinned["render_patch"] = "p_near_regen"
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out_unpinned = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(),
+                vae=fake_vae,
+                name="seq_p",
+                width=SIZE,
+                height=SIZE,
+                context_frames=39,
+                carry_audio=True,
+                timeline=json.dumps(doc_unpinned),
+            )
+        seg_unpinned = out_unpinned.args[3]
+        self.assertEqual(seg_unpinned.protection_source["status"], "skip")
+        self.assertIsNotNone(protection.passthrough_reason(seg_unpinned))
 
     # ------------------------------------------------------------------
     # 5. Extensible PATCH_HANDLERS dispatch & windowed >362f patch
@@ -1626,6 +1665,138 @@ class PatchRenderAndCarryTests(unittest.TestCase):
             os.utime(kf_mask_path, ns=(st_kf_before.st_atime_ns, st_kf_before.st_mtime_ns + 1_000_000_000))
             d_after_kf_png = _digest_for(copy.deepcopy(sm_base))
             self.assertNotEqual(d_after_kf_png, d_after_base_png)
+
+    def test_composited_tail_carry_exact_tick_alignment_at_22_73_124_frames(self):
+        """Composited tail carry at 22, 73, and 124 context frames must feed exact expected_ticks * hop
+        samples via encode_audio_chunked(align='end') with zero trailing zero-padding at the seam."""
+        from h3_continuity import chunked_encode
+
+        class Strict32kAudioVAE:
+            audio_sample_rate = 32000
+
+            def __init__(self):
+                self.input_shapes = []
+
+            def encode(self, wave_blc):
+                self.input_shapes.append(tuple(int(x) for x in wave_blc.shape))
+                b, samples, ch = wave_blc.shape
+                hop = 800
+                # Realistic floor-dividing encoder: 29,333 samples yields only 36 ticks (not 37)!
+                ticks = max(1, samples // hop)
+                trimmed = wave_blc[:, : ticks * hop, :].reshape(b, ticks, hop, ch)
+                per_tick = trimmed.mean(dim=2).permute(0, 2, 1)  # [B, C, ticks]
+                return per_tick.unsqueeze(1).expand(b, 32, ch, ticks).contiguous()
+
+        t_a = "2026-11-30T01:00:01"
+        t_p = "2026-11-30T01:01:00"
+        base_v, base_a = _make_latents(141, fill_v=0.1, fill_a=0.2)
+        patch_v, patch_a = _make_latents(141, fill_v=0.9, fill_a=0.8)
+        seg_a = _write_segment(
+            self.folder, "seg_0001", coded(141, 0, SIZE), 0.2, created=t_a, index=1, box_id="a",
+            video_latent=base_v, audio_latent=base_a,
+        )
+        patch_entry = _write_segment(
+            self.folder, "patch@p1", coded(141, 2, SIZE), 0.8, created=t_p, box_id="a",
+            patch_id="p1", base_take=t_a, video_latent=patch_v, audio_latent=patch_a,
+            extra={"patch_window": {"is_full_clip": True, "context_frames": 0, "output_start_l": 0, "output_end_l": 141}},
+        )
+        # Write 32 kHz stereo waveforms with distinct non-zero L/R levels so any zero-padded tick stands out.
+        n_32k = timing.sample_at_frame(141, 32000)
+        wave_32k = torch.stack([
+            torch.full((n_32k,), 0.75, dtype=torch.float32),
+            torch.full((n_32k,), -0.50, dtype=torch.float32),
+        ], dim=0)
+        seg_a["audio_sample_rate"] = 32000
+        patch_entry["audio_sample_rate"] = 32000
+        store.save_segment(self.folder, seg_a, base_v, base_a, wave_32k)
+        store.save_segment(self.folder, patch_entry, patch_v, patch_a, wave_32k)
+        manifest = {"version": 1, "name": "seq_p", "segments": [seg_a], "patches": [patch_entry], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        p_faded = {
+            "id": "p1",
+            "kind": "ai_chunk",
+            "in_frame": 125,
+            "out_frame": 141,
+            "exit_mode": "continue_to_end",
+            "prompt": "Fix ending.",
+            "audio_mode": "regenerate",
+            "fade_in": 6,
+            "fade_out": 0,
+            "bypass": False,
+        }
+        parsed = rules.parse(json.dumps(document(
+            [box("a", 141, "A.", cut=True, patches=[p_faded]), box("b", 85, "B.", cut=False)],
+            requires=[patches.FEATURE],
+        )))
+
+        for context in (22, 73, 124):
+            expected_ticks = timing.ticks_for_frames(context)
+            fake_vae = FakeVideoVAE(fill=0.55)
+            strict_avae = Strict32kAudioVAE()
+            with mock.patch.object(
+                chunked_encode, "encode_audio_chunked", wraps=chunked_encode.encode_audio_chunked
+            ) as spy_enc:
+                _, tail_a, _ = timeline_node._resolve_tail_carry(
+                    self.folder, parsed, 0, seg_a, context, True, fake_vae, strict_avae
+                )
+            self.assertEqual(spy_enc.call_count, 1)
+            self.assertEqual(spy_enc.call_args.kwargs.get("align"), "end")
+            self.assertEqual(strict_avae.input_shapes, [(1, expected_ticks * 800, 2)])
+            self.assertEqual(tuple(tail_a.shape), (1, 32, 2, expected_ticks))
+            # Rightmost tick directly at the continuation seam must carry real audio (no zero-pad drop).
+            self.assertTrue(torch.allclose(tail_a[:, :, 0, -1], torch.full((1, 32), 0.75), atol=1e-3))
+            self.assertTrue(torch.allclose(tail_a[:, :, 1, -1], torch.full((1, 32), -0.50), atol=1e-3))
+            self.assertTrue(torch.allclose(tail_a[:, :, 0, :], torch.full((1, 32, expected_ticks), 0.75), atol=1e-3))
+            self.assertTrue(torch.allclose(tail_a[:, :, 1, :], torch.full((1, 32, expected_ticks), -0.50), atol=1e-3))
+
+        # Direct encode_audio_chunked(align="end") checks: short waveform left-pad, long tail-slice, invalid align.
+        strict_avae = Strict32kAudioVAE()
+        short_wave = torch.stack([
+            torch.full((20 * 800,), 0.6, dtype=torch.float32),
+            torch.full((20 * 800,), -0.4, dtype=torch.float32),
+        ], dim=0)
+        z_short = chunked_encode.encode_audio_chunked(strict_avae, short_wave, 32000, 22, align="end")
+        self.assertEqual(tuple(z_short.shape), (1, 32, 2, 37))
+        self.assertTrue(torch.allclose(z_short[..., :17], torch.zeros((1, 32, 2, 17)), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short[:, :, 0, 17:], torch.full((1, 32, 20), 0.6), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short[:, :, 1, 17:], torch.full((1, 32, 20), -0.4), atol=1e-5))
+
+        long_wave = torch.cat([
+            torch.full((2, 13 * 800), 0.1, dtype=torch.float32),
+            torch.full((2, 37 * 800), 0.8, dtype=torch.float32),
+        ], dim=1)
+        z_end = chunked_encode.encode_audio_chunked(strict_avae, long_wave, 32000, 22, align="end")
+        self.assertTrue(torch.allclose(z_end, torch.full((1, 32, 2, 37), 0.8), atol=1e-5))
+
+        with self.assertRaisesRegex(ValueError, "align"):
+            chunked_encode.encode_audio_chunked(strict_avae, short_wave, 32000, 22, align="center")
+
+        # 44.1 kHz -> 32 kHz resampling under align="end" must keep exact tick count and non-zero right seam.
+        strict_avae_44k = Strict32kAudioVAE()
+        n_44k = math.ceil(37 * 44100 / timing.AUDIO_TICKS_PER_SECOND) + 4410
+        wave_44k = torch.stack([
+            torch.full((n_44k,), 0.65, dtype=torch.float32),
+            torch.full((n_44k,), -0.35, dtype=torch.float32),
+        ], dim=0)
+        wave_44k[:, :2000] = -0.9  # leading samples outside the trailing window
+        z_44k = chunked_encode.encode_audio_chunked(strict_avae_44k, wave_44k, 44100, 22, align="end")
+        self.assertEqual(strict_avae_44k.input_shapes, [(1, 37 * 800, 2)])
+        self.assertEqual(tuple(z_44k.shape), (1, 32, 2, 37))
+        self.assertTrue(torch.allclose(z_44k[:, :, 0, -1], torch.full((1, 32), 0.65), atol=2e-2))
+        self.assertTrue(torch.allclose(z_44k[:, :, 1, -1], torch.full((1, 32), -0.35), atol=2e-2))
+
+        # Mono-to-stereo duplication under align="end" (both (1, N) and 1D (N,) waveforms, including short left-pad).
+        strict_avae_mono = Strict32kAudioVAE()
+        mono_short = torch.full((1, 20 * 800), 0.55, dtype=torch.float32)
+        z_mono_2d = chunked_encode.encode_audio_chunked(strict_avae_mono, mono_short, 32000, 22, align="end")
+        self.assertEqual(tuple(z_mono_2d.shape), (1, 32, 2, 37))
+        self.assertTrue(torch.allclose(z_mono_2d[..., :17], torch.zeros((1, 32, 2, 17)), atol=1e-5))
+        self.assertTrue(torch.allclose(z_mono_2d[:, :, 0, 17:], torch.full((1, 32, 20), 0.55), atol=1e-5))
+        self.assertTrue(torch.equal(z_mono_2d[:, :, 0, :], z_mono_2d[:, :, 1, :]))
+
+        z_mono_1d = chunked_encode.encode_audio_chunked(strict_avae_mono, mono_short.squeeze(0), 32000, 22, align="end")
+        self.assertTrue(torch.equal(z_mono_1d, z_mono_2d))
 
 
 if __name__ == "__main__":
