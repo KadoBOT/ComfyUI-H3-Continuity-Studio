@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=8938b58ef0e8';
+import * as model from './h3c_timeline_model.mjs?v=ab6ad1c4f83a';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=9a6201f418cb';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=ba4250226564';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -13,7 +13,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
-import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=ec92b0900359';
+import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=c2b5e9dcdd47';
 import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
@@ -146,7 +146,7 @@ const CSS = `
 .h3cp-box-chip { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); max-width: 100%; border-radius: 4px; border: 1px solid #444d5e; background: #161920; padding: 1px 4px 1px 6px; font-size: 11px; color: #dfe3ea; }
 .h3cp-box-chip.is-change { border-color: rgba(255,59,48,.55); }
 .h3cp-box-chip.is-keep { border-color: rgba(34,197,94,.55); }
-.h3cp-box-chip-btn { display: inline-flex; align-items: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; color: inherit; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cp-box-chip-btn { display: inline-block; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); line-height: 20px; background: transparent; border: 0; color: inherit; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cp-box-remove { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; color: #9aa4b4; cursor: pointer; padding: 0; font-size: 12px; line-height: 1; }
 .h3cp-box-remove:hover:not(:disabled) { color: #ff8a80; }
 .h3cp-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

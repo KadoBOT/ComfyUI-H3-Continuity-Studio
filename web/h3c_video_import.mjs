@@ -1,6 +1,6 @@
 // Pure helpers for multi-video import, drag-and-drop filtering, resolution/aspect matching,
 // relinking missing imported clips, and applying Takes box_patch updates.
-import * as model from './h3c_timeline_model.mjs?v=8938b58ef0e8';
+import * as model from './h3c_timeline_model.mjs?v=ab6ad1c4f83a';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
 
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi']);

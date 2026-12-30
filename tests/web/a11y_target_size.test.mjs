@@ -165,6 +165,8 @@ test('Audio mix Mute/Solo, gain bar, and fade handles meet 24px minimum target s
 test('Stage annotations and PatchInspector box chips meet WCAG 2.2 focus-visible, AA contrast, and 24px target rules', () => {
   const sa = readWeb('h3c_stage_annotations.mjs');
   assert.match(sa, /ensureThemeStyle\(\)/);
+  assert.match(sa, /ensureFocusStyle\(\)/);
+  assert.match(sa, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.h3csa-box\.h3csa-selected\s*\{[^}]*border-color:\s*Highlight[^}]*outline:\s*2px\s+solid\s+Highlight/i);
 
   const boxRule = /\.h3csa-box\s*\{[^}]*\}/.exec(sa)?.[0] ?? '';
   assert.ok(boxRule, '.h3csa-box rule exists');
@@ -186,7 +188,7 @@ test('Stage annotations and PatchInspector box chips meet WCAG 2.2 focus-visible
 
   const patch = readWeb('h3c_patch_inspector.mjs');
   assert.match(patch, /\.h3cp-box-chip\s*\{[^}]*gap:\s*var\(--h3c-target-gap,\s*4px\)/i);
-  assert.match(patch, /\.h3cp-box-chip-btn\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(patch, /\.h3cp-box-chip-btn\s*\{[^}]*display:\s*inline-block[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)[^}]*text-overflow:\s*ellipsis/i);
   assert.match(patch, /\.h3cp-box-remove\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.match(patch, /el\('button',\s*'h3cp-box-remove h3c-target-24',\s*'×'\)/);
 });
