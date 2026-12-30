@@ -3346,6 +3346,74 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             self.assertEqual(self._tc_to_frames(r_in_s), 45)   # 48 - 3
             self.assertEqual(m2s_s[0][2], s_in_s)
 
+    def test_boundary_spillover_offline_folder_none_dedupe_stream_key_and_otio_edl_retiming(self):
+        """Regression tests for folder=None offline spillover, ZIP dedupe stream keys, and OTIO/EDL retimed spillover."""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            shared_mp4 = tmp / "shared.mp4"
+            shared_mp4.write_bytes(b"mp4-shared")
+            doc = {
+                "version": 1,
+                "requires": ["clip-edits-1", "cut-transitions-1"],
+                "boxes": [
+                    {"id": "a", "frames": 48, "trim_in": 12, "speed": 2.0, "reverse": True, "cut": True, "exact": True, "prompt": "a"},
+                    {"id": "b", "frames": 36, "cut": True, "exact": True, "prompt": "b"},
+                ],
+                "cut_transitions": [
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 6, "audio_crossfade": 2},
+                ],
+            }
+            parsed = rules.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "seg_a", "frames": 48, "context_frames": 0, "video": {"file": "shared.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "a"}},
+                    {"index": 2, "stem": "seg_b", "frames": 36, "context_frames": 0, "video": {"file": "shared.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "b"}},
+                ],
+                "bridges": [],
+            }
+            # 1. Offline folder=None with boundary J/L cut must not raise TypeError in _try_ensure_box_audio_asset
+            offline_model = nle_interchange._collect_interchange_model(
+                None, "offline_spill", parsed, manifest,
+                in_frame=18, out_frame=54, allow_offline_media=True,
+            )
+            self.assertEqual(len(offline_model["spine"]), 1)
+
+            # 2. ZIP dedupe_shared_media=True: surviving spine video keeps hasVideo="1" while negative-lane spillover
+            #    gets its own hasVideo="0" hasAudio="1" asset ID sharing the same deduplicated archive_path.
+            dedupe_model = nle_interchange._collect_interchange_model(
+                str(tmp), "dedupe_spill", parsed, manifest,
+                in_frame=18, out_frame=54, dedupe_shared_media=True,
+            )
+            assets_by_id = {a["id"]: a for a in dedupe_model["assets"]}
+            spine_asset = assets_by_id[dedupe_model["spine"][0]["asset_id"]]
+            self.assertTrue(spine_asset["has_video"])
+            self.assertEqual(len(dedupe_model["connected_audio"]), 1)
+            spill_item = dedupe_model["connected_audio"][0]
+            spill_asset = assets_by_id[spill_item["asset_id"]]
+            self.assertNotEqual(spill_asset["id"], spine_asset["id"])
+            self.assertFalse(spill_asset["has_video"])
+            self.assertTrue(spill_asset["has_audio"])
+            self.assertEqual(spill_asset["archive_path"], spine_asset["archive_path"])
+
+            # 3. OTIO connected audio emits LinearTimeWarp.1 effect with negative speed for reversed 2.0x spillover
+            otio_text, _ = nle_interchange.build_otio(
+                str(tmp), "otio_spill", parsed, manifest, in_frame=18, out_frame=54,
+            )
+            otio_doc = json.loads(otio_text)
+            audio_tracks = [t for t in otio_doc["tracks"]["children"] if t["kind"] == "Audio"]
+            self.assertEqual(len(audio_tracks), 1)
+            audio_clip = [c for c in audio_tracks[0]["children"] if c["OTIO_SCHEMA"] == "Clip.1"][0]
+            self.assertEqual(len(audio_clip["effects"]), 1)
+            self.assertEqual(audio_clip["effects"][0]["OTIO_SCHEMA"], "LinearTimeWarp.1")
+            self.assertEqual(audio_clip["effects"][0]["time_scalar"], -2.0)
+
+            # 4. EDL with include_audio_events=True (used in ZIP bundles) uses source_duration and emits M2 -48.0
+            edl_text, _ = nle_interchange._render_edl(
+                dedupe_model, include_audio_events=True,
+            )
+            self.assertRegex(edl_text, r"AA\s+C\s+00:00:00:00 00:00:00:12 00:00:00:00 00:00:00:06")
+            self.assertRegex(edl_text, r"M2\s+\S+\s+-48\.0\s+00:00:00:00")
+
 
 if __name__ == "__main__":
     unittest.main()

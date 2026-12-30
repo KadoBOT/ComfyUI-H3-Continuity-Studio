@@ -1526,9 +1526,15 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
 
 
 try:
+    import av as _real_av
     import torch as _real_torch
-    _HAS_REAL_TORCH = hasattr(_real_torch, "zeros") and hasattr(_real_torch, "allclose")
+    _HAS_REAL_TORCH = (
+        hasattr(_real_torch, "zeros")
+        and hasattr(_real_torch, "allclose")
+        and hasattr(_real_av, "open")
+    )
 except Exception:
+    _real_av = None
     _real_torch = None
     _HAS_REAL_TORCH = False
 
@@ -1551,6 +1557,7 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         # Clamped to [0, total_frames] and MAX_AUDIO_RANGE_PAD
         self.assertEqual(ct.padded_audio_range(10, 40, 50, pad=20), (0, 50))
         self.assertEqual(ct.padded_audio_range(200, 250, 1000, pad=500), (200 - 144, 250 + 144))
+        self.assertEqual(ct.padded_audio_range(500, 520, 100, pad=10), (100, 100))
 
     @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
     def test_slice_audio_frames_exact_sample_count_at_44100_and_48000(self):
@@ -1639,133 +1646,130 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         }
         ct, media, funcs = self._build_single_track_audio_helpers(waveforms)
 
-        # Full-timeline generated audio reference
-        full_ordered = funcs["ordered_parts"](manifest, (), (), timeline=parsed)
-        full_wave, full_sr = funcs["_generated_audio"]("/tmp", full_ordered, manifest=manifest, timeline=parsed)
-        self.assertEqual(full_sr, sr)
-        self.assertEqual(full_wave.shape, (2, 108 * spf))
+        with tempfile.TemporaryDirectory() as tmp:
+            # Full-timeline generated audio reference
+            full_ordered = funcs["ordered_parts"](manifest, (), (), timeline=parsed)
+            full_wave, full_sr = funcs["_generated_audio"](tmp, full_ordered, manifest=manifest, timeline=parsed)
+            self.assertEqual(full_sr, sr)
+            self.assertEqual(full_wave.shape, (2, 108 * spf))
 
-        # Range [36, 72) = strictly box_2: L-cut from box_1 crosses in_frame=36, J-cut from box_3 crosses out_frame=72
-        in_f, out_f = 36, 72
-        vparts = funcs["_virtual_parts_for_range"](manifest, (), (), timeline=parsed)
-        ordered = funcs["_slice_parts_to_range"](vparts, in_f, out_f)
-        pad = ct.audio_range_pad(parsed.cut_transitions)
-        pad_in, pad_out = ct.padded_audio_range(in_f, out_f, sum(p[2] for p in vparts), pad=pad)
-        audio_ordered = funcs["_slice_parts_to_range"](vparts, pad_in, pad_out, allow_missing=True)
-        _, gen_audio, _ = funcs["_assemble_routed_audio"](
-            "/tmp",
-            (),
-            None,
-            ordered,
-            manifest=manifest,
-            timeline=parsed,
-            delivery={"audio_routing": "generated_only", "audio_clip_protection": False},
-            audio_ordered=audio_ordered,
-            audio_trim=(in_f - pad_in, out_f - in_f),
-        )
-        range_wave, range_sr = gen_audio
-        self.assertEqual(range_sr, sr)
-        self.assertEqual(range_wave.shape, (2, (out_f - in_f) * spf))
-        expected_slice = full_wave[:, in_f * spf:out_f * spf]
-        self.assertTrue(_real_torch.allclose(range_wave, expected_slice, atol=1e-6))
-        # Confirm L-cut tail (0.25) is present at start and J-cut pre-roll (0.90) is present at end
-        self.assertAlmostEqual(float(range_wave[0, 0]), 0.25, places=4)
-        self.assertAlmostEqual(float(range_wave[0, -1]), 0.90, places=4)
+            # Range [36, 72) = strictly box_2: L-cut from box_1 crosses in_frame=36, J-cut from box_3 crosses out_frame=72
+            in_f, out_f = 36, 72
+            vparts = funcs["_virtual_parts_for_range"](manifest, (), (), timeline=parsed)
+            ordered = funcs["_slice_parts_to_range"](vparts, in_f, out_f)
+            pad = ct.audio_range_pad(parsed.cut_transitions)
+            pad_in, pad_out = ct.padded_audio_range(in_f, out_f, sum(p[2] for p in vparts), pad=pad)
+            audio_ordered = funcs["_slice_parts_to_range"](vparts, pad_in, pad_out, allow_missing=True)
+            _, gen_audio, _ = funcs["_assemble_routed_audio"](
+                tmp,
+                (),
+                None,
+                ordered,
+                manifest=manifest,
+                timeline=parsed,
+                delivery={"audio_routing": "generated_only", "audio_clip_protection": False},
+                audio_ordered=audio_ordered,
+                audio_trim=(in_f - pad_in, out_f - in_f),
+            )
+            range_wave, range_sr = gen_audio
+            self.assertEqual(range_sr, sr)
+            self.assertEqual(range_wave.shape, (2, (out_f - in_f) * spf))
+            expected_slice = full_wave[:, in_f * spf:out_f * spf]
+            self.assertTrue(_real_torch.allclose(range_wave, expected_slice, atol=1e-6))
+            # Confirm L-cut tail (0.25) is present at start and J-cut pre-roll (0.90) is present at end
+            self.assertAlmostEqual(float(range_wave[0, 0]), 0.25, places=4)
+            self.assertAlmostEqual(float(range_wave[0, -1]), 0.90, places=4)
 
-        # Also verify timeline_node.request_export_stems wires audio_ordered & audio_trim for single-track stem export
-        import copy as _copy
-        stem_exports = []
+            # Also verify timeline_node.request_export_stems wires audio_ordered & audio_trim for single-track stem export
+            import copy as _copy
+            stem_exports = []
 
-        class _FakeLock:
-            def __enter__(self): return None
-            def __exit__(self, *a): return False
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
 
-        fake_continuity = types.SimpleNamespace(
-            sequence_read_lock=lambda folder: _FakeLock(),
-            ordered_parts=funcs["ordered_parts"],
-            _virtual_parts_for_range=funcs["_virtual_parts_for_range"],
-            _slice_parts_to_range=funcs["_slice_parts_to_range"],
-            _leading_movie_frames=funcs["_leading_movie_frames"],
-            audio_parts=lambda *a, **kw: [],
-            _virtual_audio_parts=lambda *a, **kw: [],
-            _assemble_routed_audio=funcs["_assemble_routed_audio"],
-        )
-        fake_store = types.SimpleNamespace(
-            load_manifest=lambda folder: _copy.deepcopy(manifest),
-            align=lambda m, ids: False,
-            placed=lambda m, count: [e for e in m["segments"] if 1 <= e["index"] <= count],
-            has_segment_latents=lambda folder, e: True,
-            played_frames=_FakeStore.played_frames,
-        )
-        fake_stacks = types.SimpleNamespace(
-            _box_source_take=lambda p, i: None,
-            _box_freeze=lambda p, i: None,
-            has_clip_edits=lambda p, i: False,
-            waiting=lambda *a, **kw: [],
-            substitute=lambda folder, tl, m, count, crf, **kw: (m, []),
-        )
-        fake_bridges = types.SimpleNamespace(
-            settings=lambda *a, **kw: {},
-            splice=lambda *a, **kw: [],
-            spliced=lambda *a, **kw: [],
-        )
-        fake_audio_tracks = types.SimpleNamespace(marked=lambda p, ref: [])
-        fake_delivery = types.SimpleNamespace(
-            resolve_delivery_spec=lambda raw, default_crf=16, check_available=False: {
-                "in_frame": raw.get("in_frame"),
-                "out_frame": raw.get("out_frame"),
-                "stem_format": "wav",
-                "audio_routing": "generated_only",
-                "audio_clip_protection": False,
-                "export_stems": True,
-            },
-            export_audio_stems=lambda folder, name, **kw: (stem_exports.append(kw), [{"role": "generated", "file": "g.wav", "samples": kw["generated"][0].shape[1]}])[1],
-        )
-        tn_ns = {
-            "os": os,
-            "copy": _copy,
-            "FULL_VIDEO_CRF": 16,
-            "rules": timeline,
-            "timing": timing,
-            "continuity": fake_continuity,
-            "store": fake_store,
-            "stacks": fake_stacks,
-            "bridges": fake_bridges,
-            "audio_tracks": fake_audio_tracks,
-            "media": media,
-            "timeline": timeline,
-            "track_output": types.SimpleNamespace(),
-            "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
-            "replacement_states": lambda *a, **kw: ([], [], ""),
-            "status_test": lambda *a, **kw: (lambda idx, entry: True, lambda idx, entry: ""),
-            "read_request": lambda body: (parsed, "/tmp", {"width": 1280, "height": 720}, 22),
-            "_check_cancelled": lambda cancel: None,
-            "_prune_standalone_stems": lambda *a, **kw: None,
-            "_invalidate_disk_bytes_cache": lambda folder: None,
-            "_view": lambda name, fn, tag: {"filename": fn},
-        }
-        fake_service = types.ModuleType("h3_continuity.timeline_api.service")
-        fake_service.authorize_sequence = lambda *a, **kw: None
-        saved_service = sys.modules.get("h3_continuity.timeline_api.service")
-        saved_deliv = sys.modules.get("h3_continuity.delivery")
-        sys.modules["h3_continuity.timeline_api.service"] = fake_service
-        sys.modules["h3_continuity.delivery"] = fake_delivery
-        try:
-            tn_funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], tn_ns)
-            res = tn_funcs["request_export_stems"]({"name": "demo", "in_frame": in_f, "out_frame": out_f})
+            fake_continuity = types.SimpleNamespace(
+                sequence_read_lock=lambda folder: _FakeLock(),
+                ordered_parts=funcs["ordered_parts"],
+                _virtual_parts_for_range=funcs["_virtual_parts_for_range"],
+                _slice_parts_to_range=funcs["_slice_parts_to_range"],
+                _leading_movie_frames=funcs["_leading_movie_frames"],
+                audio_parts=lambda *a, **kw: [],
+                _virtual_audio_parts=lambda *a, **kw: [],
+                _assemble_routed_audio=funcs["_assemble_routed_audio"],
+            )
+            fake_store = types.SimpleNamespace(
+                load_manifest=lambda folder: _copy.deepcopy(manifest),
+                align=lambda m, ids: False,
+                placed=lambda m, count: [e for e in m["segments"] if 1 <= e["index"] <= count],
+                has_segment_latents=lambda folder, e: True,
+                played_frames=_FakeStore.played_frames,
+            )
+            fake_stacks = types.SimpleNamespace(
+                _box_source_take=lambda p, i: None,
+                _box_freeze=lambda p, i: None,
+                has_clip_edits=lambda p, i: False,
+                waiting=lambda *a, **kw: [],
+                substitute=lambda folder, tl, m, count, crf, **kw: (m, []),
+            )
+            fake_bridges = types.SimpleNamespace(
+                settings=lambda *a, **kw: {},
+                splice=lambda *a, **kw: [],
+                spliced=lambda *a, **kw: [],
+            )
+            fake_audio_tracks = types.SimpleNamespace(marked=lambda p, ref: [])
+            fake_delivery = types.SimpleNamespace(
+                resolve_delivery_spec=lambda raw, default_crf=16, check_available=False: {
+                    "in_frame": raw.get("in_frame"),
+                    "out_frame": raw.get("out_frame"),
+                    "stem_format": "wav",
+                    "audio_routing": "generated_only",
+                    "audio_clip_protection": False,
+                    "export_stems": True,
+                },
+                export_audio_stems=lambda folder, name, **kw: (stem_exports.append(kw), [{"role": "generated", "file": "g.wav", "samples": kw["generated"][0].shape[1]}])[1],
+            )
+            tn_ns = {
+                "os": os,
+                "copy": _copy,
+                "FULL_VIDEO_CRF": 16,
+                "rules": timeline,
+                "timing": timing,
+                "continuity": fake_continuity,
+                "store": fake_store,
+                "stacks": fake_stacks,
+                "bridges": fake_bridges,
+                "audio_tracks": fake_audio_tracks,
+                "media": media,
+                "timeline": timeline,
+                "track_output": types.SimpleNamespace(),
+                "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
+                "replacement_states": lambda *a, **kw: ([], [], ""),
+                "status_test": lambda *a, **kw: (lambda idx, entry: True, lambda idx, entry: ""),
+                "read_request": lambda body: (parsed, tmp, {"width": 1280, "height": 720}, 22),
+                "_check_cancelled": lambda cancel: None,
+                "_prune_standalone_stems": lambda *a, **kw: None,
+                "_invalidate_disk_bytes_cache": lambda folder: None,
+                "_view": lambda name, fn, tag: {"filename": fn},
+            }
+            fake_service = types.ModuleType("h3_continuity.timeline_api.service")
+            fake_service.authorize_sequence = lambda *a, **kw: None
+            h3_pkg = sys.modules.get("h3_continuity")
+            if h3_pkg is None:
+                h3_pkg = types.ModuleType("h3_continuity")
+                h3_pkg.__path__ = [str(ROOT / "h3_continuity")]
+            patch_modules = {
+                "h3_continuity": h3_pkg,
+                "h3_continuity.timeline_api.service": fake_service,
+                "h3_continuity.delivery": fake_delivery,
+            }
+            with mock.patch.dict(sys.modules, patch_modules), mock.patch.object(h3_pkg, "delivery", fake_delivery, create=True):
+                tn_funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], tn_ns)
+                res = tn_funcs["request_export_stems"]({"name": "demo", "in_frame": in_f, "out_frame": out_f})
             self.assertTrue(res["ok"], res)
             self.assertEqual(len(stem_exports), 1)
             stem_wave, _ = stem_exports[0]["generated"]
             self.assertTrue(_real_torch.allclose(stem_wave, expected_slice, atol=1e-6))
-        finally:
-            if saved_service is None:
-                sys.modules.pop("h3_continuity.timeline_api.service", None)
-            else:
-                sys.modules["h3_continuity.timeline_api.service"] = saved_service
-            if saved_deliv is None:
-                sys.modules.pop("h3_continuity.delivery", None)
-            else:
-                sys.modules["h3_continuity.delivery"] = saved_deliv
 
     @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
     def test_single_track_unrendered_neighbor_and_missing_waveform_in_padded_margin_succeed(self):
@@ -1801,11 +1805,12 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         pad = ct.audio_range_pad(parsed.cut_transitions)
         pad_in, pad_out = ct.padded_audio_range(in_f, out_f, sum(p[2] for p in vparts), pad=pad)
         audio_ordered = funcs["_slice_parts_to_range"](vparts, pad_in, pad_out, allow_missing=True)
-        out_wave, out_sr = funcs["_generated_audio"](
-            "/tmp", audio_ordered, manifest=manifest, timeline=parsed, audio_trim=(in_f - pad_in, out_f - in_f)
-        )
-        self.assertEqual(out_sr, sr)
-        self.assertEqual(out_wave.shape, (2, 24 * spf))
+        with tempfile.TemporaryDirectory() as tmp:
+            out_wave, out_sr = funcs["_generated_audio"](
+                tmp, audio_ordered, manifest=manifest, timeline=parsed, audio_trim=(in_f - pad_in, out_f - in_f)
+            )
+            self.assertEqual(out_sr, sr)
+            self.assertEqual(out_wave.shape, (2, 24 * spf))
 
     @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
     def test_single_track_loads_waveforms_only_within_padded_window(self):
@@ -1839,7 +1844,8 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         pad = ct.audio_range_pad(parsed.cut_transitions)
         pad_in, pad_out = ct.padded_audio_range(in_f, out_f, sum(p[2] for p in vparts), pad=pad)
         audio_ordered = funcs["_slice_parts_to_range"](vparts, pad_in, pad_out, allow_missing=True)
-        funcs["_generated_audio"]("/tmp", audio_ordered, manifest=manifest, timeline=parsed, audio_trim=(in_f - pad_in, out_f - in_f))
+        with tempfile.TemporaryDirectory() as tmp:
+            funcs["_generated_audio"](tmp, audio_ordered, manifest=manifest, timeline=parsed, audio_trim=(in_f - pad_in, out_f - in_f))
         self.assertEqual(set(load_log), {"seg_2", "seg_3", "seg_4"})
 
     def _build_multitrack_audio_helpers(self, waveforms, *, load_log=None, missing_stems=()):
@@ -1913,30 +1919,31 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         _, _, funcs = self._build_multitrack_audio_helpers(waveforms)
         entries = funcs["_entries"](manifest)
 
-        # Full-timeline multi-track generated audio
-        full_rows = funcs["edit_list"](parsed, manifest)
-        _, full_gen, _ = funcs["_assemble_rows_audio"](
-            "/tmp", parsed, manifest, entries, full_rows,
-            spec={"audio_routing": "generated_only", "audio_clip_protection": False},
-        )
-        full_wave, full_sr = full_gen
-        self.assertEqual(full_sr, sr)
-        self.assertEqual(full_wave.shape, (2, 108 * spf))
+        with tempfile.TemporaryDirectory() as tmp:
+            # Full-timeline multi-track generated audio
+            full_rows = funcs["edit_list"](parsed, manifest)
+            _, full_gen, _ = funcs["_assemble_rows_audio"](
+                tmp, parsed, manifest, entries, full_rows,
+                spec={"audio_routing": "generated_only", "audio_clip_protection": False},
+            )
+            full_wave, full_sr = full_gen
+            self.assertEqual(full_sr, sr)
+            self.assertEqual(full_wave.shape, (2, 108 * spf))
 
-        # Range [36, 72) = clip_b
-        in_f, out_f = 36, 72
-        range_rows = funcs["edit_list"](parsed, manifest, in_frame=in_f, out_frame=out_f)
-        _, range_gen, _ = funcs["_assemble_rows_audio"](
-            "/tmp", parsed, manifest, entries, range_rows,
-            spec={"in_frame": in_f, "out_frame": out_f, "audio_routing": "generated_only", "audio_clip_protection": False},
-        )
-        range_wave, range_sr = range_gen
-        self.assertEqual(range_sr, sr)
-        self.assertEqual(range_wave.shape, (2, 36 * spf))
-        expected = full_wave[:, in_f * spf:out_f * spf]
-        self.assertTrue(_real_torch.allclose(range_wave, expected, atol=1e-6))
-        self.assertAlmostEqual(float(range_wave[0, 0]), 0.20, places=4)
-        self.assertAlmostEqual(float(range_wave[0, -1]), 0.85, places=4)
+            # Range [36, 72) = clip_b
+            in_f, out_f = 36, 72
+            range_rows = funcs["edit_list"](parsed, manifest, in_frame=in_f, out_frame=out_f)
+            _, range_gen, _ = funcs["_assemble_rows_audio"](
+                tmp, parsed, manifest, entries, range_rows,
+                spec={"in_frame": in_f, "out_frame": out_f, "audio_routing": "generated_only", "audio_clip_protection": False},
+            )
+            range_wave, range_sr = range_gen
+            self.assertEqual(range_sr, sr)
+            self.assertEqual(range_wave.shape, (2, 36 * spf))
+            expected = full_wave[:, in_f * spf:out_f * spf]
+            self.assertTrue(_real_torch.allclose(range_wave, expected, atol=1e-6))
+            self.assertAlmostEqual(float(range_wave[0, 0]), 0.20, places=4)
+            self.assertAlmostEqual(float(range_wave[0, -1]), 0.85, places=4)
 
     @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
     def test_multitrack_unrendered_neighbor_and_bounded_waveform_loading(self):
@@ -1978,10 +1985,11 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         _, _, funcs = self._build_multitrack_audio_helpers(waveforms, load_log=load_log, missing_stems={"s4"})
         entries = funcs["_entries"](manifest)
         rows = funcs["edit_list"](parsed, manifest, in_frame=200, out_frame=300)
-        _, gen, _ = funcs["_assemble_rows_audio"](
-            "/tmp", parsed, manifest, entries, rows,
-            spec={"in_frame": 200, "out_frame": 300, "audio_routing": "generated_only", "audio_clip_protection": False},
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            _, gen, _ = funcs["_assemble_rows_audio"](
+                tmp, parsed, manifest, entries, rows,
+                spec={"in_frame": 200, "out_frame": 300, "audio_routing": "generated_only", "audio_clip_protection": False},
+            )
         out_wave, out_sr = gen
         self.assertEqual(out_sr, sr)
         self.assertEqual(out_wave.shape, (2, 100 * spf))
@@ -2087,11 +2095,264 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         entries = funcs["_entries"](manifest)
         # Range [20, 60): pad_in = 9, so gen_rows has c1 on [9, 10) (in_pad_margin=True) BEFORE c1 on [20, 60) (in_pad_margin=False)
         rows = funcs["edit_list"](parsed, manifest, in_frame=20, out_frame=60)
-        with self.assertRaises(FileNotFoundError):
-            funcs["_assemble_rows_audio"](
-                "/tmp", parsed, manifest, entries, rows,
-                spec={"in_frame": 20, "out_frame": 60, "audio_routing": "generated_only", "audio_clip_protection": False},
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                funcs["_assemble_rows_audio"](
+                    tmp, parsed, manifest, entries, rows,
+                    spec={"in_frame": 20, "out_frame": 60, "audio_routing": "generated_only", "audio_clip_protection": False},
+                )
+
+    @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
+    def test_single_track_request_video_build_and_expected_export_plan_padded_neighbors(self):
+        """End-to-end check: request_video_build -> _plan_full_video and expected_video_export retain padded neighbors and match full audio."""
+        import copy as _copy
+        sr = 48000
+        spf = sr // 24
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "cut-transitions-1"],
+            "boxes": [
+                {"id": "box_1", "frames": 48, "trim_out": 36, "cut": True, "exact": True, "prompt": "1"},
+                {"id": "box_2", "frames": 36, "cut": True, "exact": True, "prompt": "2"},
+                {"id": "box_3", "frames": 48, "trim_in": 12, "cut": True, "exact": True, "prompt": "3"},
+            ],
+            "cut_transitions": [
+                {"before": "box_2", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 6},
+                {"before": "box_3", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 4},
+            ],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        waveforms = {
+            "seg_1": _real_torch.full((2, 48 * spf), 0.25, dtype=_real_torch.float32),
+            "seg_2": _real_torch.full((2, 36 * spf), 0.60, dtype=_real_torch.float32),
+            "seg_3": _real_torch.full((2, 48 * spf), 0.90, dtype=_real_torch.float32),
+        }
+        manifest = {
+            "segments": [
+                {"index": 1, "stem": "seg_1", "frames": 48, "context_frames": 0, "video": {"file": "s1.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "box_1"}},
+                {"index": 2, "stem": "seg_2", "frames": 36, "context_frames": 0, "video": {"file": "s2.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "box_2"}},
+                {"index": 3, "stem": "seg_3", "frames": 48, "context_frames": 0, "video": {"file": "s3.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "box_3"}},
+            ],
+            "bridges": [],
+        }
+        ct, media, audio_funcs = self._build_single_track_audio_helpers(waveforms)
+        in_f, out_f = 36, 72
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for fname in ("s1.mp4", "seg_1.safetensors", "s2.mp4", "seg_2.safetensors", "s3.mp4", "seg_3.safetensors"):
+                Path(os.path.join(tmp, fname)).write_bytes(b"ok")
+
+            full_ordered = audio_funcs["ordered_parts"](manifest, (), (), timeline=parsed)
+            full_wave, _ = audio_funcs["_generated_audio"](tmp, full_ordered, manifest=manifest, timeline=parsed)
+            expected_slice = full_wave[:, in_f * spf:out_f * spf]
+
+            def _fp(folder, m, bridges, sources, **kw):
+                return f"fp:{[e['index'] for e in m['segments']]}:{kw.get('delivery_key')}:{kw.get('blend_seams')}:{kw.get('cut_transitions')}"
+
+            class _PlanStore(_FakeStore):
+                @staticmethod
+                def load_waveform(folder, entry):
+                    return waveforms[entry["stem"]].clone()
+
+                @staticmethod
+                def load_manifest(folder):
+                    return _copy.deepcopy(manifest)
+
+                @staticmethod
+                def align(m, ids):
+                    return False
+
+                @staticmethod
+                def placed(m, count):
+                    return [e for e in m["segments"] if 1 <= e["index"] <= count]
+
+                @staticmethod
+                def has_segment_latents(folder, e):
+                    return True
+
+                @staticmethod
+                def full_video_fingerprint(folder, m, bridges, sources, **kw):
+                    return _fp(folder, m, bridges, sources, **kw)
+
+                @staticmethod
+                def current_full_video(*a, **kw):
+                    return None
+
+            fake_subtitles = types.SimpleNamespace(
+                attach_subtitle_digest=lambda spec, tl, active_bridges=None: dict(spec),
             )
+            fake_mastering = types.SimpleNamespace(
+                normalize_options=lambda opts: {"loudness_preset": "none", "declick_seams": False, "balance_clips": False},
+                is_audio_active=lambda opts: False,
+                is_video_active=lambda opts: False,
+                cache_tag=lambda fp, opts: fp,
+            )
+            fake_export_seams = types.SimpleNamespace(
+                boundaries_from_ordered_parts=lambda *a, **kw: [],
+            )
+            fake_audio_tracks = types.SimpleNamespace(
+                marked=lambda p, ref: [],
+                soundtrack_sources=lambda s: [],
+                named=lambda s: "",
+            )
+            fake_media_plan = types.SimpleNamespace(
+                resolve_delivery_spec=lambda raw, default_crf=16, check_available=False: {
+                    "in_frame": raw.get("in_frame") if isinstance(raw, dict) else None,
+                    "out_frame": raw.get("out_frame") if isinstance(raw, dict) else None,
+                    "crf": default_crf,
+                    "is_default_mp4": False,
+                    "audio_routing": "generated_only",
+                    "audio_clip_protection": False,
+                    "profile": "h264",
+                    "video_codec": "libx264",
+                    "extension": ".mp4",
+                },
+                delivery_fingerprint_key=lambda spec: f"r:{spec.get('in_frame')}:{spec.get('out_frame')}",
+                slice_audio_frames=media.slice_audio_frames,
+                assemble_audio=media.assemble_audio,
+            )
+            plan_ns = {
+                "os": os,
+                "copy": _copy,
+                "store": _PlanStore,
+                "media": fake_media_plan,
+                "timeline": timeline,
+                "timing": timing,
+                "audio_tracks": fake_audio_tracks,
+                "cut_transitions": ct,
+                "_plural": lambda n, w: f"{n} {w}s",
+                "_not_rebuilt": lambda err: str(err),
+                "_video_seams": lambda folder, ordered: [None] * max(0, len(ordered) - 1),
+                "_video_transitions": lambda ordered, tl: [None] * max(0, len(ordered) - 1),
+                "_video_windows": lambda folder, ordered: [(p[0]["stem"], p[2]) for p in ordered],
+                "ordered_parts": audio_funcs["ordered_parts"],
+                "_virtual_parts_for_range": audio_funcs["_virtual_parts_for_range"],
+                "_slice_parts_to_range": audio_funcs["_slice_parts_to_range"],
+                "_leading_movie_frames": audio_funcs["_leading_movie_frames"],
+                "_generated_audio": audio_funcs["_generated_audio"],
+                "_assemble_routed_audio": audio_funcs["_assemble_routed_audio"],
+                "audio_parts": lambda *a, **kw: [],
+                "_virtual_audio_parts": lambda *a, **kw: [],
+            }
+            captured_plans = []
+
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
+
+            def _fake_rebuild(folder, name, joined, crf, spliced, soundtrack, **kw):
+                plan, err = plan_funcs["_plan_full_video"](
+                    folder, name, joined, crf, spliced, soundtrack, kw.get("replaced") or (),
+                    defer_audio=False,
+                    blend_seams=(kw.get("kind") != "draft"),
+                    loop_trim=bool(kw.get("loop_trim")),
+                    timeline=kw.get("timeline"),
+                    mastering=kw.get("mastering"),
+                    delivery=kw.get("delivery"),
+                )
+                self.assertEqual(err, "")
+                captured_plans.append(plan)
+                return "Building"
+
+            fake_continuity = types.SimpleNamespace(
+                sequence_read_lock=lambda folder: _FakeLock(),
+                sequence_lock=lambda folder: _FakeLock(),
+                rebuild_full_video=_fake_rebuild,
+                video_build_state=lambda folder, kind: None,
+                full_video_state=lambda folder, kind: {"building": True, "error": None},
+                BUILDING="Building",
+                _begin_video_build_request=lambda *a, **kw: (True, ""),
+                _end_video_build_request=lambda *a, **kw: None,
+            )
+            fake_stacks = types.SimpleNamespace(
+                _box_source_take=lambda p, i: None,
+                _box_freeze=lambda p, i: None,
+                has_clip_edits=lambda p, i: False,
+                waiting=lambda *a, **kw: [],
+                substitute=lambda folder, tl, m, count, crf, **kw: (m, []),
+            )
+            fake_bridges = types.SimpleNamespace(
+                settings=lambda *a, **kw: {},
+                splice=lambda *a, **kw: [],
+                spliced=lambda *a, **kw: [],
+            )
+            fake_delivery = types.SimpleNamespace(
+                resolve_delivery_spec=fake_media_plan.resolve_delivery_spec,
+                delivery_fingerprint_key=fake_media_plan.delivery_fingerprint_key,
+                is_default_mp4_spec=lambda spec: False,
+            )
+            tn_ns = {
+                "os": os,
+                "copy": _copy,
+                "FULL_VIDEO_CRF": 16,
+                "rules": timeline,
+                "timing": timing,
+                "continuity": fake_continuity,
+                "store": _PlanStore,
+                "stacks": fake_stacks,
+                "bridges": fake_bridges,
+                "audio_tracks": fake_audio_tracks,
+                "media": fake_media_plan,
+                "timeline": timeline,
+                "track_output": types.SimpleNamespace(),
+                "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
+                "replacement_states": lambda *a, **kw: ([], [], ""),
+                "status_test": lambda *a, **kw: (lambda idx, entry: True, lambda idx, entry: ""),
+                "read_request": lambda body: (parsed, tmp, {"width": 1280, "height": 720}, 22),
+                "_check_cancelled": lambda cancel: None,
+                "_begin_video_build_request": lambda *a, **kw: (True, ""),
+                "_end_video_build_request": lambda *a, **kw: None,
+                "_status": lambda *a, **kw: {"ok": True},
+                "_finish_status_timed_text": lambda status, *a, **kw: status,
+                "_view": lambda name, fn, tag: {"filename": fn},
+            }
+            fake_service = types.ModuleType("h3_continuity.timeline_api.service")
+            fake_service.authorize_sequence = lambda *a, **kw: None
+            h3_pkg = sys.modules.get("h3_continuity")
+            if h3_pkg is None:
+                h3_pkg = types.ModuleType("h3_continuity")
+                h3_pkg.__path__ = [str(ROOT / "h3_continuity")]
+            patch_modules = {
+                "h3_continuity": h3_pkg,
+                "h3_continuity.cut_transitions": ct,
+                "h3_continuity.subtitles": fake_subtitles,
+                "h3_continuity.sequence_mastering": fake_mastering,
+                "h3_continuity.export_seams": fake_export_seams,
+                "h3_continuity.delivery": fake_delivery,
+                "h3_continuity.timeline_api.service": fake_service,
+            }
+            with (
+                mock.patch.dict(sys.modules, patch_modules),
+                mock.patch.object(h3_pkg, "cut_transitions", ct, create=True),
+                mock.patch.object(h3_pkg, "subtitles", fake_subtitles, create=True),
+                mock.patch.object(h3_pkg, "sequence_mastering", fake_mastering, create=True),
+                mock.patch.object(h3_pkg, "export_seams", fake_export_seams, create=True),
+                mock.patch.object(h3_pkg, "delivery", fake_delivery, create=True),
+            ):
+                plan_funcs = _extract_functions("h3_continuity/nodes.py", ["_plan_full_video"], plan_ns)
+                tn_funcs = _extract_functions(
+                    "h3_continuity/timeline_node.py",
+                    ["_track_inserting_bridges", "_range_scope", "_single_track_range_inputs", "expected_video_export", "request_video_build"],
+                    tn_ns,
+                )
+                req_body = {"name": "demo", "quality": "master", "in_frame": in_f, "out_frame": out_f}
+                deliv_spec = fake_media_plan.resolve_delivery_spec(req_body, default_crf=16)
+                is_track, expected_fps = tn_funcs["expected_video_export"](
+                    req_body, _copy.deepcopy(manifest), deliv_spec,
+                )
+                res = tn_funcs["request_video_build"](req_body)
+            self.assertFalse(is_track)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(len(captured_plans), 1)
+            plan = captured_plans[0]
+            # All 3 segments survive into _plan_full_video (box_1 & box_3 as rendered padded neighbors, box_2 in-range)
+            self.assertEqual(plan["segment_indices"], [1, 2, 3])
+            # Video windows stay strictly scoped to box_2 ([in_f, out_f))
+            self.assertEqual(plan["windows"], [("seg_2", 36)])
+            # Fingerprint computed by expected_video_export matches _plan_full_video exactly
+            self.assertEqual(expected_fps, [("delivery_video", plan["fingerprint"])])
+            # Planned audio includes both L-cut tail and J-cut pre-roll matching full timeline
+            self.assertTrue(_real_torch.allclose(plan["audio"][0], expected_slice, atol=1e-6))
 
 
 if __name__ == "__main__":

@@ -1245,7 +1245,13 @@ def _collect_interchange_model(
         norm_abs = os.path.normcase(os.path.abspath(media_path)) if exists and media_path else None
         effective_key = key
         if dedupe_shared_media and norm_abs is not None:
-            effective_key = "media:" + hashlib.sha1(norm_abs.encode("utf-8")).hexdigest()[:16]
+            media_hash = hashlib.sha1(norm_abs.encode("utf-8")).hexdigest()[:16]
+            if not has_video and has_audio:
+                effective_key = f"media_audio:{media_hash}"
+            elif has_video and not has_audio:
+                effective_key = f"media_video:{media_hash}"
+            else:
+                effective_key = f"media:{media_hash}"
         if effective_key in assets:
             scaled_dur = max(1, _scale_frames(duration_tl_frames, out_fps))
             if scaled_dur > assets[effective_key]["duration_frames"]:
@@ -1416,10 +1422,13 @@ def _collect_interchange_model(
         video_file = entry["video"].get("file")
         if not video_file:
             return None
-        entry_dir = (entry.get("_dir") if isinstance(entry.get("_dir"), str) else None) or folder
+        raw_dir = entry.get("_dir") if isinstance(entry.get("_dir"), str) and entry.get("_dir") else None
+        entry_dir = raw_dir or folder
+        if not entry_dir:
+            return None
         try:
             media_path = _validate_media_file(
-                entry_dir, video_file, f"clip {box_id!r}", allow_external=bool(entry.get("_dir"))
+                entry_dir, video_file, f"clip {box_id!r}", allow_external=bool(raw_dir)
             )
         except ValueError:
             return None
@@ -3409,7 +3418,10 @@ def _render_edl(
                 rec_in_f = tc_base + _scale_frames(item["timeline_start"], fps)
                 rec_out_f = rec_in_f + dur_f
                 src_in_f = _scale_frames(item.get("source_start", 0), fps)
-                src_out_f = src_in_f + dur_f
+                item_speed = float(item.get("speed", 1.0) or 1.0)
+                item_reverse = bool(item.get("reverse", False))
+                src_dur_f = _scale_frames(item.get("source_duration", item["duration"]), fps)
+                src_out_f = src_in_f + (src_dur_f if (item_speed != 1.0 or item_reverse) else dur_f)
                 asset = assets_by_id.get(item.get("asset_id"))
                 reel = _reel_name(item.get("slot") or item["name"], event_num)
                 lines.append(
@@ -3419,6 +3431,11 @@ def _render_edl(
                 )
                 clip_disp = asset["filename"] if asset is not None else item["name"]
                 lines.append(f"* FROM CLIP NAME: {clip_disp}")
+                if item_speed != 1.0 or item_reverse:
+                    signed_fps = (-fps * item_speed) if item_reverse else (fps * item_speed)
+                    lines.append(
+                        f"M2   {reel:<8s}       {signed_fps:05.1f}                {frames_to_timecode(src_in_f, fps)}"
+                    )
                 lines.append(f"* SOURCE FILE: {_source_ref(item)}")
                 lines.append(f"* AUDIO TRACK: {item['name']} ({item.get('role', 'music')})")
                 lines.append("")
@@ -3723,7 +3740,7 @@ def _render_otio(
                 a_meta["volume_keyframes"] = it["volume_keyframes"]
             a_children.append({
                 "OTIO_SCHEMA": "Clip.1",
-                "effects": [],
+                "effects": make_video_effects(it),
                 "enabled": it.get("audible") is not False,
                 "markers": [],
                 "media_reference": make_media_ref(it.get("asset_id")),

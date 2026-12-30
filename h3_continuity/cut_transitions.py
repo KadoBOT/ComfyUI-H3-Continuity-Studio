@@ -51,7 +51,7 @@ def padded_audio_range(
     """Compute `[pad_in, pad_out)` around `[in_frame, out_frame)`, bounded by `MAX_AUDIO_RANGE_PAD` and `[0, total_frames]`."""
     eff_pad = MAX_AUDIO_RANGE_PAD if pad is None else max(0, min(int(pad), MAX_AUDIO_RANGE_PAD))
     total = max(0, int(total_frames))
-    pad_in = max(0, int(in_frame) - eff_pad)
+    pad_in = min(total, max(0, int(in_frame) - eff_pad))
     pad_out = min(total, int(out_frame) + eff_pad)
     return pad_in, max(pad_in, pad_out)
 
