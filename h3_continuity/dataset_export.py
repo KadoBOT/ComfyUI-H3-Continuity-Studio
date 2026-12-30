@@ -302,6 +302,27 @@ def _classify_take_kind(entry: dict[str, Any]) -> str:
     return "box"
 
 
+def _is_full_clip_latent(entry: dict[str, Any]) -> bool:
+    """Return True if the entry's saved latent covers the full clip, inferring partial status for legacy entries."""
+    explicit = entry.get("latent_is_full_clip")
+    if isinstance(explicit, bool):
+        return explicit
+    timeline = entry.get("timeline")
+    windows = [entry.get("patch_window"), entry.get("audio_window")]
+    if isinstance(timeline, dict):
+        windows.append(timeline.get("patch_window"))
+        windows.append(timeline.get("audio_window"))
+    for window in windows:
+        if isinstance(window, dict) and window.get("is_full_clip") is False:
+            return False
+    try:
+        if int(entry.get("patch_origin_frame") or 0) > 0:
+            return False
+    except (TypeError, ValueError):
+        pass
+    return True
+
+
 def _validate_filters(
     *,
     min_rating: int,
@@ -761,7 +782,8 @@ def _filter_sequence_candidates(
         if entry.get("imported"):
             _skip("imported_no_latents")
             continue
-        if entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+        latent_is_full_clip = _is_full_clip_latent(entry)
+        if not latent_is_full_clip and not allow_partial_patches:
             _skip("partial_patch_latent")
             continue
         if kind not in allowed_kinds:
@@ -833,7 +855,7 @@ def _filter_sequence_candidates(
                 "entry": entry,
                 "kind": kind,
                 "sample_role": "primary",
-                "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
+                "latent_is_full_clip": latent_is_full_clip,
                 "trim_fields": trim_fields,
                 "latent_path": latent_path,
                 "tensors": tensors,
@@ -874,7 +896,8 @@ def _filter_sequence_candidates(
                     continue
                 if p_entry.get("imported"):
                     continue
-                if p_entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+                p_latent_is_full_clip = _is_full_clip_latent(p_entry)
+                if not p_latent_is_full_clip and not allow_partial_patches:
                     continue
                 p_kind = _classify_take_kind(p_entry)
                 if p_kind not in allowed_kinds:
@@ -913,7 +936,7 @@ def _filter_sequence_candidates(
                         "entry": p_entry,
                         "kind": p_kind,
                         "sample_role": "lineage_parent",
-                        "latent_is_full_clip": bool(p_entry.get("latent_is_full_clip", True)),
+                        "latent_is_full_clip": p_latent_is_full_clip,
                         "trim_fields": p_trim_fields,
                         "latent_path": p_latent_path,
                         "tensors": p_tensors,

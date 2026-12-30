@@ -939,6 +939,232 @@ class DatasetExportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             dataset_export.export_sequence_dataset(seq_dir, os.path.join(self.tmp.name, "exports", "empty_kind"), include_kinds=[])
 
+    def test_is_full_clip_latent_helper_explicit_and_legacy_inference(self):
+        # Explicit booleans take precedence, even when partial window metadata is present (spliced patch)
+        self.assertIs(
+            dataset_export._is_full_clip_latent(
+                {
+                    "latent_is_full_clip": True,
+                    "patch_window": {"is_full_clip": False},
+                    "patch_origin_frame": 34,
+                }
+            ),
+            True,
+        )
+        self.assertIs(dataset_export._is_full_clip_latent({"latent_is_full_clip": False}), False)
+
+        # Legacy entries without latent_is_full_clip infer partial status from window dicts and origin frame
+        self.assertIs(dataset_export._is_full_clip_latent({"patch_window": {"is_full_clip": False}}), False)
+        self.assertIs(dataset_export._is_full_clip_latent({"audio_window": {"is_full_clip": False}}), False)
+        self.assertIs(
+            dataset_export._is_full_clip_latent({"timeline": {"patch_window": {"is_full_clip": False}}}),
+            False,
+        )
+        self.assertIs(
+            dataset_export._is_full_clip_latent({"timeline": {"audio_window": {"is_full_clip": False}}}),
+            False,
+        )
+        self.assertIs(dataset_export._is_full_clip_latent({"patch_origin_frame": 17}), False)
+
+        # Full-clip boxes, layers, bridges, and full-window patches resolve to True
+        self.assertIs(dataset_export._is_full_clip_latent({"timeline": {"box": "b1"}}), True)
+        self.assertIs(
+            dataset_export._is_full_clip_latent(
+                {"patch_window": {"is_full_clip": True}, "patch_origin_frame": 0}
+            ),
+            True,
+        )
+
+    def test_legacy_unspliced_partial_patches_filtered_and_labeled_accurately(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "legacy_patches_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        # 1. Legacy unspliced partial patch (no latent_is_full_clip key, patch_window.is_full_clip=False, origin > 0)
+        patch_legacy_unspliced = {
+            "patch": "p_legacy_partial",
+            "box": "b1",
+            "stem": "patch_legacy_partial",
+            "frames": 35,
+            "context_frames": 0,
+            "patch_origin_frame": 34,
+            "patch_window": {"is_full_clip": False, "output_start_l": 34, "context_frames": 0},
+            "description": "Legacy unspliced partial patch",
+            "created": "2026-11-05T12:10:00",
+            "timeline": {
+                "box": "b1",
+                "patch": "p_legacy_partial",
+                "patch_window": {"is_full_clip": False, "output_start_l": 34, "context_frames": 0},
+            },
+        }
+        # 2. Legacy partial patch with partial marker only inside timeline.audio_window
+        patch_legacy_audio_partial = {
+            "patch": "p_legacy_audio",
+            "box": "b1",
+            "stem": "patch_legacy_audio",
+            "frames": 35,
+            "context_frames": 0,
+            "description": "Legacy partial audio window patch",
+            "created": "2026-11-05T12:11:00",
+            "timeline": {
+                "box": "b1",
+                "patch": "p_legacy_audio",
+                "audio_window": {"is_full_clip": False, "output_start_l": 17},
+            },
+        }
+        # 3. Spliced partial patch with explicit latent_is_full_clip=True despite partial patch_window & origin > 0
+        patch_spliced = {
+            "patch": "p_spliced",
+            "box": "b1",
+            "stem": "patch_spliced",
+            "frames": 35,
+            "context_frames": 0,
+            "played": 81,
+            "patch_origin_frame": 34,
+            "latent_is_full_clip": True,
+            "patch_window": {"is_full_clip": False, "output_start_l": 34, "context_frames": 0},
+            "description": "Spliced full-clip patch",
+            "created": "2026-11-05T12:12:00",
+            "timeline": {"box": "b1", "patch": "p_spliced"},
+        }
+        # 4. Full-window patch without explicit latent_is_full_clip
+        patch_full_window = {
+            "patch": "p_full_win",
+            "box": "b1",
+            "stem": "patch_full_win",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "patch_window": {"is_full_clip": True, "output_start_l": 0, "context_frames": 0},
+            "description": "Full-window patch",
+            "created": "2026-11-05T12:13:00",
+            "timeline": {"box": "b1", "patch": "p_full_win"},
+        }
+
+        patches = [
+            ("2026-11-05T12-10-00", patch_legacy_unspliced),
+            ("2026-11-05T12-11-00", patch_legacy_audio_partial),
+            ("2026-11-05T12-12-00", patch_spliced),
+            ("2026-11-05T12-13-00", patch_full_window),
+        ]
+        manifest = {"version": 1, "name": "legacy_patches_seq", "segments": [], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for take_dir_name, p_entry in patches:
+            _write_fake_safetensors(
+                os.path.join(seq_dir, "takes", take_dir_name, f"{p_entry['stem']}.safetensors"),
+                p_entry,
+            )
+
+        # With include_partial_patches=False, only spliced and full-window patches are admitted
+        out_strict = os.path.join(self.tmp.name, "exports", "legacy_patches_strict")
+        res_strict = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_strict,
+            include_kinds=("patch",),
+            include_partial_patches=False,
+        )
+        self.assertEqual(res_strict["sample_count"], 2)
+        strict_records = {r["stem"]: r for r in self._read_jsonl(res_strict["manifest_path"])}
+        self.assertEqual(set(strict_records.keys()), {"patch_spliced", "patch_full_win"})
+        self.assertIs(strict_records["patch_spliced"]["latent_is_full_clip"], True)
+        self.assertIs(strict_records["patch_full_win"]["latent_is_full_clip"], True)
+        skip_map = {item["stem"]: item["reason"] for item in res_strict["skipped"]}
+        self.assertEqual(
+            skip_map,
+            {
+                "patch_legacy_partial": "partial_patch_latent",
+                "patch_legacy_audio": "partial_patch_latent",
+            },
+        )
+
+        # With include_partial_patches=True, all 4 export with accurate latent_is_full_clip booleans
+        out_all = os.path.join(self.tmp.name, "exports", "legacy_patches_all")
+        res_all = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_all,
+            include_kinds=("patch",),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_all["sample_count"], 4)
+        self.assertEqual(res_all["skipped_count"], 0)
+        all_records = {r["stem"]: r for r in self._read_jsonl(res_all["manifest_path"])}
+        self.assertIs(all_records["patch_legacy_partial"]["latent_is_full_clip"], False)
+        self.assertIs(all_records["patch_legacy_audio"]["latent_is_full_clip"], False)
+        self.assertIs(all_records["patch_spliced"]["latent_is_full_clip"], True)
+        self.assertIs(all_records["patch_full_win"]["latent_is_full_clip"], True)
+
+    def test_pass2_lineage_parent_excludes_legacy_partial_patch_unless_allowed(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "lineage_partial_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        # Active continuation clip referencing an archived legacy unspliced partial patch take
+        seg_child = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 97,
+            "context_frames": 16,
+            "played": 81,
+            "carried_from": "2026-11-05T12:20:00",
+            "description": "Continuation from legacy partial patch",
+            "created": "2026-11-05T12:21:00",
+            "timeline": {"box": "b2", "seed": 22},
+        }
+        manifest = {"version": 1, "name": "lineage_partial_seq", "segments": [seg_child], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0002.safetensors"), seg_child)
+
+        # Archived legacy unspliced partial patch take (omits latent_is_full_clip; skipped in Pass 1 via active_only)
+        take_legacy_partial = {
+            "patch": "p_archived_partial",
+            "box": "b1",
+            "stem": "patch_archived_partial",
+            "frames": 35,
+            "context_frames": 0,
+            "patch_origin_frame": 34,
+            "patch_window": {"is_full_clip": False, "output_start_l": 34, "context_frames": 0},
+            "description": "Archived legacy unspliced partial patch",
+            "created": "2026-11-05T12:20:00",
+            "timeline": {"box": "b1", "patch": "p_archived_partial"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-20-00", "patch_archived_partial.safetensors"),
+            take_legacy_partial,
+        )
+
+        # With active_only=True and include_partial_patches=False, Pass 2 must NOT promote the legacy partial patch
+        out_strict = os.path.join(self.tmp.name, "exports", "lineage_partial_strict")
+        res_strict = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_strict,
+            active_only=True,
+            include_lineage_parents=True,
+            include_kinds=("box", "patch"),
+            include_partial_patches=False,
+        )
+        self.assertEqual(res_strict["sample_count"], 1)
+        self.assertEqual(res_strict["lineage_parent_count"], 0)
+        self.assertEqual(res_strict["orphaned_continuation_count"], 1)
+        strict_records = self._read_jsonl(res_strict["manifest_path"])
+        self.assertEqual([r["stem"] for r in strict_records], ["seg_0002"])
+
+        # With include_partial_patches=True, Pass 2 promotes the parent with latent_is_full_clip=False
+        out_allowed = os.path.join(self.tmp.name, "exports", "lineage_partial_allowed")
+        res_allowed = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_allowed,
+            active_only=True,
+            include_lineage_parents=True,
+            include_kinds=("box", "patch"),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_allowed["sample_count"], 2)
+        self.assertEqual(res_allowed["lineage_parent_count"], 1)
+        self.assertEqual(res_allowed["orphaned_continuation_count"], 0)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res_allowed["manifest_path"])}
+        self.assertEqual(by_stem["patch_archived_partial"]["sample_role"], "lineage_parent")
+        self.assertIs(by_stem["patch_archived_partial"]["latent_is_full_clip"], False)
+
     def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
         os.makedirs(seq_dir, exist_ok=True)
