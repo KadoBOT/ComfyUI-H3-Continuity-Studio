@@ -17,10 +17,14 @@ if TYPE_CHECKING:
     from PIL import Image
 
 MAX_VISUAL_BOXES = 8
+MAX_VISUAL_BOX_KEYFRAMES = 512
 MAX_BOX_NOTE_CHARS = 200
 MIN_BOX_SIZE = 0.01
 VISUAL_BOX_INTENTS = ("change", "keep")
 MAX_COMPILED_MASK_KEYFRAMES = 24
+MAX_MASK_DIMENSION = 8192
+MAX_MASK_PIXELS = 33_554_432
+MAX_MASK_FRAME_SPAN = 144_000
 
 _BBOX_UPPER_TOLERANCE = 1e-4
 _INTERMEDIATE_STEP_FRAMES = 4
@@ -179,6 +183,11 @@ def validate_visual_boxes(
         raw_kfs = item.get("keyframes")
         if not isinstance(raw_kfs, list) or not raw_kfs:
             raise ValueError(f"{item_label}.keyframes must be a nonempty list")
+        if len(raw_kfs) > MAX_VISUAL_BOX_KEYFRAMES:
+            raise ValueError(
+                f"{item_label}.keyframes supports at most {MAX_VISUAL_BOX_KEYFRAMES} keyframes "
+                f"(got {len(raw_kfs)})"
+            )
 
         norm_kfs: list[dict] = []
         prev_frame: int | None = None
@@ -544,10 +553,24 @@ def strip_leaked_box_references(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _validate_mask_dimensions(width: int, height: int) -> None:
+    if not _is_int(width) or width <= 0 or not _is_int(height) or height <= 0:
+        raise ValueError("width and height must be positive integers")
+    if width > MAX_MASK_DIMENSION or height > MAX_MASK_DIMENSION:
+        raise ValueError(
+            f"mask dimensions ({width}x{height}) exceed maximum {MAX_MASK_DIMENSION}px per side"
+        )
+    if width * height > MAX_MASK_PIXELS:
+        raise ValueError(
+            f"mask pixel count ({width * height}) exceeds maximum {MAX_MASK_PIXELS} pixels"
+        )
+
+
 def _rasterize_boxes_png(bboxes: list[list[float]], width: int, height: int) -> bytes:
     from PIL import Image as PilImage
     from PIL import ImageDraw
 
+    _validate_mask_dimensions(width, height)
     mask_img = PilImage.new("L", (width, height), 0)
     if bboxes:
         draw = ImageDraw.Draw(mask_img)
@@ -593,6 +616,30 @@ def _evenly_subsample(items: list[int], count: int) -> list[int]:
     return [items[round(i * last / (count - 1))] for i in range(count)]
 
 
+def _evenly_subsample_ranges(ranges: list[range], count: int) -> list[int]:
+    if count <= 0 or not ranges:
+        return []
+    total = sum(len(r) for r in ranges)
+    if total == 0:
+        return []
+    if total <= count:
+        return [frame for r in ranges for frame in r]
+    if count == 1:
+        indices = [total // 2]
+    else:
+        last = total - 1
+        indices = [round(i * last / (count - 1)) for i in range(count)]
+    out: list[int] = []
+    r_idx = 0
+    offset = 0
+    for target in indices:
+        while target >= offset + len(ranges[r_idx]):
+            offset += len(ranges[r_idx])
+            r_idx += 1
+        out.append(ranges[r_idx][target - offset])
+    return out
+
+
 def _box_moves_across(box: dict, frame_a: int, frame_b: int) -> bool:
     ev_a = evaluate_box_at_frame(box, frame_a)
     if not ev_a["visible"] or not ev_a["bbox"]:
@@ -625,10 +672,13 @@ def compile_visual_boxes_to_spatial_mask(
     """
     from . import patches
 
-    if not _is_int(width) or width <= 0 or not _is_int(height) or height <= 0:
-        raise ValueError("width and height must be positive integers")
+    _validate_mask_dimensions(width, height)
     if not _is_int(in_frame) or not _is_int(out_frame) or in_frame < 0 or out_frame <= in_frame:
         raise ValueError(f"invalid frame range [{in_frame}, {out_frame})")
+    if out_frame - in_frame > MAX_MASK_FRAME_SPAN:
+        raise ValueError(
+            f"frame span ({out_frame - in_frame}) exceeds maximum {MAX_MASK_FRAME_SPAN} frames"
+        )
     if not _is_number(feather_px) or not 0.0 <= float(feather_px) <= float(patches.MAX_MASK_FEATHER_PX):
         raise ValueError(f"feather_px must be between 0 and {patches.MAX_MASK_FEATHER_PX}")
     if type(invert) is not bool:
@@ -691,14 +741,18 @@ def compile_visual_boxes_to_spatial_mask(
         for kf in box["keyframes"]
         if in_frame <= kf["frame"] < out_frame
     })
-    intermediates: list[int] = []
-    for fa, fb in zip(authored_frames, authored_frames[1:]):
-        if fb - fa > _INTERMEDIATE_STEP_FRAMES and any(_box_moves_across(box, fa, fb) for box in change_boxes):
-            intermediates.extend(range(fa + _INTERMEDIATE_STEP_FRAMES, fb, _INTERMEDIATE_STEP_FRAMES))
-
     if len(authored_frames) <= MAX_COMPILED_MASK_KEYFRAMES:
         budget = MAX_COMPILED_MASK_KEYFRAMES - len(authored_frames)
-        selected_intermediates = _evenly_subsample(intermediates, budget)
+        moving_ranges: list[range] = []
+        if budget > 0:
+            for fa, fb in zip(authored_frames, authored_frames[1:]):
+                if fb - fa > _INTERMEDIATE_STEP_FRAMES and any(
+                    _box_moves_across(box, fa, fb) for box in change_boxes
+                ):
+                    interval = range(fa + _INTERMEDIATE_STEP_FRAMES, fb, _INTERMEDIATE_STEP_FRAMES)
+                    if interval:
+                        moving_ranges.append(interval)
+        selected_intermediates = _evenly_subsample_ranges(moving_ranges, budget)
         sampled_frames = sorted(set(authored_frames) | set(selected_intermediates))
     else:
         sampled_frames = _evenly_subsample(authored_frames, MAX_COMPILED_MASK_KEYFRAMES)
