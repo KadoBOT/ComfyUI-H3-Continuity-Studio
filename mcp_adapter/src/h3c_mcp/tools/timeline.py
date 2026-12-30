@@ -825,14 +825,15 @@ def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
             tl.pop('requires', None)
 
 
-def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
+def _mcp_box_visible_frames(box: dict[str, Any], *, fresh: bool | None = None) -> int:
     freeze = box.get('freeze')
     if isinstance(freeze, dict) and type(freeze.get('frames')) is int and freeze['frames'] > 0:
         rendered = freeze['frames']
         t_in = int(box.get('trim_in') or 0)
         t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
         return max(1, t_out - t_in)
-    rendered = max(1, int(box.get('frames') or 1))
+    base = _box_base_frames(box, fresh=fresh)
+    rendered = max(1, base if base is not None else int(box.get('frames') or 1))
     t_in = int(box.get('trim_in') or 0)
     t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
     trimmed = max(1, t_out - t_in)
@@ -857,7 +858,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
     for track in tl.get('tracks') or []:
         if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
             used_ids.add(track['id'])
-    for box in tl.get('boxes') or []:
+    for i, box in enumerate(tl.get('boxes') or []):
         if not isinstance(box, dict):
             continue
         bid = box.get('id')
@@ -869,7 +870,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
                     'id': bid,
                     'track': box.get('track'),
                     'start': start,
-                    'end': start + _mcp_box_visible_frames(box),
+                    'end': start + _mcp_box_visible_frames(box, fresh=_is_fresh(tl, i)),
                 }
         for layer in box.get('layers') or []:
             if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
@@ -935,7 +936,7 @@ def _retarget_split_overlap_switches(
         return 0
 
     by_id: dict[str, dict[str, Any]] = {}
-    for box in tl.get('boxes') or []:
+    for i, box in enumerate(tl.get('boxes') or []):
         if not isinstance(box, dict):
             continue
         bid = box.get('id')
@@ -945,7 +946,7 @@ def _retarget_split_overlap_switches(
                 'id': bid,
                 'track': box.get('track'),
                 'start': start,
-                'end': start + _mcp_box_visible_frames(box),
+                'end': start + _mcp_box_visible_frames(box, fresh=_is_fresh(tl, i)),
             }
 
     seen: set[str] = set()
@@ -1266,7 +1267,7 @@ def _rebase_spatial_mask_keyframes(
             kept_by_frame[f] = copy.deepcopy(kf)
 
     if has_before:
-        resolved_start = _resolve_spatial_mask_at_frame(mask, keep_in)
+        resolved_start = _resolve_spatial_mask_at_frame({**mask, 'keyframes': orig_kfs}, keep_in)
         start_kf = resolved_start['keyframes'][0] if resolved_start and resolved_start.get('keyframes') else None
         if start_kf is not None:
             existing = kept_by_frame.get(keep_in)
@@ -1294,7 +1295,7 @@ def _rebase_spatial_mask_keyframes(
                 kept_by_frame[keep_in] = entry
 
     if has_after and last_keep_frame not in kept_by_frame:
-        resolved_end = _resolve_spatial_mask_at_frame(mask, last_keep_frame)
+        resolved_end = _resolve_spatial_mask_at_frame({**mask, 'keyframes': orig_kfs}, last_keep_frame)
         end_kf = resolved_end['keyframes'][0] if resolved_end and resolved_end.get('keyframes') else None
         if end_kf is not None:
             had_earlier = bool(kept_by_frame)
@@ -1417,15 +1418,15 @@ def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
     if not _tracks_enabled(tl) or not track_id:
         return
     track_boxes = [
-        b for b in (tl.get('boxes') or [])
+        (i, b) for i, b in enumerate(tl.get('boxes') or [])
         if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
     ]
-    track_boxes.sort(key=lambda b: b['start'])
+    track_boxes.sort(key=lambda pair: pair[1]['start'])
     cursor = 0
-    for b in track_boxes:
+    for i, b in track_boxes:
         if b['start'] < cursor:
             b['start'] = cursor
-        cursor = b['start'] + _mcp_box_visible_frames(b)
+        cursor = b['start'] + _mcp_box_visible_frames(b, fresh=_is_fresh(tl, i))
     _reconcile_overlap_switches(tl)
 
 
@@ -2933,7 +2934,7 @@ def apply_timeline_operations(
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:
                 raise StudioError('split_box requires box_id, new_box_id, and positive clip-local frame.', code='invalid_arguments')
-            if any(isinstance(b, dict) and b.get('id') == item.new_box_id for b in tl['boxes']):
+            if item.new_box_id in _used_timeline_ids(tl):
                 raise StudioError(f'Box id {item.new_box_id!r} already exists.', code='invalid_arguments')
             before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, left = _find_box(tl, item.box_id)
@@ -2951,6 +2952,13 @@ def apply_timeline_operations(
             right = copy.deepcopy(left)
             right['id'] = item.new_box_id
             right['cut'] = True
+            if rendered > 0:
+                right['frames'] = rendered
+                right.pop('seconds', None)
+                if is_freeze or left.get('exact') or (not left.get('imported') and rendered != _snap_frames(rendered, True)):
+                    right['exact'] = True
+            right.pop('first', None)
+            right.pop('generative_extend', None)
             right.pop('layers', None)
             right.pop('switch', None)
             if isinstance(left.get('patches'), list) and left['patches']:

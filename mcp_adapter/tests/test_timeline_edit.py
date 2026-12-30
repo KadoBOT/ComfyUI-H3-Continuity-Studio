@@ -1999,12 +1999,14 @@ class TimelineEditTest(unittest.TestCase):
                     'id': 'b1',
                     'frames': 90,
                     'seed': 18446744073709551615,
+                    'first': 'ref1',
+                    'generative_extend': {'mode': 'tail', 'frames': 17, 'prompt': 'Extend'},
                     'prompt': 'Main angle',
                     'layers': [
                         {'id': 'b1_l2', 'seed': 101, 'prompt': 'Alt angle 2'},
                         {'id': 'b1_l3', 'seed': 102, 'prompt': 'Alt angle 3'},
                     ],
-                    'switch': {'cuts': [{'frame': 0, 'layer': 'b1'}, {'frame': 30, 'layer': 'b1_l2'}]},
+                    'switch': {'fade': 0, 'cuts': [{'at': 30, 'to': 'b1_l2'}, {'at': 60, 'to': 'b1_l3'}]},
                 },
                 {
                     'id': 'b_frz',
@@ -2030,13 +2032,18 @@ class TimelineEditTest(unittest.TestCase):
         right = by_id['b1_r']
         self.assertEqual([l['id'] for l in left['layers']], ['b1_l2', 'b1_l3'])
         self.assertIn('switch', left)
+        self.assertEqual(left['first'], 'ref1')
+        self.assertIn('generative_extend', left)
         self.assertIs(right['cut'], True)
         self.assertNotIn('layers', right)
         self.assertNotIn('switch', right)
+        self.assertNotIn('first', right)
+        self.assertNotIn('generative_extend', right)
         self.assertEqual(right['seed'], 18446744073709551615)
 
-        # Freeze split also sets cut=True on right clip
+        # Freeze split also sets cut=True and exact=True on right clip
         self.assertIs(by_id['b_frz_r']['cut'], True)
+        self.assertIs(by_id['b_frz_r']['exact'], True)
 
         # All box and layer IDs across the timeline remain globally unique
         all_ids = [b['id'] for b in saved['boxes']] + [
@@ -2340,6 +2347,122 @@ class TimelineEditTest(unittest.TestCase):
         self.assertEqual(set(switches), {'sw_left', 'sw_right'})
         self.assertEqual(switches['sw_left'], {'id': 'sw_left', 'from': 'b1', 'to': 'b2', 'at': 25, 'fade': 4, 'sound': 'b1'})
         self.assertEqual(switches['sw_right'], {'id': 'sw_right', 'from': 'b1_r', 'to': 'b3', 'at': 75, 'fade': 6, 'sound': 'b1_r'})
+
+    def test_split_box_continuing_non_exact_clip_pins_frames_and_exact(self):
+        # 1. Continuing 17k clip (frames=68) in tracks mode followed immediately by b3 at start=141 (73 + 68)
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [{'id': 'v1', 'type': 'video', 'name': 'V1'}],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 73, 'seed': 1, 'prompt': 'Fresh opener'},
+                {'id': 'b2', 'track': 'v1', 'start': 73, 'frames': 68, 'seed': 2, 'prompt': 'Continuing 17k'},
+                {'id': 'b3', 'track': 'v1', 'start': 141, 'frames': 39, 'cut': True, 'seed': 3, 'prompt': 'Next clip'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b2', new_box_id='b2_r', frame=30)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        by_id = {b['id']: b for b in saved['boxes']}
+        right = by_id['b2_r']
+        self.assertIs(right['cut'], True)
+        self.assertEqual(right['frames'], 68)
+        self.assertIs(right['exact'], True)
+        self.assertEqual(right['trim_in'], 30)
+        self.assertNotIn('trim_out', right)
+        self.assertEqual(right['start'], 103)
+        # Next clip must not be pushed or overlapped (103 + (68 - 30) == 141)
+        self.assertEqual(by_id['b3']['start'], 141)
+
+        # 2. Continuing non-exact clip (frames=60 -> snapped to 68) split at 60
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 73, 'seed': 1, 'prompt': 'Fresh opener'},
+                {'id': 'b2', 'frames': 60, 'seed': 2, 'prompt': 'Continuing snapped to 68'},
+            ],
+        }
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b2', new_box_id='b2_r', frame=60)],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        by_id2 = {b['id']: b for b in saved2['boxes']}
+        right2 = by_id2['b2_r']
+        self.assertIs(right2['cut'], True)
+        self.assertEqual(right2['frames'], 68)
+        self.assertIs(right2['exact'], True)
+        self.assertEqual(right2['trim_in'], 60)
+        self.assertNotIn('trim_out', right2)
+
+    def test_split_box_rejects_new_box_id_colliding_with_timeline_ids(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'video-layers-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {
+                    'id': 'b1',
+                    'track': 'v1',
+                    'start': 0,
+                    'frames': 90,
+                    'exact': True,
+                    'seed': 1,
+                    'prompt': 'Main',
+                    'layers': [{'id': 'b1_l2', 'seed': 2, 'prompt': 'Layer'}],
+                },
+                {'id': 'b2', 'track': 'v2', 'start': 10, 'frames': 40, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'Cut'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw_1', 'from': 'b1', 'to': 'b2', 'at': 25, 'fade': 0, 'sound': 'screen'},
+            ],
+        }
+        for colliding_id in ('b1_l2', 'v1', 'sw_1'):
+            with self.assertRaises(StudioError) as ctx:
+                self.tools.h3_timeline_edit(
+                    self.target,
+                    {'project': 1, 'snapshot': 1},
+                    [TimelineOperation(op='split_box', box_id='b1', new_box_id=colliding_id, frame=40)],
+                )
+            self.assertEqual(ctx.exception.code, 'invalid_arguments')
+
+    def test_split_box_seconds_defined_clip_retargets_overlap_switches(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                # seconds=4.0 -> 96 frames -> snapped fresh (17k+5) to 90 frames
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'seconds': 4.0, 'seed': 1, 'prompt': 'Main sec'},
+                {'id': 'b2', 'track': 'v2', 'start': 55, 'seconds': 1.5, 'cut': True, 'seed': 2, 'prompt': 'Cut R'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw_r', 'from': 'b1', 'to': 'b2', 'at': 70, 'fade': 4, 'sound': 'b1'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b1', new_box_id='b1_r', frame=45)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        by_id = {b['id']: b for b in saved['boxes']}
+        right = by_id['b1_r']
+        self.assertEqual(right['frames'], 90)
+        self.assertNotIn('seconds', right)
+        self.assertEqual(right['start'], 45)
+        switches = {sw['id']: sw for sw in saved['overlap_switches']}
+        self.assertEqual(switches['sw_r'], {'id': 'sw_r', 'from': 'b1_r', 'to': 'b2', 'at': 70, 'fade': 4, 'sound': 'b1_r'})
 
 
 
