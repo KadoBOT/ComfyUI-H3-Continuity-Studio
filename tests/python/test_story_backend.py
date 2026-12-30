@@ -25,6 +25,7 @@ def _reset_story_vram():
     with story_vram._STATE_LOCK:
         story_vram._RESIDENT = None
         story_vram._ACTIVE_AI_CALLS = 0
+        story_vram._FAST_AI_HANDLES.clear()
         story_vram._AI_IDLE.set()
         story_vram._RELEASE_DONE = None
         story_vram.RELEASES.clear()
@@ -521,6 +522,56 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(out, "Fast reply")
         self.assertEqual(events, ["complete"])
         self.assertFalse(story_vram.has_active_local_ai())
+        self.assertEqual(story_vram._FAST_AI_HANDLES, set())
+
+    def test_http_backend_fast_path_abort_handle_cancels_stream_and_preserves_resident(self):
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+        seen_turns = []
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+
+        async def run_abort():
+            started = asyncio.Event()
+            real_run_with_turn = story_vram.run_with_turn
+
+            async def spy_run_with_turn(turn, coro, **kwargs):
+                seen_turns.append(turn)
+                return await real_run_with_turn(turn, coro, poll_seconds=0.01)
+
+            async def slow_complete(*args, **kwargs):
+                started.set()
+                await asyncio.sleep(10.0)
+                return "never"
+
+            with mock.patch.object(story_vram, "take_turn", side_effect=AssertionError("should use fast path")), \
+                 mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)), \
+                 mock.patch.object(vram_fit, "raw_free_vram", return_value=4 * vram_fit.GIB), \
+                 mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False), \
+                 mock.patch.object(story_vram, "run_with_turn", side_effect=spy_run_with_turn), \
+                 mock.patch.object(llm, "complete", side_effect=slow_complete):
+                task = asyncio.create_task(
+                    story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+                )
+                await asyncio.wait_for(started.wait(), timeout=1.0)
+                self.assertEqual(len(story_vram._FAST_AI_HANDLES), 1)
+                self.assertEqual(story_vram._abort_active_fast_local_ai(), 1)
+                with self.assertRaises(story_vram.TurnInterruptedError):
+                    await asyncio.wait_for(task, timeout=1.0)
+
+        asyncio.run(run_abort())
+        self.assertEqual(len(seen_turns), 1)
+        self.assertIsInstance(seen_turns[0], story_vram.FastLocalAIHandle)
+        self.assertTrue(seen_turns[0].interrupted.is_set())
+        self.assertEqual(story_vram._FAST_AI_HANDLES, set())
+        self.assertFalse(story_vram.has_active_local_ai())
+        self.assertIsNotNone(story_vram.get_resident())
+        self.assertEqual(story_vram.get_resident().model, "qwen3")
 
     def test_http_backend_falls_back_to_take_turn_when_driver_free_below_2gib_even_without_comfy_models(self):
         events = []

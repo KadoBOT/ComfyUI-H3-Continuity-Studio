@@ -4,15 +4,18 @@ import {
   FPS,
   visibleFrames,
   isLoopTrimActive,
+  clipAudioPitchPreserve,
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=63a367caf033';
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+} from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=6f86006543fc';
+import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d158da2280e8';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -428,7 +431,7 @@ export function clampFadeDurations(fadeInSec, fadeOutSec, durationSec) {
 }
 
 export function isAudioTrackAudible(track, tracksList = []) {
-  if (!track || track.muted === true) return false;
+  if (!track || track.muted === true || track.disabled === true) return false;
   const anySolo = Array.isArray(tracksList) && tracksList.some((t) => t && t.solo === true);
   if (anySolo && track.solo !== true) return false;
   return true;
@@ -651,6 +654,7 @@ export function hasPlayableSequence(state, status) {
 
   if (!tracks.enabled(state)) {
     for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i]?.disabled === true) continue;
       if (visibleFrames(state, i) > 0) {
         return Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[i], i)));
       }
@@ -780,6 +784,9 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         url: toUrl(bFile),
       });
     } else {
+      if (boxes[targetIdx]?.disabled === true) continue;
+      const prevIdx = tracks.previousIndex(state, targetIdx, true, trackIndex);
+      if (prevIdx != null && boxes[prevIdx]?.disabled === true) continue;
       if (!coveredBoxIds.has(bridge.before) || seamFrame > prefixTimelineEnd) continue;
       const frames = Number.isFinite(Number(bridge.frames)) && Number(bridge.frames) > 0
         ? Math.round(Number(bridge.frames))
@@ -989,6 +996,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         ? box.speed
         : 1.0;
       const rev = !box.freeze && box.reverse === true;
+      const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
       let srcStart;
       let srcEnd;
@@ -1037,6 +1045,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         movesTimeline: true,
         ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
         ...(!stacked && rev ? { reverse: true } : {}),
+        ...(!stacked && !box.freeze && !pitchPreserve ? { audioPitchPreserve: false } : {}),
       });
       segmentMeta.push({
         isFirstSpan: spanOffset === 0 && seenCount === 0,
@@ -1106,9 +1115,10 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     }
   }
 
-  const totalBoxes = boxes.length;
+  const enabledBoxCount = boxes.filter((b) => b?.disabled !== true).length;
+  const totalBoxes = enabledBoxCount;
   const renderedBoxes = coveredBoxIds.size;
-  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === totalBoxes) ? 'full' : 'so_far';
+  const mode = renderedBoxes === 0 ? 'none' : (!stoppedEarly && renderedBoxes === enabledBoxCount) ? 'full' : 'so_far';
   const totalFrames = outputFrameCursor;
   const totalDuration = totalFrames / FPS;
 
@@ -1225,8 +1235,8 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   }
 
   // 8. Resolve in_full_video soundtracks & output playback windows.
-  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && !hasPendingBridge
-    && editBridges.length === 0 && !loopTrimApplied;
+  const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && enabledBoxCount === boxes.length
+    && !hasPendingBridge && editBridges.length === 0 && !loopTrimApplied;
   const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
   const {audioTracks, replacesClipAudio} = buildAudioTracks(
     state, status, toUrl, trackIndex, audioParts, totalDuration,
@@ -1236,7 +1246,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   const segSig = segments.map((s) => (
     `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
     + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}`
+    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
@@ -1481,6 +1491,18 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._captureBtn = document.createElement('button');
+    this._captureBtn.type = 'button';
+    this._captureBtn.className = 'h3csp-btn h3csp-capture';
+    this._captureBtn.setAttribute('aria-label', 'Match and capture frame');
+    this._captureBtn.title = 'Match Frame & Playhead Capture (F)';
+    this._captureBtn.append(icon('camera'));
+    this._captureBtn.addEventListener('click', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      openSequencePlayerFrameCapture(this, this._captureBtn);
+    });
+
     this._muteBtn = document.createElement('button');
     this._muteBtn.type = 'button';
     this._muteBtn.className = 'h3csp-btn h3csp-mute';
@@ -1521,6 +1543,7 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
     );
@@ -1530,6 +1553,7 @@ export class SequencePlayer {
     this._audioBin.hidden = true;
 
     this.root.append(this._stage, this._controls, this._audioBin);
+    registerSequencePlayer(this);
 
     this._syncAudioElements();
     this._renderTicks();
@@ -2101,6 +2125,7 @@ export class SequencePlayer {
     const standbyRate = clamp(this._playbackRate * this._segRate(ctx.standbySeg), 0.0625, 16);
     if (standby) {
       standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, ctx.standbySeg?.audioPitchPreserve !== false);
       const sameUrl = standby.getAttribute('src') === ctx.standbySeg.url;
       const sameRole = this._standbyMeta?.index === ctx.standbyIndex && this._standbyMeta?.role === roleTag;
       if (!sameUrl) {
@@ -2232,8 +2257,14 @@ export class SequencePlayer {
     if (this._masterGain) {
       this._setGainValue(this._masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
     }
-    if (active) active.playbackRate = activeRate;
-    if (standby) standby.playbackRate = standbyRate;
+    if (active) {
+      active.playbackRate = activeRate;
+      applyVideoPitchPreserve(active, activeSeg?.audioPitchPreserve !== false);
+    }
+    if (standby) {
+      standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, standbySeg?.audioPitchPreserve !== false);
+    }
     if (applyTransitionGains) {
       const ctx = this._activeCutTransitionContext(this._outputTime, this._activeIndex);
       const standbyAtEof = Boolean(ctx && this._transitionSourceState(ctx.standbySeg, this._outputTime).atEof);
@@ -2455,6 +2486,7 @@ export class SequencePlayer {
     standby.pause?.();
     standby.muted = true;
     standby.preload = 'auto';
+    applyVideoPitchPreserve(standby, nextSeg.audioPitchPreserve !== false);
     this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
     if (standby.getAttribute('src') === nextSeg.url) {
       safeSetCurrentTime(standby, nextInitialSource);
@@ -3040,6 +3072,7 @@ export class SequencePlayer {
           this._maybePreloadStandby();
         }
       }
+      this._applyAudioSettings();
       this._syncAudio(false);
       this._applyAudioMixAt(this._outputTime, {reschedule: true});
       this._syncControls();
@@ -3129,6 +3162,7 @@ export class SequencePlayer {
   }
 
   release() {
+    closeSequencePlayerFrameCapture(this);
     this._cancelPendingScrub();
     const wasPlaying = this._playing;
     this._playing = false;
