@@ -2625,11 +2625,13 @@ export class LibraryManager {
         const menu = el('div', 'h3cl-menu');
         const dupBtn = makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () =>
           this.duplicateProject(project.id));
+        const exportArchiveBtn = makeButton('Export archive', 'h3cl-btn h3cl-btn-quiet', () =>
+          this.exportProjectArchive(project));
         const archiveBtn = makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
           this.setArchived(project.id, !project.archived));
         const trashBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () =>
           this.trashProject(project.id));
-        const items = [dupBtn, archiveBtn, trashBtn];
+        const items = [dupBtn, exportArchiveBtn, archiveBtn, trashBtn];
         menu.append(...items);
         actions.append(menu);
         this._activeMenuContext = {menu, row, trigger: moreBtn, projectId: project.id};
@@ -2892,6 +2894,51 @@ export class LibraryManager {
       && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
     ) {
       (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
+  }
+
+  async exportProjectArchive(project, {includeArchivedTakes = false, button = null} = {}) {
+    if (!project?.id || this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    const result = await runAsyncAction({
+      button: trigger ?? button,
+      lock: this.mutationLock,
+    }, async () => {
+      this._clearMutationErrorStatus();
+      try {
+        if (typeof this.adapter.exportArchive === 'function') {
+          await this.adapter.exportArchive(project, {includeArchivedTakes});
+        } else {
+          const qs = `include_archived_takes=${includeArchivedTakes ? '1' : '0'}`;
+          const url = `/h3c/projects/${encodeURIComponent(project.id)}/export-archive?${qs}`;
+          const link = Object.assign(document.createElement('a'), {
+            href: url,
+            download: `${project.sequence || project.id}.h3c-archive.zip`,
+          });
+          document.body.append(link);
+          link.click();
+          link.remove();
+        }
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(`Exported archive for “${displayTitleOf(project)}”.`, false);
+      } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(error, true);
+      }
+    });
+    if (
+      restoreFocus
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
+    ) {
+      (this._findMoreButton(project.id) ?? this.searchInput)?.focus?.();
     }
     return result;
   }

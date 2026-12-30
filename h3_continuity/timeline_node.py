@@ -3762,6 +3762,16 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
         return {"ok": False, "error": str(error)}
 
 
+def request_import_subtitles(body, *, managed_owner=None, cancelled=None):
+    """Parse and validate UTF-8 SRT, WebVTT, or Whisper JSON subtitles into timed_text or dialogue cues."""
+    from . import subtitles as _subtitles
+
+    return _subtitles.import_subtitles_request(
+        body,
+        check_cancelled=lambda: _check_cancelled(cancelled),
+    )
+
+
 def describe(plan, count, saved, preserve_following=False):
     """Info text for the box about to render; `saved` is the number of saved segments."""
     n = plan.index + 1
