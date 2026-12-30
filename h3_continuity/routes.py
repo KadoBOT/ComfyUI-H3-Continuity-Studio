@@ -21,6 +21,7 @@ from aiohttp import web
 from . import (
     audio_tracks,
     dataset_export,
+    diagnostics,
     field_assist,
     imported_videos,
     library_service,
@@ -2296,6 +2297,23 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def diagnostics_bundle(request):
+    """Return a redacted JSON diagnostics bundle as a downloadable attachment."""
+    project_id = (request.query.get("project_id") or "").strip() or None
+    bundle = await _run(_FAST_EXECUTOR, diagnostics.collect_diagnostics_bundle, project_id)
+    filename = diagnostics.format_diagnostics_filename(bundle.get("generated_at"))
+    payload = json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8")
+    return web.Response(
+        body=payload,
+        content_type="application/json",
+        charset="utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -2306,7 +2324,9 @@ def register():
     if instance is None:
         return False
     routes = instance.routes
+    diagnostics.install_log_handler()
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
+    routes.get("/h3c/diagnostics/bundle")(diagnostics_bundle)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
