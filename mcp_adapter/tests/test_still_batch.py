@@ -183,9 +183,9 @@ class StillBatchTest(unittest.TestCase):
             requires=['timeline-tracks-1'],
             tracks=[dict(id='v1', type='video', name='V1')],
             boxes=[
-                dict(id='a', frames=48, cut=True, track='v1', start=0, prompt='A.'),
-                dict(id='b', frames=48, cut=False, track='v1', start=48, prompt='B.'),
-                dict(id='c', frames=48, cut=True, track='v1', start=120, prompt='C.'),
+                dict(id='a', frames=48, exact=True, cut=True, track='v1', start=0, prompt='A.'),
+                dict(id='b', frames=48, exact=True, cut=False, track='v1', start=48, prompt='B.'),
+                dict(id='c', frames=48, exact=True, cut=True, track='v1', start=120, prompt='C.'),
             ],
         )
         res = self.jobs.start_still_batch(

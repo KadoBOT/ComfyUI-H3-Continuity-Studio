@@ -1414,8 +1414,9 @@ class H3C_SaveSegment(io.ComfyNode):
                 save_video, save_audio = video, audio_latent
                 entry_context = segment.context_frames
                 entry_origin = 0
-                latent_is_full_clip = False
-                if isinstance(patch_window, dict) and not patch_window.get("is_full_clip", True):
+                is_full_window = not isinstance(patch_window, dict) or bool(patch_window.get("is_full_clip", True))
+                latent_is_full_clip = is_full_window
+                if not is_full_window:
                     out_start_l = int(patch_window.get("output_start_l") or 0)
                     base_ctx = int(patch_window.get("context_frames") or 0)
                     entry_context = max(0, base_ctx - out_start_l)
@@ -1459,6 +1460,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     "frames": frames,
                     "context_frames": entry_context,
                     "base_take": base_take,
+                    "latent_is_full_clip": bool(latent_is_full_clip),
                     "latent_width": width,
                     "latent_height": height,
                     "video": None,
@@ -1471,14 +1473,11 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["patch_window"] = copy.deepcopy(patch_window)
                 if entry_origin:
                     entry["patch_origin_frame"] = entry_origin
-                if latent_is_full_clip:
-                    entry["latent_is_full_clip"] = True
                 if "played" in record:
                     entry["played"] = record["played"]
                 base_played = record.get("base_played")
                 if base_played is None and isinstance(segment.patch_meta, dict):
                     base_played = segment.patch_meta.get("base_played")
-                is_full_window = not isinstance(patch_window, dict) or patch_window.get("is_full_clip", True)
                 if base_played is not None and is_full_window and int(base_played) > 0:
                     entry["played"] = int(base_played)
                 if images is not None:
@@ -1923,6 +1922,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 }
                 if out_ctx > 0 and flatten_meta.get("carried_from"):
                     entry["carried_from"] = flatten_meta["carried_from"]
+                if out_ctx > 0 and flatten_meta.get("carried_audio") and flatten_meta.get("audio_carried_from"):
+                    entry["audio_carried_from"] = flatten_meta["audio_carried_from"]
                 if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
                     entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
                 if "played" in record and record["played"] is not None:
@@ -2833,6 +2834,83 @@ def full_video_state(folder, kind="full"):
         thread = build.get("thread")
         return {"building": bool(thread and thread.is_alive()), "fingerprint": build.get("fingerprint"),
                 "error": build.get("error")}
+
+
+def _same_folder(a, b):
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+        return True
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+_ACTIVE_VIDEO_BUILD_REQUESTS: dict[str, int] = {}
+
+
+def _begin_video_build_request(folder: str) -> str:
+    """Register an in-flight `request_video_build` call for `folder` before releasing `sequence_lock`."""
+    key = os.path.normcase(os.path.normpath(folder))
+    with _BUILDS_LOCK:
+        _ACTIVE_VIDEO_BUILD_REQUESTS[key] = _ACTIVE_VIDEO_BUILD_REQUESTS.get(key, 0) + 1
+    return key
+
+
+def _end_video_build_request(key: str | None) -> None:
+    """Unregister a previously registered `request_video_build` call."""
+    if not key:
+        return
+    with _BUILDS_LOCK:
+        count = _ACTIVE_VIDEO_BUILD_REQUESTS.get(key, 0)
+        if count <= 1:
+            _ACTIVE_VIDEO_BUILD_REQUESTS.pop(key, None)
+        else:
+            _ACTIVE_VIDEO_BUILD_REQUESTS[key] = count - 1
+
+
+def has_active_video_build(folder):
+    """Return True if any background video build thread or in-flight build request is active for sequence `folder`."""
+    if not isinstance(folder, str) or not folder.strip():
+        return False
+    import sys
+
+    with _BUILDS_LOCK:
+        for req_folder, count in _ACTIVE_VIDEO_BUILD_REQUESTS.items():
+            if count > 0 and _same_folder(req_folder, folder):
+                return True
+        for key, build in _BUILDS.items():
+            thread = (build or {}).get("thread")
+            if thread is None or not thread.is_alive():
+                continue
+            build_folder = key[0] if isinstance(key, tuple) and key else key
+            if _same_folder(build_folder, folder):
+                return True
+
+    pkg = __package__ or "h3_continuity"
+    partial_video = sys.modules.get(f"{pkg}.partial_video")
+    if partial_video is not None:
+        with partial_video._LOCK:
+            for job_folder, job in partial_video._JOBS.items():
+                thread = (job or {}).get("thread")
+                if thread is None or not thread.is_alive():
+                    continue
+                if _same_folder(job_folder, folder):
+                    return True
+
+    track_output = sys.modules.get(f"{pkg}.track_output")
+    if track_output is not None:
+        with track_output._LOCK:
+            for key, job in track_output._JOBS.items():
+                thread = (job or {}).get("thread")
+                if thread is None or not thread.is_alive():
+                    continue
+                job_folder = key[0] if isinstance(key, tuple) and key else key
+                if _same_folder(job_folder, folder):
+                    return True
+
+    return False
 
 
 def wait_full_video(folder, timeout=None):

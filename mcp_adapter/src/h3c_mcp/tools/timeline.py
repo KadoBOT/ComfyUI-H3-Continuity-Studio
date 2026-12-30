@@ -2,6 +2,7 @@
 import copy
 import math
 import re
+import secrets
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
@@ -17,16 +18,19 @@ from ..context import (
     parse_uint64_seed,
 )
 from ..jobs import (
+    _box_base_frames,
     _box_visible_frames,
+    _is_finite_number,
     _is_fresh,
     _is_loop_closing,
     _is_loop_disallowed_box,
     _last_clip_index,
     _previous_index,
+    _snap_frames,
     _tracks_enabled,
 )
 from ..transport import StudioError, encoded
-from ..visual_boxes import has_change_box, validate_visual_boxes
+from ..visual_boxes import has_change_box, rebase_visual_boxes_for_range, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
 
 
@@ -429,15 +433,6 @@ _SHA256_HEX_RE = re.compile(r'^[a-f0-9]{64}$')
 _UNSAFE_FILENAME_RE = re.compile(r'[\\/:\x00]')
 
 
-def _is_finite_number(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
-
-
-def _snap_frames(raw_len: int, fresh: bool) -> int:
-    offset = 5 if fresh else 0
-    return 17 * max(1, round((raw_len - offset) / 17)) + offset
-
-
 def _box_is_fresh_with_candidate(
     tl: dict[str, Any],
     index: int | None,
@@ -457,28 +452,6 @@ def _box_is_fresh_with_candidate(
         probe_idx = insert_at
     probe_tl = {**tl, 'boxes': boxes}
     return _is_fresh(probe_tl, probe_idx)
-
-
-def _box_base_frames(box: dict[str, Any], *, fresh: bool | None = None) -> int | None:
-    freeze = box.get('freeze')
-    if isinstance(freeze, dict):
-        freeze_frames = freeze.get('frames', 24)
-        if type(freeze_frames) is int and freeze_frames >= 1:
-            return freeze_frames
-    raw_frames = box.get('frames')
-    if _is_finite_number(raw_frames) and float(raw_frames) > 0:
-        raw_len = round(float(raw_frames))
-    else:
-        raw_seconds = box.get('seconds')
-        if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
-            raw_len = round(float(raw_seconds) * 24)
-        else:
-            return None
-    if bool(box.get('exact')) or bool(box.get('imported')):
-        return raw_len
-    if fresh is not None:
-        return _snap_frames(raw_len, fresh)
-    return raw_len
 
 
 def _validate_spatial_mask_file(file_desc: Any, label: str = 'spatial_mask.file') -> None:
@@ -803,6 +776,7 @@ def _box_has_clip_edits(box: dict[str, Any]) -> bool:
         or box.get('trim_in') is not None
         or box.get('trim_out') is not None
         or box.get('freeze') is not None
+        or box.get('generative_extend') is not None
         or box.get('source_take') is not None
         or box.get('audio_source_take') is not None
         or box.get('disabled') is True
@@ -824,24 +798,7 @@ def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
             tl.pop('requires', None)
 
 
-def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
-    freeze = box.get('freeze')
-    if isinstance(freeze, dict) and type(freeze.get('frames')) is int and freeze['frames'] > 0:
-        rendered = freeze['frames']
-        t_in = int(box.get('trim_in') or 0)
-        t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
-        return max(1, t_out - t_in)
-    rendered = max(1, int(box.get('frames') or 1))
-    t_in = int(box.get('trim_in') or 0)
-    t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
-    trimmed = max(1, t_out - t_in)
-    spd = box.get('speed')
-    if isinstance(spd, (int, float)) and type(spd) is not bool and 0.25 <= float(spd) <= 4.0 and float(spd) != 1.0:
-        return max(1, math.floor(trimmed / float(spd) + 0.5))
-    return trimmed
-
-
-def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
+def _reconcile_overlap_switches(tl: dict[str, Any]) -> dict[str, list[str]]:
     """Pure-Python mirror of h3_continuity/tracks.py:reconcile_overlap_switches (zero host imports)."""
     if (
         not isinstance(tl, dict)
@@ -849,14 +806,14 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
         or not isinstance(tl.get('overlap_switches'), list)
         or not tl['overlap_switches']
     ):
-        return
+        return {'clamped': [], 'dropped': []}
 
     by_id: dict[str, dict[str, Any]] = {}
     used_ids: set[str] = set()
     for track in tl.get('tracks') or []:
         if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
             used_ids.add(track['id'])
-    for box in tl.get('boxes') or []:
+    for idx, box in enumerate(tl.get('boxes') or []):
         if not isinstance(box, dict):
             continue
         bid = box.get('id')
@@ -868,7 +825,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
                     'id': bid,
                     'track': box.get('track'),
                     'start': start,
-                    'end': start + _mcp_box_visible_frames(box),
+                    'end': start + _box_visible_frames(box, fresh=_is_fresh(tl, idx)),
                 }
         for layer in box.get('layers') or []:
             if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
@@ -876,20 +833,27 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
 
     windows: list[tuple[int, int, set[str]]] = []
     kept: list[dict[str, Any]] = []
-    for sw in tl['overlap_switches']:
+    clamped: list[str] = []
+    dropped: list[str] = []
+    for sw_idx, sw in enumerate(tl['overlap_switches']):
+        sw_label = sw.get('id') if isinstance(sw, dict) and isinstance(sw.get('id'), str) and sw['id'] else f'index:{sw_idx}'
         if not isinstance(sw, dict) or not isinstance(sw.get('id'), str) or not sw['id'] or sw['id'] in used_ids:
+            dropped.append(sw_label)
             continue
         sw_from = sw.get('from')
         sw_to = sw.get('to')
         a = by_id.get(sw_from) if isinstance(sw_from, str) else None
         b = by_id.get(sw_to) if isinstance(sw_to, str) else None
         if not a or not b or a['track'] == b['track']:
+            dropped.append(sw_label)
             continue
         start, end = max(a['start'], b['start']), min(a['end'], b['end'])
         if end - start < 2:
+            dropped.append(sw_label)
             continue
         pair = {sw_from, sw_to}
         if any(s < end and start < e and (pair & existing) for s, e, existing in windows):
+            dropped.append(sw_label)
             continue
 
         prev_fade = sw.get('fade')
@@ -904,10 +868,17 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
                 break
             fade -= 1
         if fade < 0 or min_at > max_at:
+            dropped.append(sw_label)
             continue
         base_at = prev_at if type(prev_at) is int else (start + end) // 2
         next_at = max(min_at, min(max_at, base_at))
         next_sound = prev_sound if prev_sound in ('screen', sw_from, sw_to) else 'screen'
+        if (
+            type(prev_fade) is not int or fade != prev_fade
+            or type(prev_at) is not int or next_at != prev_at
+            or next_sound != prev_sound
+        ):
+            clamped.append(sw['id'])
         sw['fade'] = fade
         sw['at'] = next_at
         sw['sound'] = next_sound
@@ -916,22 +887,667 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
         kept.append(sw)
 
     tl['overlap_switches'] = kept
+    return {'clamped': clamped, 'dropped': dropped}
 
 
-def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
-    if not _tracks_enabled(tl) or not track_id:
+def _retarget_split_overlap_switches(
+    tl: dict[str, Any],
+    original_id: str,
+    target_ids: list[str],
+) -> int:
+    """Pure-Python mirror of web/h3c_tracks.mjs:retargetSplitOverlapSwitches (zero host imports)."""
+    if (
+        not _tracks_enabled(tl)
+        or not isinstance(tl.get('overlap_switches'), list)
+        or not tl['overlap_switches']
+        or not isinstance(original_id, str)
+        or not original_id
+    ):
+        return 0
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for i, box in enumerate(tl.get('boxes') or []):
+        if not isinstance(box, dict):
+            continue
+        bid = box.get('id')
+        if isinstance(bid, str) and bid and type(box.get('start')) is int:
+            start = box['start']
+            by_id[bid] = {
+                'id': bid,
+                'track': box.get('track'),
+                'start': start,
+                'end': start + _box_visible_frames(box, fresh=_is_fresh(tl, i)),
+            }
+
+    seen: set[str] = set()
+    candidates: list[dict[str, Any]] = []
+    for cid in target_ids:
+        if not isinstance(cid, str) or not cid or cid in seen:
+            continue
+        seen.add(cid)
+        span = by_id.get(cid)
+        if span is not None:
+            candidates.append({'id': cid, 'span': span})
+
+    if not candidates or all(c['id'] == original_id for c in candidates):
+        return 0
+    candidates.sort(key=lambda c: c['span']['start'])
+
+    retargeted = 0
+    for sw in tl['overlap_switches']:
+        if not isinstance(sw, dict):
+            continue
+        sw_from = sw.get('from')
+        sw_to = sw.get('to')
+        if sw_from != original_id and sw_to != original_id:
+            continue
+        partner_id = sw_to if sw_from == original_id else sw_from
+        partner = by_id.get(partner_id) if isinstance(partner_id, str) else None
+        if not partner:
+            continue
+        valid = [
+            c for c in candidates
+            if c['span']['track'] != partner['track']
+            and min(c['span']['end'], partner['end']) - max(c['span']['start'], partner['start']) >= 2
+        ]
+        if not valid:
+            continue
+        target = valid[0]
+        sw_at = sw.get('at')
+        if type(sw_at) is int:
+            for c in valid:
+                if sw_at >= c['span']['start']:
+                    target = c
+        if target['id'] != original_id:
+            if sw_from == original_id:
+                sw['from'] = target['id']
+            if sw_to == original_id:
+                sw['to'] = target['id']
+            if sw.get('sound') == original_id:
+                sw['sound'] = target['id']
+            retargeted += 1
+    return retargeted
+
+
+def _split_audio_windows(
+    tl: dict[str, Any],
+    old_id: str,
+    left_id: str | None,
+    right_id: str | None,
+    cut_seconds: float,
+    *,
+    preserve_offset: bool = False,
+) -> None:
+    """Pure-Python mirror of web/h3c_audio_windows.mjs:splitWindows."""
+    audio_clips = tl.get('audio_clips')
+    if not isinstance(audio_clips, list):
         return
+    for clip in audio_clips:
+        if not isinstance(clip, dict):
+            continue
+        bw = clip.get('box_windows')
+        if not isinstance(bw, dict):
+            continue
+        by_box = bw.get('by_box')
+        if not isinstance(by_box, dict) or old_id not in by_box:
+            continue
+        window = by_box.get(old_id)
+        if not isinstance(window, dict):
+            continue
+        w_offset = window.get('offset')
+        w_src_start = window.get('source_start')
+        w_dur = window.get('duration')
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (w_offset, w_src_start, w_dur)):
+            continue
+        trim = max(0.0, float(cut_seconds) - float(w_offset))
+        left_dur = min(float(w_dur), trim)
+        right_dur = float(w_dur) - trim
+        right_offset = max(float(w_offset), float(cut_seconds)) if preserve_offset else max(0.0, float(w_offset) - float(cut_seconds))
+        next_map = {k: v for k, v in by_box.items() if k != old_id}
+        if left_id and left_dur > 0:
+            left_win = copy.deepcopy(window)
+            left_win['duration'] = left_dur
+            next_map[left_id] = left_win
+        if right_id and right_dur > 0:
+            next_map[right_id] = {
+                'offset': right_offset,
+                'source_start': float(w_src_start) + trim,
+                'duration': right_dur,
+            }
+        bw['by_box'] = next_map
+
+
+_PATCH_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789'
+
+
+def _used_timeline_ids(tl: dict[str, Any], extra: set[str] | None = None) -> set[str]:
+    used: set[str] = set()
+    for box in tl.get('boxes') or []:
+        if not isinstance(box, dict):
+            continue
+        if isinstance(box.get('id'), str) and box['id']:
+            used.add(box['id'])
+        for layer in box.get('layers') or []:
+            if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
+                used.add(layer['id'])
+        for patch in box.get('patches') or []:
+            if isinstance(patch, dict) and isinstance(patch.get('id'), str) and patch['id']:
+                used.add(patch['id'])
+    for track in tl.get('tracks') or []:
+        if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
+            used.add(track['id'])
+    for sw in tl.get('overlap_switches') or []:
+        if isinstance(sw, dict) and isinstance(sw.get('id'), str) and sw['id']:
+            used.add(sw['id'])
+    for marker in tl.get('markers') or []:
+        if isinstance(marker, dict) and isinstance(marker.get('id'), str) and marker['id']:
+            used.add(marker['id'])
+    if extra:
+        used.update(extra)
+    return used
+
+
+def _new_patch_id(tl: dict[str, Any], allocated: set[str] | None = None) -> str:
+    used = _used_timeline_ids(tl, allocated)
+    while True:
+        candidate = 'p_' + ''.join(secrets.choice(_PATCH_ID_ALPHABET) for _ in range(6))
+        if candidate not in used:
+            return candidate
+
+
+def _rebase_keyframe_guides(
+    patch_copy: dict[str, Any],
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+    *,
+    downgrade_if_empty: bool = False,
+    fallback_guide_frame: int | None = None,
+) -> None:
+    """Pure-Python mirror of web/h3c_timeline_model.mjs:rebaseKeyframeGuides."""
+    def downgrade_to_ai_chunk() -> None:
+        patch_copy['kind'] = 'ai_chunk'
+        patch_copy['keyframe_image'] = None
+        patch_copy.pop('guide_frame', None)
+        patch_copy.pop('guide_image', None)
+        if isinstance(patch_copy.get('keyframe_guides'), list):
+            patch_copy['keyframe_guides'] = []
+
+    if isinstance(patch_copy.get('keyframe_guides'), list):
+        kept: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        for entry in patch_copy['keyframe_guides']:
+            if not isinstance(entry, dict) or type(entry.get('frame')) is not int:
+                continue
+            frame = entry['frame']
+            if keep_in <= frame < keep_out:
+                next_frame = frame - shift
+                if next_frame in seen:
+                    continue
+                seen.add(next_frame)
+                cloned = copy.deepcopy(entry)
+                cloned['frame'] = next_frame
+                kept.append(cloned)
+        kept.sort(key=lambda item: item['frame'])
+        patch_copy['keyframe_guides'] = kept
+        if kept:
+            patch_copy['guide_frame'] = kept[0]['frame']
+            patch_copy['keyframe_image'] = copy.deepcopy(kept[0]['image']) if kept[0].get('image') else None
+        elif downgrade_if_empty and patch_copy.get('kind') == 'keyframe_chunk':
+            downgrade_to_ai_chunk()
+        else:
+            patch_copy.pop('guide_frame', None)
+            patch_copy['keyframe_image'] = None
+    elif patch_copy.get('kind') == 'keyframe_chunk':
+        effective_guide = patch_copy.get('guide_frame')
+        if effective_guide is None:
+            effective_guide = fallback_guide_frame if fallback_guide_frame is not None else patch_copy.get('in_frame')
+        if type(effective_guide) is int and keep_in <= effective_guide < keep_out:
+            patch_copy['guide_frame'] = effective_guide - shift
+        elif downgrade_if_empty:
+            downgrade_to_ai_chunk()
+        else:
+            patch_copy.pop('guide_frame', None)
+            patch_copy['keyframe_image'] = None
+    elif patch_copy.get('guide_frame') is not None:
+        gf = patch_copy.get('guide_frame')
+        if type(gf) is int and keep_in <= gf < keep_out:
+            patch_copy['guide_frame'] = gf - shift
+        else:
+            patch_copy.pop('guide_frame', None)
+
+
+def _same_spatial_mask_file(a: Any, b: Any) -> bool:
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    return (
+        a.get('filename') == b.get('filename')
+        and (a.get('subfolder') if a.get('subfolder') is not None else '') == (b.get('subfolder') if b.get('subfolder') is not None else '')
+        and (a.get('type') if a.get('type') is not None else 'output') == (b.get('type') if b.get('type') is not None else 'output')
+    )
+
+
+def _resolve_spatial_mask_at_frame(spatial_mask: Any, frame: int | float) -> dict[str, Any] | None:
+    """Pure-Python mirror of web/h3c_timeline_model.mjs:resolveSpatialMaskAtFrame."""
+    if not isinstance(spatial_mask, dict) or not isinstance(spatial_mask.get('file'), dict):
+        return None
+    base = copy.deepcopy(spatial_mask)
+    raw_kfs = base.get('keyframes')
+    kfs = sorted(raw_kfs, key=lambda kf: kf['frame']) if isinstance(raw_kfs, list) and raw_kfs else None
+    if not kfs:
+        return base
+
+    f = float(frame) if not isinstance(frame, bool) and isinstance(frame, (int, float)) and math.isfinite(float(frame)) else float(kfs[0]['frame'])
+
+    def active_file_up_to(idx: int) -> dict[str, Any]:
+        for i in range(idx, -1, -1):
+            if isinstance(kfs[i].get('file'), dict):
+                return copy.deepcopy(kfs[i]['file'])
+        return copy.deepcopy(base['file'])
+
+    resolved_file: dict[str, Any] = copy.deepcopy(base['file'])
+    tx, ty, sx, sy, rot_deg = 0.0, 0.0, 1.0, 1.0, 0.0
+
+    def _num(val: Any, default: float) -> float:
+        return float(default) if val is None else float(val)
+
+    if f <= float(kfs[0]['frame']):
+        kf = kfs[0]
+        resolved_file = active_file_up_to(0)
+        tx = _num(kf.get('tx'), 0.0)
+        ty = _num(kf.get('ty'), 0.0)
+        sx = _num(kf.get('sx'), 1.0)
+        sy = _num(kf.get('sy'), 1.0)
+        rot_deg = _num(kf.get('rot_deg'), 0.0)
+    elif f >= float(kfs[-1]['frame']):
+        last_idx = len(kfs) - 1
+        kf = kfs[last_idx]
+        resolved_file = active_file_up_to(last_idx)
+        tx = _num(kf.get('tx'), 0.0)
+        ty = _num(kf.get('ty'), 0.0)
+        sx = _num(kf.get('sx'), 1.0)
+        sy = _num(kf.get('sy'), 1.0)
+        rot_deg = _num(kf.get('rot_deg'), 0.0)
+    else:
+        for i in range(len(kfs) - 1):
+            a = kfs[i]
+            b = kfs[i + 1]
+            af = float(a['frame'])
+            bf = float(b['frame'])
+            if af <= f <= bf:
+                if f == bf:
+                    resolved_file = active_file_up_to(i + 1)
+                    tx = _num(b.get('tx'), 0.0)
+                    ty = _num(b.get('ty'), 0.0)
+                    sx = _num(b.get('sx'), 1.0)
+                    sy = _num(b.get('sy'), 1.0)
+                    rot_deg = _num(b.get('rot_deg'), 0.0)
+                else:
+                    span = bf - af
+                    t = (f - af) / span if span > 0 else 0.0
+                    resolved_file = active_file_up_to(i)
+                    tx = _num(a.get('tx'), 0.0) + t * (_num(b.get('tx'), 0.0) - _num(a.get('tx'), 0.0))
+                    ty = _num(a.get('ty'), 0.0) + t * (_num(b.get('ty'), 0.0) - _num(a.get('ty'), 0.0))
+                    sx = _num(a.get('sx'), 1.0) + t * (_num(b.get('sx'), 1.0) - _num(a.get('sx'), 1.0))
+                    sy = _num(a.get('sy'), 1.0) + t * (_num(b.get('sy'), 1.0) - _num(a.get('sy'), 1.0))
+                    rot_deg = _num(a.get('rot_deg'), 0.0) + t * (_num(b.get('rot_deg'), 0.0) - _num(a.get('rot_deg'), 0.0))
+                break
+
+    return {
+        **base,
+        'file': resolved_file,
+        'keyframes': [{'frame': round(f), 'tx': tx, 'ty': ty, 'sx': sx, 'sy': sy, 'rot_deg': rot_deg}],
+    }
+
+
+def _rebase_spatial_mask_keyframes(
+    patch_copy: dict[str, Any],
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+) -> None:
+    """Pure-Python mirror of web/h3c_timeline_model.mjs:rebaseSpatialMaskKeyframes."""
+    mask = patch_copy.get('spatial_mask')
+    if not isinstance(mask, dict):
+        return
+    raw_kfs = mask.get('keyframes')
+    if not isinstance(raw_kfs, list) or not raw_kfs:
+        return
+    if type(keep_in) is not int or type(keep_out) is not int or keep_out <= keep_in:
+        return
+
+    orig_kfs = sorted(
+        (kf for kf in raw_kfs if isinstance(kf, dict) and type(kf.get('frame')) is int),
+        key=lambda kf: kf['frame'],
+    )
+    next_mask = copy.deepcopy(mask)
+    if not orig_kfs:
+        next_mask.pop('keyframes', None)
+        patch_copy['spatial_mask'] = next_mask
+        return
+
+    last_keep_frame = keep_out - 1
+    has_before = any(kf['frame'] < keep_in for kf in orig_kfs)
+    has_after = any(kf['frame'] >= keep_out for kf in orig_kfs)
+
+    kept_by_frame: dict[int, dict[str, Any]] = {}
+    for kf in orig_kfs:
+        f = kf['frame']
+        if keep_in <= f < keep_out and f not in kept_by_frame:
+            kept_by_frame[f] = copy.deepcopy(kf)
+
+    if has_before:
+        resolved_start = _resolve_spatial_mask_at_frame({**mask, 'keyframes': orig_kfs}, keep_in)
+        start_kf = resolved_start['keyframes'][0] if resolved_start and resolved_start.get('keyframes') else None
+        if start_kf is not None:
+            existing = kept_by_frame.get(keep_in)
+            if existing is not None:
+                if (
+                    not isinstance(existing.get('file'), dict)
+                    and isinstance(resolved_start.get('file'), dict)
+                    and not _same_spatial_mask_file(resolved_start['file'], mask.get('file'))
+                ):
+                    existing['file'] = copy.deepcopy(resolved_start['file'])
+            else:
+                entry: dict[str, Any] = {
+                    'frame': keep_in,
+                    'tx': start_kf['tx'],
+                    'ty': start_kf['ty'],
+                    'sx': start_kf['sx'],
+                    'sy': start_kf['sy'],
+                    'rot_deg': start_kf['rot_deg'],
+                }
+                if (
+                    isinstance(resolved_start.get('file'), dict)
+                    and not _same_spatial_mask_file(resolved_start['file'], mask.get('file'))
+                ):
+                    entry['file'] = copy.deepcopy(resolved_start['file'])
+                kept_by_frame[keep_in] = entry
+
+    if has_after and last_keep_frame not in kept_by_frame:
+        resolved_end = _resolve_spatial_mask_at_frame({**mask, 'keyframes': orig_kfs}, last_keep_frame)
+        end_kf = resolved_end['keyframes'][0] if resolved_end and resolved_end.get('keyframes') else None
+        if end_kf is not None:
+            had_earlier = bool(kept_by_frame)
+            entry = {
+                'frame': last_keep_frame,
+                'tx': end_kf['tx'],
+                'ty': end_kf['ty'],
+                'sx': end_kf['sx'],
+                'sy': end_kf['sy'],
+                'rot_deg': end_kf['rot_deg'],
+            }
+            if (
+                not had_earlier
+                and isinstance(resolved_end.get('file'), dict)
+                and not _same_spatial_mask_file(resolved_end['file'], mask.get('file'))
+            ):
+                entry['file'] = copy.deepcopy(resolved_end['file'])
+            kept_by_frame[last_keep_frame] = entry
+
+    rebased = [
+        {**kf, 'frame': kf['frame'] - shift}
+        for kf in sorted(kept_by_frame.values(), key=lambda item: item['frame'])
+    ]
+    if rebased:
+        next_mask['keyframes'] = rebased
+    else:
+        next_mask.pop('keyframes', None)
+    patch_copy['spatial_mask'] = next_mask
+
+
+def _rebase_visual_boxes(
+    patch_copy: dict[str, Any],
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+) -> None:
+    """Pure-Python mirror of web/h3c_timeline_model.mjs:rebaseVisualBoxes."""
+    if not isinstance(patch_copy, dict):
+        return
+    vb = patch_copy.get('visual_boxes')
+    if not isinstance(vb, list) or not vb:
+        return
+    if type(keep_in) is not int or type(keep_out) is not int or keep_out <= keep_in:
+        return
+    patch_copy['visual_boxes'] = rebase_visual_boxes_for_range(vb, keep_in, keep_out, shift=shift)
+    if not has_change_box(patch_copy['visual_boxes']) and patch_copy.get('lock_to_boxes'):
+        patch_copy['lock_to_boxes'] = False
+
+
+def _split_patches_at(
+    tl: dict[str, Any],
+    patches: list[dict[str, Any]] | None,
+    cut_frame: int,
+    allocated: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pure-Python mirror of web/h3c_timeline_model.mjs:splitPatchesAt."""
+    left: list[dict[str, Any]] = []
+    right: list[dict[str, Any]] = []
+    if not isinstance(patches, list):
+        return left, right
+    alloc = allocated if allocated is not None else set()
+
+    for raw in patches:
+        if not isinstance(raw, dict):
+            continue
+        patch = copy.deepcopy(raw)
+        patch.pop('active_take', None)
+        p_in = patch.get('in_frame')
+        p_out = patch.get('out_frame')
+        if type(p_in) is not int or type(p_out) is not int:
+            continue
+        if p_out <= cut_frame:
+            left.append(patch)
+        elif p_in >= cut_frame:
+            right.append(patch)
+        else:
+            effective_guide = (
+                patch.get('guide_frame') if patch.get('guide_frame') is not None else p_in
+            ) if patch.get('kind') == 'keyframe_chunk' else patch.get('guide_frame')
+
+            left_copy = copy.deepcopy(patch)
+            left_copy['out_frame'] = cut_frame
+            left_copy['fade_out'] = 0
+            _rebase_keyframe_guides(
+                left_copy,
+                left_copy['in_frame'],
+                cut_frame,
+                0,
+                downgrade_if_empty=True,
+                fallback_guide_frame=effective_guide,
+            )
+            _rebase_spatial_mask_keyframes(left_copy, left_copy['in_frame'], cut_frame, 0)
+            _rebase_visual_boxes(left_copy, left_copy['in_frame'], cut_frame, 0)
+            left_copy.pop('active_take', None)
+            left.append(left_copy)
+
+            right_copy = copy.deepcopy(patch)
+            next_id = _new_patch_id(tl, alloc)
+            alloc.add(next_id)
+            right_copy['id'] = next_id
+            right_copy['in_frame'] = cut_frame
+            right_copy['fade_in'] = 0
+            _rebase_keyframe_guides(
+                right_copy,
+                cut_frame,
+                right_copy['out_frame'],
+                0,
+                downgrade_if_empty=True,
+                fallback_guide_frame=effective_guide,
+            )
+            _rebase_spatial_mask_keyframes(right_copy, cut_frame, right_copy['out_frame'], 0)
+            _rebase_visual_boxes(right_copy, cut_frame, right_copy['out_frame'], 0)
+            right_copy.pop('active_take', None)
+            right.append(right_copy)
+
+    return left, right
+
+
+def _resolve_track_overlaps(
+    tl: dict[str, Any],
+    track_id: str | None,
+    *,
+    reconcile_switches: bool = True,
+) -> dict[str, list[str]]:
+    if not _tracks_enabled(tl) or not track_id:
+        return {'clamped': [], 'dropped': []}
     track_boxes = [
-        b for b in (tl.get('boxes') or [])
+        (idx, b) for idx, b in enumerate(tl.get('boxes') or [])
         if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
     ]
-    track_boxes.sort(key=lambda b: b['start'])
+    track_boxes.sort(key=lambda pair: pair[1]['start'])
     cursor = 0
-    for b in track_boxes:
+    for idx, b in track_boxes:
         if b['start'] < cursor:
             b['start'] = cursor
-        cursor = b['start'] + _mcp_box_visible_frames(b)
-    _reconcile_overlap_switches(tl)
+        cursor = b['start'] + _box_visible_frames(b, fresh=_is_fresh(tl, idx))
+    if reconcile_switches:
+        return _reconcile_overlap_switches(tl)
+    return {'clamped': [], 'dropped': []}
+
+
+def _reconcile_bridges_and_cut_transitions(tl: dict[str, Any]) -> dict[str, list[str]]:
+    """Prune bridges and cut_transitions whose `before` clip is missing, non-adjacent, or non-fresh."""
+    box_idx_by_id = {
+        b['id']: i
+        for i, b in enumerate(tl.get('boxes') or [])
+        if isinstance(b, dict) and isinstance(b.get('id'), str)
+    }
+    bridges_dropped: list[str] = []
+    if isinstance(tl.get('bridges'), list):
+        kept_bridges = []
+        for idx, br in enumerate(tl['bridges']):
+            if not isinstance(br, dict):
+                kept_bridges.append(br)
+                continue
+            before_id = br.get('before')
+            b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+            if (
+                b_idx is not None
+                and _previous_index(tl, b_idx, adjacent=True) is not None
+                and _is_fresh(tl, b_idx)
+            ):
+                kept_bridges.append(br)
+            else:
+                bridges_dropped.append(before_id if isinstance(before_id, str) and before_id else f'index:{idx}')
+        tl['bridges'] = kept_bridges
+
+    cut_transitions_dropped: list[str] = []
+    if isinstance(tl.get('cut_transitions'), list):
+        kept_transitions = []
+        for idx, tr in enumerate(tl['cut_transitions']):
+            if not isinstance(tr, dict):
+                kept_transitions.append(tr)
+                continue
+            before_id = tr.get('before')
+            b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+            if (
+                b_idx is not None
+                and _previous_index(tl, b_idx, adjacent=True) is not None
+                and _is_fresh(tl, b_idx)
+            ):
+                kept_transitions.append(tr)
+            else:
+                cut_transitions_dropped.append(before_id if isinstance(before_id, str) and before_id else f'index:{idx}')
+        tl['cut_transitions'] = kept_transitions
+
+    return {
+        'bridges_dropped': bridges_dropped,
+        'cut_transitions_dropped': cut_transitions_dropped,
+    }
+
+
+def _merge_reconciliation_summary(target: dict[str, Any], step: dict[str, list[str]]) -> None:
+    """Merge per-step reconciliation counts/IDs into a concise cumulative summary dict."""
+    sw_clamped = step.get('overlap_switches_clamped') or []
+    sw_dropped = step.get('overlap_switches_dropped') or []
+    if sw_clamped or sw_dropped:
+        sw_entry = target.setdefault('overlap_switches', {})
+        clamped_list = list(sw_entry.get('clamped') or [])
+        dropped_list = list(sw_entry.get('dropped') or [])
+        for sid in sw_clamped:
+            if sid not in dropped_list and sid not in clamped_list:
+                clamped_list.append(sid)
+        for sid in sw_dropped:
+            if sid in clamped_list:
+                clamped_list.remove(sid)
+            if sid not in dropped_list:
+                dropped_list.append(sid)
+        if clamped_list:
+            sw_entry['clamped'] = clamped_list
+        else:
+            sw_entry.pop('clamped', None)
+        if dropped_list:
+            sw_entry['dropped'] = dropped_list
+        else:
+            sw_entry.pop('dropped', None)
+        if not sw_entry:
+            target.pop('overlap_switches', None)
+
+    br_dropped = step.get('bridges_dropped') or []
+    if br_dropped:
+        br_entry = target.setdefault('bridges', {})
+        dropped_list = list(br_entry.get('dropped') or [])
+        for bid in br_dropped:
+            if bid not in dropped_list:
+                dropped_list.append(bid)
+        br_entry['dropped'] = dropped_list
+
+    tr_dropped = step.get('cut_transitions_dropped') or []
+    if tr_dropped:
+        tr_entry = target.setdefault('cut_transitions', {})
+        dropped_list = list(tr_entry.get('dropped') or [])
+        for tid in tr_dropped:
+            if tid not in dropped_list:
+                dropped_list.append(tid)
+        tr_entry['dropped'] = dropped_list
+
+
+def _reconcile_after_clip_op(
+    tl: dict[str, Any],
+    *,
+    affected_tracks: tuple[str | None, ...] | list[str | None] | None = None,
+    validate_loop_idx: int | None = None,
+    summary: dict[str, Any] | None = None,
+) -> dict[str, list[str]]:
+    """Unified post-mutation reconciliation pass for structural clip operations."""
+    if _tracks_enabled(tl):
+        if affected_tracks is None:
+            track_ids = [
+                t['id']
+                for t in (tl.get('tracks') or [])
+                if isinstance(t, dict) and t.get('type') == 'video' and isinstance(t.get('id'), str) and t['id']
+            ]
+        else:
+            track_ids = list(dict.fromkeys(
+                tid for tid in affected_tracks if isinstance(tid, str) and tid
+            ))
+        for track_id in track_ids:
+            _resolve_track_overlaps(tl, track_id, reconcile_switches=False)
+
+    sw_result = _reconcile_overlap_switches(tl)
+    join_result = _reconcile_bridges_and_cut_transitions(tl)
+
+    if validate_loop_idx is not None:
+        _validate_loop_target(tl, validate_loop_idx)
+    _cleanup_loop_flags(tl)
+
+    _sync_join_bridges_requires(tl)
+    _sync_cut_transitions_requires(tl)
+    _sync_clip_edits_requires(tl)
+    _sync_structured_prompts_requires(tl)
+    _sync_clip_loras_requires(tl)
+
+    step = {
+        'overlap_switches_clamped': sw_result['clamped'],
+        'overlap_switches_dropped': sw_result['dropped'],
+        'bridges_dropped': join_result['bridges_dropped'],
+        'cut_transitions_dropped': join_result['cut_transitions_dropped'],
+    }
+    if summary is not None:
+        _merge_reconciliation_summary(summary, step)
+    return step
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1557,7 +2173,13 @@ def _shift_head_extend_coords(tl: dict[str, Any], box: dict[str, Any], shift: in
                     mem['frame'] += shift
 
 
-def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: TimelineOperation) -> str:
+def _apply_extend_clip_op(
+    document: dict[str, Any],
+    tl: dict[str, Any],
+    item: TimelineOperation,
+    *,
+    reconciliation_summary: dict[str, Any] | None = None,
+) -> str:
     boxes = tl.get('boxes') or []
     if not boxes:
         raise StudioError('Timeline has no clips to extend.', code='invalid_arguments')
@@ -1817,14 +2439,18 @@ def _apply_extend_clip_op(document: dict[str, Any], tl: dict[str, Any], item: Ti
         elif direction == 'head':
             box['start'] = clip_start_before - added
 
+    _reconcile_after_clip_op(
+        tl,
+        affected_tracks=(box.get('track'),),
+        summary=reconciliation_summary,
+    )
+
     if ripple:
         marker_origin = clip_start_before if direction == 'head' else clip_end_before
         for marker in tl.get('markers') or ():
             if isinstance(marker, dict) and type(marker.get('frame')) is int and marker['frame'] >= marker_origin:
                 marker['frame'] += added
 
-    _cleanup_loop_flags(tl)
-    _ensure_requires(tl, 'clip-edits-1')
     return f"extend_clip:{box['id']}:{direction}+{added}"
 
 
@@ -1887,13 +2513,14 @@ def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
     for idx, box in enumerate(boxes):
         if not isinstance(box, dict) or not isinstance(box.get('id'), str):
             continue
-        vis = max(0, int(_box_visible_frames(box)))
+        fresh = _is_fresh(tl, idx)
+        vis = max(0, int(_box_visible_frames(box, fresh=fresh)))
         start = int(box['start']) if is_tracks and type(box.get('start')) is int else cursor
         end = start + vis
         cursor = end
         raw_in = box.get('trim_in')
         trim_in = raw_in if type(raw_in) is int and raw_in > 0 else 0
-        rendered = _box_base_frames(box, fresh=_is_fresh(tl, idx)) or int(box.get('frames') or 0)
+        rendered = _box_base_frames(box, fresh=fresh) or int(box.get('frames') or 0)
         raw_out = box.get('trim_out')
         trim_out = min(rendered, raw_out) if type(raw_out) is int else rendered
         is_freeze = box.get('freeze') is not None
@@ -2065,6 +2692,7 @@ def _reconcile_markers(
         tl['markers'] = next_markers
     else:
         tl.pop('markers', None)
+    _sync_clip_edits_requires(tl)
 
 
 def apply_timeline_operations(
@@ -2073,6 +2701,7 @@ def apply_timeline_operations(
     *,
     compile_mask: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ripple_markers: bool = True,
+    reconciliation_summary: dict[str, Any] | None = None,
 ) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -2215,6 +2844,7 @@ def apply_timeline_operations(
                         _normalize_seed_in_dict(patch_item)
             boxes = tl['boxes']
             existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
+            old_track = boxes[existing_idx].get('track') if existing_idx is not None else None
             if existing_idx is not None:
                 existing = boxes[existing_idx]
                 _check_prompt_spec_write_conflict(existing, payload, f'box:{box_id}')
@@ -2293,12 +2923,13 @@ def apply_timeline_operations(
                 else:
                     boxes.append(payload)
                     target_idx = len(boxes) - 1
-            if requested_loop is True:
-                _validate_loop_target(tl, target_idx)
-            _cleanup_loop_flags(tl)
-            _sync_clip_edits_requires(tl)
-            _sync_structured_prompts_requires(tl)
-            _sync_clip_loras_requires(tl)
+            new_track = tl['boxes'][target_idx].get('track') if 0 <= target_idx < len(tl['boxes']) else None
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(old_track, new_track),
+                validate_loop_idx=target_idx if requested_loop is True else None,
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -2308,46 +2939,16 @@ def apply_timeline_operations(
             if not item.box_id:
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
             before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
-            idx, _ = _find_box(tl, item.box_id)
+            idx, deleted_box = _find_box(tl, item.box_id)
+            deleted_track = deleted_box.get('track')
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
                 box_mask_compile_targets.pop(key, None)
-            box_idx_by_id = {
-                b['id']: i
-                for i, b in enumerate(tl['boxes'])
-                if isinstance(b, dict) and isinstance(b.get('id'), str)
-            }
-            if isinstance(tl.get('bridges'), list):
-                kept_bridges = []
-                for br in tl['bridges']:
-                    if not isinstance(br, dict):
-                        kept_bridges.append(br)
-                        continue
-                    before_id = br.get('before')
-                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
-                    if b_idx is not None and _previous_index(tl, b_idx, adjacent=True) is not None:
-                        kept_bridges.append(br)
-                tl['bridges'] = kept_bridges
-            if isinstance(tl.get('cut_transitions'), list):
-                kept_transitions = []
-                for tr in tl['cut_transitions']:
-                    if not isinstance(tr, dict):
-                        kept_transitions.append(tr)
-                        continue
-                    before_id = tr.get('before')
-                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
-                    if (
-                        b_idx is not None
-                        and _previous_index(tl, b_idx, adjacent=True) is not None
-                        and _is_fresh(tl, b_idx)
-                    ):
-                        kept_transitions.append(tr)
-                tl['cut_transitions'] = kept_transitions
-            _cleanup_loop_flags(tl)
-            _sync_join_bridges_requires(tl)
-            _sync_structured_prompts_requires(tl)
-            _sync_cut_transitions_requires(tl)
-            _sync_clip_loras_requires(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(deleted_track,),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -2372,15 +2973,19 @@ def apply_timeline_operations(
             _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
             box.clear()
             box.update(candidate)
-            _cleanup_loop_flags(tl)
-            _ensure_requires(tl, 'clip-edits-1')
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'trim_box:{item.box_id}')
 
         elif op == 'extend_clip':
-            applied.append(_apply_extend_clip_op(document, tl, item))
+            applied.append(_apply_extend_clip_op(document, tl, item, reconciliation_summary=reconciliation_summary))
+            clip_op_ran = True
 
         elif op == 'retime_box':
             if not item.box_id:
@@ -2426,10 +3031,11 @@ def apply_timeline_operations(
                         box.pop('audio_pitch_preserve', None)
                 if abs(float(box.get('speed', 1.0) or 1.0) - 1.0) <= 1e-6:
                     box.pop('audio_pitch_preserve', None)
-            if _tracks_enabled(tl) and isinstance(box.get('track'), str):
-                _resolve_track_overlaps(tl, box.get('track'))
-            _cleanup_loop_flags(tl)
-            _sync_clip_edits_requires(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -2438,7 +3044,7 @@ def apply_timeline_operations(
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:
                 raise StudioError('split_box requires box_id, new_box_id, and positive clip-local frame.', code='invalid_arguments')
-            if any(isinstance(b, dict) and b.get('id') == item.new_box_id for b in tl['boxes']):
+            if item.new_box_id in _used_timeline_ids(tl):
                 raise StudioError(f'Box id {item.new_box_id!r} already exists.', code='invalid_arguments')
             before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, left = _find_box(tl, item.box_id)
@@ -2455,6 +3061,33 @@ def apply_timeline_operations(
                 raise StudioError('split frame must lie strictly inside the clip visible range.', code='invalid_arguments')
             right = copy.deepcopy(left)
             right['id'] = item.new_box_id
+            right['cut'] = True
+            if rendered > 0:
+                right['frames'] = rendered
+                right.pop('seconds', None)
+                if is_freeze or left.get('exact') or (not left.get('imported') and rendered != _snap_frames(rendered, True)):
+                    right['exact'] = True
+            right.pop('first', None)
+            right.pop('generative_extend', None)
+            right.pop('layers', None)
+            right.pop('switch', None)
+            if isinstance(left.get('patches'), list) and left['patches']:
+                split_left_patches, split_right_patches = _split_patches_at(
+                    tl,
+                    left['patches'],
+                    split_at,
+                    allocated={item.new_box_id},
+                )
+                left_patches = split_right_patches if rev else split_left_patches
+                right_patches = split_left_patches if rev else split_right_patches
+                if left_patches:
+                    left['patches'] = left_patches
+                else:
+                    left.pop('patches', None)
+                if right_patches:
+                    right['patches'] = right_patches
+                else:
+                    right.pop('patches', None)
             if rev:
                 left['trim_in'] = split_at
                 if left.get('trim_out') is not None:
@@ -2487,14 +3120,19 @@ def apply_timeline_operations(
                 right['loop_to_start'] = True
             else:
                 right.pop('loop_to_start', None)
+            split_window_sec = (split_at if (not rev and spd == 1.0) else left_vis) / 24.0
+            _split_audio_windows(tl, left['id'], left['id'], right['id'], split_window_sec, preserve_offset=True)
             tl['boxes'].insert(idx + 1, right)
             if _tracks_enabled(tl) and isinstance(left.get('track'), str):
-                _resolve_track_overlaps(tl, left.get('track'))
-            _cleanup_loop_flags(tl)
-            _ensure_requires(tl, 'clip-edits-1')
+                _retarget_split_overlap_switches(tl, left['id'], [left['id'], right['id']])
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(left.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
-                old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right) + item.frame)
+                old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right, fresh=_is_fresh(tl, idx + 1)) + item.frame)
                 _reconcile_markers(
                     tl,
                     before_markers,
@@ -2529,9 +3167,11 @@ def apply_timeline_operations(
             _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
             box.clear()
             box.update(candidate)
-            if item.freeze is not None:
-                _ensure_requires(tl, 'clip-edits-1')
-            _cleanup_loop_flags(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -3025,8 +3665,8 @@ def apply_timeline_operations(
                         f'edit bridge left_frames + right_frames must be between {_BRIDGE_MIN_FRAMES} and {_BRIDGE_MAX_FRAMES}.',
                         code='invalid_arguments',
                     )
-                before_vis = _box_visible_frames(tl['boxes'][prev_idx])
-                after_vis = _box_visible_frames(box)
+                before_vis = _box_visible_frames(tl['boxes'][prev_idx], fresh=_is_fresh(tl, prev_idx))
+                after_vis = _box_visible_frames(box, fresh=_is_fresh(tl, idx))
                 if before_vis > 0 and before_vis - left < 1:
                     raise StudioError(
                         f'edit bridge left_frames ({left}) must leave at least 1 surviving frame in preceding box ({before_vis} visible).',
@@ -3724,8 +4364,9 @@ class TimelineTools(ToolGroup):
         operations: list[TimelineOperation],
         ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Every structural clip operation (`upsert_box`, `delete_box`, `trim_box`, `extend_clip`, `retime_box`, `split_box`, `freeze_frame`) automatically runs a unified post-mutation reconciliation pass (resolving same-track overlaps, clamping/dropping invalid `overlap_switches`, pruning orphaned/non-fresh `bridges` and `cut_transitions`, cleaning `loop_to_start`, and syncing `requires`) and surfaces an optional `reconciliation` summary (`overlap_switches.{clamped,dropped}`, `bridges.dropped`, `cut_transitions.dropped`) whenever entries are clamped or dropped. Native saves also surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
+        reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)
@@ -3734,13 +4375,22 @@ class TimelineTools(ToolGroup):
                                   code='revision_conflict', status=409,
                                   details={'current_revision': {'project': project.get('revision')}})
             doc = {key: project[key] for key in ('name', 'timeline', 'settings', 'assets', 'consumer', 'semantic_boxes') if key in project}
-            applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
+            applied = apply_timeline_operations(
+                doc,
+                operations,
+                compile_mask=compile_mask,
+                ripple_markers=ripple_markers,
+                reconciliation_summary=reconciliation,
+            )
             saved = self.client.json(
                 managed_project_path(target),
                 method='PUT',
                 body={**doc, 'expected_revision': expected_num},
             )
-            return {**managed_view(saved), 'applied_operations': applied}
+            result = {**managed_view(saved), 'applied_operations': applied}
+            if reconciliation:
+                result['reconciliation'] = reconciliation
+            return result
 
         view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
         if view.get('revision') != expected_revision:
@@ -3748,12 +4398,21 @@ class TimelineTools(ToolGroup):
                               code='revision_conflict', status=409,
                               details={'current_revision': view.get('revision')})
         doc = parse_json_object(view['document_json'])
-        applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
+        applied = apply_timeline_operations(
+            doc,
+            operations,
+            compile_mask=compile_mask,
+            ripple_markers=ripple_markers,
+            reconciliation_summary=reconciliation,
+        )
         saved = self.post(
             '/h3c/agent/projects/save',
             dict(target=target.wire(), expected_revision=expected_revision, document=doc),
         )
-        return {**saved, 'applied_operations': applied}
+        result = {**saved, 'applied_operations': applied}
+        if reconciliation:
+            result['reconciliation'] = reconciliation
+        return result
 
     @studio_tool(
         'h3_plan_video',

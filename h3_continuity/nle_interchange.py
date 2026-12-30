@@ -453,6 +453,14 @@ def _slice_item_source(
     return new_src_start, new_src_dur
 
 
+def _scale_signed_offset(offset: int, speed: float) -> int:
+    """Scale a signed timeline-frame offset into source frames with symmetric half-up rounding."""
+    if offset == 0 or speed == 1.0:
+        return offset
+    scaled = math.floor(abs(offset) * speed + 0.5)
+    return -scaled if offset < 0 else scaled
+
+
 def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[dict[str, Any]]:
     raw = getattr(parsed, "all_bridges", None)
     if raw is None:
@@ -2812,14 +2820,36 @@ def _render_fcpxml(
             if item.get("disabled"):
                 attrs["enabled"] = "0"
             # Apply J/L audio split offsets (FCPXML 1.11 audioStart / audioDuration)
+            item_speed = float(item.get("speed", 1.0) or 1.0)
+            item_reverse = bool(item.get("reverse", False))
             ao_in = int(item.get("audio_offset_in") or 0)
             ao_out = int(item.get("audio_offset_out") or 0)
             axf = int(item.get("audio_crossfade") or 0)
             audio_eclipsed = False
             if item.get("has_audio") and (ao_in != 0 or ao_out != 0):
-                src_start_tl = item.get("source_start", 0)
-                a_start_tl = max(0, src_start_tl + ao_in)
-                a_end_tl = src_start_tl + item["duration"] + ao_out
+                src_start_tl = int(item.get("source_start", 0) or 0)
+                if item_speed == 1.0 and not item_reverse:
+                    # Shift audio start by ao_in (negative = J-cut earlier, positive = L-cut later)
+                    a_start_tl = max(0, src_start_tl + ao_in)
+                    # Shift audio end by ao_out (negative = J-cut shorter, positive = L-cut longer)
+                    a_end_tl = src_start_tl + item["duration"] + ao_out
+                else:
+                    src_dur_tl = int(item.get("source_duration", item["duration"]) or item["duration"])
+                    src_end_tl = src_start_tl + src_dur_tl
+                    src_frames = (
+                        int(item["source_frames"])
+                        if item.get("source_frames") is not None
+                        else src_end_tl
+                    )
+                    ao_in_src = _scale_signed_offset(ao_in, item_speed)
+                    ao_out_src = _scale_signed_offset(ao_out, item_speed)
+                    if item_reverse:
+                        # Reversed playback maps timeline head to src_end_tl and tail to src_start_tl.
+                        a_start_tl = min(src_frames, max(0, src_start_tl - ao_out_src))
+                        a_end_tl = min(src_frames, max(0, src_end_tl - ao_in_src))
+                    else:
+                        a_start_tl = min(src_frames, max(0, src_start_tl + ao_in_src))
+                        a_end_tl = min(src_frames, max(0, src_end_tl + ao_out_src))
                 if a_end_tl <= a_start_tl:
                     audio_eclipsed = True
                 else:
@@ -2831,8 +2861,6 @@ def _render_fcpxml(
             if axf > 0:
                 note_el = ET.SubElement(el, "note")
                 note_el.text = f"audio_crossfade={axf}f"
-            item_speed = float(item.get("speed", 1.0) or 1.0)
-            item_reverse = bool(item.get("reverse", False))
             if item_speed != 1.0 or item_reverse:
                 src_dur_out = _scale_frames(item.get("source_duration", item["duration"]), fps)
                 src_end_out = out_src_start + src_dur_out
@@ -3226,19 +3254,48 @@ def _render_edl(
         )
 
         is_dissolve = False
+        event_src_in_f = src_in_f
         if tr is not None and has_prev_clip:
             left_f = _scale_frames(tr["left"], fps)
-            actual_left = min(left_f, src_in_f, max(0, rec_in_f - tc_base))
+            max_rec_left = max(0, rec_in_f - tc_base)
+            if item_speed == 1.0 and not item_reverse:
+                actual_left = min(left_f, src_in_f, max_rec_left)
+                d_src_in = src_in_f - actual_left
+                d_src_out = src_out_f
+            elif item_reverse:
+                src_frames_f = (
+                    _scale_frames(item["source_frames"], fps)
+                    if item.get("source_frames") is not None
+                    else src_out_f
+                )
+                avail_tail_f = max(0, src_frames_f - src_out_f)
+                max_tl_from_tail = (
+                    avail_tail_f if item_speed == 1.0 else int(math.floor(avail_tail_f / item_speed))
+                )
+                actual_left = min(left_f, max_tl_from_tail, max_rec_left)
+                src_left_f = (
+                    actual_left
+                    if item_speed == 1.0
+                    else min(avail_tail_f, math.floor(actual_left * item_speed + 0.5))
+                )
+                d_src_in = src_in_f
+                d_src_out = src_out_f + src_left_f
+            else:
+                max_tl_from_src = int(math.floor(src_in_f / item_speed))
+                actual_left = min(left_f, max_tl_from_src, max_rec_left)
+                src_left_f = min(src_in_f, math.floor(actual_left * item_speed + 0.5))
+                d_src_in = src_in_f - src_left_f
+                d_src_out = src_out_f
             d_rec_in = rec_in_f - actual_left
-            d_src_in = src_in_f - actual_left
             raw_dissolve = min(999, _scale_frames(tr["frames"], fps))
             dissolve_dur = min(raw_dissolve, max(0, rec_out_f - d_rec_in))
             if dissolve_dur > 0:
                 is_dissolve = True
                 event_rec_in_f = d_rec_in
+                event_src_in_f = d_src_in
                 lines.append(
                     f"{event_num:03d}  {reel:<8s} V     D    {dissolve_dur:03d} "
-                    f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(src_out_f, fps)} "
+                    f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(d_src_out, fps)} "
                     f"{frames_to_timecode(d_rec_in, fps)} {frames_to_timecode(rec_out_f, fps)}"
                 )
                 dissolve_count += 1
@@ -3254,7 +3311,7 @@ def _render_edl(
         if item_speed != 1.0 or item_reverse:
             signed_fps = (-fps * item_speed) if item_reverse else (fps * item_speed)
             lines.append(
-                f"M2   {reel:<8s}       {signed_fps:05.1f}                {frames_to_timecode(src_in_f, fps)}"
+                f"M2   {reel:<8s}       {signed_fps:05.1f}                {frames_to_timecode(event_src_in_f, fps)}"
             )
         lines.append(f"* SOURCE FILE: {_source_ref(item)}")
         if is_dissolve:
