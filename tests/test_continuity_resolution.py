@@ -1920,6 +1920,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                 with (
                     mock.patch.object(continuity_resolution, path_fn_by_kind[kind], return_value=weight_file),
                     mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}),
+                    mock.patch.object(sys.modules["h3_continuity"], "protection", fake_prot_mod, create=True),
                 ):
                     h1 = _hash(prompt_dict, "target", outputs_map)
                     weight_file.write_bytes(f"{kind}-v2".encode() * 16)

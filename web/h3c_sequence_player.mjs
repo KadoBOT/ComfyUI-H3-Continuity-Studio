@@ -8,13 +8,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=ecce52bf4ab4';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=c20eca9901c1';
+} from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=6f86006543fc';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d158da2280e8';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -1490,6 +1491,18 @@ export class SequencePlayer {
     this._clipEl = document.createElement('span');
     this._clipEl.className = 'h3csp-clip';
 
+    this._captureBtn = document.createElement('button');
+    this._captureBtn.type = 'button';
+    this._captureBtn.className = 'h3csp-btn h3csp-capture';
+    this._captureBtn.setAttribute('aria-label', 'Match and capture frame');
+    this._captureBtn.title = 'Match Frame & Playhead Capture (F)';
+    this._captureBtn.append(icon('camera'));
+    this._captureBtn.addEventListener('click', (ev) => {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      openSequencePlayerFrameCapture(this, this._captureBtn);
+    });
+
     this._muteBtn = document.createElement('button');
     this._muteBtn.type = 'button';
     this._muteBtn.className = 'h3csp-btn h3csp-mute';
@@ -1530,6 +1543,7 @@ export class SequencePlayer {
       this._scrubberWrap,
       this._timeEl,
       this._clipEl,
+      this._captureBtn,
       this._muteBtn,
       this._fullscreenBtn,
     );
@@ -1539,6 +1553,7 @@ export class SequencePlayer {
     this._audioBin.hidden = true;
 
     this.root.append(this._stage, this._controls, this._audioBin);
+    registerSequencePlayer(this);
 
     this._syncAudioElements();
     this._renderTicks();
@@ -3147,6 +3162,7 @@ export class SequencePlayer {
   }
 
   release() {
+    closeSequencePlayerFrameCapture(this);
     this._cancelPendingScrub();
     const wasPlaying = this._playing;
     this._playing = false;

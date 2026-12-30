@@ -1251,7 +1251,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
       studioScrollTop: document.querySelector('.h3cx-studio').scrollTop,
       barTop: Math.round(document.querySelector('.h3cx-bar').getBoundingClientRect().top),
     })""")
-    assert mark_check == {'activeTab': 'Settings', 'bridgeOpen': True, 'studioScrollTop': 0, 'barTop': 0}, mark_check
+    assert mark_check == {'activeTab': 'Continuity', 'bridgeOpen': True, 'studioScrollTop': 0, 'barTop': 0}, mark_check
 
     # Classic BridgePanel Play opens Viewer & starts playback
     page.locator('.h3cb-root').get_by_role('button', name='Play', exact=True).click()
@@ -1340,7 +1340,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     }""")
     assert card_check == {'hasImg': True, 'hasPlay': True, 'hasWatch': True}, card_check
 
-    page.locator('.h3cet-bridge-card').first.focus()
+    page.locator('.h3cet-bridge-card .h3cet-bridge-select').first.focus()
     page.keyboard.press('Space')
     page.wait_for_timeout(240)
     br_space = page.evaluate("""() => {
@@ -1351,7 +1351,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     page.keyboard.press('Space')
     settle()
 
-    page.locator('.h3cet-clip-card[data-clip-id="c1"]').focus()
+    page.locator('.h3cet-clip-card[data-clip-id="c1"] .h3cet-clip-select').focus()
     page.keyboard.press('Space')
     page.wait_for_timeout(240)
     clip_space = page.evaluate("""() => {
@@ -1415,7 +1415,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     settle()
 
     # Open full Audio settings -> minimizes & opens Audio Inspector (not Clip!)
-    page.locator('.h3cet-audio-clip').first.click()
+    page.locator('.h3cet-audio-clip .h3cet-audio-select').first.click(position={'x': 28, 'y': 40})
     settle()
     page.locator('.h3cet-popover button', has_text='Audio settings').first.click()
     settle()

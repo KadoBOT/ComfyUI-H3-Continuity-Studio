@@ -586,6 +586,7 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        scene_lora_desc = None
         extra_desc = None
         skip_is_changed = False
         lora_stack_names = ()
@@ -659,9 +660,45 @@ class GraphHasher:
                         except (TypeError, ValueError, OSError) as err:
                             raise Uncacheable(f"continuity protection uncacheable: {err}") from None
                         inputs = continuity_resolution.filter_protection_active_inputs(inputs)
+        elif class_type == 'H3C_SceneMemoryLoRA':
+            from . import scene_lora
+            for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
+            enabled_flag = inputs.get('enabled', True) is not False
+            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+            segment = None
+            segment_link = inputs.get('segment')
+            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+            if enabled_flag:
+                try:
+                    scene_lora_desc = scene_lora.cache_descriptor(
+                        segment,
+                        strength=float(strength_val),
+                        rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
+                        steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
+                        lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
+                        blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
+                        targets=str(inputs.get('targets', 'attn')),
+                        spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
+                        lora_path=str(inputs.get('lora_path', '')),
+                    )
+                except (TypeError, ValueError, OSError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enabled', 'strength', 'rank', 'steps', 'lr',
+                                     'blocks', 'targets', 'spatial_crop', 'lora_path')}
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
+            fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (isinstance(stg_raw, (int, float)) and float(stg_raw) > 0.0)
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
             resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
             if resolved is None:
                 raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
@@ -728,6 +765,69 @@ class GraphHasher:
                 if segment is not None and hasattr(segment, "lora_overrides"):
                     segment_overrides = getattr(segment, "lora_overrides", None)
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
+        elif class_type == 'H3C_LearnedContinuity':
+            from . import learned_continuity
+            for dyn_k in ('enable_vae_calibrator', 'calibrator_weights', 'calibrator_blend',
+                          'enable_seam_lora', 'lora_weights', 'seam_lora_strength', 'seam_scoped'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('learned continuity dynamic link inputs cannot be pre-hashed')
+            enable_seam_lora = inputs.get('enable_seam_lora', True) is not False
+            continues = None
+            segment_link = inputs.get('segment')
+            if enable_seam_lora and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('learned continuity requires evaluated Timeline segment')
+                continues = getattr(segment, 'carried_video', None) is not None
+            try:
+                extra_desc = learned_continuity.learned_continuity_cache_descriptor(
+                    enable_vae_calibrator=inputs.get('enable_vae_calibrator', True) is not False,
+                    calibrator_weights=str(inputs.get('calibrator_weights', learned_continuity.VAE_CALIBRATOR_FILENAME)),
+                    calibrator_blend=float(inputs.get('calibrator_blend', 1.0)),
+                    enable_seam_lora=enable_seam_lora,
+                    lora_weights=str(inputs.get('lora_weights', learned_continuity.SEAM_LORA_FILENAME)),
+                    seam_lora_strength=float(inputs.get('seam_lora_strength', 0.65)),
+                    seam_scoped=inputs.get('seam_scoped', True) is not False,
+                    continues=continues,
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'learned continuity uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_vae_calibrator', 'calibrator_weights',
+                                     'calibrator_blend', 'enable_seam_lora', 'lora_weights',
+                                     'seam_lora_strength', 'seam_scoped')}
+            skip_is_changed = True
+        elif class_type == 'H3C_SeamLatentPolish':
+            from . import learned_continuity
+            for dyn_k in ('enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                          'enable_phase_deflicker', 'deflicker_strength',
+                          'enable_audio_stabilizer', 'audio_stabilizer_strength'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('seam latent polish dynamic link inputs cannot be pre-hashed')
+            segment = None
+            segment_link = inputs.get('segment')
+            if is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('seam latent polish requires evaluated Timeline segment')
+            try:
+                extra_desc = learned_continuity.seam_polish_cache_descriptor(
+                    segment,
+                    enable_seam_adapter=inputs.get('enable_seam_adapter', True) is not False,
+                    adapter_weights=str(inputs.get('adapter_weights', learned_continuity.SEAM_ADAPTER_FILENAME)),
+                    seam_adapter_strength=float(inputs.get('seam_adapter_strength', 0.60)),
+                    enable_phase_deflicker=inputs.get('enable_phase_deflicker', True) is not False,
+                    deflicker_strength=float(inputs.get('deflicker_strength', 0.35)),
+                    enable_audio_stabilizer=inputs.get('enable_audio_stabilizer', True) is not False,
+                    audio_stabilizer_strength=float(inputs.get('audio_stabilizer_strength', 0.50)),
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'seam latent polish uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                                     'enable_phase_deflicker', 'deflicker_strength',
+                                     'enable_audio_stabilizer', 'audio_stabilizer_strength')}
+            skip_is_changed = True
         elif class_type == "H3C_ContextWindows":
             segment_link = inputs.get("segment")
             resolved_values = self._resolve_ran_inputs(
@@ -778,6 +878,8 @@ class GraphHasher:
                 ),
             )
         h = hashlib.sha256(b"class" + class_type.encode())
+        if scene_lora_desc is not None:
+            h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
         if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):

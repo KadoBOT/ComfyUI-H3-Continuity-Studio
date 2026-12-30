@@ -72,6 +72,9 @@ PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_PH3StillSize",
     "H3C_MiniMaxH3ImageStill",
     "H3C_MiniMaxPromptCaption",
+    "H3C_SceneMemoryLoRA",
+    "H3C_LearnedContinuity",
+    "H3C_SeamLatentPolish",
 }
 
 
@@ -92,7 +95,7 @@ def _inspect_node_classes() -> dict[str, dict[str, object]]:
     for py_path in sorted(H3_DIR.glob("*.py")):
         source = py_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(py_path))
-        for stmt in tree.body:
+        for stmt in ast.walk(tree):
             if not isinstance(stmt, ast.ClassDef) or not stmt.name.startswith("H3C_"):
                 continue
             methods = {
@@ -379,11 +382,11 @@ def _touch_with_delta(path: str, data: bytes) -> None:
 
 
 class SchemaContractAuditTest(unittest.TestCase):
-    """Audit all 26 registered ComfyUI nodes in h3_continuity/extension.py."""
+    """Audit all 29 registered ComfyUI nodes in h3_continuity/extension.py."""
 
     def test_all_registered_nodes_have_explicit_cache_contract(self):
         registered = _discover_registered_nodes()
-        self.assertEqual(len(registered), 26, f"Expected 26 registered nodes, found {len(registered)}")
+        self.assertEqual(len(registered), 29, f"Expected 29 registered nodes, found {len(registered)}")
         inspected = _inspect_node_classes()
 
         all_classified = FINGERPRINTED_NODES | NOT_IDEMPOTENT_NODES | PURE_OR_UPSTREAM_DRIVEN_NODES
@@ -1945,6 +1948,102 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             lora_3 = lc.load_seam_continuity_lora_tensors()
             self.assertIsNot(lora_3, lora_2b)
             self.assertEqual(len(load_calls), 11)
+
+    def test_disk_cache_learned_continuity_vae_and_segment_and_scene_lora_guards(self):
+        """Regression tests for H3C_LearnedContinuity VAE/segment hashing and H3C_SceneMemoryLoRA cache guards."""
+        dc = self.disk_cache
+        scene_lora = importlib.import_module("h3_continuity.scene_lora")
+
+        # 1. H3C_LearnedContinuity must retain 'vae' in hashed inputs and include 'continues' when
+        #    segment is linked + enable_seam_lora=True.
+        class _DynPrompt:
+            def __init__(self, graph: dict):
+                self._g = graph
+
+            def has_node(self, nid):
+                return str(nid) in self._g
+
+            def get_node(self, nid):
+                return self._g[str(nid)]
+
+        class _OutCache:
+            def __init__(self, vals: dict):
+                self._v = vals
+
+            def get_local(self, nid):
+                v = self._v.get(str(nid))
+                return types.SimpleNamespace(outputs=v) if v is not None else None
+
+        def _hash_lc(vae_name: str, *, carried: bool):
+            graph = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                "2": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+                "3": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_lc"}},
+                "4": {
+                    "class_type": "H3C_LearnedContinuity",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "vae": ["2", 0],
+                        "segment": ["3", 3],
+                        "enable_vae_calibrator": True,
+                        "calibrator_weights": self.learned_continuity.VAE_CALIBRATOR_FILENAME,
+                        "calibrator_blend": 1.0,
+                        "enable_seam_lora": True,
+                        "lora_weights": self.learned_continuity.SEAM_LORA_FILENAME,
+                        "seam_lora_strength": 0.65,
+                        "seam_scoped": True,
+                    },
+                },
+            }
+            seg = types.SimpleNamespace(carried_video=object() if carried else None)
+            outputs_map = {"3": (None, None, None, seg)}
+            h = dc.GraphHasher(_DynPrompt(graph), keys={("3", 0): "key0"}, outputs=lambda nid: outputs_map.get(str(nid)))
+            return h.node("4")
+
+        h_vae_a_fresh = _hash_lc("vae_a.safetensors", carried=False)
+        h_vae_b_fresh = _hash_lc("vae_b.safetensors", carried=False)
+        h_vae_a_cont = _hash_lc("vae_a.safetensors", carried=True)
+        self.assertNotEqual(h_vae_a_fresh, h_vae_b_fresh, "Switching upstream VAELoader must invalidate H3C_LearnedContinuity")
+        self.assertNotEqual(h_vae_a_fresh, h_vae_a_cont, "Fresh vs continuing segment must invalidate H3C_LearnedContinuity")
+
+        # 2. H3C_SceneMemoryLoRA: relative lora_path resolves via folder_paths.get_full_path('loras', ...)
+        #    and invalidates when overwritten on disk.
+        loras_dir = Path(self.tmp) / "loras"
+        loras_dir.mkdir(parents=True, exist_ok=True)
+        rel_name = "my_scene_anchor.safetensors"
+        lora_file = loras_dir / rel_name
+        lora_file.write_bytes(b"lora-bytes-v1")
+
+        fake_fp = types.SimpleNamespace(
+            get_full_path=lambda cat, name: str(loras_dir / name) if cat == "loras" else None
+        )
+        with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}):
+            d1 = scene_lora.cache_descriptor(None, strength=0.8, lora_path=rel_name)
+            self.assertIsNotNone(d1)
+            self.assertIsNotNone(d1["file_stamp"], "Relative lora_path must resolve file_stamp via folder_paths")
+            _touch_with_delta(str(lora_file), b"lora-bytes-v2-updated")
+            d2 = scene_lora.cache_descriptor(None, strength=0.8, lora_path=rel_name)
+            self.assertNotEqual(d1["file_stamp"], d2["file_stamp"])
+
+        # 3. H3C_SceneMemoryLoRA: linked scalar inputs (rank, steps, lr, blocks, targets, spatial_crop) raise Uncacheable.
+        for scalar_key in ("rank", "steps", "lr", "blocks", "targets", "spatial_crop"):
+            with self.subTest(linked_input=scalar_key):
+                graph = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                    "9": {"class_type": "PrimitiveNode", "inputs": {"value": 4}},
+                    "5": {
+                        "class_type": "H3C_SceneMemoryLoRA",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "enabled": True,
+                            "strength": 0.85,
+                            scalar_key: ["9", 0],
+                        },
+                    },
+                }
+                h = dc.GraphHasher(_DynPrompt(graph), keys={}, outputs=lambda nid: None)
+                with self.assertRaises(dc.Uncacheable):
+                    h.node("5")
 
 
 if __name__ == "__main__":
