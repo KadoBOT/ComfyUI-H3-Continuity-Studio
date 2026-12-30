@@ -168,6 +168,15 @@ def register(instance, api):
     async def project_export(request, api):
         return web.json_response(await asyncio.to_thread(api.export_project, request.match_info["project_id"], await _body(request)))
 
+    @route("post", "/projects/{project_id}/clips/{clip_id}/extend")
+    async def clip_extend(request, api):
+        body = await _body(request)
+        clip_id = request.match_info["clip_id"]
+        if "box_id" in body and body["box_id"] is not None and body["box_id"] != clip_id:
+            raise APIError("invalid_request", "Path clip_id does not match body box_id.", status=400, path="/box_id")
+        req_body = {**body, "box_id": clip_id}
+        return web.json_response(await asyncio.to_thread(api.extend_clip, request.match_info["project_id"], req_body))
+
     # Existing registration fixtures have no application; registration stays pure.
     if callable(api) and hasattr(instance, "app"):
         async def start(app):

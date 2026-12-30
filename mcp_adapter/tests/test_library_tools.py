@@ -179,6 +179,52 @@ class LibraryAndFolderToolsTest(unittest.TestCase):
         self.assertEqual(posted_apply["scope"], "unused")
         self.assertIs(posted_apply["apply"], True)
 
+    def test_project_export_and_import_archive(self):
+        fake_zip = b"PK\x03\x04fake-archive-bytes"
+        self.host.routes[("GET", "/h3c/projects/p1/export-archive?include_archived_takes=1")] = (
+            200,
+            fake_zip,
+            {"Content-Type": "application/zip"},
+        )
+        out_path = self.root / "backup.h3c-archive.zip"
+        exported = self.tools.h3_project_export_archive(
+            "p1",
+            str(out_path),
+            include_archived_takes=True,
+        )
+        self.assertEqual(exported["project_id"], "p1")
+        self.assertTrue(exported["include_archived_takes"])
+        self.assertEqual(exported["size"], len(fake_zip))
+        self.assertEqual(out_path.read_bytes(), fake_zip)
+
+        self.route(
+            "POST",
+            "/h3c/projects/import-archive",
+            {
+                "project": {"id": "p-restored", "title": "Restored", "sequence": "seq_import_1"},
+                "summary": {"sequence": "seq_import_1", "sequence_files": 2, "assets": 1},
+            },
+        )
+        imported = self.tools.h3_project_import_archive(
+            str(out_path),
+            timeline_node="2",
+            folder="Client A",
+        )
+        self.assertEqual(
+            imported["target"],
+            {"kind": "native", "project_id": "p-restored", "timeline_node": "2"},
+        )
+        self.assertEqual(imported["summary"]["assets"], 1)
+        last_req = self.host.requests[-1]
+        self.assertEqual(last_req["method"], "POST")
+        self.assertEqual(last_req["path"], "/h3c/projects/import-archive")
+        self.assertIn(b"Client A", last_req["body"])
+        self.assertIn(fake_zip, last_req["body"])
+
+        with self.assertRaises(StudioError) as err_empty:
+            self.tools.h3_project_import_archive(str(out_path), folder="   ")
+        self.assertEqual(err_empty.exception.code, "invalid_arguments")
+
 
 if __name__ == "__main__":
     unittest.main()
