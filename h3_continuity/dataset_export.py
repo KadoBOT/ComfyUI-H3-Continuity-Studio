@@ -1905,7 +1905,7 @@ def export_corpus_dataset(
     metadata snapshotting and file pinning, then stages and commits unlocked. In folder mode,
     projects lacking a rendered sequence directory are skipped and reported in `skipped_projects`.
     """
-    from . import library_service, nodes, project_store, store
+    from . import nodes, project_store, store
 
     has_ids = project_ids is not None
     has_folder = folder is not None and (not isinstance(folder, str) or bool(folder.strip()))
@@ -1916,24 +1916,36 @@ def export_corpus_dataset(
 
     resolved_folder: str | None = None
     target_ids: list[str] = []
+    batched_loader = getattr(project_store, "load_corpus_projects", None)
+    project_entries: list[tuple[str, dict[str, Any] | None]] = []
 
     if has_folder:
         if not isinstance(folder, str) or not folder.strip():
             raise ValueError("folder must be a non-empty string.")
         resolved_folder = folder.strip()
-        listing = library_service.list_projects(
-            folder=resolved_folder,
-            view="active",
-            include_projects=True,
-        )
-        found_projects = listing.get("projects") if isinstance(listing, dict) else []
-        target_ids = [
-            str(item["id"])
-            for item in (found_projects or [])
-            if isinstance(item, dict) and item.get("id")
-        ]
-        if not target_ids:
-            raise ValueError(f"No active projects found in folder {resolved_folder!r}.")
+        if callable(batched_loader):
+            loaded_projects = batched_loader(folder=resolved_folder)
+            if not loaded_projects:
+                raise ValueError(f"No active projects found in folder {resolved_folder!r}.")
+            project_entries = [(str(item.get("id") or ""), item) for item in loaded_projects]
+        else:
+            from . import library_service
+
+            listing = library_service.list_projects(
+                folder=resolved_folder,
+                view="active",
+                include_projects=True,
+            )
+            found_projects = listing.get("projects") if isinstance(listing, dict) else []
+            target_ids = [
+                str(item["id"])
+                for item in (found_projects or [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+            if not target_ids:
+                raise ValueError(f"No active projects found in folder {resolved_folder!r}.")
+            with project_store.LOCK:
+                project_entries = [(pid, project_store.load_current(pid)) for pid in target_ids]
     else:
         if not isinstance(project_ids, (list, tuple)) or not project_ids:
             raise ValueError("project_ids must be a non-empty list of project IDs.")
@@ -1943,62 +1955,67 @@ def export_corpus_dataset(
             if pid not in seen_ids:
                 seen_ids.add(pid)
                 target_ids.append(pid)
+        if callable(batched_loader):
+            loaded_projects = batched_loader(project_ids=target_ids)
+            loaded_by_id = {str(item.get("id") or ""): item for item in loaded_projects}
+            project_entries = [(pid, loaded_by_id.get(pid)) for pid in target_ids]
+        else:
+            with project_store.LOCK:
+                project_entries = [(pid, project_store.load_current(pid)) for pid in target_ids]
 
     sources: list[dict[str, Any]] = []
     skipped_projects: list[dict[str, Any]] = []
-    with project_store.LOCK:
-        for pid in target_ids:
-            current = project_store.load_current(pid)
-            if current is None:
-                if has_folder:
-                    skipped_projects.append(
-                        {
-                            "id": pid,
-                            "title": pid,
-                            "sequence": None,
-                            "reason": "project_not_found",
-                        }
-                    )
-                    continue
-                raise ValueError(f"Project {pid!r} not found.")
-            sequence_name = current.get("sequence") or ""
-            if not sequence_name:
-                if has_folder:
-                    skipped_projects.append(
-                        {
-                            "id": current.get("id") or pid,
-                            "title": current.get("title") or "Untitled project",
-                            "sequence": None,
-                            "reason": "no_sequence",
-                        }
-                    )
-                    continue
-                raise ValueError(f"Project {pid!r} has no associated sequence folder.")
-            seq_folder = store.sequence_dir(nodes.sequences_root(), sequence_name)
-            if not os.path.isdir(seq_folder):
-                if has_folder:
-                    skipped_projects.append(
-                        {
-                            "id": current.get("id") or pid,
-                            "title": current.get("title") or "Untitled project",
-                            "sequence": sequence_name,
-                            "reason": "missing_sequence_folder",
-                        }
-                    )
-                    continue
-                raise ValueError(f"Sequence folder for project {pid!r} ({sequence_name!r}) does not exist.")
-            sources.append(
-                {
-                    "sequence_folder": seq_folder,
-                    "project_metadata": {
+    for pid, current in project_entries:
+        if current is None:
+            if has_folder:
+                skipped_projects.append(
+                    {
+                        "id": pid,
+                        "title": pid,
+                        "sequence": None,
+                        "reason": "project_not_found",
+                    }
+                )
+                continue
+            raise ValueError(f"Project {pid!r} not found.")
+        sequence_name = current.get("sequence") or ""
+        if not sequence_name:
+            if has_folder:
+                skipped_projects.append(
+                    {
+                        "id": current.get("id") or pid,
+                        "title": current.get("title") or "Untitled project",
+                        "sequence": None,
+                        "reason": "no_sequence",
+                    }
+                )
+                continue
+            raise ValueError(f"Project {pid!r} has no associated sequence folder.")
+        seq_folder = store.sequence_dir(nodes.sequences_root(), sequence_name)
+        if not os.path.isdir(seq_folder):
+            if has_folder:
+                skipped_projects.append(
+                    {
                         "id": current.get("id") or pid,
                         "title": current.get("title") or "Untitled project",
                         "sequence": sequence_name,
-                        "revision": current.get("revision"),
-                    },
-                    "timeline": current.get("timeline") if isinstance(current.get("timeline"), dict) else {},
-                }
-            )
+                        "reason": "missing_sequence_folder",
+                    }
+                )
+                continue
+            raise ValueError(f"Sequence folder for project {pid!r} ({sequence_name!r}) does not exist.")
+        sources.append(
+            {
+                "sequence_folder": seq_folder,
+                "project_metadata": {
+                    "id": current.get("id") or pid,
+                    "title": current.get("title") or "Untitled project",
+                    "sequence": sequence_name,
+                    "revision": current.get("revision"),
+                },
+                "timeline": current.get("timeline") if isinstance(current.get("timeline"), dict) else {},
+            }
+        )
 
     if not sources:
         raise ValueError(
