@@ -3123,6 +3123,153 @@ test('Studio Stage mask preview handles onerror/onabort retry cleanup, slow-load
   }
 });
 
+test('PatchInspector preserves UI state and avoids false confirmation when clearing mask/boxes fails on overlapping masked patches', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const maskA = {
+    file: { filename: 'mask_a.png', subfolder: 'h3_previews', type: 'output' },
+    feather_px: 12,
+    invert: false,
+    keyframes: [
+      { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+      { frame: 30, tx: 10, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+    ],
+  };
+  const maskB = { file: { filename: 'mask_b.png', subfolder: 'h3_previews', type: 'output' }, feather_px: 12, invert: false };
+  const changeBox = {
+    id: 1,
+    intent: 'change',
+    note: 'sign',
+    keyframes: [{ frame: 10, bbox: [0.1, 0.1, 0.3, 0.3], visible: true }],
+  };
+
+  const clip = {
+    id: 'b1',
+    frames: 80,
+    prompt: 'base clip',
+    patches: [
+      {
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 10,
+        out_frame: 50,
+        prompt: 'patch 1',
+        seed: 101,
+        audio_mode: 'keep_original',
+        bypass: false,
+        lock_to_boxes: true,
+        visual_boxes: [structuredClone(changeBox)],
+        spatial_mask: structuredClone(maskA),
+      },
+      {
+        id: 'p2',
+        kind: 'ai_chunk',
+        in_frame: 20,
+        out_frame: 40,
+        prompt: 'patch 2',
+        seed: 202,
+        audio_mode: 'keep_original',
+        bypass: false,
+        spatial_mask: structuredClone(maskB),
+      },
+    ],
+  };
+
+  const setBoxesCalls = [];
+  const editor = {
+    state: { version: 1, boxes: [clip], settings: { width: 640, height: 360 } },
+    host: {
+      stillReceipts: () => [],
+      viewUrl: (f) => `/view?filename=${f.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+      undoStep: () => {},
+    },
+    readOnly: [],
+    commit: () => {},
+    sync: () => {},
+    isPatchStale: () => false,
+    render: () => {},
+  };
+  const studio = {
+    stage: document.createElement('div'),
+    editor,
+    refresh: () => {},
+    syncStageMaskPreview: () => {},
+    _stageAnnotations: {
+      setBoxes: (boxes) => setBoxesCalls.push(structuredClone(boxes)),
+    },
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  inspector.show('b1', 'p1');
+  const reqKey = 'b1:p1';
+
+  // Seed transient UI state that must NOT be wiped when _update rejects due to video-channel overlap.
+  inspector._boxesOverlayOpen = true;
+  inspector._boxMaskDirtyKeys.add(reqKey);
+  inspector._selectedMaskKeyframeFrames.set(reqKey, 10);
+  inspector._maskSaveTargetFrame = 10;
+  inspector._maskDirty = true;
+
+  // 1. clearSpatialMask rejects due to overlap with active p2 -> no canvas reset, no green note, state intact.
+  inspector.clearSpatialMask();
+  assert.ok(clip.patches[0].spatial_mask != null, 'clearSpatialMask leaves spatial_mask intact on conflict');
+  assert.equal(clip.patches[0].lock_to_boxes, true, 'clearSpatialMask leaves lock_to_boxes intact on conflict');
+  assert.equal(inspector._maskNotes.get(reqKey), undefined, 'clearSpatialMask does not set false green confirmation');
+  assert.equal(inspector.note?.problem, true, 'clearSpatialMask surfaces overlap conflict error');
+  assert.equal(inspector._maskDirty, true, 'clearSpatialMask does not reset mask canvas state on conflict');
+  assert.equal(inspector._selectedMaskKeyframeFrames.get(reqKey), 10, 'selected mask keyframe frame preserved');
+  assert.equal(inspector._maskSaveTargetFrame, 10, 'mask save target frame preserved');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true, 'dirty box-mask key preserved');
+
+  // 2. setLockToBoxes(false) rejects -> no false "Region lock disabled" note, state intact.
+  inspector.note = null;
+  await inspector.setLockToBoxes(false);
+  assert.equal(clip.patches[0].lock_to_boxes, true, 'setLockToBoxes(false) leaves lock_to_boxes intact on conflict');
+  assert.ok(clip.patches[0].spatial_mask != null, 'setLockToBoxes(false) leaves spatial_mask intact on conflict');
+  assert.equal(inspector._maskNotes.get(reqKey), undefined, 'setLockToBoxes(false) does not set false green note');
+  assert.equal(inspector.note?.problem, true, 'setLockToBoxes(false) surfaces overlap conflict error');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true, 'dirty box-mask key preserved after setLockToBoxes conflict');
+
+  // 3. clearVisualBoxes rejects -> Stage overlay boxes NOT cleared, visual_boxes intact.
+  inspector.note = null;
+  inspector.clearVisualBoxes();
+  assert.equal(clip.patches[0].visual_boxes.length, 1, 'clearVisualBoxes leaves visual_boxes intact on conflict');
+  assert.equal(clip.patches[0].lock_to_boxes, true);
+  assert.equal(setBoxesCalls.length, 0, 'clearVisualBoxes does not clear Stage overlay boxes on conflict');
+  assert.equal(inspector.note?.problem, true, 'clearVisualBoxes surfaces overlap conflict error');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true);
+
+  // 4. Removing the last Change box chip rejects -> Stage overlay boxes NOT cleared, visual_boxes intact.
+  inspector.note = null;
+  const chip = inspector.visualBoxesChipsEl?.childNodes?.[0];
+  const removeBtn = chip?.childNodes?.[1];
+  assert.ok(removeBtn, 'box chip remove button rendered');
+  removeBtn.click();
+  assert.equal(clip.patches[0].visual_boxes.length, 1, 'removing last Change box leaves visual_boxes intact on conflict');
+  assert.equal(clip.patches[0].lock_to_boxes, true);
+  assert.equal(setBoxesCalls.length, 0, 'removing last Change box does not clear Stage overlay boxes on conflict');
+  assert.equal(inspector.note?.problem, true, 'removing last Change box surfaces overlap conflict error');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true);
+
+  // 5. Once overlapping p2 is bypassed, setLockToBoxes(false) and clearVisualBoxes succeed normally.
+  clip.patches[1].bypass = true;
+  inspector.note = null;
+  await inspector.setLockToBoxes(false);
+  assert.equal(clip.patches[0].lock_to_boxes, false);
+  assert.equal(clip.patches[0].spatial_mask, null);
+  assert.equal(inspector._maskNotes.get(reqKey)?.text, 'Region lock disabled (visual boxes kept).');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), false);
+
+  inspector.clearVisualBoxes();
+  assert.equal(clip.patches[0].visual_boxes, null);
+  assert.equal(setBoxesCalls.length, 1);
+  assert.deepEqual(setBoxesCalls[0], []);
+});
+
 
 
 

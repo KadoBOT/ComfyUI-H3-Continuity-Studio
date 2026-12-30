@@ -251,6 +251,23 @@ class SpatialMaskMcpTests(unittest.TestCase):
         self.assertEqual(ctx_full.exception.status, 400)
         self.assertIn('video channel', str(ctx_full.exception))
 
+        # Disabling lock_to_boxes on an overlapping active box-locked patch clears spatial_mask and must fail with HTTP 400.
+        with self.assertRaises(StudioError) as ctx_unlock:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [
+                    TimelineOperation(
+                        op='update_patch',
+                        box_id='b1',
+                        patch_id='m3_locked',
+                        patch={'lock_to_boxes': False},
+                    ),
+                ],
+            )
+        self.assertEqual(ctx_unlock.exception.status, 400)
+        self.assertIn('video channel', str(ctx_unlock.exception))
+
         # Overlapping masked patches that share the audio channel must fail with HTTP 400.
         with self.assertRaises(StudioError) as ctx_audio:
             self.tools.h3_timeline_edit(

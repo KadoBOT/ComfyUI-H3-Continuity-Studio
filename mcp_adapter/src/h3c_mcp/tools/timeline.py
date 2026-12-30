@@ -2502,7 +2502,7 @@ def _validate_box_patch_channels(box: dict[str, Any]) -> None:
             max_any: dict[str, Any] | None = None
             max_unmasked: dict[str, Any] | None = None
             for curr in lane:
-                curr_masked = curr.get('spatial_mask') is not None
+                curr_masked = curr.get('kind') in ('ai_chunk', 'keyframe_chunk', None) and curr.get('spatial_mask') is not None
                 conflict_prev = max_unmasked if curr_masked else max_any
                 if conflict_prev is not None and curr['in_frame'] < conflict_prev['out_frame']:
                     raise StudioError(

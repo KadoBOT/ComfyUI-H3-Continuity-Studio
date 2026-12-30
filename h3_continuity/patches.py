@@ -1087,7 +1087,7 @@ def validate_non_overlapping(patches: list[dict]) -> None:
             max_any: dict | None = None
             max_unmasked: dict | None = None
             for curr in lane:
-                curr_masked = curr.get("spatial_mask") is not None
+                curr_masked = curr.get("kind") in ("ai_chunk", "keyframe_chunk", None) and curr.get("spatial_mask") is not None
                 conflict_prev = max_unmasked if curr_masked else max_any
                 if conflict_prev is not None and curr["in_frame"] < conflict_prev["out_frame"]:
                     raise ValueError(

@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=c283b01a53c8';
+import * as model from './h3c_timeline_model.mjs?v=8a7e41990d77';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=a1be6796585e';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=4a0fb503c8fb';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -2492,9 +2492,11 @@ export class PatchInspector {
     if (enabled) {
       return this.compileMaskFromBoxes(ctx.box.id, ctx.patch.id);
     }
+    const updated = this._update({spatial_mask: null, lock_to_boxes: false});
+    if (!updated) return null;
     this._boxMaskDirtyKeys.delete(reqKey);
     this._maskNotes.set(reqKey, {text: 'Region lock disabled (visual boxes kept).', problem: false});
-    this._update({spatial_mask: null, lock_to_boxes: false});
+    this.render();
     return null;
   }
 
@@ -2502,13 +2504,14 @@ export class PatchInspector {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly) return;
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
-    this._boxMaskDirtyKeys.delete(reqKey);
     const updates = {visual_boxes: null};
     if (ctx.patch.lock_to_boxes) {
       updates.lock_to_boxes = false;
       updates.spatial_mask = null;
     }
-    this._update(updates);
+    const updated = this._update(updates);
+    if (!updated) return;
+    this._boxMaskDirtyKeys.delete(reqKey);
     if (this._boxesOverlayOpen) {
       this.studio?._stageAnnotations?.setBoxes?.([]);
     }
@@ -2618,20 +2621,25 @@ export class PatchInspector {
   }
 
   clearSpatialMask({commit = true} = {}) {
-    this._resetMaskCanvasState({resetParams: false});
     const ctx = this._resolve();
     if (commit && ctx && !ctx.readOnly && (ctx.patch.spatial_mask != null || ctx.patch.lock_to_boxes)) {
+      const updated = this._update({spatial_mask: null, lock_to_boxes: false});
+      if (!updated) return;
+      this._resetMaskCanvasState({resetParams: false});
       const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
       this._boxMaskDirtyKeys.delete(reqKey);
       this._selectedMaskKeyframeFrames.delete(reqKey);
       this._maskSaveTargetFrame = null;
       this._syncMaskSaveOverlayBtn();
       this._maskNotes.set(reqKey, {text: 'Spatial mask cleared.', problem: false});
-      this._update({spatial_mask: null, lock_to_boxes: false});
-    } else if (ctx) {
-      const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
-      this._maskNotes.set(reqKey, {text: 'Mask canvas cleared.', problem: false});
       this.render();
+    } else {
+      this._resetMaskCanvasState({resetParams: false});
+      if (ctx) {
+        const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
+        this._maskNotes.set(reqKey, {text: 'Mask canvas cleared.', problem: false});
+        this.render();
+      }
     }
   }
 
@@ -4156,12 +4164,16 @@ export class PatchInspector {
               const remaining = (cur.patch.visual_boxes ?? []).filter((item) => item.id !== b.id);
               const stillHasChange = remaining.some((item) => item.intent === 'change');
               const updates = {visual_boxes: remaining.length ? remaining : null};
-              if (cur.patch.lock_to_boxes && !stillHasChange) {
+              const clearingLock = Boolean(cur.patch.lock_to_boxes && !stillHasChange);
+              if (clearingLock) {
                 updates.lock_to_boxes = false;
                 updates.spatial_mask = null;
+              }
+              const updated = this._update(updates);
+              if (!updated) return;
+              if (clearingLock) {
                 this._boxMaskDirtyKeys.delete(reqKey);
               }
-              this._update(updates);
               if (this._boxesOverlayOpen) {
                 this.studio?._stageAnnotations?.setBoxes?.(remaining);
               }
