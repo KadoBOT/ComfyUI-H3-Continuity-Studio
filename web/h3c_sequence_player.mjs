@@ -8,14 +8,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=8620cfb2433e';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=dc9b0389e653';
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
+} from './h3c_timeline_model.mjs?v=533bba79a4a1';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=4ecd418b4c94';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=5a967864a2c2';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=ed58e6f15a57';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -802,6 +802,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       if (boxes[targetIdx]?.disabled === true) continue;
       const prevIdx = tracks.previousIndex(state, targetIdx, true, trackIndex);
       if (prevIdx != null && boxes[prevIdx]?.disabled === true) continue;
+      if (tracks.isBridgeOccluded(state, bridge.before, trackIndex)) continue;
       if (!coveredBoxIds.has(bridge.before) || seamFrame > prefixTimelineEnd) continue;
       const frames = Number.isFinite(Number(bridge.frames)) && Number(bridge.frames) > 0
         ? Math.round(Number(bridge.frames))

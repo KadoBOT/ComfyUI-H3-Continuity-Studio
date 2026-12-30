@@ -489,7 +489,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if parsed.all_bridges:
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
-            spans = tracks.output_spans(tracks.document(parsed))
+            active_bridge_ids = {e['box'] for e in spliced}
+            span_bridges = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
+            spans = tracks.output_spans(tracks.document(parsed), active_bridges=span_bridges)
             total_track_frames = spans[-1]['outputEnd'] if spans else 0
             if loop_trim and total_track_frames > 1:
                 total_track_frames -= 1
@@ -499,7 +501,6 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if do_video:
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
-                active_bridge_ids = {e['box'] for e in spliced}
                 _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
@@ -570,7 +571,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         status["delivery_capabilities"] = _delivery.probe_capabilities()
         status["subtitle_cues"] = _subtitles.count_cues(
             parsed,
-            active_bridges={e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+            active_bridges=_track_inserting_bridges(
+                parsed,
+                manifest,
+                {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+            ),
         )
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
@@ -3055,13 +3060,26 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
         return {"ok": False, "error": str(error)}
 
 
+def _track_inserting_bridges(parsed, manifest, active_bridge_ids):
+    """Return validated, non-occluded inserting bridge IDs for multi-track spans and subtitles."""
+    if (
+        (parsed.tracks is not None or rules.has_disabled_clips(parsed))
+        and hasattr(track_output, "_active_inserting_bridges")
+        and hasattr(track_output, "_entries")
+    ):
+        t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and "segments" in manifest else {}
+        return track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+    return active_bridge_ids
+
+
 def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
     """Compute `(total_frames, box_indices, range_spliced, range_replaced)` overlapping `[in_frame, out_frame)`."""
     box_idx_by_id = {box.id: idx for idx, box in enumerate(parsed.boxes)}
     if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         from . import tracks as _tracks
         active_bridge_ids = {e["box"] for e in spliced}
-        spans = _tracks.output_spans(_tracks.document(parsed))
+        span_bridges = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
+        spans = _tracks.output_spans(_tracks.document(parsed), active_bridges=span_bridges)
         total_frames = spans[-1]["outputEnd"] if spans else 0
         if out_frame > total_frames:
             return total_frames, set(), [], []
@@ -3249,6 +3267,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     range_boxes = set()
     range_spliced = []
     range_replaced = []
+    build_request_key = None
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -3327,12 +3346,14 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
                     return {"ok": False, "error": " ".join(waiting)}
+            build_request_key = continuity._begin_video_build_request(folder)
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
         active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        subtitle_bridge_ids = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
         delivery_spec = _subtitles.attach_subtitle_digest(
-            delivery_spec, parsed, active_bridges=active_bridge_ids
+            delivery_spec, parsed, active_bridges=subtitle_bridge_ids
         )
         sync_error = ""
         if track_mode:
@@ -3424,6 +3445,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+    finally:
+        continuity._end_video_build_request(build_request_key)
 
 
 def _invalidate_disk_bytes_cache(folder):
@@ -3876,6 +3899,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
         active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        subtitle_bridge_ids = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
         _check_cancelled(cancelled)
         os.makedirs(folder, exist_ok=True)
         result = _subtitles.export_subtitles(
@@ -3887,7 +3911,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             include_speakers=include_speakers,
             in_frame=in_frame,
             out_frame=out_frame,
-            active_bridges=active_bridge_ids,
+            active_bridges=subtitle_bridge_ids,
         )
         return {
             "ok": True,
@@ -4707,8 +4731,9 @@ class H3C_Timeline(io.ComfyNode):
         previous = by_index.get(previous_index+1) if previous_index is not None else None
         video = audio = tail_guide = None
         carried_tail_digest = None
+        prev_resolved = None
+        prev_is_imported = False
         if not box.fresh:
-            prev_resolved = None
             if previous_index is not None and (
                 stacks._box_source_take(parsed, previous_index) is not None
                 or stacks._box_freeze(parsed, previous_index) is not None
@@ -4748,7 +4773,33 @@ class H3C_Timeline(io.ComfyNode):
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
                 manifest, context, carried_audio=effective_carry_audio, take_index=take_index,
             )
-        sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
+        intact_base_carry = False
+        if (
+            previous is not None
+            and video is not None
+            and previous_index is not None
+            and prev_resolved is None
+            and not prev_is_imported
+            and timing.frames_for_tokens(video.shape[2]) == int(previous.get("frames") or 0)
+            and not stacks.has_clip_edits(parsed, previous_index)
+        ):
+            trim_in, trim_end, _ = stacks._box_trim(parsed, previous_index)
+            tail_start_clip = max(trim_in, trim_end - context)
+            if (
+                trim_end == store.played_frames(previous)
+                and not _layers_affect_tail(
+                    parsed, previous_index, tail_start_clip, trim_end, carry_audio=effective_carry_audio
+                )
+            ):
+                intact_base_carry = True
+        cum_frames = (
+            store.scene_cumulative_frames(manifest, previous)
+            if intact_base_carry
+            else 0
+        )
+        sequence = continuity.SequenceRef(
+            name, folder, next_index + 1, previous, video, audio, cumulative_frames=cum_frames
+        )
         memories = visual_memory.records(
             parsed, next_index, folder, by_index, is_done, width, height, layer_entries,
             manifest=manifest, take_index=take_index,
@@ -6287,6 +6338,7 @@ class H3C_Timeline(io.ComfyNode):
         incoming_video_intact = cont.incoming_video_intact
         incoming_audio_intact = cont.incoming_audio_intact
         carried_from = cont.carried_from
+        audio_carried_from = cont.audio_carried_from
         audio_pin = cont.audio_pin
         overlap_source = cont.overlap_source
         overlap_meta = cont.overlap_meta
@@ -6317,6 +6369,7 @@ class H3C_Timeline(io.ComfyNode):
                 incoming_video_intact = False
                 incoming_audio_intact = False
                 carried_from = None
+                audio_carried_from = None
                 audio_pin = None
                 overlap_source = None
                 overlap_meta = None
@@ -6498,6 +6551,7 @@ class H3C_Timeline(io.ComfyNode):
                     "context_frames": out_ctx,
                     "carried_audio": bool(out_ctx > 0 and incoming_audio_intact),
                     "carried_from": carried_from,
+                    "audio_carried_from": audio_carried_from,
                     "audio_pin": copy.deepcopy(audio_pin) if audio_pin is not None else None,
                     "overlap_source": overlap_source,
                     "overlap_meta": copy.deepcopy(overlap_meta) if isinstance(overlap_meta, dict) else None,

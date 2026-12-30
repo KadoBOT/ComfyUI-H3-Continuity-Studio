@@ -340,24 +340,44 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
     if context <= 0:
         return None
     if prev_entry.get("stack"):
-        if not prev_entry.get("base_created") or not prev_entry.get("base_frames"):
+        if prev_entry.get("audio_base_created") and prev_entry.get("audio_base_frames"):
+            prev_created = prev_entry["audio_base_created"]
+            source_frames = int(prev_entry["audio_base_frames"])
+            prev_offset_frames = prev_entry.get("audio_base_offset_frames")
+        elif prev_entry.get("audio_tail_intact") is False:
             return None
-        prev_created = prev_entry["base_created"]
-        source_frames = int(prev_entry["base_frames"])
+        elif prev_entry.get("base_created") and prev_entry.get("base_frames"):
+            prev_created = prev_entry["base_created"]
+            source_frames = int(prev_entry["base_frames"])
+            prev_offset_frames = prev_entry.get("base_offset_frames")
+        else:
+            return None
     else:
         prev_created = prev_entry.get("created")
         source_frames = int(prev_entry.get("frames") or 0)
+        prev_offset_frames = None
     if source_frames < context:
         return None
-    if entry.get("carried_from") and prev_created and entry["carried_from"] != prev_created:
+    entry_carried_from = entry.get("audio_carried_from") or entry.get("carried_from")
+    if entry_carried_from and prev_created and entry_carried_from != prev_created:
         return None
+    audio_pin = entry.get("audio_pin") or {}
+    target_start = int(audio_pin.get("start_tick") or 0)
     source_ticks = ticks_for_frames(source_frames)
     tail_start = audio_tail_start(source_frames, source_ticks, context)
-    target_start = int((entry.get("audio_pin") or {}).get("start_tick") or 0)
-    source_start = tail_start + target_start
+    expected_source_start = tail_start + target_start
+    raw_source_start = audio_pin.get("source_start_tick")
+    if raw_source_start is not None:
+        candidate = int(raw_source_start)
+        if 0 <= candidate <= source_ticks and abs(candidate - expected_source_start) <= 2:
+            source_start = candidate
+        else:
+            source_start = expected_source_start
+    else:
+        source_start = expected_source_start
     effective_end_sample = int(prev_end_sample)
-    if prev_entry.get("stack") and prev_entry.get("base_offset_frames"):
-        effective_end_sample += sample_at_frame(int(prev_entry["base_offset_frames"]), sample_rate)
+    if prev_entry.get("stack") and prev_offset_frames:
+        effective_end_sample += sample_at_frame(int(prev_offset_frames), sample_rate)
     return max(0, effective_end_sample - round(source_start * sample_rate / AUDIO_TICKS_PER_SECOND)
                + round(target_start * sample_rate / AUDIO_TICKS_PER_SECOND))
 
@@ -436,7 +456,12 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
         cursor += count
         prev_entry, prev_first, prev_count, prev_played, prev_break = entry, first, count, played, break_seam
         ca = cut_audio[idx] if (cut_audio is not None and idx < len(cut_audio)) else None
-        parts.append((front + first + count, front + first, wave, sr, local, ca))
+        head_floor = (
+            sample_at_frame(context, sr)
+            if (entry is not None and context > 0 and not bool(entry.get("carried_audio")) and sr)
+            else 0
+        )
+        parts.append((front + first + count, front + first, wave, sr, local, ca, head_floor))
     assembled = assemble_audio(parts, crossfade_seconds=crossfade_seconds)
     if assembled is None or not loop_wrap:
         return assembled
@@ -617,23 +642,30 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
     total = orig_ends[-1] if orig_ends else 0
     out = torch.zeros(channels, total)
 
-    # Prepare resampled/channel-matched waveforms and local sample origins.
+    # Prepare resampled/channel-matched waveforms, local sample origins, and head handle floors.
     waves = []
     locals_ = []
-    for frames, context, waveform, rate, local_override, _ in normalized:
+    head_floors = []
+    for frames, context, waveform, rate, local_override, _, head_floor in normalized:
         if waveform is None:
             waves.append(None)
             locals_.append(0)
+            head_floors.append(0)
             continue
         w = waveform.float().cpu()
+        hf = max(0, int(head_floor or 0))
         if rate != sample_rate:
             import comfy.audio
             w = comfy.audio.resample(w, rate, sample_rate)
+            if rate and hf > 0:
+                hf = round(hf * sample_rate / rate)
         w = w[:channels] if w.shape[0] >= channels else w.repeat(channels, 1)
         loc = sample_at_frame(context, sample_rate) if local_override is None else max(0, int(local_override))
         loc = min(loc, w.shape[1])
+        hf = min(hf, w.shape[1])
         waves.append(w)
         locals_.append(loc)
+        head_floors.append(hf)
 
     # Resolve shifted cut boundaries and raised-cosine fade spans per boundary.
     cuts = [0] + [orig_starts[i] for i in range(1, n)] + [total]
@@ -655,7 +687,7 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         curr_w = waves[i]
         prev_end_local = locals_[i - 1] + (orig_ends[i - 1] - orig_starts[i - 1])
         prev_tail_handle = max(0, prev_w.shape[1] - prev_end_local) if prev_w is not None else 0
-        curr_head_handle = locals_[i] if curr_w is not None else 0
+        curr_head_handle = max(0, locals_[i] - head_floors[i]) if curr_w is not None else 0
         resolved = cut_transitions.resolve_audio_cut(
             offset_frames,
             fade_frames,
@@ -699,7 +731,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                 taper_ends.add(main_s + avail_main)
         # If no custom cut_audio on boundary i, preserve standard continuation crossfade or defer declick.
         if i > 0 and not is_custom[i]:
-            fade = min(round(crossfade_seconds * sample_rate), locals_[i], seg_s) if w.shape[1] >= locals_[i] else 0
+            avail_preroll = max(0, locals_[i] - head_floors[i])
+            fade = min(round(crossfade_seconds * sample_rate), avail_preroll, seg_s) if w.shape[1] >= locals_[i] else 0
             if fade > 0:
                 valid_fade = max(0, min(fade, real_end - (seg_s - fade)))
                 if valid_fade > 0:
@@ -728,8 +761,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         len_b = waves[i].shape[1]
         a_cut = _source_pos_for(i - 1, cut_pos)
         b_cut = _source_pos_for(i, cut_pos)
-        if 0 <= a_cut <= len_a and 0 <= b_cut <= len_b:
-            avail_l = min(max(0, cut_pos - cuts[i - 1]), a_cut, b_cut)
+        if head_floors[i - 1] <= a_cut <= len_a and head_floors[i] <= b_cut <= len_b:
+            avail_l = min(max(0, cut_pos - cuts[i - 1]), max(0, a_cut - head_floors[i - 1]), max(0, b_cut - head_floors[i]))
             avail_r = min(max(0, cuts[i + 1] - cut_pos), len_a - a_cut, len_b - b_cut)
             eff_fade_l[i] = min(fade_lefts[i], avail_l)
             eff_fade_r[i] = min(fade_rights[i], avail_r)
@@ -792,31 +825,42 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
     """Join segment audio on the 24 fps timeline.
 
     `parts` holds `(frames, context_frames, waveform [C, S] or None, sample_rate or None)` or a 5-tuple ending
-    with an explicit `local_sample` override for tick-aligned H3 continuations, or a 6-tuple ending with a
-    `cut_audio` dict (`{"offset_frames", "crossfade_frames"}`) for J/L split edits and per-cut crossfades.
+    with an explicit `local_sample` override for tick-aligned H3 continuations, a 6-tuple ending with a
+    `cut_audio` dict (`{"offset_frames", "crossfade_frames"}`) for J/L split edits and per-cut crossfades, or a
+    7-tuple ending with an integer `head_floor` (minimum source sample index treated as real audio, e.g.
+    `sample_at_frame(context_frames, sr)` to exclude a zero-filled non-carried context prefix from pre-roll and
+    J/L head handles).
     Each segment fills the span of its new frames from its own waveform, starting after its carried
     frames, and fades in over the end of the previous segment from its own decode of that moment.
     Returns `(waveform, sample_rate)`, or `None` when no segment has audio."""
     normalized = [
-        (part[0], part[1], part[2], part[3], part[4] if len(part) > 4 else None, part[5] if len(part) > 5 else None)
+        (
+            part[0],
+            part[1],
+            part[2],
+            part[3],
+            part[4] if len(part) > 4 else None,
+            part[5] if len(part) > 5 else None,
+            max(0, int(part[6])) if (len(part) > 6 and part[6] is not None) else 0,
+        )
         for part in parts
     ]
-    with_audio = [(waveform, rate) for _, _, waveform, rate, _, _ in normalized if waveform is not None]
+    with_audio = [(waveform, rate) for _, _, waveform, rate, *_ in normalized if waveform is not None]
     if not with_audio:
         return None
     sample_rate = with_audio[0][1]
     channels = min(2, max(waveform.shape[0] for waveform, _ in with_audio))
     has_cut_audio = any(
         isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)
-        for _, _, _, _, _, ca in normalized[1:]
+        for _, _, _, _, _, ca, _ in normalized[1:]
     )
     if has_cut_audio:
         return _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_seconds)
-    total = sample_at_frame(sum(f - c for f, c, _, _, _, _ in normalized), sample_rate)
+    total = sample_at_frame(sum(f - c for f, c, *_ in normalized), sample_rate)
     out = torch.zeros(channels, total)
     position = 0
     real_end = 0
-    for index, (frames, context, waveform, rate, local_override, _) in enumerate(normalized):
+    for index, (frames, context, waveform, rate, local_override, _, head_floor) in enumerate(normalized):
         start = sample_at_frame(position, sample_rate)
         position += frames - context
         end = sample_at_frame(position, sample_rate)
@@ -825,13 +869,21 @@ def assemble_audio(parts, crossfade_seconds=CROSSFADE_SECONDS):
                 _taper_tail(out, real_end, sample_rate)
             continue
         waveform = waveform.float().cpu()
+        hf = max(0, int(head_floor or 0))
         if rate != sample_rate:
             import comfy.audio
             waveform = comfy.audio.resample(waveform, rate, sample_rate)
+            if rate and hf > 0:
+                hf = round(hf * sample_rate / rate)
         waveform = waveform[:channels] if waveform.shape[0] >= channels else waveform.repeat(channels, 1)
         local = sample_at_frame(context, sample_rate) if local_override is None else max(0, int(local_override))
         local = min(local, waveform.shape[1])
-        fade = min(round(crossfade_seconds * sample_rate), local, start) if index and waveform.shape[1] >= local else 0
+        avail_preroll = max(0, local - hf)
+        fade = (
+            min(round(crossfade_seconds * sample_rate), avail_preroll, start)
+            if index and waveform.shape[1] >= local
+            else 0
+        )
         span = max(0, end - start)
         piece = waveform[:, local - fade:local + span]
         actual_len = piece.shape[1]

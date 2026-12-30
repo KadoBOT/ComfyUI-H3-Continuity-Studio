@@ -136,8 +136,8 @@ class TrackOutputTest(unittest.TestCase):
      self.assertAlmostEqual(float(wave[:,int(second*8000):int((second+.1)*8000)].mean()),want,delta=.04,msg=(lead,second))
  def test_empty_picture_interval_is_black_and_bridges_pause_all_tracks(self):
   p=parsed();p.placements['A'].update(start=12,end=102);p.placements['B'].update(start=39,end=72)
-  p.all_bridges=[dict(before='B',frames=12)]
-  spans=track_output.edit_list(p,dict(segments=[]))
+  p.all_bridges=[dict(before='B',frames=12)];p.bridges=[dict(before='B',frames=12)]
+  spans=track_output.edit_list(p,dict(segments=[],bridges=[dict(box='B',frames=12,context_frames=0,timeline=dict(mode='insert'))]))
   self.assertEqual(spans[0]['sources'],[]);self.assertEqual(spans[0]['outputEnd'],12)
   bridge=next(s for s in spans if s['bridgeId'])
   self.assertEqual((bridge['outputStart'],bridge['outputEnd']),(39,51))
