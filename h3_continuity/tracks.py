@@ -27,12 +27,91 @@ def start_frame(data, box_id):
     return next((p["start"] for p in placements(data) if p["id"] == box_id), 0)
 
 
-def output_spans(data):
+def visible_clip_at(data, frame, *, spans=None, disabled_ids=None, priority=None):
+    """Return the visible clip ID at timeline `frame`, accounting for disabled clips, track priority, and overlap switches."""
+    if frame < 0:
+        return None
+    if spans is None:
+        spans = placements(data)
+    if disabled_ids is None:
+        disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    if priority is None:
+        priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
+    active = [p for p in spans if p["id"] not in disabled_ids and p["start"] <= frame < p["end"]]
+    if not active:
+        return None
+    active.sort(key=lambda p: priority.get(p["track"], -1))
+    top = active[-1]
+    switches = data.get("overlap_switches") or ()
+    if switches:
+        active_by_id = {p["id"]: p for p in active}
+        for sw in switches:
+            sw_from = sw.get("from")
+            sw_to = sw.get("to")
+            if top["id"] in (sw_from, sw_to) and sw_from in active_by_id and sw_to in active_by_id:
+                top = active_by_id[sw_from if frame < sw["at"] else sw_to]
+                break
+    return top["id"]
+
+
+def bridge_occluded(data, box_id, *, spans=None, placement_by_id=None, disabled_ids=None, priority=None):
+    """Return True if an inserting bridge before `box_id` is occluded by disabled clips, track priority, or overlap switches."""
+    if spans is None:
+        spans = placements(data)
+    if placement_by_id is None:
+        placement_by_id = {p["id"]: p for p in spans}
+    after_p = placement_by_id.get(box_id)
+    if after_p is None:
+        return True
+    if disabled_ids is None:
+        disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    if priority is None:
+        priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
+    cut = after_p["start"]
+    if visible_clip_at(data, cut, spans=spans, disabled_ids=disabled_ids, priority=priority) != box_id:
+        return True
+    pred = next(
+        (p["id"] for p in spans if p["id"] != box_id and p["track"] == after_p["track"] and p["end"] == cut),
+        None,
+    )
+    if pred is not None and cut > 0:
+        if visible_clip_at(data, cut - 1, spans=spans, disabled_ids=disabled_ids, priority=priority) != pred:
+            return True
+    return False
+
+
+def output_spans(data, active_bridges=None):
+    active = set(active_bridges) if active_bridges is not None else None
+    spans = placements(data)
+    placement_by_id = {p["id"]: p for p in spans}
+    disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
+
+    def _bridge_adjacent_disabled(b):
+        if not disabled_ids:
+            return False
+        bid = b.get("before")
+        if bid in disabled_ids:
+            return True
+        pred = predecessor(data, bid)
+        return pred in disabled_ids
+
     events = sorted(
         (
-            dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
+            dict(at=placement_by_id[b["before"]]["start"], frames=b["frames"], id=b["before"])
             for b in data.get("bridges", [])
-            if b.get("mode", "insert") in ("insert", "flf2va") and not b.get("bypass")
+            if b.get("mode", "insert") in ("insert", "flf2va")
+            and not b.get("bypass")
+            and not _bridge_adjacent_disabled(b)
+            and (active is None or b["before"] in active)
+            and not bridge_occluded(
+                data,
+                b["before"],
+                spans=spans,
+                placement_by_id=placement_by_id,
+                disabled_ids=disabled_ids,
+                priority=priority,
+            )
         ),
         key=lambda b: b["at"],
     )
@@ -45,28 +124,63 @@ def output_spans(data):
         result.append(dict(start=at, end=at, outputStart=output, outputEnd=output+event["frames"], bridgeId=event["id"]))
         output += event["frames"]
         frame = at
-    end = duration_frames(data)
+    end = max((p["end"] for p in spans), default=0)
     if end > frame:
         result.append(dict(start=frame, end=end, outputStart=output, outputEnd=output+end-frame, bridgeId=None))
     return result
 
 
-def output_frame(data, frame):
-    return frame + sum(p["outputEnd"]-p["outputStart"] for p in output_spans(data)
+def output_frame(data, frame, active_bridges=None):
+    return frame + sum(p["outputEnd"]-p["outputStart"] for p in output_spans(data, active_bridges=active_bridges)
                        if p["bridgeId"] and p["start"] <= frame)
 
 
-def timeline_frame(data, frame):
-    span = next((p for p in output_spans(data) if p["outputStart"] <= frame < p["outputEnd"]), None)
+def timeline_frame(data, frame, active_bridges=None):
+    span = next((p for p in output_spans(data, active_bridges=active_bridges) if p["outputStart"] <= frame < p["outputEnd"]), None)
     return (dict(frame=span["start"]+(0 if span["bridgeId"] else frame-span["outputStart"]), bridgeId=span["bridgeId"])
             if span else dict(frame=duration_frames(data), bridgeId=None))
 
 
+def _clip_disabled(parsed, index):
+    flags = getattr(parsed, "disabled", None) or ()
+    return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
 def document(parsed):
     """Validated frame layout for consumers that own a parsed Timeline rather than its raw JSON."""
-    return dict(tracks=parsed.tracks, boxes=[dict(id=b.id, track=parsed.placements[b.id]["track"],
-                start=parsed.placements[b.id]["start"], frames=parsed.placements[b.id]["end"]-parsed.placements[b.id]["start"])
-                for b in parsed.boxes], bridges=parsed.all_bridges, overlap_switches=parsed.overlap_switches)
+    if parsed.tracks is not None:
+        boxes = [
+            dict(
+                id=b.id,
+                track=parsed.placements[b.id]["track"],
+                start=parsed.placements[b.id]["start"],
+                frames=parsed.placements[b.id]["end"] - parsed.placements[b.id]["start"],
+                **({"disabled": True} if _clip_disabled(parsed, i) else {}),
+            )
+            for i, b in enumerate(parsed.boxes)
+        ]
+        return dict(tracks=parsed.tracks, boxes=boxes, bridges=parsed.all_bridges, overlap_switches=parsed.overlap_switches)
+    from . import timeline as rules
+    cursor = 0
+    boxes = []
+    for i, b in enumerate(parsed.boxes):
+        vis = rules.visible_frames(parsed, i)
+        boxes.append(
+            dict(
+                id=b.id,
+                track="legacy",
+                start=cursor,
+                frames=vis,
+                **({"disabled": True} if _clip_disabled(parsed, i) else {}),
+            )
+        )
+        cursor += vis
+    return dict(
+        tracks=[dict(id="legacy", type="video")],
+        boxes=boxes,
+        bridges=parsed.all_bridges,
+        overlap_switches=parsed.overlap_switches,
+    )
 
 
 def previous_entry(parsed, index, entries):

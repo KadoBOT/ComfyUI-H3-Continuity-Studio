@@ -17,7 +17,8 @@
       "compatible_nodes": [
         "H3C_ContextAVDecode",
         "H3C_ExportContinuousLatent",
-        "H3C_Timeline"
+        "H3C_Timeline",
+        "H3C_LearnedContinuity"
       ],
       "metrics": {
         "stage_a1_psnr_db": 30.696,
@@ -44,7 +45,8 @@
       "comfyui_loader": "LoraLoaderModelOnly",
       "compatible_nodes": [
         "H3C_ContinuationModel",
-        "H3C_ClipLoraRouter"
+        "H3C_ClipLoraRouter",
+        "H3C_LearnedContinuity"
       ],
       "lora_spec": {
         "rank": 4,
@@ -74,7 +76,8 @@
       "sha256": "973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6",
       "comfyui_loader": "learned_continuity",
       "compatible_nodes": [
-        "H3C_ContinuityProtection"
+        "H3C_ContinuityProtection",
+        "H3C_SeamLatentPolish"
       ],
       "metrics": {
         "max_carry_err": 0.0,

@@ -576,6 +576,70 @@ class PatchedStillContinuityAndPinsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stills.resolve_pin(body_visual, unpatched_pin)
 
+    def test_retimed_reversed_patched_clip_skips_raw_latent_fast_path_and_uses_stack(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = _base_entry(1, "b1", 39)
+            _write_video(os.path.join(folder, base["video"]["file"]), (220, 20, 20), 39)
+            _write_latents(os.path.join(folder, base["stem"] + ".safetensors"), timing.tokens_for_frames(39), 1.0)
+
+            p_entry = _patch_entry("p_rev", "b1", 39)
+            _write_video(os.path.join(folder, p_entry["video"]["file"]), (20, 220, 20), 39)
+            _write_latents(os.path.join(folder, p_entry["stem"] + ".safetensors"), timing.tokens_for_frames(39), 7.0)
+
+            stack_entry = {
+                "stem": "stack@b1",
+                "frames": 20,
+                "context_frames": 0,
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": "stack@b1.mp4", "width": 64, "height": 64, "fps": 24, "frames": 20, "color_space": "sRGB"},
+            }
+            _write_video(os.path.join(folder, "stack@b1.mp4"), (20, 40, 220), 20)
+
+            manifest = {"name": "seq_retimed_patch", "segments": [base], "patches": [p_entry]}
+            b1 = box("b1", 39, "Clip 1.", cut=True)
+            b1["speed"] = 2.0
+            b1["reverse"] = True
+            b1["patches"] = [
+                {"id": "p_rev", "kind": "ai_chunk", "in_frame": 0, "out_frame": 39, "prompt": "Patched.", "seed": 11}
+            ]
+            b2 = box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")
+            parsed = rules.parse(json.dumps(document([b1, b2])))
+
+            recs = visual_memory.records(
+                parsed, 1, folder, {1: base}, lambda *_: True, manifest=manifest,
+            )
+            self.assertEqual(len(recs), 1)
+            self.assertTrue(recs[0].get("reverse"))
+            self.assertEqual(recs[0].get("speed"), 2.0)
+            self.assertEqual(len(recs[0].get("patches") or []), 1)
+
+            from h3_continuity import imported_videos
+            vae = _FakeVAE()
+            encode_calls = []
+
+            def _fake_encode(dir_path, entry, start_frame, want_frames, tw, th, vae_obj, carry_audio=False):
+                encode_calls.append((entry["stem"], start_frame, want_frames))
+                return torch.full((1, 24, 2, 2, 2), 5.5, dtype=torch.float32), None, None
+
+            with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry) as mock_stack, \
+                    mock.patch.object(imported_videos, "encode_clip_window", side_effect=_fake_encode), \
+                    mock.patch.object(store, "load_video_window", side_effect=AssertionError("must not slice raw causal latents when reversed")):
+                windows = visual_memory.load(
+                    folder, {1: base}, recs, vae=vae, width=64, height=64, manifest=manifest, timeline=parsed,
+                )
+
+            self.assertEqual(mock_stack.call_count, 1)
+            self.assertEqual(len(encode_calls), 1)
+            self.assertEqual(encode_calls[0][0], "stack@b1")
+            self.assertTrue(torch.allclose(windows[0], torch.full((1, 24, 2, 2, 2), 5.5)))
+
+            pixels = visual_memory.load_pixels(folder, {1: base}, recs, manifest=manifest, timeline=parsed)
+            self.assertIsNotNone(pixels[0])
+            rgb_t, _ = pixels[0]
+            self.assertGreater(float(rgb_t[..., 1].mean()), 0.7)
+            self.assertLess(float(rgb_t[..., 0].mean()), 0.3)
+
 
 if __name__ == "__main__":
     unittest.main()

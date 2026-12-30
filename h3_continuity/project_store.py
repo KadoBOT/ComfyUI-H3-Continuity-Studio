@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import folder_paths
 
-from . import nodes, prompt_spec, store, studio_db, takes, timing
+from . import atomic_io, nodes, project_archive, prompt_spec, store, studio_db, takes, timing
 
 LOCK = threading.RLock()
 logger = logging.getLogger(__name__)
@@ -28,6 +29,9 @@ _SNAPSHOT_FILE = "workflow_snapshot.json"
 _CHECKPOINTS_DIR = "checkpoints"
 _AI_SETTINGS_FILE = "_ai_settings.json"
 _IMAGE_DESCRIPTIONS_FILE = "_image_descriptions.json"
+_DELETING_PREFIX = ".deleting_"
+_STAGED_DELETE_NAME_RE = re.compile(r"^\.deleting_(.+)_[0-9a-f]{12}$")
+_ACTIVE_STAGED_DELETES: set[str] = set()
 _MAX_TITLE = 120
 
 
@@ -606,6 +610,8 @@ def _all_used_sequences() -> set[str]:
     seq_root = nodes.sequences_root()
     if os.path.isdir(seq_root):
         for name in os.listdir(seq_root):
+            if name.startswith(_DELETING_PREFIX):
+                continue
             used.add(os.path.normcase(name))
     return used
 
@@ -1300,6 +1306,27 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
         }
 
 
+def get_checkpoint(project_id, checkpoint_id) -> dict:
+    """Load a single saved checkpoint for `project_id` with its full timeline and active_takes."""
+    pid = _validate_id(project_id, "project_id")
+    cid = _validate_id(checkpoint_id, "checkpoint_id")
+    with LOCK:
+        cp = _load_checkpoint_row(pid, cid)
+    if not isinstance(cp, dict):
+        raise KeyError(f"Checkpoint {cid!r} not found.")
+    raw_tl = cp.get("timeline")
+    timeline = copy.deepcopy(raw_tl) if isinstance(raw_tl, dict) else {}
+    return {
+        "id": cp["id"],
+        "project_id": cp["project_id"],
+        "name": cp.get("name") or "Checkpoint",
+        "sequence": cp.get("sequence") or "",
+        "timeline": timeline,
+        "active_takes": copy.deepcopy(cp.get("active_takes")),
+        "created": cp.get("created") or "",
+    }
+
+
 def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dict:
     """Restore a lightweight checkpoint atomically after auto-saving a 'Before restore' safety checkpoint."""
     pid = _validate_id(project_id, "project_id")
@@ -1780,11 +1807,11 @@ def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None
     if target_norm in native_seqs:
         return None, "referenced_by_native_workflow"
 
-    # 3. Verify strict containment inside output/h3_sequences/ with ZERO symlinks.
+    # 3. Verify strict containment inside output/h3_sequences/ with ZERO symlinks or junctions.
     seq_root_raw = nodes.sequences_root()
     seq_root = os.path.realpath(seq_root_raw)
     raw_seq = os.path.join(seq_root, validated)
-    if os.path.islink(raw_seq):
+    if os.path.islink(raw_seq) or _is_junction(raw_seq):
         return None, "symlink_detected"
     real_seq = os.path.realpath(raw_seq)
     if (
@@ -1794,17 +1821,300 @@ def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None
         return None, "not_contained"
     if not os.path.isdir(real_seq):
         return None, "not_found"
-    for child in Path(real_seq).rglob("*"):
-        if child.is_symlink() or os.path.normcase(os.path.abspath(str(child))) != os.path.normcase(
-            os.path.realpath(str(child))
-        ):
-            return None, "symlink_detected"
+    if _has_unsafe_descendant(real_seq):
+        return None, "symlink_detected"
 
     # 4. Double-check busy state.
     if takes.busy(real_seq):
         raise ValueError(takes.BUSY)
 
     return real_seq, None
+
+
+def _is_junction(path: str) -> bool:
+    """Return True if `path` is a Windows NTFS junction."""
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            return bool(isjunction(path))
+        except OSError:
+            return True
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    mount_point_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    return bool(reparse_tag and reparse_tag == mount_point_tag)
+
+
+def _has_unsafe_descendant(root_dir: str) -> bool:
+    """Iteratively check descendants without traversing symlinks or Windows NTFS junctions."""
+    stack = [root_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for child in it:
+                    child_path = child.path
+                    if child.is_symlink() or _is_junction(child_path):
+                        return True
+                    if os.path.normcase(os.path.abspath(child_path)) != os.path.normcase(
+                        os.path.realpath(child_path)
+                    ):
+                        return True
+                    if child.is_dir(follow_symlinks=False):
+                        stack.append(child_path)
+        except OSError:
+            return True
+    return False
+
+
+def _is_contained_non_link_dir(entry_path: str, seq_root: str) -> str | None:
+    """Return `realpath(entry_path)` iff it is a real directory directly inside `seq_root` (no symlink/junction)."""
+    if os.path.islink(entry_path) or _is_junction(entry_path):
+        return None
+    try:
+        real_entry = os.path.realpath(entry_path)
+        abs_entry = os.path.abspath(entry_path)
+    except OSError:
+        return None
+    if (
+        os.path.normcase(os.path.dirname(real_entry)) != os.path.normcase(seq_root)
+        or os.path.normcase(abs_entry) != os.path.normcase(real_entry)
+    ):
+        return None
+    if not os.path.isdir(real_entry):
+        return None
+    return real_entry
+
+
+def _normalize_staged_path(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _track_staged_deletion(staged_path: str) -> None:
+    with LOCK:
+        _ACTIVE_STAGED_DELETES.add(_normalize_staged_path(staged_path))
+
+
+def _untrack_staged_deletion(staged_path: str) -> None:
+    with LOCK:
+        _ACTIVE_STAGED_DELETES.discard(_normalize_staged_path(staged_path))
+
+
+def _rename_with_retry(src: str, dst: str, *, attempts: int = 6, base_delay: float = 0.015) -> None:
+    """Rename `src` -> `dst`, retrying transient Windows locking errors (`WinError 5, 32, 33`)."""
+    for attempt in range(attempts):
+        try:
+            os.rename(src, dst)
+            return
+        except OSError as exc:
+            if not atomic_io._is_retryable_replace_error(exc) or attempt + 1 >= attempts:
+                raise
+            time.sleep(base_delay * (2 ** attempt))
+
+
+def _stage_media_deletion(media_target: str) -> str:
+    """Rename `media_target` to a sibling `.deleting_<seq>_<uuid>` folder inside `sequences_root()`."""
+    parent = os.path.dirname(media_target)
+    base = os.path.basename(media_target)
+    staged_path = os.path.join(parent, f"{_DELETING_PREFIX}{base}_{uuid.uuid4().hex[:12]}")
+    _track_staged_deletion(staged_path)
+    try:
+        os.rename(media_target, staged_path)
+    except BaseException:
+        _untrack_staged_deletion(staged_path)
+        raise
+    return staged_path
+
+
+def _clear_pending_media_deletes(staged_names: list[str] | set[str]) -> None:
+    if not staged_names:
+        return
+    names = list(staged_names)
+    try:
+        with studio_db.transaction() as db:
+            placeholders = ",".join("?" for _ in names)
+            db.execute(
+                f"DELETE FROM pending_media_deletes WHERE staged_name IN ({placeholders})",
+                names,
+            )
+    except Exception:
+        logger.debug(
+            "project_store: failed to clear pending_media_deletes rows %r",
+            names,
+            exc_info=True,
+        )
+
+
+def _fetch_live_sequences_norm(db) -> set[str]:
+    live_rows = db.execute(
+        """
+        SELECT sequence FROM projects WHERE revision > 0 AND sequence != ''
+        UNION
+        SELECT sequence FROM project_checkpoints WHERE sequence != ''
+        """
+    ).fetchall()
+    live_seqs_norm: set[str] = set()
+    for row in live_rows:
+        seq_val = row["sequence"]
+        if isinstance(seq_val, str) and seq_val.strip():
+            try:
+                live_seqs_norm.add(os.path.normcase(store.validate_name(seq_val)))
+            except ValueError:
+                live_seqs_norm.add(os.path.normcase(seq_val.strip()))
+    return live_seqs_norm
+
+
+def _restore_unconfirmed_staged_dir(
+    entry_path: str, entry_name: str, seq_root: str, live_seqs_norm: set[str]
+) -> bool:
+    """Restore an unconfirmed `.deleting_<seq>_<uuid>` folder if `<seq>` is still referenced and missing."""
+    match = _STAGED_DELETE_NAME_RE.match(entry_name)
+    if match is None:
+        return False
+    try:
+        orig_seq = store.validate_name(match.group(1))
+    except ValueError:
+        return False
+    orig_seq_norm = os.path.normcase(orig_seq)
+    if orig_seq_norm not in live_seqs_norm:
+        return False
+    restore_path = os.path.join(seq_root, orig_seq)
+    if os.path.normcase(os.path.dirname(os.path.abspath(restore_path))) != os.path.normcase(seq_root):
+        return False
+    lock_folder = store.sequence_dir(nodes.sequences_root(), orig_seq)
+    entry_norm = _normalize_staged_path(entry_path)
+    try:
+        with nodes.sequence_lock(lock_folder), LOCK:
+            if entry_norm in _ACTIVE_STAGED_DELETES:
+                return False
+            try:
+                with studio_db.connect() as db:
+                    pending = db.execute(
+                        "SELECT 1 FROM pending_media_deletes WHERE staged_name = ? LIMIT 1",
+                        (entry_name,),
+                    ).fetchone()
+                    if pending is not None:
+                        return False
+                    if orig_seq_norm not in _fetch_live_sequences_norm(db):
+                        return False
+            except Exception:
+                logger.debug(
+                    "project_store: could not re-verify SQLite state before restoring %r",
+                    entry_path,
+                    exc_info=True,
+                )
+                return False
+            if os.path.exists(restore_path) or os.path.islink(restore_path) or not os.path.exists(entry_path):
+                return False
+            _rename_with_retry(entry_path, restore_path)
+        logger.warning(
+            "project_store: restored unconfirmed staged media folder %r -> %r",
+            entry_path,
+            restore_path,
+        )
+        return True
+    except OSError:
+        logger.debug(
+            "project_store: could not restore unconfirmed staged media folder %r -> %r",
+            entry_path,
+            restore_path,
+            exc_info=True,
+        )
+        return False
+
+
+def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
+    """Best-effort cleanup of confirmed `.deleting_*` folders recorded in `pending_media_deletes`.
+
+    Unconfirmed `.deleting_*` folders (e.g. from a pre-commit crash or failed rollback) are NEVER
+    deleted: if their original sequence is still referenced in SQLite and missing on disk, they are
+    restored back to `<seq>`; otherwise they are preserved on disk.
+    """
+    try:
+        seq_root = os.path.realpath(nodes.sequences_root())
+    except OSError:
+        return 0
+    if not os.path.isdir(seq_root):
+        return 0
+
+    try:
+        with studio_db.connect() as db:
+            pending_rows = db.execute("SELECT staged_name FROM pending_media_deletes").fetchall()
+            live_seqs_norm = _fetch_live_sequences_norm(db)
+    except Exception:
+        logger.debug("project_store: could not query pending_media_deletes for cleanup", exc_info=True)
+        return 0
+
+    pending_names = {row["staged_name"] for row in pending_rows if isinstance(row["staged_name"], str)}
+
+    exclude_norm = _normalize_staged_path(exclude) if exclude else None
+    removed = 0
+    seen_names: set[str] = set()
+    cleared_pending: set[str] = set()
+
+    try:
+        entries = list(os.scandir(seq_root))
+    except OSError:
+        return 0
+
+    for entry in entries:
+        if not entry.name.startswith(_DELETING_PREFIX):
+            continue
+        seen_names.add(entry.name)
+        try:
+            if entry.is_symlink() or _is_junction(entry.path) or not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        real_entry = _is_contained_non_link_dir(entry.path, seq_root)
+        if real_entry is None:
+            continue
+        entry_norm = os.path.normcase(real_entry)
+        if exclude_norm and entry_norm == exclude_norm:
+            continue
+        with LOCK:
+            if entry_norm in _ACTIVE_STAGED_DELETES:
+                continue
+
+        if entry.name in pending_names:
+            if _has_unsafe_descendant(real_entry):
+                logger.warning(
+                    "project_store: skipping confirmed staging folder %r due to nested symlink or junction",
+                    real_entry,
+                )
+                continue
+            try:
+                shutil.rmtree(real_entry)
+                removed += 1
+                cleared_pending.add(entry.name)
+            except OSError:
+                logger.debug(
+                    "project_store: could not remove leftover staging folder %r",
+                    real_entry,
+                    exc_info=True,
+                )
+        else:
+            _restore_unconfirmed_staged_dir(real_entry, entry.name, seq_root, live_seqs_norm)
+
+    # Prune stale pending_media_deletes rows whose folders are already gone from disk.
+    for pending_name in pending_names:
+        if pending_name in seen_names:
+            continue
+        candidate_norm = _normalize_staged_path(os.path.join(seq_root, pending_name))
+        if exclude_norm and candidate_norm == exclude_norm:
+            continue
+        with LOCK:
+            if candidate_norm in _ACTIVE_STAGED_DELETES:
+                continue
+        cleared_pending.add(pending_name)
+
+    _clear_pending_media_deletes(cleared_pending)
+    return removed
 
 
 def delete_project(project_id, *, delete_media: bool = False) -> dict:
@@ -1816,6 +2126,10 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
     symlinks, and the sequence is not busy.
     """
     pid = _validate_id(project_id, "project_id")
+    media_target: str | None = None
+    media_kept_reason: str | None = None
+    staged_media_target: str | None = None
+    cancelled_batch_summaries: list[dict] = []
 
     while True:
         with LOCK, studio_db.connect() as db:
@@ -1854,58 +2168,118 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
             if folder and takes.busy(folder):
                 raise ValueError(takes.BUSY)
 
-            media_target: str | None = None
-            media_kept_reason: str | None = None
+            media_target = None
+            media_kept_reason = None
             if delete_media:
                 media_target, media_kept_reason = _evaluate_media_deletion(pid, seq)
 
-            with studio_db.transaction() as db:
-                cp_rows = db.execute(
-                    "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
-                ).fetchall()
-                cp_ids = [r["id"] for r in cp_rows]
-                db.execute(
-                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
-                    (pid,),
-                )
-                if cp_ids:
-                    placeholders = ",".join("?" for _ in cp_ids)
-                    db.execute(
-                        f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
-                        cp_ids,
-                    )
-                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
-                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
-                studio_db.fts_delete_in_tx(db, pid)
-                other_shared = (
-                    db.execute(
-                        "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
-                        (seq,),
-                    ).fetchone()
-                    is not None
-                    if seq
-                    else False
-                )
-
-            if seq and not other_shared:
-                from . import studio_batches
-
-                studio_batches.cancel_paused_for_sequence(seq)
-
-            media_deleted = False
+            staged_media_target = None
             if delete_media and media_target and os.path.isdir(media_target):
-                shutil.rmtree(media_target)
-                media_deleted = True
+                staged_media_target = _stage_media_deletion(media_target)
+
+            cancelled_batch_summaries = []
+            try:
+                with studio_db.transaction() as db:
+                    cp_rows = db.execute(
+                        "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
+                    ).fetchall()
+                    cp_ids = [r["id"] for r in cp_rows]
+                    db.execute(
+                        "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                        (pid,),
+                    )
+                    if cp_ids:
+                        placeholders = ",".join("?" for _ in cp_ids)
+                        db.execute(
+                            f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
+                            cp_ids,
+                        )
+                    db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                    db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                    studio_db.fts_delete_in_tx(db, pid)
+                    if staged_media_target is not None:
+                        db.execute(
+                            "INSERT OR REPLACE INTO pending_media_deletes (staged_name, sequence, created) VALUES (?, ?, ?)",
+                            (os.path.basename(staged_media_target), seq, time.time()),
+                        )
+                    other_shared = (
+                        db.execute(
+                            "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
+                            (seq,),
+                        ).fetchone()
+                        is not None
+                        if seq
+                        else False
+                    )
+                    if seq and not other_shared:
+                        from . import studio_batches
+
+                        _, cancelled_batch_summaries = studio_batches.cancel_paused_for_sequence_in_tx(db, seq)
+            except BaseException:
+                if staged_media_target is not None:
+                    restored = False
+                    try:
+                        if media_target and os.path.exists(staged_media_target):
+                            _rename_with_retry(staged_media_target, media_target)
+                        restored = True
+                    except OSError:
+                        logger.exception(
+                            "project_store: failed to restore staged media folder %r -> %r after SQLite error; preserving staged folder",
+                            staged_media_target,
+                            media_target,
+                        )
+                    if restored:
+                        _untrack_staged_deletion(staged_media_target)
+                raise
+
+            if staged_media_target is not None:
                 try:
                     from . import library_service
+
                     library_service.invalidate_disk_bytes_cache(media_target)
                 except Exception:
                     pass
+            break
 
-            result = {"ok": True, "id": pid, "media_deleted": media_deleted}
-            if delete_media and not media_deleted and media_kept_reason:
-                result["media_kept_reason"] = media_kept_reason
-            return result
+    # Both sequence_lock(folder) and project_store.LOCK are now released before rmtree / WS / stale cleanup.
+    media_deleted = False
+    if staged_media_target is not None:
+        rmtree_failed = False
+        try:
+            if cancelled_batch_summaries:
+                try:
+                    from . import studio_batches
+
+                    studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
+                except Exception:
+                    logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+            try:
+                shutil.rmtree(staged_media_target)
+            except OSError:
+                rmtree_failed = True
+                logger.warning(
+                    "project_store: failed to remove staged media folder %r after SQLite delete; will retry cleanup later",
+                    staged_media_target,
+                    exc_info=True,
+                )
+        finally:
+            _untrack_staged_deletion(staged_media_target)
+        if not rmtree_failed:
+            _clear_pending_media_deletes([os.path.basename(staged_media_target)])
+        media_deleted = True
+        cleanup_stale_deleting_media(exclude=staged_media_target if rmtree_failed else None)
+    elif cancelled_batch_summaries:
+        try:
+            from . import studio_batches
+
+            studio_batches.emit_batch_updates(cancelled_batch_summaries, step_completed=False)
+        except Exception:
+            logger.debug("project_store: failed to emit cancelled batch updates", exc_info=True)
+
+    result = {"ok": True, "id": pid, "media_deleted": media_deleted}
+    if delete_media and not media_deleted and media_kept_reason:
+        result["media_kept_reason"] = media_kept_reason
+    return result
 
 
 def duplicate_project(project_id, new_title=None) -> dict:
@@ -2063,6 +2437,147 @@ def import_json(payload, *, folder: str | None = None) -> dict:
         )
         studio_db.meta_upsert(new_id, origin="import")
         return load_current(new_id)
+
+
+def check_export_archive(project_id) -> dict:
+    """Fast preflight check verifying the project exists and its sequence is not busy rendering."""
+    pid = _validate_id(project_id, "project_id")
+    with LOCK:
+        source = load_current(pid)
+    if source is None:
+        raise ValueError(f"Project {pid!r} not found.")
+    seq = source.get("sequence") or "timeline"
+    src_folder = store.sequence_dir(nodes.sequences_root(), seq)
+    with nodes.sequence_read_lock(src_folder):
+        if os.path.isdir(src_folder) and takes.busy(src_folder):
+            raise ValueError(takes.BUSY)
+    return {"ok": True, "project_id": pid, "sequence": seq}
+
+
+def export_archive(
+    project_id,
+    output_path: str,
+    *,
+    include_archived_takes: bool = False,
+    cancel_event=None,
+) -> dict:
+    """Export a self-contained `.h3c-archive.zip` with project state, sequence media, and external assets."""
+    pid = _validate_id(project_id, "project_id")
+
+    while True:
+        with LOCK:
+            source = load_current(pid)
+        if source is None:
+            raise ValueError(f"Project {pid!r} not found.")
+        peek_seq = source.get("sequence") or "timeline"
+        src_folder = store.sequence_dir(nodes.sequences_root(), peek_seq)
+
+        with nodes.sequence_read_lock(src_folder):
+            with LOCK:
+                source = load_current(pid)
+                if source is None:
+                    raise ValueError(f"Project {pid!r} not found.")
+                old_seq = source.get("sequence") or "timeline"
+                if old_seq != peek_seq:
+                    continue
+
+                source_meta = studio_db.meta_get(pid) or {}
+                source_folder = (source_meta.get("folder") or "").strip() or studio_db.DEFAULT_FOLDER
+                payload = export_json(pid)
+                payload.setdefault("metadata", {})["folder"] = source_folder
+
+            if os.path.isdir(src_folder) and takes.busy(src_folder):
+                raise ValueError(takes.BUSY)
+
+            return project_archive.export_archive_to_path(
+                payload,
+                src_folder if os.path.isdir(src_folder) else None,
+                output_path,
+                folder_paths_mod=folder_paths,
+                include_archived_takes=bool(include_archived_takes),
+                project_folder=source_folder,
+                cancel_event=cancel_event,
+            )
+
+
+def import_archive(archive_path: str, *, folder: str | None = None, cancel_event=None) -> dict:
+    """Restore a self-contained `.h3c-archive.zip` into a new independent project_id and sequence folder."""
+    seq_root = nodes.sequences_root()
+
+    def _allocate_sequence(raw_seq: str) -> str:
+        with LOCK:
+            used_sequences = _all_used_sequences()
+            try:
+                validated_seq = _validate_sequence(str(raw_seq))
+            except ValueError:
+                validated_seq = "timeline"
+            candidate = validated_seq
+            if (
+                os.path.normcase(candidate) in used_sequences
+                or os.path.lexists(store.sequence_dir(seq_root, candidate))
+            ):
+                candidate = _unique_sequence_name(validated_seq, "import")
+                while os.path.lexists(store.sequence_dir(seq_root, candidate)):
+                    candidate = _unique_sequence_name(candidate, "import")
+            os.makedirs(store.sequence_dir(seq_root, candidate), exist_ok=False)
+            return candidate
+
+    def _save_restored(
+        new_id: str,
+        *,
+        title: str,
+        sequence: str,
+        timeline: dict,
+        story_settings: dict,
+        folder: str,
+    ) -> dict:
+        with LOCK:
+            save_current(
+                new_id,
+                title=title,
+                sequence=sequence,
+                timeline=timeline,
+                story_settings=story_settings,
+                folder=folder,
+                _notify=False,
+            )
+            studio_db.meta_upsert(new_id, origin="import")
+            return load_current(new_id)
+
+    def _rollback_restored(pid: str) -> None:
+        with LOCK:
+            with studio_db.transaction() as db:
+                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                db.execute(
+                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                    (pid,),
+                )
+                studio_db.fts_delete_in_tx(db, pid)
+
+    result = project_archive.import_archive_from_path(
+        archive_path,
+        sequences_root=seq_root,
+        folder_paths_mod=folder_paths,
+        allocate_sequence=_allocate_sequence,
+        save_project=_save_restored,
+        rollback_project=_rollback_restored,
+        folder=folder,
+        default_folder=studio_db.DEFAULT_FOLDER,
+        normalize_folder=lambda v: studio_db._normalize_folder_name(v, allow_empty=False),
+        normalize_title=lambda v, default: _normalize_title(v, default=default),
+        normalize_timeline=_normalize_timeline,
+        cancel_event=cancel_event,
+    )
+
+    created = result["project"]
+    _notify_project_updated(
+        created["id"],
+        revision=created["revision"],
+        sequence=created["sequence"],
+        title=created.get("title") or "Imported project",
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------

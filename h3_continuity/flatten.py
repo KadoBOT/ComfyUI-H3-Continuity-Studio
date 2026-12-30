@@ -31,6 +31,7 @@ class FlattenContinuity:
     audio_pin: dict | None
     overlap_source: str | None
     overlap_meta: dict | None
+    audio_carried_from: str | None = None
 
 
 def resolve_flatten_continuity(
@@ -115,6 +116,8 @@ def resolve_flatten_continuity(
         if (out_ctx > 0 and (incoming_video_intact or out_ctx_override is not None) and base_entry.get("carried_from"))
         else None
     )
+    audio_cf_val = eff_audio.get("audio_carried_from") or eff_audio.get("carried_from")
+    audio_carried_from = audio_cf_val if (incoming_audio_intact and audio_cf_val) else None
     audio_pin = (
         copy.deepcopy(eff_audio["audio_pin"])
         if (incoming_audio_intact and eff_audio.get("audio_pin") is not None)
@@ -135,6 +138,7 @@ def resolve_flatten_continuity(
         audio_pin=audio_pin,
         overlap_source=overlap_source,
         overlap_meta=overlap_meta,
+        audio_carried_from=audio_carried_from,
     )
 
 
@@ -722,6 +726,8 @@ def flatten_instant_cpu(
                 entry["video"]["overlap"] = dst_overlap_record
             if cont.carried_from:
                 entry["carried_from"] = cont.carried_from
+            if cont.audio_carried_from:
+                entry["audio_carried_from"] = cont.audio_carried_from
             if cont.audio_pin is not None:
                 entry["audio_pin"] = copy.deepcopy(cont.audio_pin)
             if out_frames > out_ctx + out_played:
