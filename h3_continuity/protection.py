@@ -15,6 +15,7 @@ from . import continuity_resolution, disk_cache, latents, store, timeline, timin
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
 RECEIPT_KEY = '_h3c_protection_receipt'
+PRE_AUG_DENOISE_MASK_KEY = 'h3c_pre_aug_denoise_mask'
 # H3 blocks that Geiru Context Suite reports as carrying brightness; its finding, not our measurement.
 LIGHTING_BLOCKS = '31-33, 36-44, 47'
 FEATURE_GUARD_BLOCKS = (26, 29, 32, 35, 38, 41, 44, 47)
@@ -1749,6 +1750,49 @@ def _window_prefix_pairs(context_window, prefix_steps, window_t):
     return pairs
 
 
+class _PreAugTransformerOptions(dict):
+    """Shallow copy of transformer_options carrying h3c_pre_aug_denoise_mask without mutating caller's dict.
+
+    Temporarily mirrors runtime minimax_h3_layout writes to the parent dict during execution (restored in
+    finally) so outer DIFFUSION_MODEL wrappers (e.g. seam-scoped LoRA wired before protection) still see it.
+    """
+
+    def __init__(self, parent, pre_aug_mask):
+        super().__init__(parent or {})
+        self._parent = parent if isinstance(parent, dict) else None
+        self._had_layout = False
+        self._prev_layout = None
+        self._mirrored_layout = False
+        super().__setitem__(PRE_AUG_DENOISE_MASK_KEY, pre_aug_mask)
+
+    def _mirror_layout(self, value):
+        if self._parent is not None:
+            if not self._mirrored_layout:
+                self._had_layout = 'minimax_h3_layout' in self._parent
+                self._prev_layout = self._parent.get('minimax_h3_layout')
+                self._mirrored_layout = True
+            self._parent['minimax_h3_layout'] = value
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if key == 'minimax_h3_layout':
+            self._mirror_layout(value)
+
+    def update(self, *args, **kwargs):
+        updates = dict(*args, **kwargs)
+        super().update(updates)
+        if 'minimax_h3_layout' in updates:
+            self._mirror_layout(updates['minimax_h3_layout'])
+
+    def restore_parent(self):
+        if self._mirrored_layout and self._parent is not None:
+            if self._had_layout:
+                self._parent['minimax_h3_layout'] = self._prev_layout
+            else:
+                self._parent.pop('minimax_h3_layout', None)
+            self._mirrored_layout = False
+
+
 def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch.float32):
     """Cosine taper from 1.80x oldest prefix step down to 0.20x seam-adjacent step (mean=1.0, capped at 0.45)."""
     n = max(1, int(p_steps))
@@ -2542,6 +2586,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                               minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
             eff_x = x
             eff_mask = denoise_mask
+            eff_t_opts = transformer_options
             if (receipt.schedule is not None and denoise_mask is not None
                     and isinstance(x, (list, tuple)) and len(x) >= 2):
                 sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
@@ -2553,9 +2598,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     receipt.tail_noise_calls += 1
                     eff_x = [v_mod, *x[1:]]
                     eff_mask = m_mod
-            return executor(eff_x, timestep, context, transformer_options,
-                            minimax_payload=minimax_payload, denoise_mask=eff_mask,
-                            audio_denoise_mask=audio_denoise_mask, **kwargs)
+                    eff_t_opts = _PreAugTransformerOptions(transformer_options, denoise_mask)
+            try:
+                return executor(eff_x, timestep, context, eff_t_opts,
+                                minimax_payload=minimax_payload, denoise_mask=eff_mask,
+                                audio_denoise_mask=audio_denoise_mask, **kwargs)
+            finally:
+                if isinstance(eff_t_opts, _PreAugTransformerOptions):
+                    eff_t_opts.restore_parent()
 
         pe.add_wrapper_with_key(pe.WrappersMP.DIFFUSION_MODEL, METHOD, diffusion_wrapper,
                                 m.model_options, is_model_options=True)
