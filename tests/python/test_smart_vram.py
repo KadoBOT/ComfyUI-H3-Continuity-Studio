@@ -27,6 +27,7 @@ def _reset_story_vram():
     with story_vram._STATE_LOCK:
         story_vram._RESIDENT = None
         story_vram._ACTIVE_AI_CALLS = 0
+        story_vram._FAST_AI_HANDLES.clear()
         story_vram._AI_IDLE.set()
         story_vram._RELEASE_DONE = None
         story_vram.RELEASES.clear()
@@ -39,12 +40,25 @@ class _FakeQueue:
         self.waiting = []
         self.history = {}
         self.deleted_history = []
+        self.deleted_queue = []
         self.puts = []
 
     def put(self, item):
         self.puts.append(item)
         self.waiting.append(item)
         self.waiting.sort(key=lambda row: row[0])
+
+    def delete_queue_item(self, predicate):
+        kept = []
+        removed = False
+        for row in self.waiting:
+            if not removed and predicate(row):
+                self.deleted_queue.append(row[1])
+                removed = True
+            else:
+                kept.append(row)
+        self.waiting = kept
+        return removed
 
     def get_current_queue_volatile(self):
         return list(self.running), list(self.waiting)
@@ -188,12 +202,18 @@ class TestResidentTrackerAndPrimitives(unittest.TestCase):
         self.assertFalse(story_vram.try_enter_fast_local_ai(res, comfy_idle))
         story_vram._RELEASE_DONE = None
 
-        # Clean conditions -> succeeds atomically
-        self.assertTrue(story_vram.try_enter_fast_local_ai(res, comfy_idle))
+        # Clean conditions -> succeeds atomically and returns a tracked cooperative abort handle
+        handle = story_vram.try_enter_fast_local_ai(res, comfy_idle)
+        self.assertTrue(handle)
+        self.assertIsInstance(handle, story_vram.FastLocalAIHandle)
+        self.assertIsInstance(handle.interrupted, threading.Event)
+        self.assertFalse(handle.interrupted.is_set())
+        self.assertIn(handle, story_vram._FAST_AI_HANDLES)
         self.assertTrue(story_vram.has_active_local_ai())
         self.assertFalse(story_vram._AI_IDLE.is_set())
 
-        story_vram.exit_active_local_ai()
+        story_vram.exit_active_local_ai(handle)
+        self.assertNotIn(handle, story_vram._FAST_AI_HANDLES)
         self.assertFalse(story_vram.has_active_local_ai())
         self.assertTrue(story_vram._AI_IDLE.is_set())
 
@@ -753,6 +773,126 @@ class TestReleaseForGateAndPerformRelease(unittest.TestCase):
         self.assertTrue(waiter_result)
         self.assertFalse(story_vram.is_releasing())
         self.assertIn("gate-int", self.server.prompt_queue.deleted_history)
+        self.assertIn("int-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+
+    def test_release_for_gate_interrupt_during_target_wait_attempts_cancel_and_logs_safely(self):
+        story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+
+        # 1. Target has not entered queue yet during TARGET_APPEAR_GRACE_SECONDS -> attempts cancel_prompt, logs warning, re-raises
+        rel_missing = self._register_gate(target_id="late-target", gate_id="gate-late")
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(story_vram, "TARGET_APPEAR_GRACE_SECONDS", 1.0),
+            mock.patch.object(story_vram, "TARGET_POLL_SECONDS", 0.01),
+            mock.patch.object(
+                story_vram,
+                "_throw_if_interrupted",
+                side_effect=model_management.InterruptProcessingException(),
+            ),
+            mock.patch.object(story_vram.interrupt, "cancel_prompt", wraps=story_vram.interrupt.cancel_prompt) as cancel_spy,
+            self.assertLogs(story_vram._log, level="WARNING") as logs,
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_missing))
+        cancel_spy.assert_called_once_with(self.server.prompt_queue, "late-target")
+        self.assertTrue(any("before target prompt late-target entered the queue" in line for line in logs.output))
+        self.assertIn("gate-late", self.server.prompt_queue.deleted_history)
+
+        # 2. Target enters queue right as interrupt fires -> cancel_prompt removes it cleanly
+        rel_raced = self._register_gate(target_id="raced-target", gate_id="gate-raced")
+
+        def interrupt_and_enqueue():
+            self.server.prompt_queue.waiting.append((6, "raced-target", _gpu_prompt(), {}, ["2"], {}))
+            raise model_management.InterruptProcessingException()
+
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(story_vram, "TARGET_APPEAR_GRACE_SECONDS", 1.0),
+            mock.patch.object(story_vram, "TARGET_POLL_SECONDS", 0.01),
+            mock.patch.object(story_vram, "_throw_if_interrupted", side_effect=interrupt_and_enqueue),
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_raced))
+        self.assertIn("raced-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+
+        # 3. Unexpected exception inside cancel_prompt is logged without crashing or masking InterruptProcessingException
+        rel_err = self._register_gate(target_id="err-target", gate_id="gate-err-cancel")
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(story_vram, "TARGET_APPEAR_GRACE_SECONDS", 1.0),
+            mock.patch.object(
+                story_vram,
+                "_throw_if_interrupted",
+                side_effect=model_management.InterruptProcessingException(),
+            ),
+            mock.patch.object(story_vram.interrupt, "cancel_prompt", side_effect=RuntimeError("queue mutex broken")),
+            self.assertLogs(story_vram._log, level="WARNING") as logs_err,
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_err))
+        self.assertTrue(any("failed to cancel target prompt err-target" in line for line in logs_err.output))
+
+    def test_release_for_gate_interrupt_during_ai_idle_cancels_target_and_aborts_fast_handle(self):
+        res = story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+        comfy_idle = types.SimpleNamespace(busy=lambda: False)
+        handle = story_vram.try_enter_fast_local_ai(res, comfy_idle)
+        self.assertIsInstance(handle, story_vram.FastLocalAIHandle)
+
+        self.server.prompt_queue.waiting.append((5, "gpu-target", _gpu_prompt(), {}, ["2"], {}))
+        rel_id = self._register_gate(target_id="gpu-target", gate_id="gate-ai-idle")
+
+        async def run_scenario():
+            started = asyncio.Event()
+            stream_cancelled = False
+
+            async def slow_stream():
+                nonlocal stream_cancelled
+                started.set()
+                try:
+                    await asyncio.sleep(10.0)
+                except asyncio.CancelledError:
+                    stream_cancelled = True
+                    raise
+
+            interrupted = {"flag": False}
+
+            def check_interrupt():
+                if interrupted["flag"]:
+                    raise model_management.InterruptProcessingException()
+
+            with (
+                mock.patch.dict("sys.modules", {"server": self._server_mod}),
+                mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "TURN_INTERRUPT_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "_throw_if_interrupted", side_effect=check_interrupt),
+            ):
+                ai_task = asyncio.create_task(story_vram.run_with_turn(handle, slow_stream(), poll_seconds=0.01))
+                await started.wait()
+                gate_task = asyncio.create_task(story_vram.release_for_gate(rel_id))
+                await asyncio.sleep(0.03)
+                # Before interrupt, fast-path handle must NOT be signalled
+                self.assertFalse(handle.interrupted.is_set())
+                self.assertFalse(ai_task.done())
+
+                interrupted["flag"] = True
+                with self.assertRaises(model_management.InterruptProcessingException):
+                    await asyncio.wait_for(gate_task, timeout=1.0)
+                with self.assertRaises(story_vram.TurnInterruptedError):
+                    await asyncio.wait_for(ai_task, timeout=1.0)
+            return stream_cancelled
+
+        stream_cancelled = asyncio.run(run_scenario())
+        self.assertTrue(stream_cancelled)
+        self.assertTrue(handle.interrupted.is_set())
+        self.assertIn("gpu-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+        self.assertIn("gate-ai-idle", self.server.prompt_queue.deleted_history)
+
+        story_vram.exit_active_local_ai(handle)
+        self.assertEqual(story_vram._FAST_AI_HANDLES, set())
+        self.assertTrue(story_vram._AI_IDLE.is_set())
 
     def test_release_if_needed_busy_guard_skips_aimdo_on_aiohttp(self):
         story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
