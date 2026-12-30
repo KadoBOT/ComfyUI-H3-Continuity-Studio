@@ -1623,6 +1623,150 @@ class ContinuousLatentExportTest(unittest.TestCase):
                     self.assertIn("tracks", body["warnings"])
                     self.assertIn("overlap_switches", body["warnings"])
 
+    def test_preflight_and_export_detect_clip_speed_and_reverse_retiming(self):
+        from h3_continuity import continuous_decode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "retime_seq")
+            os.makedirs(folder, exist_ok=True)
+            t1 = timing.tokens_for_frames(73)
+            v1 = torch.randn((1, 24, t1, 3, 4))
+            a1 = torch.zeros((1, 32, 2, timing.ticks_for_frames(73)))
+            entries = [
+                {
+                    "index": 1, "stem": "seg_0001", "frames": 73, "context_frames": 0,
+                    "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                    "created": "2026-12-21T10:00:01",
+                    "timeline": {"box": "a"},
+                },
+                {
+                    "index": 2, "stem": "seg_0002", "frames": 73, "context_frames": 0,
+                    "latent_width": 64, "latent_height": 48, "audio_sample_rate": 32000,
+                    "created": "2026-12-21T10:00:02",
+                    "timeline": {"box": "b"},
+                },
+            ]
+            store.save_segment(folder, entries[0], v1, a1, None)
+            store.save_segment(folder, entries[1], v1, a1, None)
+            store.write_manifest(folder, {"segments": entries})
+
+            # 1. Default speed=1.0 and reverse=False emit no retiming warnings
+            tl_default = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 73, "prompt": "one", "speed": 1.0, "reverse": False},
+                    {"id": "b", "frames": 73, "prompt": "two", "cut": True, "speed": 1.0},
+                ],
+            }
+            pf_default = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", timeline=json.dumps(tl_default)
+            )
+            self.assertTrue(pf_default["ok"])
+            self.assertTrue(pf_default["eligible"])
+            self.assertEqual(pf_default["warnings"], [])
+            self.assertFalse(pf_default["has_warnings"])
+
+            # 2. Non-1x speed alone emits "speed" in warnings and transparency notes
+            tl_speed = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 73, "prompt": "one", "speed": 2.0},
+                    {"id": "b", "frames": 73, "prompt": "two", "cut": True},
+                ],
+            }
+            pf_speed = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", timeline=json.dumps(tl_speed)
+            )
+            self.assertTrue(pf_speed["eligible"])
+            self.assertTrue(pf_speed["has_warnings"])
+            self.assertEqual(pf_speed["warnings"], ["speed"])
+            self.assertTrue(any("speed" in n for n in pf_speed["notes"]))
+
+            # 3. reverse=True alone emits "reverse" in warnings and transparency notes
+            tl_reverse = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 73, "prompt": "one"},
+                    {"id": "b", "frames": 73, "prompt": "two", "cut": True, "reverse": True},
+                ],
+            }
+            pf_reverse = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", timeline=json.dumps(tl_reverse)
+            )
+            self.assertTrue(pf_reverse["eligible"])
+            self.assertTrue(pf_reverse["has_warnings"])
+            self.assertEqual(pf_reverse["warnings"], ["reverse"])
+            self.assertTrue(any("reverse" in n for n in pf_reverse["notes"]))
+
+            # 4. Freeze clip emits only "freeze" (no redundant "speed" or "reverse")
+            tl_freeze = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 73, "prompt": "one"},
+                    {
+                        "id": "b", "frames": 73, "prompt": "two", "cut": True,
+                        "freeze": {"source_take": "take_b1", "source_frame": 10, "frames": 24},
+                        "speed": 2.0,
+                        "reverse": True,
+                    },
+                ],
+            }
+            pf_freeze = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", timeline=json.dumps(tl_freeze)
+            )
+            self.assertTrue(pf_freeze["eligible"])
+            self.assertTrue(pf_freeze["has_warnings"])
+            self.assertEqual(pf_freeze["warnings"], ["freeze"])
+            self.assertNotIn("speed", pf_freeze["warnings"])
+            self.assertNotIn("reverse", pf_freeze["warnings"])
+
+            # 5. Segment-range scoping excludes retimed clips outside first_segment..last_segment
+            tl_scoped = {
+                "version": 1,
+                "boxes": [
+                    {"id": "a", "frames": 73, "prompt": "one", "speed": 1.0, "reverse": False},
+                    {"id": "b", "frames": 73, "prompt": "two", "cut": True, "speed": 0.5, "reverse": True},
+                ],
+            }
+            pf_seg1 = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", first_segment=1, last_segment=1, timeline=json.dumps(tl_scoped)
+            )
+            self.assertTrue(pf_seg1["eligible"])
+            self.assertEqual(pf_seg1["warnings"], [])
+            self.assertFalse(pf_seg1["has_warnings"])
+
+            pf_seg2 = continuous_decode.preflight_continuous_export(
+                folder, "retime_seq", first_segment=2, last_segment=2, timeline=json.dumps(tl_scoped)
+            )
+            self.assertTrue(pf_seg2["eligible"])
+            self.assertTrue(pf_seg2["has_warnings"])
+            self.assertEqual(pf_seg2["warnings"], ["speed", "reverse"])
+            self.assertTrue(any("speed" in n and "reverse" in n for n in pf_seg2["notes"]))
+
+            # 6. export_continuous_latent() fails closed by default and emits speed/reverse notes with allow_ignored_edits=True
+            with self.assertRaises(ValueError) as ctx:
+                continuous_decode.export_continuous_latent(
+                    folder,
+                    "retime_seq",
+                    _MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    timeline=json.dumps(tl_scoped),
+                )
+            self.assertIn("speed", str(ctx.exception))
+            self.assertIn("reverse", str(ctx.exception))
+
+            out_path, summary = continuous_decode.export_continuous_latent(
+                folder,
+                "retime_seq",
+                _MockTemporalVAE(),
+                audio_vae=_StubAudioVAE(),
+                timeline=json.dumps(tl_scoped),
+                allow_ignored_edits=True,
+            )
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertIn("speed", summary)
+            self.assertIn("reverse", summary)
+
     def test_timeline_render_continuous_export_forwards_delivery_options_and_timeline_notes(self):
         from unittest import mock
         import folder_paths
