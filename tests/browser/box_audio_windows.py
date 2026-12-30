@@ -85,7 +85,7 @@ with sync_playwright() as p:
     for attached in (False,True):
         page.evaluate('(attached)=>make(attached)',attached)
         page.evaluate("async()=>{await lanes.addFile(new File(['source'],'voice.wav',{type:'audio/wav'}));showAudio();}")
-        toggle=page.get_by_role('checkbox',name='Lock audio to boxes',exact=True)
+        toggle=page.get_by_role('checkbox',name='Lock audio to clips',exact=True)
         page.evaluate("()=>{editor.state.audio_clips[0].in_full_video=true;editor.state.boxes[0].frames=107;editor.state.boxes[0].exact=false;editor.state.bridges=[{before:'b',frames:12}];editor.commit();showAudio();}")
         # An inserted bridge pushes a soundtrack whether it is locked to its boxes or not, so it does not stand in the way.
         assert not toggle.is_disabled()

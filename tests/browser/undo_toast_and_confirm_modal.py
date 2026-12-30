@@ -2,14 +2,15 @@
 import http.server
 import os
 import pathlib
-import socketserver
+import tempfile
 import threading
 
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCREENSHOT_TOAST = os.environ.get('H3C_SCREENSHOT_TOAST', '/tmp/studio_undo_toast.png')
-SCREENSHOT_MODAL = os.environ.get('H3C_SCREENSHOT_MODAL', '/tmp/studio_delete_story_modal.png')
+_TMP_DIR = pathlib.Path(tempfile.gettempdir())
+SCREENSHOT_TOAST = os.environ.get('H3C_SCREENSHOT_TOAST', str(_TMP_DIR / 'studio_undo_toast.png'))
+SCREENSHOT_MODAL = os.environ.get('H3C_SCREENSHOT_MODAL', str(_TMP_DIR / 'studio_delete_story_modal.png'))
 
 HTML = r"""<!doctype html>
 <html>
@@ -150,7 +151,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def main():
-    httpd = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+    httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
