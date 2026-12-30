@@ -27,9 +27,65 @@ def start_frame(data, box_id):
     return next((p["start"] for p in placements(data) if p["id"] == box_id), 0)
 
 
+def visible_clip_at(data, frame, *, spans=None, disabled_ids=None, priority=None):
+    """Return the visible clip ID at timeline `frame`, accounting for disabled clips, track priority, and overlap switches."""
+    if frame < 0:
+        return None
+    if spans is None:
+        spans = placements(data)
+    if disabled_ids is None:
+        disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    if priority is None:
+        priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
+    active = [p for p in spans if p["id"] not in disabled_ids and p["start"] <= frame < p["end"]]
+    if not active:
+        return None
+    active.sort(key=lambda p: priority.get(p["track"], -1))
+    top = active[-1]
+    switches = data.get("overlap_switches") or ()
+    if switches:
+        active_by_id = {p["id"]: p for p in active}
+        for sw in switches:
+            sw_from = sw.get("from")
+            sw_to = sw.get("to")
+            if top["id"] in (sw_from, sw_to) and sw_from in active_by_id and sw_to in active_by_id:
+                top = active_by_id[sw_from if frame < sw["at"] else sw_to]
+                break
+    return top["id"]
+
+
+def bridge_occluded(data, box_id, *, spans=None, placement_by_id=None, disabled_ids=None, priority=None):
+    """Return True if an inserting bridge before `box_id` is occluded by disabled clips, track priority, or overlap switches."""
+    if spans is None:
+        spans = placements(data)
+    if placement_by_id is None:
+        placement_by_id = {p["id"]: p for p in spans}
+    after_p = placement_by_id.get(box_id)
+    if after_p is None:
+        return True
+    if disabled_ids is None:
+        disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    if priority is None:
+        priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
+    cut = after_p["start"]
+    if visible_clip_at(data, cut, spans=spans, disabled_ids=disabled_ids, priority=priority) != box_id:
+        return True
+    pred = next(
+        (p["id"] for p in spans if p["id"] != box_id and p["track"] == after_p["track"] and p["end"] == cut),
+        None,
+    )
+    if pred is not None and cut > 0:
+        if visible_clip_at(data, cut - 1, spans=spans, disabled_ids=disabled_ids, priority=priority) != pred:
+            return True
+    return False
+
+
 def output_spans(data, active_bridges=None):
     active = set(active_bridges) if active_bridges is not None else None
+    spans = placements(data)
+    placement_by_id = {p["id"]: p for p in spans}
     disabled_ids = {b["id"] for b in data.get("boxes", []) if b.get("disabled") is True}
+    priority = {t["id"]: i for i, t in enumerate(data.get("tracks") or [{"id": "legacy"}])}
 
     def _bridge_adjacent_disabled(b):
         if not disabled_ids:
@@ -42,12 +98,20 @@ def output_spans(data, active_bridges=None):
 
     events = sorted(
         (
-            dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
+            dict(at=placement_by_id[b["before"]]["start"], frames=b["frames"], id=b["before"])
             for b in data.get("bridges", [])
             if b.get("mode", "insert") in ("insert", "flf2va")
             and not b.get("bypass")
             and not _bridge_adjacent_disabled(b)
             and (active is None or b["before"] in active)
+            and not bridge_occluded(
+                data,
+                b["before"],
+                spans=spans,
+                placement_by_id=placement_by_id,
+                disabled_ids=disabled_ids,
+                priority=priority,
+            )
         ),
         key=lambda b: b["at"],
     )
@@ -60,7 +124,7 @@ def output_spans(data, active_bridges=None):
         result.append(dict(start=at, end=at, outputStart=output, outputEnd=output+event["frames"], bridgeId=event["id"]))
         output += event["frames"]
         frame = at
-    end = duration_frames(data)
+    end = max((p["end"] for p in spans), default=0)
     if end > frame:
         result.append(dict(start=frame, end=end, outputStart=output, outputEnd=output+end-frame, bridgeId=None))
     return result

@@ -3373,5 +3373,54 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
   }
 });
 
+test('buildSequencePlaylist skips V2-occluded V1 inserting bridges (both rendered and pending)', () => {
+  const baseState = {
+    version: 1,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'a1', track: 'v1', start: 0, frames: 48, exact: true, cut: true},
+      {id: 'a2', track: 'v1', start: 48, frames: 48, exact: true, cut: true},
+      {id: 'c1', track: 'v2', start: 24, frames: 48, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'a2', mode: 'insert', frames: 12},
+    ],
+  };
+  const statusRendered = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a1', 'a1.mp4', {frames: 48}),
+      makeStatusBox('a2', 'a2.mp4', {frames: 48}),
+      makeStatusBox('c1', 'c1.mp4', {frames: 48}),
+    ],
+    bridges: [
+      {box: 'a2', status: 'done', edge_stale: false, video: {file: {filename: 'br_a2.mp4'}, frames: 12}},
+    ],
+  };
+  const plRendered = buildSequencePlaylist(baseState, statusRendered, viewUrl);
+  assert.equal(plRendered.totalFrames, 96, 'Occluded V1 insert bridge must not add frames to V2 playback');
+  assert.equal(plRendered.segments.some(s => s.kind === 'bridge'), false);
+  assert.equal(plRendered.hasPendingBridge, false);
+
+  // Even when the occluded V1 bridge is unrendered, hasPendingBridge stays false
+  const statusPending = {
+    ...statusRendered,
+    bridges: [{box: 'a2', status: 'pending'}],
+  };
+  const plPending = buildSequencePlaylist(baseState, statusPending, viewUrl);
+  assert.equal(plPending.totalFrames, 96);
+  assert.equal(plPending.hasPendingBridge, false);
+
+  // When V2 cutaway does NOT cover cut=48 (e.g. disabled), the rendered V1 bridge IS spliced
+  const unoccludedState = structuredClone(baseState);
+  unoccludedState.boxes[2].disabled = true;
+  const plUnoccluded = buildSequencePlaylist(unoccludedState, statusRendered, viewUrl);
+  assert.equal(plUnoccluded.totalFrames, 108);
+  assert.equal(plUnoccluded.segments.some(s => s.kind === 'bridge' && s.boxId === 'a2'), true);
+});
+
 
 

@@ -43,13 +43,49 @@ test('conversion keeps legacy stack and timed text and audio sources',()=>{
 });
 
 test('tracks share authoring time while insertion bridges pause the movie clock',()=>{
- const s=sample();s.bridges=[{before:'B',frames:12}];
- assert.equal(tracks.startFrame(s,'C'),24);assert.equal(tracks.outputFrame(s,48),60);
+ // Fixture has v2 C [24, 72) covering v1 A->B cut at frame 48, so B's bridge is occluded.
+ const occluded=sample();occluded.bridges=[{before:'B',frames:12}];
+ assert.equal(tracks.isBridgeOccluded(occluded,'B'),true);
+ assert.equal(tracks.outputFrame(occluded,48),48);
+ assert.deepEqual(tracks.timelineFrame(occluded,53),{frame:53,bridgeId:null});
+ assert.equal(tracks.outputSpans(occluded).at(-1).outputEnd,120);
+
+ // Move v2 C to [72, 120) so the A->B seam at frame 48 is visible.
+ const s=sample();s.boxes[1].start=72;s.bridges=[{before:'B',frames:12}];
+ assert.equal(tracks.isBridgeOccluded(s,'B'),false);
+ assert.equal(tracks.startFrame(s,'C'),72);assert.equal(tracks.outputFrame(s,48),60);
  assert.deepEqual(tracks.timelineFrame(s,53),{frame:48,bridgeId:'B'});
  assert.deepEqual(tracks.timelineFrame(s,84),{frame:72,bridgeId:null});
  assert.equal(tracks.outputSpans(s).at(-1).outputEnd,132);
- assert.equal(model.totalFrames(s),120);assert.equal(model.audioBoxSpans(s)[1].start,1);
- s.audio_clips=[{slot:'audio1',start:1,source_start:0,duration:1}];assert.equal(model.activeAudioClips(s,1).length,1);
+ // activeBridges filtering
+ assert.equal(tracks.outputSpans(s,null,[]).at(-1).outputEnd,120);
+ assert.equal(tracks.outputFrame(s,48,undefined,[]),48);
+ assert.deepEqual(tracks.timelineFrame(s,53,undefined,[]),{frame:53,bridgeId:null});
+ assert.equal(tracks.outputSpans(s,null,['B']).at(-1).outputEnd,132);
+ assert.equal(tracks.outputFrame(s,48,undefined,['B']),60);
+ assert.equal(model.totalFrames(s),120);assert.equal(model.audioBoxSpans(s)[1].start,3);
+ s.audio_clips=[{slot:'audio1',start:3,source_start:0,duration:1}];assert.equal(model.activeAudioClips(s,1).length,1);
+
+ // Cutaway ending at cut=48 ([0, 48)) occludes v1 A->B bridge at cut-1=47.
+ const endAtCut=sample();endAtCut.boxes[1].start=0;endAtCut.bridges=[{before:'B',frames:12}];
+ assert.equal(tracks.visibleClipAt(endAtCut,47),'C');
+ assert.equal(tracks.visibleClipAt(endAtCut,48),'B');
+ assert.equal(tracks.isBridgeOccluded(endAtCut,'B'),true);
+ assert.equal(tracks.outputSpans(endAtCut).at(-1).outputEnd,120);
+
+ // Disabled v2 cutaway does NOT occlude v1 bridge.
+ const disabledCut=structuredClone(occluded);disabledCut.boxes[1].disabled=true;
+ assert.equal(tracks.isBridgeOccluded(disabledCut,'B'),false);
+ assert.equal(tracks.outputSpans(disabledCut).at(-1).outputEnd,132);
+
+ // overlap_switch holding v1 B visible across cut=48 prevents v2 C starting at 48 from occluding B's bridge.
+ const swHold=sample();swHold.boxes[1].start=48;swHold.bridges=[{before:'B',frames:12}];
+ assert.equal(tracks.isBridgeOccluded(swHold,'B'),true);
+ swHold.overlap_switches=[{id:'sw1',from:'B',to:'C',at:72,fade:0,sound:'screen'}];
+ assert.equal(tracks.visibleClipAt(swHold,47),'A');
+ assert.equal(tracks.visibleClipAt(swHold,48),'B');
+ assert.equal(tracks.isBridgeOccluded(swHold,'B'),false);
+ assert.equal(tracks.outputSpans(swHold).at(-1).outputEnd,132);
 });
 
 test('generation validation and scene memory use the selected track',()=>{

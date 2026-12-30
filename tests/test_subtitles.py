@@ -855,6 +855,18 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         # Source 3.5..4.0 is 0.5s into b2 => output 4.5..5.0s.
         self.assertEqual((by_id["d_b2"]["start_ms"], by_id["d_b2"]["end_ms"]), (4500, 5000))
 
+        # When a higher-priority V2 cutaway covers the b1->b2 seam at frame 72 ([48, 80)), b2's bridge is occluded
+        # and does NOT shift d_b2 (at timeline [84, 96)) even if 'b2' is in active_bridges.
+        timeline.tracks.append({"id": "v2", "type": "video", "name": "V2"})
+        timeline.boxes.append(SimpleNamespace(id="c1", frames=32))
+        timeline.placements["c1"] = {"id": "c1", "track": "v2", "start": 48, "end": 80}
+        timeline.trim_in.append(0)
+        timeline.trim_out.append(None)
+        cues_occ = subtitles.collect_cues(timeline, source="dialogue", active_bridges={"b2"})
+        by_id_occ = {c["id"]: c for c in cues_occ}
+        self.assertEqual((by_id_occ["d_b1"]["start_ms"], by_id_occ["d_b1"]["end_ms"]), (1500, 2000))
+        self.assertEqual((by_id_occ["d_b2"]["start_ms"], by_id_occ["d_b2"]["end_ms"]), (3500, 4000))
+
     def test_unrendered_bridge_active_bridges_empty_does_not_shift_through_bridges(self):
         from h3_continuity import subtitles
 

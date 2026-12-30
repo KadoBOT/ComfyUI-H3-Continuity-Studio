@@ -488,10 +488,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
             active_bridge_ids = {e['box'] for e in spliced}
-            span_bridges = active_bridge_ids
-            if hasattr(track_output, '_active_inserting_bridges') and hasattr(track_output, '_entries'):
-                t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
-                span_bridges = track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+            span_bridges = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
             spans = tracks.output_spans(tracks.document(parsed), active_bridges=span_bridges)
             total_track_frames = spans[-1]['outputEnd'] if spans else 0
             if loop_trim and total_track_frames > 1:
@@ -572,7 +569,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         status["delivery_capabilities"] = _delivery.probe_capabilities()
         status["subtitle_cues"] = _subtitles.count_cues(
             parsed,
-            active_bridges={e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+            active_bridges=_track_inserting_bridges(
+                parsed,
+                manifest,
+                {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+            ),
         )
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
@@ -3008,16 +3009,25 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
         return {"ok": False, "error": str(error)}
 
 
+def _track_inserting_bridges(parsed, manifest, active_bridge_ids):
+    """Return validated, non-occluded inserting bridge IDs for multi-track spans and subtitles."""
+    if (
+        (parsed.tracks is not None or rules.has_disabled_clips(parsed))
+        and hasattr(track_output, "_active_inserting_bridges")
+        and hasattr(track_output, "_entries")
+    ):
+        t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and "segments" in manifest else {}
+        return track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+    return active_bridge_ids
+
+
 def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
     """Compute `(total_frames, box_indices, range_spliced, range_replaced)` overlapping `[in_frame, out_frame)`."""
     box_idx_by_id = {box.id: idx for idx, box in enumerate(parsed.boxes)}
     if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         from . import tracks as _tracks
         active_bridge_ids = {e["box"] for e in spliced}
-        span_bridges = active_bridge_ids
-        if hasattr(track_output, "_active_inserting_bridges") and hasattr(track_output, "_entries"):
-            t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and "segments" in manifest else {}
-            span_bridges = track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+        span_bridges = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
         spans = _tracks.output_spans(_tracks.document(parsed), active_bridges=span_bridges)
         total_frames = spans[-1]["outputEnd"] if spans else 0
         if out_frame > total_frames:
@@ -3288,8 +3298,9 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
         active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        subtitle_bridge_ids = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
         delivery_spec = _subtitles.attach_subtitle_digest(
-            delivery_spec, parsed, active_bridges=active_bridge_ids
+            delivery_spec, parsed, active_bridges=subtitle_bridge_ids
         )
         sync_error = ""
         if track_mode:
@@ -3833,6 +3844,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
         active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        subtitle_bridge_ids = _track_inserting_bridges(parsed, manifest, active_bridge_ids)
         _check_cancelled(cancelled)
         os.makedirs(folder, exist_ok=True)
         result = _subtitles.export_subtitles(
@@ -3844,7 +3856,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             include_speakers=include_speakers,
             in_frame=in_frame,
             out_frame=out_frame,
-            active_bridges=active_bridge_ids,
+            active_bridges=subtitle_bridge_ids,
         )
         return {
             "ok": True,

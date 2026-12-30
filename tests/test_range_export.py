@@ -337,7 +337,7 @@ class RangeScopeReadinessTest(unittest.TestCase):
             "store": _FakeStore,
             "track_output": fake_track_output,
         }
-        cls.funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope"], ns)
+        cls.funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope"], ns)
 
     def test_range_scope_single_track_only_requires_overlapping_boxes(self):
         parsed = _make_single_track_timeline((24, 24, 24))
@@ -492,7 +492,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": fake_service,
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_video_build"], ns)
                 req_build = funcs["request_video_build"]
 
                 # 1. Full timeline export fails because clip 2 & 3 are unrendered
@@ -613,7 +613,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": types.SimpleNamespace(authorize_sequence=lambda *a, **kw: None),
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_video_build"], ns)
                 res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
                 self.assertTrue(res["ok"], res)
                 self.assertEqual(len(rebuild_calls), 1)
@@ -1054,7 +1054,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_stems"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], ns)
                 res = funcs["request_export_stems"]({
                     "name": "demo",
                     "stem_format": "wav",
@@ -1207,7 +1207,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_interchange"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_interchange"], ns)
                 res = funcs["request_export_interchange"]({
                     "name": "demo",
                     "format": "fcpxml",
@@ -1341,7 +1341,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_stems"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], ns)
                 res = funcs["request_export_stems"]({
                     "name": "mt_demo",
                     "stem_format": "wav",
@@ -1465,7 +1465,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "_invalidate_disk_bytes_cache": lambda folder: None,
                 "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
             }
-            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_interchange"], ns)
+            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_interchange"], ns)
 
             # Range [24, 48): v2_top completely occludes v1_b on V1, and unrendered insert bridge precedes v1_b.
             # Both v1_b (1) and v2_top (3) must be in range_boxes; out-of-range stacked v1_a (0) must NOT be substituted.

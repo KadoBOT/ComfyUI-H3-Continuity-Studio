@@ -85,11 +85,13 @@ def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None
         after_p = placement_by_id.get(bid)
         if after_p is None:
             continue
-        cut = after_p['start']
-        bridge_priority = priority.get(after_p['track'], -1)
-        if any(
-            p['id'] not in disabled_ids and p['start'] <= cut < p['end'] and priority.get(p['track'], -1) > bridge_priority
-            for p in placements
+        if tracks.bridge_occluded(
+            data,
+            bid,
+            spans=placements,
+            placement_by_id=placement_by_id,
+            disabled_ids=disabled_ids,
+            priority=priority,
         ):
             continue
         result.add(bid)
@@ -468,8 +470,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     if ct_fp:
         payload['cut_transitions'] = ct_fp
     from . import subtitles as _subtitles
+    fp_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    active_inserting = _active_inserting_bridges(parsed, fp_entries, active_bridges=active_bridges)
     effective_delivery = (
-        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_bridges)
+        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_inserting)
         if delivery else delivery
     )
     dkey = media.delivery_fingerprint_key(effective_delivery)
@@ -777,17 +781,20 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         check_cancel()
     opts = sequence_mastering.normalize_options(mastering)
     from . import subtitles as _subtitles
+    raw_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    raw_active_inserting = _active_inserting_bridges(parsed, raw_entries, active_bridges=active_bridges)
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=active_bridges)
+    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=raw_active_inserting)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
-    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_bridges)
     view, entries, rows, loop_trim, note = _prepare_rows(
         folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
     if rows is None:
         return None, note
+    active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges)
+    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_inserting)
     source = manifest.get('source')
     used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
     if not used and parsed.boxes and all(_clip_disabled(parsed, i) for i in range(len(parsed.boxes))):
@@ -1117,7 +1124,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             f'{name}_tracks_{key[:8]}',
             parsed,
             spec,
-            active_bridges=active_bridges,
+            active_bridges=active_inserting,
         )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
@@ -1140,7 +1147,6 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
     out_frame = spec.get('out_frame')
-    active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges)
     clock_spans = tracks.output_spans(tracks.document(parsed), active_bridges=active_inserting)
     if in_frame is not None and out_frame is not None:
         clock = [
