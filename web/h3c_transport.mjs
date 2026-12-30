@@ -4,7 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=6532e8700428';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=0d882402d846';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=b1fcb79dedc4';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
