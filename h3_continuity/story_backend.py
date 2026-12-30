@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -1209,6 +1210,7 @@ async def _generate_via_http(
     turn_id = None
     needs_turn = False
     entered_active = False
+    fast_handle = None
     clear_gen = story_vram.resident_clear_generation()
 
     if is_local:
@@ -1238,9 +1240,14 @@ async def _generate_via_http(
                     else (not comfy_loaded)
                 )
                 server_ok = (loaded is True) or (loaded is None and not comfy_loaded)
-                if driver_ok and server_ok and story_vram.try_enter_fast_local_ai(resident, comfy_client):
-                    needs_turn = False
-                    entered_active = True
+                if driver_ok and server_ok:
+                    claimed = story_vram.try_enter_fast_local_ai(resident, comfy_client)
+                    if claimed:
+                        needs_turn = False
+                        entered_active = True
+                        if isinstance(getattr(claimed, "interrupted", None), threading.Event):
+                            fast_handle = claimed
+                            turn = claimed
 
         if needs_turn:
             turn = await story_vram.take_turn(comfy_client, turn_id, report)
@@ -1300,7 +1307,10 @@ async def _generate_via_http(
             if reached:
                 story_vram.mark_resident_if_unreleased(base_url, model, key, clear_gen=clear_gen)
             if entered_active:
-                story_vram.exit_active_local_ai()
+                if fast_handle is not None:
+                    story_vram.exit_active_local_ai(fast_handle)
+                else:
+                    story_vram.exit_active_local_ai()
             if needs_turn:
                 story_vram.end_turn(comfy_client, turn_id)
 
