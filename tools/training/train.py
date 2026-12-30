@@ -859,6 +859,7 @@ DIT_LORA_REGRESSION_METRICS = (
     "val_rf_velocity_mse",
 )
 CHECKPOINT_STEP_RE = re.compile(r"^step_(\d+)\.(safetensors|state\.pt)$")
+CHECKPOINT_BEST_STEP_RE = re.compile(r"^best_step_(\d+)\.safetensors$")
 CHECKPOINT_RETENTION_WINDOW = 2
 
 
@@ -1105,11 +1106,15 @@ def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
 
 
 def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
-    """Remove stale step checkpoints, ``latest.json``, and ``best.safetensors`` on a fresh run."""
+    """Remove stale step checkpoints, ``latest.json``, ``best.safetensors``, and ``best_step_*.safetensors`` on a fresh run."""
     if not checkpoints_dir.is_dir():
         return
     for entry in checkpoints_dir.iterdir():
-        if entry.name in ("latest.json", "best.safetensors") or CHECKPOINT_STEP_RE.match(entry.name):
+        if (
+            entry.name in ("latest.json", "best.safetensors")
+            or CHECKPOINT_STEP_RE.match(entry.name)
+            or CHECKPOINT_BEST_STEP_RE.match(entry.name)
+        ):
             try:
                 entry.unlink(missing_ok=True)
             except OSError:
@@ -1135,20 +1140,28 @@ def _prune_step_checkpoints(
     keep_recent: int = CHECKPOINT_RETENTION_WINDOW,
     *,
     current_step: int | None = None,
+    committed_best_step: int | None = None,
 ) -> list[int]:
     """Retain only the ``keep_recent`` most recent complete step checkpoints while preserving ``best.safetensors``.
 
     Orphan half-written step files (missing either ``.safetensors`` or ``.state.pt``) and any
     checkpoint with step ``> current_step`` are removed so they cannot consume retention slots
-    or delete newly saved checkpoints on re-runs or earlier-step resumes.
+    or delete newly saved checkpoints on re-runs or earlier-step resumes. Obsolete versioned
+    ``best_step_*.safetensors`` files are pruned only when ``committed_best_step`` is provided
+    or when their step is ahead of ``current_step``.
     """
     step_files: dict[int, dict[str, Path]] = {}
+    best_step_files: dict[int, Path] = {}
     if checkpoints_dir.is_dir():
         for entry in checkpoints_dir.iterdir():
             m = CHECKPOINT_STEP_RE.match(entry.name)
             if m:
                 step_num = int(m.group(1))
                 step_files.setdefault(step_num, {})[m.group(2)] = entry
+                continue
+            bm = CHECKPOINT_BEST_STEP_RE.match(entry.name)
+            if bm:
+                best_step_files[int(bm.group(1))] = entry
 
     eligible_complete: list[int] = []
     for step_num in sorted(step_files.keys()):
@@ -1173,6 +1186,15 @@ def _prune_step_checkpoints(
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    for best_step_num, best_path in best_step_files.items():
+        is_future_best = current_step is not None and best_step_num > int(current_step)
+        is_obsolete_best = committed_best_step is not None and best_step_num != int(committed_best_step)
+        if is_future_best or is_obsolete_best:
+            try:
+                best_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return sorted(keep_set)
 
 
@@ -1251,6 +1273,7 @@ def _save_dit_lora_checkpoint(
         checkpoints_dir,
         keep_recent=CHECKPOINT_RETENTION_WINDOW,
         current_step=int(step),
+        committed_best_step=int(best_step) if best_step is not None else None,
     )
     return weights_path, state_path, kept_steps
 
@@ -1322,6 +1345,7 @@ def _load_dit_lora_checkpoint(
     target_blocks: list[int],
     target_projs: list[str],
     rank: int,
+    alpha: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Safely load and validate a DiT LoRA checkpoint using ``weights_only=True``."""
     import torch
@@ -1351,6 +1375,20 @@ def _load_dit_lora_checkpoint(
     ckpt_rank = int(state.get("lora_rank", 0))
     if ckpt_rank != int(rank):
         raise ValueError(f"Checkpoint lora_rank mismatch: checkpoint has {ckpt_rank}, recipe has {rank}")
+    expected_alpha = float(recipe.model.get("lora_alpha", rank)) if alpha is None else float(alpha)
+    raw_ckpt_alpha = state.get("lora_alpha")
+    try:
+        ckpt_alpha = float(raw_ckpt_alpha) if raw_ckpt_alpha is not None else float("nan")
+    except (TypeError, ValueError):
+        ckpt_alpha = float("nan")
+    if not (
+        math.isfinite(ckpt_alpha)
+        and math.isfinite(expected_alpha)
+        and math.isclose(ckpt_alpha, expected_alpha, rel_tol=1e-6, abs_tol=1e-9)
+    ):
+        raise ValueError(
+            f"Checkpoint lora_alpha mismatch: checkpoint has {raw_ckpt_alpha!r}, recipe has {expected_alpha}"
+        )
 
     lora_sd = load_file(str(weights_path), device="cpu")
     validate_comfyui_lora_keys(
@@ -1602,6 +1640,7 @@ def train_dit_lora(
             target_blocks=target_blocks,
             target_projs=target_projs,
             rank=rank,
+            alpha=alpha,
         )
         resumed_step = int(ckpt_state.get("step", 0))
         if resumed_step > total_steps:
@@ -1643,14 +1682,14 @@ def train_dit_lora(
         ckpt_eval_geom = ckpt_state.get("eval_geometry")
         if isinstance(ckpt_eval_geom, dict) and ckpt_eval_geom != eval_geometry:
             eval_geom_matches = False
+            eval_history = []
             print(
                 f"[dit_lora] warning: eval geometry changed on resume "
                 f"(checkpoint={ckpt_eval_geom} != current={eval_geometry}); "
-                "discarding prior best checkpoint metrics",
+                "discarding prior best checkpoint metrics and eval history",
                 file=sys.stderr,
                 flush=True,
             )
-        cand_best = w_path.parent / "best.safetensors"
         ckpt_best_step = ckpt_state.get("best_step")
         ckpt_best_metrics = ckpt_state.get("best_metrics")
         ckpt_best_score = ckpt_state.get("best_score")
@@ -1658,21 +1697,34 @@ def train_dit_lora(
         if (
             eval_geom_matches
             and ckpt_best_step is not None
+            and int(ckpt_best_step) <= resumed_step
             and isinstance(ckpt_best_metrics, dict)
             and ckpt_best_score is not None
             and math.isfinite(float(ckpt_best_score))
-            and _verify_best_checkpoint_metadata(
-                cand_best,
-                expected_recipe=recipe.name,
-                expected_best_step=int(ckpt_best_step),
-            )
         ):
-            if cand_best.resolve() != best_ckpt_path.resolve():
-                _atomic_copy_file(cand_best, best_ckpt_path)
-            best_step = int(ckpt_best_step)
-            best_metrics = dict(ckpt_best_metrics)
-            best_score = float(ckpt_best_score)
-            best_restored = True
+            best_step_int = int(ckpt_best_step)
+            restored_best_src: Path | None = None
+            for cand_best in (
+                w_path.parent / f"best_step_{best_step_int:04d}.safetensors",
+                w_path.parent / "best.safetensors",
+            ):
+                if _verify_best_checkpoint_metadata(
+                    cand_best,
+                    expected_recipe=recipe.name,
+                    expected_best_step=best_step_int,
+                ):
+                    restored_best_src = cand_best
+                    break
+            if restored_best_src is not None:
+                dst_best_step_path = checkpoints_dir / f"best_step_{best_step_int:04d}.safetensors"
+                if restored_best_src.resolve() != best_ckpt_path.resolve():
+                    _atomic_copy_file(restored_best_src, best_ckpt_path)
+                if restored_best_src.resolve() != dst_best_step_path.resolve():
+                    _atomic_copy_file(restored_best_src, dst_best_step_path)
+                best_step = best_step_int
+                best_metrics = dict(ckpt_best_metrics)
+                best_score = float(ckpt_best_score)
+                best_restored = True
         if not best_restored:
             best_step = None
             best_metrics = None
@@ -1681,6 +1733,14 @@ def train_dit_lora(
                 best_ckpt_path.unlink(missing_ok=True)
             except OSError:
                 pass
+        if checkpoints_dir.is_dir():
+            for entry in checkpoints_dir.iterdir():
+                bm = CHECKPOINT_BEST_STEP_RE.match(entry.name)
+                if bm and int(bm.group(1)) > resumed_step:
+                    try:
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         saved_steps = _list_complete_step_checkpoints(checkpoints_dir)
         _restore_rng_state(ckpt_state.get("rng_state") or {})
         print(
@@ -1734,11 +1794,13 @@ def train_dit_lora(
             best_score = score
             best_step = int(step_num)
             best_metrics = dict(val_metrics)
+            best_step_path = checkpoints_dir / f"best_step_{int(step_num):04d}.safetensors"
             _atomic_save_safetensors(
                 snap_sd,
-                best_ckpt_path,
+                best_step_path,
                 metadata={**lora_export_metadata, "best_step": str(step_num)},
             )
+            _atomic_copy_file(best_step_path, best_ckpt_path)
             is_new_best = True
         eval_history.append(
             {

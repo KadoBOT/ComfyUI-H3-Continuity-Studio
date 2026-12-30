@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=a64046b954a7';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=4f292bed76ec';
 import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=a426ee3b265e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=4c05d0cc546f';

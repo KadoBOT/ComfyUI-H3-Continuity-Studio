@@ -6,6 +6,7 @@ folder_paths, av, or Pillow imports so `h3c-mcp` stays strictly isolated.
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
@@ -188,3 +189,142 @@ def has_change_box(boxes: list[dict[str, Any]] | None) -> bool:
     if not isinstance(boxes, list):
         return False
     return any(isinstance(item, dict) and item.get('intent') == 'change' for item in boxes)
+
+
+def _copy_bbox(kf: dict[str, Any]) -> list[float] | None:
+    bbox = kf.get('bbox')
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        return [float(v) for v in bbox]
+    return None
+
+
+def evaluate_box_at_frame(box: dict[str, Any], frame: float) -> dict[str, Any]:
+    """Evaluate a visual box at clip-local `frame` (mirrors h3_continuity/visual_boxes.py)."""
+    raw_kfs = box.get('keyframes') if isinstance(box, dict) else None
+    if not isinstance(raw_kfs, list) or not raw_kfs:
+        return {'visible': False, 'bbox': None, 'is_keyframe': False}
+
+    ordered = sorted(raw_kfs, key=lambda kf: kf['frame'])
+    f = float(frame)
+
+    first = ordered[0]
+    first_f = float(first['frame'])
+    if f <= first_f:
+        vis = bool(first.get('visible', True))
+        return {
+            'visible': vis,
+            'bbox': _copy_bbox(first) if vis else None,
+            'is_keyframe': f == first_f,
+        }
+
+    last = ordered[-1]
+    last_f = float(last['frame'])
+    if f >= last_f:
+        vis = bool(last.get('visible', True))
+        return {
+            'visible': vis,
+            'bbox': _copy_bbox(last) if vis else None,
+            'is_keyframe': f == last_f,
+        }
+
+    for i in range(len(ordered) - 1):
+        k0 = ordered[i]
+        k1 = ordered[i + 1]
+        f0 = float(k0['frame'])
+        f1 = float(k1['frame'])
+        if f0 <= f < f1:
+            is_kf = f == f0
+            vis0 = bool(k0.get('visible', True))
+            if not vis0:
+                return {'visible': False, 'bbox': None, 'is_keyframe': is_kf}
+            b0 = _copy_bbox(k0)
+            vis1 = bool(k1.get('visible', True))
+            if not vis1 or b0 is None:
+                return {'visible': True, 'bbox': b0, 'is_keyframe': is_kf}
+            b1 = _copy_bbox(k1)
+            if b1 is None:
+                return {'visible': True, 'bbox': b0, 'is_keyframe': is_kf}
+            span = f1 - f0
+            t = 0.0 if span <= 0.0 else (f - f0) / span
+            interp = [b0[j] + t * (b1[j] - b0[j]) for j in range(4)]
+            return {'visible': True, 'bbox': interp, 'is_keyframe': is_kf}
+
+    return {'visible': False, 'bbox': None, 'is_keyframe': False}
+
+
+def rebase_visual_boxes_for_range(
+    visual_boxes: list[dict[str, Any]] | None,
+    in_frame: int,
+    out_frame: int,
+    *,
+    shift: int = 0,
+) -> list[dict[str, Any]] | None:
+    """Rebase `visual_boxes` onto `[in_frame, out_frame)` and shift frames by `-shift`."""
+    if not isinstance(visual_boxes, list) or not visual_boxes:
+        return None
+    if not _is_int(in_frame) or not _is_int(out_frame) or out_frame <= in_frame:
+        return None
+
+    last_keep = out_frame - 1
+    rebased_boxes: list[dict[str, Any]] = []
+
+    for box in visual_boxes:
+        if not isinstance(box, dict):
+            continue
+        raw_kfs = box.get('keyframes')
+        if not isinstance(raw_kfs, list) or not raw_kfs:
+            continue
+        orig_kfs = sorted(
+            (kf for kf in raw_kfs if isinstance(kf, dict) and _is_int(kf.get('frame'))),
+            key=lambda kf: kf['frame'],
+        )
+        if not orig_kfs:
+            continue
+
+        eval_box = {**box, 'keyframes': orig_kfs}
+        has_before = any(kf['frame'] < in_frame for kf in orig_kfs)
+        has_after = any(kf['frame'] >= out_frame for kf in orig_kfs)
+
+        kept_by_frame: dict[int, dict[str, Any]] = {}
+        for kf in orig_kfs:
+            frame = kf['frame']
+            if in_frame <= frame < out_frame and frame not in kept_by_frame:
+                kept_by_frame[frame] = copy.deepcopy(kf)
+
+        if has_before and in_frame not in kept_by_frame:
+            ev_start = evaluate_box_at_frame(eval_box, in_frame)
+            kept_by_frame[in_frame] = {
+                'frame': in_frame,
+                'bbox': ev_start['bbox'],
+                'visible': ev_start['visible'],
+            }
+
+        if has_after and last_keep not in kept_by_frame:
+            ev_end = evaluate_box_at_frame(eval_box, last_keep)
+            last_kept_vis = None
+            if kept_by_frame:
+                last_kept_key = max(kept_by_frame)
+                last_kept_vis = bool(kept_by_frame[last_kept_key].get('visible', True))
+            if ev_end['visible'] or last_kept_vis is None or last_kept_vis:
+                kept_by_frame[last_keep] = {
+                    'frame': last_keep,
+                    'bbox': ev_end['bbox'],
+                    'visible': ev_end['visible'],
+                }
+
+        shifted_kfs = [
+            {
+                'frame': kf['frame'] - shift,
+                'bbox': copy.deepcopy(kf.get('bbox')),
+                'visible': bool(kf.get('visible', True)),
+            }
+            for kf in sorted(kept_by_frame.values(), key=lambda item: item['frame'])
+        ]
+        if not any(kf['visible'] for kf in shifted_kfs):
+            continue
+
+        next_box = copy.deepcopy(box)
+        next_box['keyframes'] = shifted_kfs
+        rebased_boxes.append(next_box)
+
+    return rebased_boxes if rebased_boxes else None

@@ -4,6 +4,7 @@ import copy
 import datetime
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -22,6 +23,7 @@ from .interrupt import check_interrupted
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
+_LOGGER = logging.getLogger(__name__)
 IMAGE_SLOTS = rules.IMAGE_SLOTS
 AUDIO_SLOTS = [f"audio{i}" for i in range(1, rules.MAX_REF_AUDIOS + 1)]
 EMPTY_TIMELINE = '{"version": 1, "prompt": "", "boxes": []}'
@@ -1063,9 +1065,11 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False), item.get("layer")] for item in saved]
+          item.get("new_scene", False), item.get("layer"),
+          item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False), item.get("layer")] for item in memories]):
+                 item.get("new_scene", False), item.get("layer"),
+                 item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
@@ -1953,7 +1957,8 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     raise ValueError(
                         f"H3 Timeline: connect audio_vae to carry composited tail audio from clip {previous_index + 1}"
                     )
-                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+                from . import chunked_encode
+
                 wave = stack_wave.float().cpu()
                 s_ctx = int(stack_entry.get("context_frames") or 0)
                 if not stack_entry.get("stack"):
@@ -1964,23 +1969,12 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                     p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
                     want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
                     wave = wave[:, p0:p0 + want_vis]
-                want_src = timing.sample_at_frame(context, int(stack_sr))
+                want_src = math.ceil(expected_ticks * int(stack_sr) / timing.AUDIO_TICKS_PER_SECOND)
                 if wave.shape[1] >= want_src:
                     wave = wave[:, -want_src:]
-                if int(stack_sr) != vae_sr:
-                    import comfy.audio
-                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
-                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-                want_samples = timing.sample_at_frame(context, vae_sr)
-                if wave.shape[1] < want_samples:
-                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-                elif wave.shape[1] > want_samples:
-                    wave = wave[:, -want_samples:]
-                tail_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-                if tail_a.shape[-1] < expected_ticks:
-                    tail_a = torch.nn.functional.pad(tail_a, (0, expected_ticks - tail_a.shape[-1]))
-                elif tail_a.shape[-1] > expected_ticks:
-                    tail_a = tail_a[..., -expected_ticks:]
+                tail_a = chunked_encode.encode_audio_chunked(
+                    audio_vae, wave, int(stack_sr), context, align="end"
+                )
             else:
                 tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
     return tail_v, tail_a, guide
@@ -2585,20 +2579,67 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
             return None, None, None, 0
         c_dir, c_entry = pair
         c_id = parsed.boxes[c_idx].id
-        t_in, t_end, _ = stacks._box_trim(parsed, c_idx)
-        vis = max(1, t_end - t_in)
+        t_in, t_end, base_frames = stacks._box_trim(parsed, c_idx)
+        vis = max(1, rules.visible_frames(parsed, c_idx))
         active_p = stacks._active_patches(folder, parsed, manifest, c_idx, c_entry)
+        has_layers = c_id in parsed.layers and bool(parsed.layers[c_id])
+        has_freeze = stacks._box_freeze(parsed, c_idx) is not None
+        has_patch_audio = any(
+            stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original" for p, _, _ in active_p
+        )
+        is_retimed = stacks._is_retimed(parsed, c_idx)
+        has_audio_take = stacks._box_audio_source_take(parsed, c_idx) is not None
         has_audio_edits = (
-            (c_id in parsed.layers and bool(parsed.layers[c_id]))
-            or stacks._box_freeze(parsed, c_idx) is not None
-            or any(stacks.normalize_audio_mode(p.get("audio_mode")) != "keep_original" for p, _, _ in active_p)
+            has_layers
+            or has_freeze
+            or has_patch_audio
+            or is_retimed
+            or has_audio_take
         )
         if has_audio_edits:
-            st = stacks.ensure_clip_stack(folder, parsed, manifest, c_idx, crf=FULL_VIDEO_CRF)
-            if st is not None and st.get("audio_sample_rate"):
-                w = store.load_waveform(folder, st)
-                if w is not None:
-                    return st, w, int(st["audio_sample_rate"]), 0
+            if has_layers or has_freeze:
+                st = stacks.ensure_clip_stack(folder, parsed, manifest, c_idx, crf=FULL_VIDEO_CRF)
+                if st is not None and st.get("audio_sample_rate"):
+                    w = store.load_waveform(folder, st)
+                    if w is not None:
+                        return st, w, int(st["audio_sample_rate"]), 0
+            else:
+                patch_spans = [{"patch": p, "entry": pe, "dir": pd} for p, pd, pe in active_p]
+                audio_pair = stacks._resolve_audio_base_entry(
+                    folder, parsed, manifest, c_idx, base_pair=(c_dir, c_entry)
+                )
+                audio_override = (
+                    audio_pair
+                    if audio_pair is not None and (audio_pair[1] is not c_entry or audio_pair[0] != c_dir)
+                    else None
+                )
+                sound = stacks._sound(
+                    folder,
+                    c_id,
+                    None,
+                    {c_id: c_entry},
+                    base_frames,
+                    patch_spans=patch_spans,
+                    trim=(t_in, t_end),
+                    entry_dirs={c_id: c_dir},
+                    audio_base=audio_override,
+                    keep_context=False,
+                    speed=stacks._box_speed(parsed, c_idx),
+                    reverse=stacks._box_reverse(parsed, c_idx),
+                    pitch_preserve=stacks._box_audio_pitch_preserve(parsed, c_idx),
+                    target_frames=vis if is_retimed else None,
+                )
+                if sound is not None:
+                    w, sound_sr = sound
+                    synth_entry = {
+                        "stack": c_id,
+                        "frames": vis,
+                        "context_frames": 0,
+                        "played": vis,
+                        "audio_sample_rate": int(sound_sr),
+                    }
+                    return synth_entry, w, int(sound_sr), 0
+                return c_entry, None, None, 0
         sr = c_entry.get("audio_sample_rate")
         w = store.load_waveform(c_dir, c_entry) if sr else None
         if w is not None and sr:
@@ -4323,16 +4364,19 @@ class H3C_Timeline(io.ComfyNode):
             opt_profile = _opt_delivery_str("profile")
             opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             raw_export_cal = opts.get("vae_calibrator_strength")
-            if raw_export_cal is None or raw_export_cal == "":
-                export_cal_strength = parsed.vae_calibrator_strength
-            else:
+            if raw_export_cal not in (None, ""):
                 if (isinstance(raw_export_cal, bool) or not isinstance(raw_export_cal, (int, float))
                         or not math.isfinite(float(raw_export_cal))
                         or not 0.0 <= float(raw_export_cal) <= 1.0):
                     raise ValueError(
                         "H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0."
                     )
-                export_cal_strength = float(raw_export_cal)
+                if float(raw_export_cal) > 0.0:
+                    _LOGGER.warning(
+                        "H3 Timeline: render_continuous_export.vae_calibrator_strength=%.2f is deprecated and ignored; "
+                        "VAE calibration runs strictly at encode time.",
+                        float(raw_export_cal),
+                    )
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
@@ -4351,7 +4395,7 @@ class H3C_Timeline(io.ComfyNode):
                 video_bitrate=_opt_delivery_int("video_bitrate"),
                 audio_bitrate=_opt_delivery_int("audio_bitrate"),
                 timeline=parsed,
-                vae_calibrator_strength=export_cal_strength,
+                vae_calibrator_strength=0.0,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
@@ -6248,6 +6292,9 @@ class H3C_Timeline(io.ComfyNode):
         overlap_meta = cont.overlap_meta
         base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
 
+        cal_wrapper = vae if (type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")) else None
+        raw_vae = _unwrap_vae(vae)
+
         base_video = None
         ctx_frames_t = None
         ctx_tokens = 0
@@ -6262,7 +6309,7 @@ class H3C_Timeline(io.ComfyNode):
             ):
                 base_video = loaded_v[:1]
                 ctx_frames_t = cls._load_gpu_flatten_context_frames(
-                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, raw_vae
                 )
             if base_video is None or ctx_frames_t is None:
                 out_ctx = 0
@@ -6286,12 +6333,13 @@ class H3C_Timeline(io.ComfyNode):
             grid_frames=grid_frames,
             width=width,
             height=height,
-            vae=vae,
+            vae=raw_vae,
             prefix_frames=ctx_frames_t,
             return_frames=False,
             check_cancel=check_interrupted,
             error_context="flattened clip",
         )
+        preserve_prefix = 0
         if (
             out_ctx > 0
             and base_video is not None
@@ -6302,6 +6350,18 @@ class H3C_Timeline(io.ComfyNode):
             video_latent[:, :, :ctx_tokens] = base_video[:1, :, :ctx_tokens].to(
                 device=video_latent.device, dtype=video_latent.dtype
             )
+            preserve_prefix = ctx_tokens
+        if cal_wrapper is not None and float(getattr(cal_wrapper, "strength", 0.0)) > 0.0:
+            if hasattr(cal_wrapper, "calibrate") and callable(cal_wrapper.calibrate):
+                video_latent = cal_wrapper.calibrate(video_latent, preserve_prefix_tokens=preserve_prefix)
+            elif getattr(cal_wrapper, "_calibrator", None) is not None:
+                with torch.no_grad():
+                    video_latent = cal_wrapper._calibrator(
+                        video_latent,
+                        abs_offset=int(getattr(cal_wrapper, "abs_offset", 0)),
+                        strength=float(cal_wrapper.strength),
+                        preserve_prefix_tokens=preserve_prefix,
+                    )
 
         expected_ticks = timing.ticks_for_frames(grid_frames)
         stack_sr = stack_entry.get("audio_sample_rate")

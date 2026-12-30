@@ -5,7 +5,7 @@ import {MentionLayer} from './h3c_mentions.mjs?v=4c9219b5b51a';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=9e90ca6f0240';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=60ac2173d5e4';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a64046b954a7';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=4f292bed76ec';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=fe5b4ec851de';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1098,6 +1098,7 @@ export class PromptFormPanel {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return;
     if(!this.canLeave())return;
+    this.source=video.prompt;
     const specMode=this._usesSpecMode(video);
     const currentCues=this._shotCameraCues(section,shot);
     let initialSelection=null;
