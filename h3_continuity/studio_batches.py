@@ -791,86 +791,29 @@ def _has_renderable_clip_edits(state: dict[str, Any], index: int) -> bool:
     return has_trim_in or has_trim_out
 
 
-def _rebase_after_length_change(box: dict[str, Any], t_in: int, new_frames: int, fresh: bool) -> None:
-    max_local = max(0, new_frames - (1 if fresh else 0))
+def _rebase_after_length_change(
+    box: dict[str, Any],
+    t_in: int,
+    new_frames: int,
+    fresh: bool,
+    *,
+    trim_out: int | None = None,
+    speed: float = 1.0,
+    reverse: bool = False,
+    is_freeze: bool = False,
+) -> None:
+    from h3_continuity import clip_edits
 
-    if isinstance(box.get("patches"), list):
-        kept_patches = []
-        for raw in box["patches"]:
-            if not isinstance(raw, dict) or raw.get("kind") == "take":
-                continue
-            in_f = max(0, raw["in_frame"] - t_in)
-            out_f = min(new_frames, raw["out_frame"] - t_in)
-            if in_f >= out_f:
-                continue
-            copied = {**raw, "in_frame": in_f, "out_frame": out_f, "snapped_start": None, "snapped_end": None}
-            if isinstance(copied.get("keyframe_guides"), list):
-                kept_guides = []
-                for entry in copied["keyframe_guides"]:
-                    if not isinstance(entry, dict) or not _is_int(entry.get("frame")):
-                        continue
-                    gf = entry["frame"] - t_in
-                    if in_f <= gf < out_f:
-                        kept_guides.append({**entry, "frame": gf})
-                kept_guides.sort(key=lambda g: g["frame"])
-                copied["keyframe_guides"] = kept_guides
-                if kept_guides:
-                    copied["guide_frame"] = kept_guides[0]["frame"]
-                    copied["keyframe_image"] = copy.deepcopy(kept_guides[0].get("image"))
-                else:
-                    copied.pop("guide_frame", None)
-                    copied["keyframe_image"] = None
-            elif copied.get("guide_frame") is not None:
-                gf = copied["guide_frame"] - t_in
-                if in_f <= gf < out_f:
-                    copied["guide_frame"] = gf
-                else:
-                    copied.pop("guide_frame", None)
-            if isinstance(copied.get("spatial_mask"), dict):
-                patches.rebase_spatial_mask_keyframes(copied, in_f + t_in, out_f + t_in, t_in)
-            kept_patches.append(copied)
-        if kept_patches:
-            box["patches"] = kept_patches
-        else:
-            box.pop("patches", None)
-
-    if isinstance(box.get("previews"), list):
-        kept_previews = []
-        for item in box["previews"]:
-            if isinstance(item, dict) and _is_finite_number(item.get("frame")):
-                next_frame = item["frame"] - t_in
-                if next_frame < 0 or next_frame > max_local:
-                    continue
-                kept_previews.append({**item, "frame": next_frame})
-            else:
-                kept_previews.append(item)
-        if kept_previews:
-            box["previews"] = kept_previews
-        else:
-            box.pop("previews", None)
-
-    if isinstance(box.get("plate_changes"), list):
-        at_zero: dict[Any, dict[str, Any]] = {}
-        later: list[dict[str, Any]] = []
-        for change in sorted(box["plate_changes"], key=lambda item: item["frame"]):
-            next_frame = change["frame"] - t_in
-            if next_frame <= 0:
-                at_zero[change["slot"]] = {**change, "frame": 0}
-            elif next_frame <= max_local:
-                later.append({**change, "frame": next_frame})
-        kept_changes = sorted([*at_zero.values(), *later], key=lambda item: item["frame"])
-        if kept_changes:
-            box["plate_changes"] = kept_changes
-        else:
-            box.pop("plate_changes", None)
-
-    switch = box.get("switch")
-    if isinstance(switch, dict) and isinstance(switch.get("cuts"), list):
-        switch["cuts"] = [
-            {**cut, "at": cut["at"] - t_in}
-            for cut in switch["cuts"]
-            if 0 < cut["at"] - t_in < new_frames
-        ]
+    clip_edits.rebase_clip_annotations(
+        box,
+        trim_in=t_in,
+        trim_out=trim_out,
+        new_frames=new_frames,
+        fresh=fresh,
+        speed=speed,
+        reverse=reverse,
+        is_freeze=is_freeze,
+    )
 
 
 def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: int) -> bool:
@@ -890,9 +833,10 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         if (not is_freeze and _is_finite_number(raw_speed) and rules.MIN_CLIP_SPEED <= float(raw_speed) <= rules.MAX_CLIP_SPEED)
         else rules.DEFAULT_CLIP_SPEED
     )
+    reverse = (not is_freeze) and (box.get("reverse") is True)
     is_retimed = (not is_freeze) and (
         abs(speed - rules.DEFAULT_CLIP_SPEED) > 1e-6
-        or box.get("reverse") is True
+        or reverse
         or box.get("audio_pitch_preserve") is False
     )
     visible = max(1, trimmed if is_freeze else rules.retimed_frames(trimmed, speed))
@@ -934,7 +878,16 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
     ):
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
-        _rebase_after_length_change(box, t_in, next_frames, fresh)
+        _rebase_after_length_change(
+            box,
+            t_in,
+            next_frames,
+            fresh,
+            trim_out=t_out,
+            speed=speed,
+            reverse=reverse,
+            is_freeze=is_freeze,
+        )
     if _tracks_enabled(state):
         if next_frames > visible:
             track_id = box.get("track")
