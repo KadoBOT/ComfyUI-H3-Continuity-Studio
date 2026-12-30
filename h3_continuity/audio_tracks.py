@@ -2,6 +2,7 @@
 H3's audio."""
 
 import hashlib
+import math
 import os
 
 import av
@@ -35,11 +36,23 @@ def _mix_fields(clip):
         out["fade_out_sec"] = float(fade_out)
     kfs = clip.get("volume_keyframes")
     if isinstance(kfs, list) and len(kfs) > 0:
-        out["volume_keyframes"] = [
-            {"t_sec": float(kf["t_sec"]), "gain_db": float(kf["gain_db"])}
-            for kf in kfs
-            if isinstance(kf, dict) and "t_sec" in kf and "gain_db" in kf
-        ]
+        cleaned = []
+        for kf in kfs:
+            if not isinstance(kf, dict):
+                continue
+            t_val = kf.get("t_sec")
+            g_val = kf.get("gain_db")
+            if (
+                isinstance(t_val, (int, float))
+                and type(t_val) is not bool
+                and isinstance(g_val, (int, float))
+                and type(g_val) is not bool
+                and math.isfinite(float(t_val))
+                and math.isfinite(float(g_val))
+            ):
+                cleaned.append({"t_sec": float(t_val), "gain_db": float(g_val)})
+        if cleaned:
+            out["volume_keyframes"] = cleaned
     if clip.get("muted") is True:
         out["muted"] = True
     if clip.get("solo") is True:

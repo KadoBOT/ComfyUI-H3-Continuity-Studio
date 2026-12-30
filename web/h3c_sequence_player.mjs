@@ -2785,7 +2785,11 @@ export class SequencePlayer {
   }
 
   clearRegion() {
+    const hadRegion = this._region !== null;
     this._region = null;
+    if (hadRegion && this._playing) {
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
+    }
   }
 
   _startTick() {
@@ -3037,6 +3041,7 @@ export class SequencePlayer {
         }
       }
       this._syncAudio(false);
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
       this._syncControls();
       return;
     }

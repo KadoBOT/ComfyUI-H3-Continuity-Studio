@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=63a367caf033';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0edda13da18d';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2d85a751532c';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=51511088abea';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,7 +16,7 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=f2d71f6ed989';
+} from './h3c_audio_mix_overlay.mjs?v=98511dd6a478';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=f8d9ae275166';
@@ -6671,6 +6671,9 @@ export class ExpandedTimeline {
           });
           bar.classList.toggle('is-disabled', m.disabled);
           bar.append(audioSelectBtn, buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
+          const prevSeg = segIdx > 0 ? m.segments[segIdx - 1] : null;
+          const prevSegEnd = prevSeg ? (Number(prevSeg.start) || 0) + (Number(prevSeg.duration) || 0) : -Infinity;
+          const touchesPrevSegment = segIdx > 0 && prevSegEnd >= (Number(seg.start) || 0) - 1e-6;
           const mixOverlay = attachAudioMixOverlay({
             clipEl: bar,
             recording: m.clip,
@@ -6678,6 +6681,7 @@ export class ExpandedTimeline {
             segmentOffsetSec: Math.max(0, (Number(seg.start) || 0) - segSpanStart),
             totalDurationSec: totalSpanDuration > 0 ? totalSpanDuration : seg.duration,
             segmentIndex: segIdx,
+            touchesPrevSegment,
             handleKeyPrefix: m.segments.length > 1 ? `expanded-audio-${segIdx}` : 'expanded-audio',
             isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
             getClip: (slot) => (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot),
@@ -6705,7 +6709,9 @@ export class ExpandedTimeline {
           });
           bar.append(mixOverlay.svg);
           const flags = [];
-          if (mixOverlay.gainDb !== 0) flags.push(`${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB`);
+          const kfCount = mixOverlay.volumeKeyframes?.length ?? 0;
+          if (kfCount > 0) flags.push(`${kfCount} kf`);
+          else if (mixOverlay.gainDb !== 0) flags.push(`${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB`);
           if (m.clip.in_full_video === true) flags.push('In full video');
           if (m.isBoxLocked) flags.push('Clip-locked');
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;

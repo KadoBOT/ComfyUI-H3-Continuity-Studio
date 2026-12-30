@@ -580,6 +580,37 @@ class AudioTracksTorchMixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"at most {max_kfs}"):
             timeline.parse(json.dumps(bad_doc))
 
+    def test_mix_fields_guards_invalid_volume_keyframes_and_omits_empty(self):
+        from h3_continuity import audio_tracks
+
+        # All-invalid entries -> volume_keyframes key omitted completely
+        all_bad = {
+            "volume_keyframes": [
+                "not-a-dict",
+                {"t_sec": True, "gain_db": 0.0},
+                {"t_sec": 1.0, "gain_db": False},
+                {"t_sec": "1.0", "gain_db": -6.0},
+                {"t_sec": float("nan"), "gain_db": 0.0},
+                {"t_sec": 1.0, "gain_db": float("inf")},
+                {"t_sec": 1.0},
+            ]
+        }
+        self.assertNotIn("volume_keyframes", audio_tracks._mix_fields(all_bad))
+
+        # Mixed valid and invalid -> keeps only valid finite numeric entries
+        mixed = {
+            "volume_keyframes": [
+                {"t_sec": True, "gain_db": -6.0},
+                {"t_sec": 1.5, "gain_db": -12},
+                {"t_sec": float("-inf"), "gain_db": 0.0},
+                {"t_sec": 3, "gain_db": 0.0},
+            ]
+        }
+        self.assertEqual(
+            audio_tracks._mix_fields(mixed)["volume_keyframes"],
+            [{"t_sec": 1.5, "gain_db": -12.0}, {"t_sec": 3.0, "gain_db": 0.0}],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

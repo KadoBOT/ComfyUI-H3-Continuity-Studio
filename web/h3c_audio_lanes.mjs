@@ -21,7 +21,8 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=f2d71f6ed989';
+  clearAudioClipKeyframes,
+} from './h3c_audio_mix_overlay.mjs?v=98511dd6a478';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -635,6 +636,9 @@ export class AudioLanes {
       const mixHandlePrefix = clip.box
         ? `audio-${clip.box}`
         : (segments.length > 1 ? `audio-${segIdx}` : 'audio');
+      const prevSeg = segIdx > 0 ? segments[segIdx - 1] : null;
+      const prevSegEnd = prevSeg ? (Number(prevSeg.start) || 0) + (Number(prevSeg.duration) || 0) : -Infinity;
+      const touchesPrevSegment = segIdx > 0 && prevSegEnd >= clipStart - 1e-6;
       const mixOverlay = attachAudioMixOverlay({
         clipEl: item,
         recording,
@@ -642,6 +646,7 @@ export class AudioLanes {
         segmentOffsetSec: Math.max(0, clipStart - segSpanStart),
         totalDurationSec: totalSpanDuration > 0 ? totalSpanDuration : clipDuration,
         segmentIndex: segIdx,
+        touchesPrevSegment,
         handleKeyPrefix: mixHandlePrefix,
         isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
         getClip: (s) => this.clips.find(c => c.slot === s),
@@ -655,7 +660,10 @@ export class AudioLanes {
         onNudgeFade: (s, field, deltaSec, maxDuration) => this.nudgeAudioFade(s, field, deltaSec, maxDuration),
       });
       item.append(mixOverlay.svg);
-      const gainText = mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '';
+      const kfCount = mixOverlay.volumeKeyframes?.length ?? 0;
+      const gainText = kfCount > 0
+        ? ` · ${kfCount} kf`
+        : (mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '');
       item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
       item.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
@@ -929,7 +937,8 @@ export class AudioLanes {
     const clip = this.clips.find(clip => clip.slot === this.selected) ?? this.clips[0];
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
     const file = this.sourceFile(clip);
-    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced]);
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced,isReadOnly]);
     const typing = this.settingsClip === clip && this.settingsState === this.editor.state
       && this.settings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if (typing) { this.renderPlayer(file, clip); return; }
@@ -1047,7 +1056,6 @@ export class AudioLanes {
     layer.value = clip.layer ?? 'music'; layer.addEventListener('change', () => { clip.layer = layer.value; this.commitUndoStep(); });
     timing.append(layer); this.settings.append(timing);
     const mixRow = node('div', 'h3ct-row h3ct-audio-mix-row');
-    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
     const clipDur = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
     const mixSpecs = [
       ['gain_db', 'Gain (dB)', model.AUDIO_GAIN_MIN_DB, model.AUDIO_GAIN_MAX_DB, '0.5', Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0],
@@ -1116,9 +1124,7 @@ export class AudioLanes {
       clearKfsBtn.title = 'Remove all volume keyframes from this audio clip';
       clearKfsBtn.setAttribute('aria-label', `Clear ${kfCount} volume keyframes`);
       clearKfsBtn.addEventListener('click', () => {
-        if (isReadOnly) return;
-        model.setAudioClipMix(clip, { volume_keyframes: [] });
-        this.commitUndoStep();
+        clearAudioClipKeyframes(this.editor, clip.slot, { onCommit: () => this.commitUndoStep() });
       });
       mixRow.append(clearKfsBtn);
     }

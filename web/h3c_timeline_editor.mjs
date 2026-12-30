@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=2a27baf76f14';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
 import * as videoLayers from './h3c_layers.mjs?v=63a367caf033';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=2d85a751532c';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=51511088abea';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=63a367caf033';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1382d5485b28';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=70a7d81fc47a';
@@ -36,7 +36,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=76f4c8ae83d3';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=695e46f7a195';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=382a5cfff291';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=413ee5ebacce';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=db8bbcf84b01';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';

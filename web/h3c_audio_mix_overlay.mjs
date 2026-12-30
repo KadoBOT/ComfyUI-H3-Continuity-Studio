@@ -1,5 +1,5 @@
 import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
-import {attachAccessibleSlider} from './h3c_accessible_handle.mjs?v=623d7a13445c';
+import {attachAccessibleSlider, closeHandleStepper} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -144,6 +144,7 @@ export function updateMixOverlay(
   }
   if (refs.gainBar) {
     const hasKfs = kfs.length > 0;
+    const wasHidden = refs.gainBar.hidden === true || refs.gainBar.dataset?.hasKeyframes === '1';
     if (refs.gainBar.style) {
       refs.gainBar.style.top = `clamp(12px, ${yPct.toFixed(2)}%, calc(100% - 12px))`;
     }
@@ -152,6 +153,7 @@ export function updateMixOverlay(
     if (hasKfs) {
       refs.gainBar.tabIndex = -1;
       refs.gainBar.setAttribute?.('aria-hidden', 'true');
+      if (!wasHidden) closeHandleStepper();
     } else {
       const sliderDisabled = refs.gainBar.getAttribute?.('aria-disabled') === 'true';
       refs.gainBar.tabIndex = sliderDisabled ? -1 : 0;
@@ -355,6 +357,7 @@ export function removeAudioClipKeyframe(editor, slot, index, { onCommit } = {}) 
   if (index < 0 || index >= live.volume_keyframes.length) return false;
   const next = live.volume_keyframes.filter((_, i) => i !== index).map((k) => ({ ...k }));
   model.setAudioClipMix(live, { volume_keyframes: next });
+  closeHandleStepper();
   if (onCommit) onCommit();
   else commitAudioMixEdit(editor);
   return true;
@@ -380,6 +383,7 @@ export function clearAudioClipKeyframes(editor, slot, { onCommit } = {}) {
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live || !Array.isArray(live.volume_keyframes) || live.volume_keyframes.length === 0) return false;
   model.setAudioClipMix(live, { volume_keyframes: [] });
+  closeHandleStepper();
   if (onCommit) onCommit();
   else commitAudioMixEdit(editor);
   return true;
@@ -416,8 +420,10 @@ export function startKeyframeDrag({
   const fullDur = Number.isFinite(Number(totalDurationSec)) && Number(totalDurationSec) > 0
     ? Math.max(segEnd, Number(totalDurationSec))
     : Math.max(segEnd, Number(clip.duration) || segDur);
-  const clipLimit = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0
-    ? Math.min(fullDur, Number(clip.duration))
+  const liveDur = Number(clip.duration);
+  if (Number.isFinite(liveDur) && liveDur > 0 && liveDur < segStart - 1e-6) return;
+  const clipLimit = Number.isFinite(liveDur) && liveDur > 0
+    ? Math.min(fullDur, liveDur)
     : fullDur;
   const maxT = Math.max(segStart, Math.min(segEnd, clipLimit));
   const beforeGain = Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0;
@@ -489,6 +495,8 @@ export function startAudioMixDrag({
   kind,
   clipEl,
   clipDuration,
+  segmentOffsetSec = 0,
+  totalDurationSec = null,
   isDisabled,
   getFallbackWidth,
   target,
@@ -507,6 +515,12 @@ export function startAudioMixDrag({
   const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0
     ? Number(clipDuration)
     : (Number(clip.duration) || 0);
+  const segStart = Math.max(0, Number.isFinite(Number(segmentOffsetSec)) ? Number(segmentOffsetSec) : 0);
+  const segEnd = segStart + dur;
+  const fullDur = Number.isFinite(Number(totalDurationSec)) && Number(totalDurationSec) > 0
+    ? Math.max(segEnd, Number(totalDurationSec))
+    : Math.max(segEnd, Number(clip.duration) || dur);
+  const overlayOpts = { segmentOffsetSec: segStart, totalDurationSec: fullDur };
   const beforeGain = Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0;
   const beforeFadeIn = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
   const beforeFadeOut = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
@@ -521,7 +535,7 @@ export function startAudioMixDrag({
   const clipWidth = Number.isFinite(rect.width) && rect.width > 4 ? rect.width : Math.max(20, fallbackWidth);
 
   const restore = () => {
-    updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, beforeFadeOut, beforeKfs);
+    updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, beforeFadeOut, beforeKfs, overlayOpts);
     onSyncInput?.(clip.slot, 'gain_db', beforeGain);
     onSyncInput?.(clip.slot, 'fade_in_sec', beforeFadeIn);
     onSyncInput?.(clip.slot, 'fade_out_sec', beforeFadeOut);
@@ -544,19 +558,19 @@ export function startAudioMixDrag({
         const deltaDb = -(dy / clipHeight) * (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB);
         const raw = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, beforeGain + deltaDb));
         nextGain = Math.round(raw * 2) / 2;
-        updateMixOverlay(clipEl, dur, nextGain, beforeFadeIn, beforeFadeOut, beforeKfs);
+        updateMixOverlay(clipEl, dur, nextGain, beforeFadeIn, beforeFadeOut, beforeKfs, overlayOpts);
         onSyncInput?.(clip.slot, 'gain_db', nextGain);
       } else if (kind === 'fade-in') {
         const deltaSec = (dx / clipWidth) * dur;
         const maxIn = Math.max(0, dur - beforeFadeOut);
         nextFadeIn = Math.max(0, Math.min(maxIn, Number((beforeFadeIn + deltaSec).toFixed(3))));
-        updateMixOverlay(clipEl, dur, beforeGain, nextFadeIn, beforeFadeOut, beforeKfs);
+        updateMixOverlay(clipEl, dur, beforeGain, nextFadeIn, beforeFadeOut, beforeKfs, overlayOpts);
         onSyncInput?.(clip.slot, 'fade_in_sec', nextFadeIn);
       } else if (kind === 'fade-out') {
         const deltaSec = (-dx / clipWidth) * dur;
         const maxOut = Math.max(0, dur - beforeFadeIn);
         nextFadeOut = Math.max(0, Math.min(maxOut, Number((beforeFadeOut + deltaSec).toFixed(3))));
-        updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, nextFadeOut, beforeKfs);
+        updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, nextFadeOut, beforeKfs, overlayOpts);
         onSyncInput?.(clip.slot, 'fade_out_sec', nextFadeOut);
       }
     },
@@ -601,6 +615,7 @@ export function attachAudioMixOverlay({
   segmentOffsetSec = 0,
   totalDurationSec = null,
   segmentIndex = 0,
+  touchesPrevSegment = false,
   handleKeyPrefix = 'audio',
   isDisabled,
   getClip,
@@ -657,8 +672,10 @@ export function attachAudioMixOverlay({
     const width = Number.isFinite(rect.width) && rect.width > 4 ? rect.width : Math.max(20, fallbackWidth);
     const left = Number.isFinite(rect.left) ? rect.left : 0;
     const relX = Number.isFinite(Number(event.clientX)) ? Math.max(0, Math.min(1, (event.clientX - left) / width)) : 0.5;
-    const clipLimit = Number.isFinite(Number(live.duration)) && Number(live.duration) > 0
-      ? Math.min(fullDur, Number(live.duration))
+    const liveDur = Number(live.duration);
+    if (Number.isFinite(liveDur) && liveDur > 0 && liveDur < segStart - 1e-6) return false;
+    const clipLimit = Number.isFinite(liveDur) && liveDur > 0
+      ? Math.min(fullDur, liveDur)
       : fullDur;
     const rawT = Math.max(0, Math.min(clipLimit, segStart + relX * segDur));
     const tSec = Math.max(0, Math.min(clipLimit, Number(rawT.toFixed(3))));
@@ -696,6 +713,8 @@ export function attachAudioMixOverlay({
       kind,
       clipEl,
       clipDuration,
+      segmentOffsetSec: segStart,
+      totalDurationSec: fullDur,
       isDisabled,
       getFallbackWidth,
       target: dragTarget ?? event.currentTarget,
@@ -807,7 +826,7 @@ export function attachAudioMixOverlay({
   for (let kfIdx = 0; kfIdx < volumeKeyframes.length; kfIdx += 1) {
     const kf = volumeKeyframes[kfIdx];
     const inSegment = kf.t_sec >= segStart - 1e-6 && kf.t_sec <= segEnd + 1e-6
-      && (segmentIndex === 0 || kf.t_sec > segStart + 1e-6);
+      && (!touchesPrevSegment || kf.t_sec > segStart + 1e-6);
     if (!inSegment) continue;
     const kfNode = createNode('div', 'h3ct-audio-kf-node');
     kfNode.dataset.audioSlot = slot;
@@ -819,6 +838,7 @@ export function attachAudioMixOverlay({
       if (!live || !Array.isArray(live.volume_keyframes) || kfIdx >= live.volume_keyframes.length) return;
       const next = live.volume_keyframes.filter((_, i) => i !== kfIdx).map((k) => ({ ...k }));
       model.setAudioClipMix(live, { volume_keyframes: next });
+      closeHandleStepper();
       onCommit?.();
     };
     kfNode.addEventListener('pointerdown', (event) => startKeyframeDrag({
