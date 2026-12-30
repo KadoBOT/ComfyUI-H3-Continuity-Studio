@@ -867,6 +867,102 @@ def load_current(project_id) -> dict | None:
         return _row_to_current_dict(row)
 
 
+def load_corpus_projects(
+    *,
+    folder: str | None = None,
+    project_ids: list[str] | tuple[str, ...] | None = None,
+) -> list[dict]:
+    """Load a batched snapshot of saved projects for corpus export in one SQLite read.
+
+    Exactly one of `folder` or `project_ids` must be provided:
+    - `folder`: returns active (non-trashed, non-archived) projects whose normalized folder
+      (falling back to `studio_db.DEFAULT_FOLDER`) matches `folder`, ordered by
+      `updated DESC, id ASC`. Any legacy projects missing a `library_meta` row are synced
+      first so they are never silently dropped.
+    - `project_ids`: validates and deduplicates IDs preserving input order, loading all
+      matching `revision > 0` rows in one connection and returning them in input order.
+    """
+    has_folder = folder is not None
+    has_ids = project_ids is not None
+    if has_folder and has_ids:
+        raise ValueError("Specify either folder or project_ids, not both.")
+    if not has_folder and not has_ids:
+        raise ValueError("Specify folder or project_ids.")
+
+    if has_folder:
+        if not isinstance(folder, str) or not folder.strip():
+            raise ValueError("folder must be a non-empty string.")
+        folder_norm = " ".join(folder.split())
+        folder_sql = """
+            SELECT p.id, p.title, p.sequence, p.revision,
+                   p.timeline_json, p.story_settings_json, p.updated
+            FROM projects p
+            LEFT JOIN library_meta m ON m.project_key = p.id
+            WHERE p.revision > 0
+              AND m.trashed_at IS NULL
+              AND COALESCE(m.archived, 0) = 0
+              AND COALESCE(NULLIF(TRIM(m.folder, ' ' || char(9) || char(10) || char(13)), ''), ?) = ?
+            ORDER BY p.updated DESC, p.id ASC
+        """
+        with LOCK:
+            missing_ids: list[str] = []
+            with studio_db.connect() as db:
+                missing_rows = db.execute(
+                    """
+                    SELECT p.id
+                    FROM projects p
+                    LEFT JOIN library_meta m ON m.project_key = p.id
+                    WHERE p.revision > 0 AND m.project_key IS NULL
+                    """
+                ).fetchall()
+                if missing_rows:
+                    missing_ids = [row["id"] for row in missing_rows]
+                else:
+                    rows = db.execute(
+                        folder_sql, (studio_db.DEFAULT_FOLDER, folder_norm)
+                    ).fetchall()
+            if missing_ids:
+                with studio_db.transaction() as tx:
+                    for pid in missing_ids:
+                        sync_project_index(pid, db=tx)
+                    rows = tx.execute(
+                        folder_sql, (studio_db.DEFAULT_FOLDER, folder_norm)
+                    ).fetchall()
+        return [_row_to_current_dict(row) for row in rows]
+
+    if not isinstance(project_ids, (list, tuple)):
+        raise ValueError("project_ids must be a list or tuple of project IDs.")
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+    for raw_pid in project_ids:
+        pid = _validate_id(raw_pid, "project_id")
+        if pid not in seen:
+            seen.add(pid)
+            unique_ids.append(pid)
+    if not unique_ids:
+        return []
+
+    rows_by_id: dict[str, object] = {}
+    with LOCK, studio_db.connect() as db:
+        chunk_size = 400
+        for idx in range(0, len(unique_ids), chunk_size):
+            chunk = unique_ids[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            fetched = db.execute(
+                f"""
+                SELECT id, title, sequence, revision,
+                       timeline_json, story_settings_json, updated
+                FROM projects
+                WHERE id IN ({placeholders}) AND revision > 0
+                """,
+                chunk,
+            ).fetchall()
+            for row in fetched:
+                rows_by_id[row["id"]] = row
+
+    return [_row_to_current_dict(rows_by_id[pid]) for pid in unique_ids if pid in rows_by_id]
+
+
 def load_current_meta(project_id) -> dict | None:
     """Load lightweight metadata + disk_sig for a project, or None."""
     pid = _validate_id(project_id, "project_id")

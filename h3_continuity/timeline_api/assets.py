@@ -195,8 +195,7 @@ class Assets:
                                          + (['reference_replacement'] if set(record['kinds']) & {'picture', 'audio', 'video'} else [])),
                 "download_url": "/h3c/api/v1/assets/" + record["id"] + "?download=1"}
 
-    def path(self, asset_id):
-        record = self.records.get_blob_record("asset", asset_id)
+    def _verify_original_path(self, record):
         path = contained(self.records.root, self.records.root / record["blob"])
         try:
             if cached_file_hash(path) != record["sha256"]:
@@ -205,11 +204,18 @@ class Assets:
             raise APIError("asset_missing", "Registered original bytes are unavailable.", status=422) from None
         return path
 
+    def path(self, asset_id):
+        record = self.records.get_blob_record("asset", asset_id)
+        return self._verify_original_path(record)
+
     def resolve(self, bindings, timeline, profile):
         grouped = {}
+        records = self.records.get_blob_records("asset", [asset["asset_id"] for asset in bindings])
         for asset in bindings:
-            record = self.records.get_blob_record("asset", asset["asset_id"])
-            self.path(asset["asset_id"])
+            record = records.get(asset["asset_id"])
+            if record is None:
+                raise APIError("not_found", "Asset or artifact was not found.", status=404)
+            self._verify_original_path(record)
             for requested in asset["bindings"]:
                 kind = requested["kind"]
                 role = ROLES.get(kind)
