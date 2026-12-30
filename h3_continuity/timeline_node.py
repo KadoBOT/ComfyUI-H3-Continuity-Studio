@@ -3249,6 +3249,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     range_boxes = set()
     range_spliced = []
     range_replaced = []
+    build_request_key = None
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -3327,6 +3328,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
                     return {"ok": False, "error": " ".join(waiting)}
+            build_request_key = continuity._begin_video_build_request(folder)
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
@@ -3424,6 +3426,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+    finally:
+        continuity._end_video_build_request(build_request_key)
 
 
 def _invalidate_disk_bytes_cache(folder):
@@ -6345,6 +6349,7 @@ class H3C_Timeline(io.ComfyNode):
         incoming_video_intact = cont.incoming_video_intact
         incoming_audio_intact = cont.incoming_audio_intact
         carried_from = cont.carried_from
+        audio_carried_from = cont.audio_carried_from
         audio_pin = cont.audio_pin
         overlap_source = cont.overlap_source
         overlap_meta = cont.overlap_meta
@@ -6375,6 +6380,7 @@ class H3C_Timeline(io.ComfyNode):
                 incoming_video_intact = False
                 incoming_audio_intact = False
                 carried_from = None
+                audio_carried_from = None
                 audio_pin = None
                 overlap_source = None
                 overlap_meta = None
@@ -6556,6 +6562,7 @@ class H3C_Timeline(io.ComfyNode):
                     "context_frames": out_ctx,
                     "carried_audio": bool(out_ctx > 0 and incoming_audio_intact),
                     "carried_from": carried_from,
+                    "audio_carried_from": audio_carried_from,
                     "audio_pin": copy.deepcopy(audio_pin) if audio_pin is not None else None,
                     "overlap_source": overlap_source,
                     "overlap_meta": copy.deepcopy(overlap_meta) if isinstance(overlap_meta, dict) else None,

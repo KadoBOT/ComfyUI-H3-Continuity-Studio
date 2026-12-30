@@ -855,6 +855,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             incoming_video_intact=True,
             incoming_audio_intact=False,
             carried_from=None,
+            audio_carried_from=None,
             audio_pin=None,
             overlap_source=None,
             overlap_meta=None,
