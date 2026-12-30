@@ -227,14 +227,14 @@ Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
 
 ## H3 Export Continuous Latent
 
-Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.mp4` without modifying `manifest.json` or saved takes.
+Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.<ext>` without modifying `manifest.json` or saved takes.
 
 | Input | Type | Notes |
 | --- | --- | --- |
 | `name` | string | Sequence folder under `output/h3_sequences` (default `"timeline"`). |
 | `vae` | VAE | MiniMax H3 Video VAE. |
 | `audio_vae` | VAE, optional | MiniMax H3 Audio VAE. Unconnected reuses saved segment waveforms (skipping `film_std5` to avoid double normalization). |
-| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`H.264` or `HEVC`). |
+| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`auto` default — follows `profile`, or `H.264` when `profile` is `auto`; or explicit `H.264`, `HEVC`, `ProRes 422`, `ProRes 422 HQ`, `DNxHR`, or `FFV1`). |
 | `audio_normalize` | combo | `raw` (default, matches `H3C_ContextAVDecode`) or `film_std5` (single film-wide `max(1, std * 5)`). |
 | `first_segment`, `last_segment` | int, optional | Inclusive segment range (`last_segment = 0` exports through the last saved segment). |
 | `output_suffix` | string, optional | Sanitized filename suffix inside the sequence folder (default `"_continuous"`). |
@@ -244,6 +244,15 @@ Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLa
 | `vae_calibrator_strength` | float, advanced | `0.0`–`1.0` step `0.05`, default `0.0` (deprecated, ignored: VAE calibration now runs strictly at encode time via `H3C_Timeline` chain settings; kept for saved workflow compatibility). |
 | `vae_streaming`, `vae_chunk_frames`, `vae_halo_frames`, `vae_overlap_frames` | combo, int, advanced | Phase-0 causal 3D-VAE overlap-add streaming mode (`auto` default, `overlap_add`, `off`), window (`73`), warm-up halo (`17`), and Hann overlap (`17`). |
 | `seam_continuity` | float, advanced | `0.0` = raw stitched latents; `0.05`–`1.0` = phase-matched seam micro-feather and low-frequency chromatic continuity across stitched scene boundaries. |
+| `profile` | combo, advanced | Delivery profile preset (`auto`, `h264_mp4`, `hevc_mp4`, `prores_422_mov`, `prores_422_hq_mov`, `dnxhr_mov`, `ffv1_mkv`). |
+| `video_bitrate`, `audio_bitrate` | int, advanced | Target video / audio bitrates in bits/sec (`0` = auto / codec default). |
+| `loudness_preset`, `loudness_target_lufs` | combo, float, advanced | ITU-R BS.1770-4 loudness mastering (`off`, `streaming_14`, `podcast_16`, `broadcast_24`, or `custom` with `-36` to `-5` LUFS; `0.0` = unused). |
+| `audio_routing`, `generated_gain_db`, `soundtrack_gain_db`, `audio_clip_protection` | combo, float, bool, advanced | Audio bus routing (`replace`, `mix`, `generated_only`), per-bus dB gains (`-60` to `+24`), and soft-knee peak limiting. |
+| `export_stems`, `stem_format` | bool, combo, advanced | Export aligned lossless audio stems (`wav` or `flac`) alongside the continuous movie. |
+| `export_subtitles`, `subtitle_format`, `subtitle_source`, `subtitle_include_speakers`, `burn_in_captions` | bool, combo, advanced | Paired `.srt`/`.vtt` sidecar export and streaming per-frame Pillow caption burn-in when a timeline is supplied. |
+| `in_frame`, `out_frame` | int, advanced | Frame-accurate `[in_frame, out_frame)` range export (`-1` = full sequence). |
+
+When triggered from Studio with a timeline containing clip `speed` or `reverse` edits, preflight warns that retiming is ignored by raw latent decoding and continuous export fails closed unless `allow_ignored_edits=True` is explicitly confirmed.
 
 Outputs: `video_path` (`STRING`), `info` (`STRING`). See [Long continuing chains](../continuity/long-chains.md#continuous-latent-export-halo-av-decode).
 
