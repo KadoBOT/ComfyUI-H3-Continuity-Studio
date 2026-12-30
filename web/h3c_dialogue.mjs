@@ -7,7 +7,7 @@ import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df6
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
-import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=50e064a26f61';
+import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=c90a9c26fbff';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;

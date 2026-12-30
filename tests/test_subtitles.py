@@ -1521,6 +1521,8 @@ class SubtitleImportAndRoundTripTest(unittest.TestCase):
             "<v" + ("." * 100) + "! Hello",
             "<v" + (" " * 50000),
             ("<v " * 10000) + "Hello",
+            ("<v." * 10000) + "Hello",
+            ("<i." * 10000) + "Hello",
         ):
             vtt_evil = f"WEBVTT\n\n00:00.000 --> 00:01.000\n{vtt_payload}\n"
             t0 = time.monotonic()

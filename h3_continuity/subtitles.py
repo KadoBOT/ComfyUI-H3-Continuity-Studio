@@ -1010,9 +1010,9 @@ _TS_RE = re.compile(
     r"^(?P<neg>-)?(?:(?P<h>[0-9]+):)?(?P<m>[0-9]{1,2}):(?P<s>[0-9]{1,2})(?P<sep>[,.])(?P<ms>[0-9]{1,3})$"
 )
 _SRT_INDEX_RE = re.compile(r"^[0-9]+$")
-_VTT_VOICE_OPEN_RE = re.compile(r"<v(?:\.[^.>\s]+)*[ \t]+([^\s<>\n][^<>\n]*)>", re.IGNORECASE)
+_VTT_VOICE_OPEN_RE = re.compile(r"<v(?:\.[^.<>\s]+)*[ \t]+([^\s<>\n][^<>\n]*)>", re.IGNORECASE)
 _VTT_INLINE_TAG_RE = re.compile(
-    r"</?(?:v|c|i|b|u|ruby|rt|lang|font)(?:\.[^.>\s]*)*(?:\s[^<>]*)?>|<[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\.[0-9]{1,3}>",
+    r"</?(?:v|c|i|b|u|ruby|rt|lang|font)(?:\.[^.<>\s]*)*(?:\s[^<>]*)?>|<[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\.[0-9]{1,3}>",
     re.IGNORECASE,
 )
 _SRT_INLINE_TAG_RE = re.compile(r"</?(?:i|b|u|font)(?:\s[^<>]*)?>", re.IGNORECASE)

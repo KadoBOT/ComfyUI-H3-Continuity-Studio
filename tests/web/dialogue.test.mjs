@@ -352,6 +352,8 @@ test('VTT parser resists ReDoS, gates <v> speaker on extractSpeakers, unescapes 
     `<v${'.'.repeat(100)}! Hello`,
     `<v${' '.repeat(50000)}`,
     `${'<v '.repeat(10000)}Hello`,
+    `${'<v.'.repeat(10000)}Hello`,
+    `${'<i.'.repeat(10000)}Hello`,
   ]) {
     const t0 = Date.now();
     const evilCues = timedText.parseVtt(`WEBVTT\n\n00:00.000 --> 00:01.000\n${payload}\n`);
