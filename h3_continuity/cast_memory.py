@@ -21,9 +21,58 @@ def check(timeline):
             raise ValueError(f"H3 Timeline: box {number}'s schedule must list entity ids and give a place id or null.")
 
 
-def _video_budget(timeline, index):
+def window_budget(timeline, index):
+    """Remaining Cast memory window budget for box `index`: MAX_WINDOWS minus its external/RefMods videos."""
     slots = rules.box_slots(timeline, index)
     return max(0, MAX_WINDOWS - len(slots.video_inputs) - sum(ref["kind"] == "video" for ref in slots.refmods))
+
+
+def allows_predecessor_continuity(timeline, index):
+    """Whether Cast box `index` allows predecessor cut continuity: true only when `new_scene` is false and a previous
+    box exists on the track, and either Cast falls back to scene mode (no bible or no schedule), neither side schedules
+    a place, or both boxes share the same resolved `place` id."""
+    box = timeline.boxes[index]
+    if box.new_scene:
+        return False
+    before = rules.previous_index(timeline, index, False)
+    if before is None:
+        return False
+    schedule = _saved(timeline, index)["schedule"]
+    if not timeline.bible or schedule is None:
+        return True
+    previous = _saved(timeline, before)["schedule"]
+    place_id = schedule.get("place")
+    if place_id is None:
+        return previous is None or previous.get("place") is None
+    if not any(entity["id"] == place_id for entity in timeline.bible.get("entities", [])):
+        return False
+    return previous is not None and previous.get("place") == place_id
+
+
+def matches_place(timeline, index, src_idx, frame):
+    """Whether `(src_idx, frame)` shows box `index`'s resolved scheduled place in its current look, either because
+    `src_idx` is scheduled at that place or because `(src_idx, frame)` is that place's resolved moment/pin."""
+    if src_idx < 0 or src_idx >= len(timeline.boxes):
+        return False
+    schedule = _saved(timeline, index)["schedule"]
+    if not timeline.bible or schedule is None:
+        return False
+    place_id = schedule.get("place")
+    if place_id is None:
+        return False
+    place = next((entity for entity in timeline.bible.get("entities", []) if entity["id"] == place_id), None)
+    if place is None:
+        return False
+    ids = [item.id for item in timeline.boxes]
+    position = {box_id: number for number, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(timeline)
+    look = story_bible.look_at(place, ids, index, position=position, scope=scope)
+    start = position[place["looks"][look - 1]["from"]] if look else None
+    src_schedule = _saved(timeline, src_idx)["schedule"]
+    if src_schedule is not None and src_schedule.get("place") == place_id and not _before_start(timeline, src_idx, start):
+        return True
+    moment = _moment(timeline, index, place, ids, position, _place_box, scope)
+    return moment is not None and moment[:2] == (src_idx, frame)
 
 
 def windows(timeline, index):
@@ -32,12 +81,12 @@ def windows(timeline, index):
     At most 3 less the box's external/RefMods videos, reserving a slot for the moment before a same-scene cut;
     Same scene's windows without a bible or a schedule (or empty on a `new_scene`)."""
     box, schedule = timeline.boxes[index], _saved(timeline, index)["schedule"]
-    budget = _video_budget(timeline, index)
+    budget = window_budget(timeline, index)
     if budget <= 0:
         return []
     before = rules.previous_index(timeline, index, False)
-    same_scene_cut = before is not None and box.cut and not box.new_scene
-    before_window = (before, _near_end(timeline, before), "the moment before this cut") if same_scene_cut else None
+    allow_prev = allows_predecessor_continuity(timeline, index)
+    before_window = (before, _near_end(timeline, before), "the moment before this cut") if (allow_prev and box.cut) else None
     if not timeline.bible or schedule is None:
         if box.new_scene:
             return []
@@ -58,8 +107,7 @@ def windows(timeline, index):
                 found.append(_moment(timeline, index, entity, ids, position, _character_box, scope))
     if not box.new_scene:
         place = by_id.get(schedule.get("place"))
-        previous = _saved(timeline, before)["schedule"] if before is not None else None
-        at_place = place is not None and previous is not None and previous.get("place") == place["id"]
+        at_place = place is not None and allow_prev
         if place is not None and not (at_place and not box.cut):
             found.append(_moment(timeline, index, place, ids, position, _place_box, scope))
         if before_window is not None:

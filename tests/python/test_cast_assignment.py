@@ -731,4 +731,255 @@ class CastTrackScopingAndPropsTest(unittest.TestCase):
         )
 
 
+class CastPlaceGuardAndBudgetTest(unittest.TestCase):
+    def _base_bible(self):
+        return {
+            'entities': [
+                {'id': 'e1', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': 'Mara in coat',
+                 'looks': [], 'pins': [{'box': 'a', 'frame': 12}]},
+                {'id': 'e2', 'kind': 'character', 'name': 'Jon', 'pictures': [], 'description': 'Jon in sweater',
+                 'looks': [], 'pins': [{'box': 'a', 'frame': 20}]},
+                {'id': 'e3', 'kind': 'prop', 'name': 'Compass', 'pictures': [], 'description': 'Brass compass',
+                 'looks': [], 'pins': [{'box': 'a', 'frame': 28}]},
+                {'id': 'e4', 'kind': 'place', 'name': 'Room A', 'pictures': [], 'description': 'Warm study', 'looks': []},
+                {'id': 'e5', 'kind': 'place', 'name': 'Room B', 'pictures': [], 'description': 'Cold hall', 'looks': []},
+            ],
+        }
+
+    def test_cross_location_cast_cuts_silent_and_speaking_never_inject_previous_shot(self):
+        import json
+        from unittest import mock
+        from h3_continuity import cast_memory, store, timeline as rules, visual_memory
+
+        doc = {
+            'version': 1,
+            'prompt': '',
+            'bible': self._base_bible(),
+            'boxes': [
+                {
+                    'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Establishing Room B.',
+                    'schedule': {'entities': ['e1', 'e3'], 'place': 'e5'},
+                },
+                {
+                    'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Cut to Room A.',
+                    'schedule': {'entities': ['e1', 'e3'], 'place': 'e4'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+                {
+                    'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Silent cut back to Room B.',
+                    'schedule': {'entities': ['e1', 'e3'], 'place': 'e5'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+                {
+                    'id': 'd', 'frames': 48, 'exact': True, 'seed': 4, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Speaking cut to Room A. <d>Watch out.</d>',
+                    'schedule': {'entities': ['e1'], 'place': 'e4'},
+                    'cast': {'<Subject 1>': 'e1'},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # Box b (Room B -> Room A, silent, new_scene=False): no whole replay, no Room B tail
+        self.assertFalse(cast_memory.allows_predecessor_continuity(parsed, 1))
+        self.assertFalse(rules.replays_previous(parsed, 1))
+        self.assertEqual(
+            rules.memory_sources(parsed, 1),
+            [(0, 12, 'showing <Subject 1>'), (0, 28, 'showing Compass')],
+        )
+
+        # Box c (Room A -> Room B, silent, new_scene=False): carries Mara, Compass, and earlier Room B view (box 0), never Room A (box 1)
+        self.assertFalse(cast_memory.allows_predecessor_continuity(parsed, 2))
+        self.assertFalse(rules.replays_previous(parsed, 2))
+        self.assertEqual(
+            rules.memory_sources(parsed, 2),
+            [(0, 12, 'showing <Subject 1>'), (0, 28, 'showing Compass'), (0, 43, 'showing Room B')],
+        )
+
+        # Verify visual_memory.records + with_note never emit whole-shot replay wording on cross-location cut
+        entry_a = {
+            'index': 1, 'stem': store.stem(1), 'frames': 48, 'context_frames': 0,
+            'latent_width': 64, 'latent_height': 64, 'created': '2026-12-13T10:00:01',
+            'timeline': {'box': 'a', 'layout': 'layout_1'},
+        }
+        with mock.patch.object(store, 'has_segment_latents', return_value=True), \
+                mock.patch.object(store, 'latent_stamp', return_value=[1, 1]):
+            recs = visual_memory.records(parsed, 2, '', {1: entry_a}, lambda idx, e: True)
+        self.assertTrue(all(not rec.get('whole', False) for rec in recs))
+        note = visual_memory.with_note('[Shot 1] Mara enters Room B.', recs, first_video=1, cast=True)
+        self.assertNotIn('Use these videos for reference generation of this new shot.', note)
+        self.assertNotIn('Do not retain the reference camera', note)
+
+        # Box d (Room B -> Room A, speaking, new_scene=False): carries Mara + earlier Room A view (box 1), never Room B tail (box 2)
+        self.assertFalse(cast_memory.allows_predecessor_continuity(parsed, 3))
+        self.assertFalse(rules.replays_previous(parsed, 3))
+        self.assertEqual(
+            rules.memory_sources(parsed, 3),
+            [(0, 12, 'showing <Subject 1>'), (1, 43, 'showing Room A')],
+        )
+
+    def test_same_place_silent_and_speaking_cast_cuts_enforce_budget(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        def make_doc(prompt, refmod_count):
+            refmods = [
+                {'slot': f'image{i}', 'kind': 'video', 'name': f'vid{i}', 'strength': 1.0}
+                for i in range(1, refmod_count + 1)
+            ]
+            tags = ' '.join(f'@image{i}' for i in range(1, refmod_count + 1))
+            return {
+                'version': 1,
+                'prompt': '',
+                'refmods': refmods,
+                'bible': self._base_bible(),
+                'boxes': [
+                    {
+                        'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Opening in Room A.',
+                        'schedule': {'entities': ['e1', 'e2', 'e3'], 'place': 'e4'},
+                    },
+                    {
+                        'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                        'prompt': 'Mid-shot in Room A.',
+                        'schedule': {'entities': ['e1'], 'place': 'e4'},
+                    },
+                    {
+                        'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                        'prompt': f'{prompt} {tags}'.strip(),
+                        'schedule': {'entities': ['e1', 'e2', 'e3'], 'place': 'e4'},
+                        'cast': {'<Subject 1>': 'e1'},
+                    },
+                ],
+            }
+
+        # 0 video RefMods (budget = 3), same-place silent cut: prepends whole replay, drops prev-box dupes, caps at 3
+        p0 = rules.parse(json.dumps(make_doc('Close-up in Room A.', 0)))
+        self.assertTrue(cast_memory.allows_predecessor_continuity(p0, 2))
+        self.assertEqual(cast_memory.window_budget(p0, 2), 3)
+        self.assertTrue(rules.replays_previous(p0, 2))
+        wins0 = rules.memory_sources(p0, 2)
+        self.assertEqual(len(wins0), 3)
+        self.assertEqual(wins0[0], (1, 0, 'the previous shot before this cut'))
+        self.assertEqual(wins0[1:], [(0, 12, 'showing <Subject 1>'), (0, 20, 'showing Jon')])
+
+        # 2 video RefMods (budget = 1), same-place silent cut: keeps whole-shot replay within remaining budget 1
+        p2 = rules.parse(json.dumps(make_doc('Close-up in Room A.', 2)))
+        self.assertEqual(cast_memory.window_budget(p2, 2), 1)
+        self.assertTrue(rules.replays_previous(p2, 2))
+        self.assertEqual(rules.memory_sources(p2, 2), [(1, 0, 'the previous shot before this cut')])
+
+        # 3 video RefMods (budget = 0), same-place silent cut: zero windows and replays_previous is False
+        p3 = rules.parse(json.dumps(make_doc('Close-up in Room A.', 3)))
+        self.assertEqual(cast_memory.window_budget(p3, 2), 0)
+        self.assertFalse(rules.replays_previous(p3, 2))
+        self.assertEqual(rules.memory_sources(p3, 2), [])
+
+        # Speaking same-place cuts with 0, 2, and 3 video RefMods never overflow budget
+        for count, expected_len in [(0, 3), (2, 1), (3, 0)]:
+            ps = rules.parse(json.dumps(make_doc('Speaking in Room A. <d>Hi.</d>', count)))
+            self.assertFalse(rules.replays_previous(ps, 2))
+            wins = rules.memory_sources(ps, 2)
+            self.assertEqual(len(wins), expected_len)
+            self.assertLessEqual(len(wins), cast_memory.window_budget(ps, 2))
+
+    def test_cast_fallback_without_bible_or_schedule_preserves_cut_replay_and_budget(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        doc_no_bible = {
+            'version': 1,
+            'prompt': '',
+            'refmods': [
+                {'slot': 'image1', 'kind': 'video', 'name': 'v1', 'strength': 1.0},
+                {'slot': 'image2', 'kind': 'video', 'name': 'v2', 'strength': 1.0},
+                {'slot': 'image3', 'kind': 'video', 'name': 'v3', 'strength': 1.0},
+            ],
+            'boxes': [
+                {'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Shot 1.'},
+                {'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast', 'prompt': 'Shot 2.'},
+                {'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                 'prompt': 'Shot 3 @image1 @image2 @image3.'},
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc_no_bible))
+        self.assertTrue(cast_memory.allows_predecessor_continuity(parsed, 1))
+        self.assertTrue(rules.replays_previous(parsed, 1))
+        self.assertEqual(rules.memory_sources(parsed, 1), [(0, 0, 'the previous shot before this cut')])
+
+        # Budget 0 still disables replay even in fallback mode
+        self.assertEqual(cast_memory.window_budget(parsed, 2), 0)
+        self.assertFalse(rules.replays_previous(parsed, 2))
+        self.assertEqual(rules.memory_sources(parsed, 2), [])
+
+    def test_cast_window_budget_subtracts_external_video_and_video_audio_slots(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        bible = {
+            'entities': [
+                {'id': 'e1', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': 'Mara', 'looks': [],
+                 'pins': [{'box': 'a', 'frame': 12}]},
+                {'id': 'e2', 'kind': 'character', 'name': 'Jon', 'pictures': [], 'description': 'Jon', 'looks': [],
+                 'pins': [{'box': 'a', 'frame': 20}]},
+                {'id': 'e3', 'kind': 'place', 'name': 'Room A', 'pictures': [], 'description': 'Warm study', 'looks': []},
+            ],
+        }
+
+        def make_doc(prompt, refmod_count=0):
+            refmods = [
+                {'slot': f'image{i + 1}', 'kind': 'video', 'name': f'vid{i + 1}', 'strength': 1.0}
+                for i in range(refmod_count)
+            ]
+            refmod_tags = ' '.join(f'@image{i + 1}' for i in range(refmod_count))
+            return {
+                'version': 1,
+                'prompt': '',
+                'refmods': refmods,
+                'bible': bible,
+                'boxes': [
+                    {'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Opening in Room A.',
+                     'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'}},
+                    {'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                     'prompt': 'Mid-shot in Room A.', 'schedule': {'entities': ['e1'], 'place': 'e3'}},
+                    {'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                     'prompt': f'{prompt} {refmod_tags}'.strip(),
+                     'cast': {'<Subject 1>': 'e1'},
+                     'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'}},
+                ],
+            }
+
+        # 3 external @videoN mentions -> budget 0
+        p3v = rules.parse(json.dumps(make_doc('Close-up @video1 @video2 @video3.')))
+        self.assertEqual(cast_memory.window_budget(p3v, 2), 0)
+        self.assertFalse(rules.replays_previous(p3v, 2))
+        self.assertEqual(rules.memory_sources(p3v, 2), [])
+
+        # 2 video RefMods + @video_audio1 -> budget 0
+        p2r1va = rules.parse(json.dumps(make_doc('Close-up @video_audio1.', refmod_count=2)))
+        self.assertEqual(cast_memory.window_budget(p2r1va, 2), 0)
+        self.assertFalse(rules.replays_previous(p2r1va, 2))
+        self.assertEqual(rules.memory_sources(p2r1va, 2), [])
+
+        # @video1 + @video_audio1 share one external video slot -> budget 2
+        p_dedup = rules.parse(json.dumps(make_doc('Close-up @video1 @video_audio1.')))
+        self.assertEqual(cast_memory.window_budget(p_dedup, 2), 2)
+        self.assertTrue(rules.replays_previous(p_dedup, 2))
+        self.assertEqual(rules.memory_sources(p_dedup, 2), [
+            (1, 0, 'the previous shot before this cut'),
+            (0, 12, 'showing <Subject 1>'),
+        ])
+
+        # 1 video RefMod + @video_audio1 -> budget 1
+        p1r1va = rules.parse(json.dumps(make_doc('Close-up @video_audio1.', refmod_count=1)))
+        self.assertEqual(cast_memory.window_budget(p1r1va, 2), 1)
+        self.assertTrue(rules.replays_previous(p1r1va, 2))
+        self.assertEqual(rules.memory_sources(p1r1va, 2), [
+            (1, 0, 'the previous shot before this cut'),
+        ])
+
+
+
+
 
