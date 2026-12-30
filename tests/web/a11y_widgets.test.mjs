@@ -41,7 +41,7 @@ globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
 globalThis.innerWidth ??= 1440;
 globalThis.innerHeight ??= 900;
 
-const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup, bindSelectableGroup} = await import('../../web/h3c_a11y.mjs');
+const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup, bindSelectableGroup, bindLabeledControl} = await import('../../web/h3c_a11y.mjs');
 const {fillPicturePicker} = await import('../../web/h3c_reference_pictures.mjs');
 const {ReferenceReplacements} = await import('../../web/h3c_reference_replacements.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
@@ -911,3 +911,141 @@ test('SceneMapSection editButton moves focus into opened SceneMapPage without bl
   section.editButton.dispatchEvent({type: 'click', detail: 0, bubbles: true, currentTarget: section.editButton, preventDefault() {}});
   assert.equal(document.activeElement, section.editButton);
 });
+
+test('bindLabeledControl removes conflicting aria-label, links unwrapped labels via for/id, and syncs aria-description/aria-describedby without wrapper mutations', () => {
+  // 1. Wrapped control: strips manual aria-label, preserves wrapper DOM, attaches aria-description
+  const wrappedLabel = document.createElement('label');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.setAttribute('aria-label', 'Preserve audio pitch');
+  const span = document.createElement('span');
+  span.textContent = 'Preserve pitch';
+  wrappedLabel.append(checkbox, span);
+
+  const childCountBefore = wrappedLabel.childNodes.length;
+  const wrappedHandle = bindLabeledControl({
+    label: wrappedLabel,
+    control: checkbox,
+    description: 'Keep original audio pitch with FFmpeg atempo',
+  });
+  assert.equal(checkbox.getAttribute('aria-label'), null);
+  assert.equal(checkbox.getAttribute('aria-description'), 'Keep original audio pitch with FFmpeg atempo');
+  assert.equal(wrappedLabel.getAttribute('for'), null, 'wrapped control does not need explicit for/id');
+  assert.equal(wrappedLabel.childNodes.length, childCountBefore, 'must not mutate wrapper DOM');
+
+  // Re-applying a stray aria-label and calling sync() clears it and updates description
+  checkbox.setAttribute('aria-label', 'Mismatched override');
+  wrappedHandle.sync({description: 'Updated audio pitch hint'});
+  assert.equal(checkbox.getAttribute('aria-label'), null);
+  assert.equal(checkbox.getAttribute('aria-description'), 'Updated audio pitch hint');
+  wrappedHandle.sync({description: ''});
+  assert.equal(checkbox.getAttribute('aria-description'), null);
+
+  // 2. Unwrapped label + control: links via id/for and supports describedBy elements + IDs
+  const externalLabel = document.createElement('label');
+  externalLabel.textContent = 'Description (optional)';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.setAttribute('aria-label', 'Preset description');
+  const hintNode = document.createElement('span');
+  hintNode.textContent = 'Shown in preset menu';
+
+  const extHandle = bindLabeledControl({
+    label: externalLabel,
+    control: input,
+    describedBy: [hintNode, 'extra-hint'],
+    idPrefix: 'preset-desc',
+  });
+  assert.equal(input.getAttribute('aria-label'), null);
+  assert.ok(input.id.startsWith('preset-desc-'));
+  assert.equal(externalLabel.getAttribute('for'), input.id);
+  assert.equal(externalLabel.htmlFor, input.id);
+  assert.ok(hintNode.id.startsWith('preset-desc-desc-'));
+  assert.equal(input.getAttribute('aria-describedby'), `${hintNode.id} extra-hint`);
+
+  extHandle.sync({describedBy: []});
+  assert.equal(input.getAttribute('aria-describedby'), null);
+
+  // 3. Merging ownedDescribedBy preserves pre-existing validation/external hints
+  const validatedInput = document.createElement('input');
+  validatedInput.type = 'text';
+  validatedInput.setAttribute('aria-describedby', 'ext-validation-err');
+  const validatedLabel = document.createElement('label');
+  validatedLabel.append(Object.assign(document.createElement('span'), {textContent: 'Clip name'}), validatedInput);
+  const ownedHint = document.createElement('span');
+  ownedHint.textContent = 'Shown on timeline';
+
+  const validatedHandle = bindLabeledControl({
+    label: validatedLabel,
+    control: validatedInput,
+    describedBy: [ownedHint, 'extra-hint'],
+    idPrefix: 'clip-name',
+  });
+  assert.equal(validatedInput.getAttribute('aria-describedby'), `ext-validation-err ${ownedHint.id} extra-hint`);
+  validatedHandle.sync({describedBy: ['only-new-hint']});
+  assert.equal(validatedInput.getAttribute('aria-describedby'), 'ext-validation-err only-new-hint');
+  validatedHandle.sync({describedBy: []});
+  assert.equal(
+    validatedInput.getAttribute('aria-describedby'),
+    'ext-validation-err',
+    'clearing owned describedBy must preserve pre-existing external/validation IDs',
+  );
+
+  // 4. Empty <label> wrapper (excluding nested control subtrees) must NOT strip aria-label (WCAG 4.1.2)
+  const emptyLabel = document.createElement('label');
+  const wrappedSelect = document.createElement('select');
+  wrappedSelect.setAttribute('aria-label', 'Fallback select name');
+  const opt = document.createElement('option');
+  opt.textContent = 'Option A';
+  wrappedSelect.append(opt);
+  emptyLabel.append(wrappedSelect);
+  bindLabeledControl({label: emptyLabel, control: wrappedSelect});
+  assert.equal(
+    wrappedSelect.getAttribute('aria-label'),
+    'Fallback select name',
+    'empty <label> wrapper must keep aria-label so control is not left unnamed',
+  );
+
+  // 5. Non-<label> element with text wires aria-labelledby (merging pre-existing IDs) and never sets htmlFor;
+  //    empty non-<label> leaves aria-label intact
+  const spanLabel = document.createElement('span');
+  spanLabel.textContent = 'Custom heading';
+  const spanControl = document.createElement('input');
+  spanControl.type = 'text';
+  spanControl.setAttribute('aria-label', 'Old override');
+  spanControl.setAttribute('aria-labelledby', 'ext-prefix-id');
+  const spanHandle = bindLabeledControl({
+    label: spanLabel,
+    control: spanControl,
+    idPrefix: 'span-field',
+  });
+  assert.ok(spanLabel.id.startsWith('span-field-label-'));
+  assert.equal(spanLabel.getAttribute('for'), null, 'non-<label> must not receive htmlFor/for');
+  assert.equal(spanControl.getAttribute('aria-labelledby'), `ext-prefix-id ${spanLabel.id}`);
+  assert.equal(spanControl.getAttribute('aria-label'), null);
+
+  // Switching to a native <label> cleans up owned aria-labelledby while preserving ext-prefix-id,
+  // and persists currentLabel across subsequent sync({description}) calls
+  const newNativeLabel = document.createElement('label');
+  newNativeLabel.textContent = 'Rebound native label';
+  spanHandle.sync({label: newNativeLabel});
+  assert.equal(spanControl.getAttribute('aria-labelledby'), 'ext-prefix-id');
+  assert.equal(newNativeLabel.getAttribute('for'), spanControl.id);
+
+  // sync(null) must not throw, and sync({description}) retains newNativeLabel
+  assert.doesNotThrow(() => spanHandle.sync(null));
+  spanControl.setAttribute('aria-label', 'Stray override');
+  spanHandle.sync({description: 'Persisted label check'});
+  assert.equal(spanControl.getAttribute('aria-label'), null, 'persisted currentLabel must remain active across sync({description})');
+  assert.equal(spanControl.getAttribute('aria-description'), 'Persisted label check');
+  assert.equal(newNativeLabel.getAttribute('for'), spanControl.id);
+
+  // Empty non-<label> preserves aria-label
+  const emptySpan = document.createElement('span');
+  const unnamedInput = document.createElement('input');
+  unnamedInput.setAttribute('aria-label', 'Keep me');
+  bindLabeledControl({label: emptySpan, control: unnamedInput});
+  assert.equal(unnamedInput.getAttribute('aria-label'), 'Keep me');
+  assert.equal(unnamedInput.getAttribute('aria-labelledby'), null);
+});
+

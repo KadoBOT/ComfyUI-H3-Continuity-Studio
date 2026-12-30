@@ -2,7 +2,7 @@
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
