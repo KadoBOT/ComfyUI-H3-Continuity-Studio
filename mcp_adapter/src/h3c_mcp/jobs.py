@@ -574,6 +574,10 @@ class NativeJobs:
                 affected_replacements=bp.get('affected_replacements') or [],
                 skip_outdated_blocked=bp.get('skip_outdated_blocked') or {'blocked': False, 'blockers': []},
             )
+            if 'preflight_warnings' in bp:
+                batch_plan_summary['preflight_warnings'] = bp.get('preflight_warnings') or []
+            if 'preflight_summary' in bp:
+                batch_plan_summary['preflight_summary'] = bp.get('preflight_summary')
             if rerender_all:
                 batch_plan_summary['rendered_count'] = len(bp.get('rendered_items') or [])
         else:

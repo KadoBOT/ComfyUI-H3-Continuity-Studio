@@ -1057,6 +1057,56 @@ def _picks(start, count, source_rate, rate, begin):
             for number in range(wanted)], end
 
 
+_BT709_KR = 0.2126
+_BT709_KG = 0.7152
+_BT709_KB = 0.0722
+_BT709_U_SCALE = 2.0 * (1.0 - _BT709_KB)  # 1.8556
+_BT709_V_SCALE = 2.0 * (1.0 - _BT709_KR)  # 1.5748
+_BT709_G_U = (_BT709_KB * _BT709_U_SCALE) / _BT709_KG  # 0.18732427...
+_BT709_G_V = (_BT709_KR * _BT709_V_SCALE) / _BT709_KG  # 0.46812427...
+
+
+def _yuv420p_bt709_to_rgb(frame):
+    """Exact float32 BT.709 limited-range YUV420p -> sRGB [0, 1] avoiding libswscale floor-truncation bias."""
+    h, w = frame.height, frame.width
+    y = np.asarray(frame.planes[0], dtype=np.uint8).reshape(h, frame.planes[0].line_size)[:, :w].astype(np.float32)
+    u = np.asarray(frame.planes[1], dtype=np.uint8).reshape(h // 2, frame.planes[1].line_size)[:, :w // 2].astype(np.float32)
+    v = np.asarray(frame.planes[2], dtype=np.uint8).reshape(h // 2, frame.planes[2].line_size)[:, :w // 2].astype(np.float32)
+    u_up = np.repeat(np.repeat(u, 2, axis=0), 2, axis=1)
+    v_up = np.repeat(np.repeat(v, 2, axis=0), 2, axis=1)
+    yn = (y - np.float32(16.0)) * np.float32(1.0 / 219.0)
+    un = (u_up - np.float32(128.0)) * np.float32(1.0 / 224.0)
+    vn = (v_up - np.float32(128.0)) * np.float32(1.0 / 224.0)
+    r = yn + np.float32(_BT709_V_SCALE) * vn
+    g = yn - np.float32(_BT709_G_U) * un - np.float32(_BT709_G_V) * vn
+    b = yn + np.float32(_BT709_U_SCALE) * un
+    return np.clip(np.stack((r, g, b), axis=-1), 0.0, 1.0)
+
+
+def _rgb_to_yuv420p_bt709_frame(rgb, width, height, target_space):
+    """Exact float32 sRGB [0, 1] -> BT.709 limited-range YUV420p PyAV frame matching `_yuv420p_bt709_to_rgb`."""
+    arr = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
+    r, g, b = arr[..., 0], arr[..., 1], arr[..., 2]
+    y_lin = np.float32(_BT709_KR) * r + np.float32(_BT709_KG) * g + np.float32(_BT709_KB) * b
+    y_u8 = np.clip(np.rint(np.float32(16.0) + np.float32(219.0) * y_lin), 16.0, 235.0).astype(np.uint8)
+    r2 = r.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    g2 = g.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    b2 = b.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    y2 = np.float32(_BT709_KR) * r2 + np.float32(_BT709_KG) * g2 + np.float32(_BT709_KB) * b2
+    u_u8 = np.clip(
+        np.rint(np.float32(128.0) + np.float32(224.0 / _BT709_U_SCALE) * (b2 - y2)), 16.0, 240.0
+    ).astype(np.uint8)
+    v_u8 = np.clip(
+        np.rint(np.float32(128.0) + np.float32(224.0 / _BT709_V_SCALE) * (r2 - y2)), 16.0, 240.0
+    ).astype(np.uint8)
+    frame = av.VideoFrame(width, height, "yuv420p")
+    for plane, data in zip(frame.planes, (y_u8, u_u8, v_u8)):
+        buf = np.frombuffer(plane, dtype=np.uint8).reshape(data.shape[0], plane.line_size)
+        buf[:, :data.shape[1]] = data
+    set_video_color_properties(frame, target_space)
+    return frame
+
+
 def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
     """Decode PyAV `frame` into float32 [H, W, 3] in [0, 1] in `target_space` at `(width, height)`."""
     hdr_src = source_space in color_mod.HDR_SPACES
@@ -1069,6 +1119,25 @@ def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
                 rgb.permute(2, 0, 1).unsqueeze(0), size=(height, width), mode="bilinear", align_corners=False
             )[0].permute(1, 2, 0)
         return rgb.clamp(0.0, 1.0).numpy()
+    if (
+        not hdr_dst
+        and target_space == "sRGB"
+        and frame.format.name == "yuv420p"
+        and (frame.width % 2 == 0)
+        and (frame.height % 2 == 0)
+        and frame.color_range != 2
+        and frame.colorspace in (0, 1, 2)
+    ):
+        rgb_np = _yuv420p_bt709_to_rgb(frame)
+        if (frame.width, frame.height) != (width, height):
+            t_rgb = torch.from_numpy(rgb_np).permute(2, 0, 1).unsqueeze(0)
+            rgb_np = (
+                torch.nn.functional.interpolate(t_rgb, size=(height, width), mode="bilinear", align_corners=False)[0]
+                .permute(1, 2, 0)
+                .clamp(0.0, 1.0)
+                .numpy()
+            )
+        return rgb_np
     if (frame.width, frame.height) != (width, height):
         frame = frame.reformat(width=width, height=height)
     high_bit_depth = hdr_dst or _is_high_bit_depth_pix_fmt(frame.format)
@@ -1081,6 +1150,17 @@ def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
 
 def _rgb_to_frame(rgb, video_stream, target_space, hdr):
     rgb = np.clip(rgb, 0.0, 1.0)
+    if (
+        not hdr
+        and target_space == "sRGB"
+        and video_stream.pix_fmt == "yuv420p"
+        and rgb.shape[0] == video_stream.height
+        and rgb.shape[1] == video_stream.width
+        and (video_stream.width % 2 == 0)
+        and (video_stream.height % 2 == 0)
+        and getattr(video_stream.codec_context, "color_range", 1) != 2
+    ):
+        return _rgb_to_yuv420p_bt709_frame(rgb, video_stream.width, video_stream.height, target_space)
     if bool(hdr) or _is_high_bit_depth_pix_fmt(video_stream.pix_fmt):
         array = np.rint(rgb * 65535.0).astype(np.uint16)
         frame = av.VideoFrame.from_ndarray(array, format="rgb48le")
@@ -1202,8 +1282,9 @@ def _active_transitions(windows, transitions):
 
 
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
-                     preset="medium", report=None, codec=None, container_format=None, video_bitrate=None,
-                     audio_format="aac", audio_bitrate=None, caption_burn_in=None, check_cancel=None):
+                     preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
+                     container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
+                     caption_burn_in=None, check_cancel=None):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1234,6 +1315,19 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     active_trs = _active_transitions(windows, transitions)
     has_seams = any(item is not None for item in active_seams)
     has_transitions = any(item is not None for item in active_trs)
+    window_graders = None
+    graded_clips = 0
+    if color_match != "off":
+        from . import sequence_mastering
+        if color_match not in sequence_mastering.COLOR_MATCH_MODES:
+            raise ValueError(
+                f"H3 Timeline: color_match must be one of {', '.join(repr(m) for m in sequence_mastering.COLOR_MATCH_MODES)}"
+            )
+        window_graders = sequence_mastering.prepare_window_graders(
+            windows, signatures, width, height, color, color_match=color_match, window_scenes=window_scenes
+        )
+        graded_clips = sum(1 for g in window_graders if not g.is_identity or g.boundary_ramp_frames > 0)
+    has_color_grade = graded_clips > 0
     source_codec = CODEC_OF_STREAM.get(first[0], "H.264")
     target_codec = codec or source_codec
     target_ext = os.path.splitext(path)[1].lower() or ".mp4"
@@ -1252,7 +1346,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     formats_match = (all(signature[:2] == first[:2] and signature[2:4] == (width, height) and signature[4:] == first[4:]
                          for signature in signatures)
                      and all(start == 0 for _, start, _ in windows))
-    copy = formats_match and not has_seams and not has_transitions and not custom_encode
+    copy = formats_match and not has_seams and not has_transitions and not has_color_grade and not custom_encode
     k_mult = _fps_multiplier(float(rate))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(rate)))
     if temporary is None:
@@ -1332,6 +1426,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         if convert:
                             converted.add(os.path.basename(video))
                         next_seam = active_seams[idx + 1] if idx + 1 < len(active_seams) else None
+                        grader = window_graders[idx] if window_graders is not None else None
                         next_tr = active_trs[idx + 1] if idx + 1 < len(active_trs) else None
                         next_left, next_right = tr_spans[idx + 1] if idx + 1 < len(tr_spans) else (0, 0)
                         if next_tr is not None and next_left + next_right > 0:
@@ -1412,16 +1507,24 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     in_a_flushed = True
                                     applied_transitions += 1
 
+                                needs_grade = grader is not None and (
+                                    not grader.is_identity
+                                    or (grader.boundary_ramp_frames > 0 and position < grader.boundary_ramp_frames)
+                                )
                                 in_b_blend = in_tr is not None and position < in_right
                                 needs_gain = incoming_gain != 1.0 and position < decay_len
                                 in_tail = tail_keep > 0 and position >= tail_start
                                 in_tr_tail = tr_tail_keep > 0 and position >= tr_tail_start
                                 need_last_rgb = (next_tr is not None and next_left == 0 and next_right > 0 and position == len(picks) - 1)
                                 needs_caption = has_burn_in and caption_burn_in.has_caption_at(encoded / rate_float)
-                                if in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
+                                if needs_grade or in_b_blend or needs_gain or in_tail or in_tr_tail or need_last_rgb or needs_caption:
                                     if rgb_cached is None:
                                         rgb_cached = _frame_to_rgb(frame, source_space, space, width, height, color)
                                     rgb = rgb_cached
+                                    if needs_grade:
+                                        rgb = grader.grade_in_space(
+                                            rgb, space, color, frame_idx=position, total_frames=len(picks)
+                                        )
                                     if in_b_blend:
                                         tr_info = in_tr["tr"]
                                         progress = (in_left + position + 0.5) / max(1, in_total)
@@ -1497,6 +1600,22 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                             }
                         elif next_seam is not None and tail_buf:
                             overlap_rgb = _decode_overlap(next_seam["overlap"], space, width, height, rate, color)
+                            next_grader = (
+                                window_graders[idx + 1]
+                                if (window_graders is not None and idx + 1 < len(window_graders))
+                                else None
+                            )
+                            if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
+                                steady_idx = max(0, int(next_grader.boundary_ramp_frames))
+                                overlap_rgb = np.stack(
+                                    [
+                                        next_grader.grade_in_space(
+                                            o_frame, space, color, frame_idx=steady_idx, total_frames=steady_idx + 1
+                                        )
+                                        for o_frame in overlap_rgb
+                                    ],
+                                    axis=0,
+                                )
                             blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                             if applied:
                                 blended_seams += 1
@@ -1549,6 +1668,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
         report["copy"] = bool(copy)
         report["frames"] = int(encoded)
         report["blended_seams"] = int(blended_seams)
+        if color_match != "off":
+            report["color_graded_clips"] = int(graded_clips)
         report["applied_transitions"] = int(applied_transitions)
     if not copy:
         details = []
@@ -1560,7 +1681,16 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             details.append(f"scaled to {width}x{height}")
         if blended_seams:
             details.append(f"blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}")
-        if formats_match and blended_seams:
+        if graded_clips:
+            details.append(f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})")
+        if formats_match and blended_seams and graded_clips:
+            joined = (
+                f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''} and "
+                f"color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+            )
+        elif formats_match and graded_clips:
+            joined = f"Color-matched {graded_clips} clip{'s' if graded_clips != 1 else ''} ({color_match})."
+        elif formats_match and blended_seams:
             joined = f"Blended {blended_seams} continuation seam{'s' if blended_seams != 1 else ''}."
         elif formats_match:
             joined = "Skipped mismatched continuation seam overlap; re-encoded full video."

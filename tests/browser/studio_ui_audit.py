@@ -455,9 +455,9 @@ with sync_playwright() as p:
         revise = page.locator('.h3cx-inspector .h3ct-revise-details > summary')
         assert revise.is_visible(), 'Revise clip with AI sits in the clip prompt tab'
         page.get_by_role('tab', name='Story', exact=True).click()
-        assert page.locator('.h3cx-story').get_by_role('button', name='Expand selected clip', exact=True).is_visible()
+        assert page.locator('.h3cx-story').get_by_role('button', name='Expand all clips', exact=True).is_visible()
         page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Outline').click()
-        page.locator('#h3cx-story-pane-outline button').nth(3).click()
+        page.locator('#h3cx-story-pane-outline button.h3cx-beat-num').nth(3).click()
         assert page.evaluate('editor.box().id') == 'k4'
         assert page.locator('.h3cx-inspector-title').inner_text() == 'Clip 4'
         page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
@@ -572,11 +572,20 @@ with sync_playwright() as p:
         page.set_viewport_size(dict(width=1440, height=900))
         page.wait_for_timeout(120)
         shortcuts_1440 = inspect_shortcuts(0)
+        shortcuts_1440_scrolled = inspect_shortcuts(120)
         assert shortcuts_1440['cols'] >= 2, f"Expected multi-column shortcuts grid at 1440x900: {shortcuts_1440}"
-        assert shortcuts_1440['clippedRows'] == 0, f"Expected zero clipped rows at 1440x900: {shortcuts_1440}"
-        assert shortcuts_1440['bodyScrollHeight'] <= shortcuts_1440['bodyClientHeight'] + 1, (
-            f"Expected .h3cx-shortcuts-body to fit without scrolling at 1440x900: {shortcuts_1440}"
+        assert shortcuts_1440['scrollWidth'] <= shortcuts_1440['clientWidth'], (
+            f"dialog.h3cx-shortcuts horizontal overflow at 1440x900: {shortcuts_1440}"
         )
+        assert shortcuts_1440['bodyScrollWidth'] <= shortcuts_1440['bodyClientWidth'], (
+            f".h3cx-shortcuts-body horizontal overflow at 1440x900: {shortcuts_1440}"
+        )
+        assert shortcuts_1440_scrolled['bodyScrollTop'] > 0, (
+            f"Expected .h3cx-shortcuts-body to scroll unified command palette at 1440x900: {shortcuts_1440_scrolled}"
+        )
+        assert abs(shortcuts_1440_scrolled['headerTop'] - shortcuts_1440['headerTop']) <= 1 and abs(
+            shortcuts_1440_scrolled['headerBottom'] - shortcuts_1440['headerBottom']
+        ) <= 1, f"Expected pinned .h3cx-shortcuts-header at 1440x900: top={shortcuts_1440} scrolled={shortcuts_1440_scrolled}"
         assert not shortcuts_1440['orphanRows'], f"Wrapped orphan descriptions at 1440x900: {shortcuts_1440}"
         assert not shortcuts_1440['splitCombos'], f"Split key combos at 1440x900: {shortcuts_1440}"
         assert not shortcuts_1440['misalignedSections'], f"Misaligned description columns at 1440x900: {shortcuts_1440}"
