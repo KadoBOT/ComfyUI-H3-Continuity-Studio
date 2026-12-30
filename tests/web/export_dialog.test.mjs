@@ -1,8 +1,65 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
 import {findAll, installDom} from './fake_dom.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 import {idleWatch} from '../../web/h3c_render_watch.mjs';
+
+const comfyMock = globalThis.__h3cExportDialogComfyMock = {
+  fetchCalls: [],
+  fetchHandler: null,
+  reset() {
+    this.fetchCalls = [];
+    this.fetchHandler = null;
+  },
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3c-export-mock://app.js'};
+    if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3c-export-mock://api.js'};
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'h3c-export-mock://app.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          export const app = {
+            rootGraph: null,
+            graph: null,
+            canvas: { pause_rendering: false, setDirty() {} },
+            ui: { settings: { getSettingValue() { return true; }, setSettingValue() {} } },
+            registerExtension() {},
+            graphToPrompt: async () => ({output: {}, workflow: {nodes: []}}),
+          };
+        `,
+      };
+    }
+    if (url === 'h3c-export-mock://api.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          const m = globalThis.__h3cExportDialogComfyMock;
+          export const api = {
+            clientId: 'export-test-client',
+            apiURL(path) { return path; },
+            addEventListener() {},
+            removeEventListener() {},
+            async fetchApi(url, options = {}) {
+              m.fetchCalls.push({url, options});
+              if (m.fetchHandler) return m.fetchHandler(url, options);
+              return { ok: true, status: 200, statusText: 'OK', text: async () => '{"ok":true}', json: async () => ({ok: true}) };
+            },
+          };
+        `,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
 
 installDom();
 globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
@@ -250,18 +307,19 @@ test('Studio Export dialog locks buttons during background delivery encode and s
   const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
   const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
 
-  // Clicking Export video immediately locks both buttons while the request is in flight
+  // Clicking Export video immediately locks only the Video Delivery button while leaving other tabs unlocked
   click(exportVideoBtn);
   assert.equal(exportVideoBtn.disabled, true);
-  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, false);
   assert.equal(exportVideoBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(exportStemsBtn.getAttribute('aria-busy'), 'false');
   assert.match(statusLine.textContent, /Starting delivery export/);
 
-  // Server responds with background building: true -> buttons remain locked
+  // Server responds with background building: true -> Video Delivery remains locked while Audio Stems stays unlocked
   resolveBuild({ok: true, delivery_video: {building: true}});
   await new Promise(r => setTimeout(r, 0));
   assert.equal(exportVideoBtn.disabled, true);
-  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, false);
   assert.match(statusLine.textContent, /Encoding delivery video in background/);
 
   // Status poll completes -> refreshPlayer syncs links and unlocks both buttons
@@ -1423,5 +1481,356 @@ test('Studio Export dialog surfaces range readiness warning and gates buttons on
   // Switching back to Audio Stems tab restores warning visibility
   click(stemsTabBtn);
   assert.equal(warning.hidden, false);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog isolates busy state per tab, shows encoding indicator, and allows fast subtitle/interchange/stem exports during video encode', async () => {
+  let resolveBuild;
+  const subtitleCalls = [];
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 1, total: 3},
+  });
+  studio.host.buildVideo = (quality, options, extra) => new Promise((resolve) => {
+    resolveBuild = resolve;
+    assert.ok(extra?.signal instanceof AbortSignal);
+  });
+  studio.host.exportSubtitles = async (payload, extra) => {
+    subtitleCalls.push({payload, signal: extra?.signal});
+    return {
+      ok: true,
+      format: payload.format,
+      cues: 3,
+      filename: 'demo.srt',
+      view: {filename: 'demo.srt', subfolder: 'h3_sequences/demo', type: 'output'},
+    };
+  };
+
+  const dialog = studio.openExportDialog();
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  const videoIndicator = findAll(dialog, n => n.getAttribute?.('data-export-tab-indicator') === 'video')[0];
+  const progressEl = findAll(dialog, n => n.tagName === 'PROGRESS')[0];
+  const cancelBtn = findAll(dialog, n => n.getAttribute?.('data-export-cancel') === 'true')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const exportSubtitlesBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+
+  // Idle state: no indicator, progress or cancel hidden
+  assert.equal(videoIndicator.hidden, true);
+  assert.equal(progressEl.hidden, true);
+  assert.equal(cancelBtn.hidden, true);
+
+  // Start Video Delivery -> enters background building
+  click(exportVideoBtn);
+  resolveBuild({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(exportVideoBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(videoIndicator.hidden, false);
+  assert.equal(videoIndicator.textContent, 'Encoding');
+  assert.equal(progressEl.hidden, false);
+  assert.equal(cancelBtn.hidden, false);
+
+  // Other tabs remain unlocked
+  assert.equal(exportStemsBtn.disabled, false);
+  assert.equal(exportInterchangeBtn.disabled, false);
+  assert.equal(exportSubtitlesBtn.disabled, false);
+
+  // Switch to Subtitles tab: progress & Cancel hide, quiet background status shows, SRT export works immediately
+  click(tabs[3]);
+  assert.equal(progressEl.hidden, true);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(videoIndicator.hidden, false);
+  assert.match(statusLine.textContent, /Video Delivery encoding in background\. Subtitles ready\./);
+  assert.equal(exportSubtitlesBtn.disabled, false);
+
+  click(exportSubtitlesBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(subtitleCalls.length, 1);
+  assert.ok(subtitleCalls[0].signal instanceof AbortSignal);
+  assert.match(statusLine.textContent, /Exported SRT: 3 cues\./);
+
+  // Switch back to Video Delivery: still encoding with progress + Cancel visible
+  click(tabs[0]);
+  assert.equal(progressEl.hidden, false);
+  assert.equal(cancelBtn.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+
+  // Complete background video encode
+  editor.status = {
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 1, total: 3},
+    delivery_video: {
+      building: false,
+      file: {filename: 'final_master.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(videoIndicator.hidden, true);
+  assert.equal(progressEl.hidden, true);
+  assert.equal(cancelBtn.hidden, true);
+  assert.match(statusLine.textContent, /Delivery export ready/);
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog Cancel button aborts active stem/interchange/subtitle requests and detaches pending video delivery', async () => {
+  const signals = {stems: null, interchange: null, subtitles: null, video: null};
+  let resolveVideo;
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 0, total: 2},
+  });
+  studio.host.exportStems = (_payload, {signal} = {}) => {
+    signals.stems = signal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})));
+    });
+  };
+  studio.host.exportInterchange = (_payload, {signal} = {}) => {
+    signals.interchange = signal;
+    return new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve({ok: false, aborted: true, error: 'Interchange export cancelled.'}));
+    });
+  };
+  studio.host.exportSubtitles = (_payload, {signal} = {}) => {
+    signals.subtitles = signal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})));
+    });
+  };
+  studio.host.buildVideo = (_quality, _opts, {signal} = {}) => {
+    signals.video = signal;
+    return new Promise((resolve) => { resolveVideo = resolve; });
+  };
+
+  const dialog = studio.openExportDialog({focusSection: 'stems'});
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  const cancelBtn = findAll(dialog, n => n.getAttribute?.('data-export-cancel') === 'true')[0];
+  const progressEl = findAll(dialog, n => n.tagName === 'PROGRESS')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const exportSubtitlesBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+
+  // 1. Cancel in-flight Audio Stems request
+  click(exportStemsBtn);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(cancelBtn.hidden, false);
+  assert.equal(signals.stems.aborted, false);
+  click(cancelBtn);
+  assert.equal(signals.stems.aborted, true);
+  assert.equal(exportStemsBtn.disabled, false);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(progressEl.hidden, true);
+  assert.equal(statusLine.classList.contains('is-error'), false);
+  assert.match(statusLine.textContent, /Audio stem export cancelled/i);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(statusLine.classList.contains('is-error'), false);
+
+  // 2. Cancel in-flight NLE Interchange request
+  click(tabs[2]);
+  click(exportInterchangeBtn);
+  assert.equal(exportInterchangeBtn.disabled, true);
+  click(cancelBtn);
+  assert.equal(signals.interchange.aborted, true);
+  assert.equal(exportInterchangeBtn.disabled, false);
+  assert.equal(statusLine.classList.contains('is-error'), false);
+  assert.match(statusLine.textContent, /Interchange export cancelled/i);
+
+  // 3. Cancel in-flight Subtitles request
+  click(tabs[3]);
+  click(exportSubtitlesBtn);
+  assert.equal(exportSubtitlesBtn.disabled, true);
+  click(cancelBtn);
+  assert.equal(signals.subtitles.aborted, true);
+  assert.equal(exportSubtitlesBtn.disabled, false);
+  assert.equal(statusLine.classList.contains('is-error'), false);
+  assert.match(statusLine.textContent, /Subtitle export cancelled/i);
+
+  // 4. Cancel pending background Video Delivery encode detaches modal wait state
+  click(tabs[0]);
+  click(exportVideoBtn);
+  resolveVideo({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(cancelBtn.hidden, false);
+
+  click(cancelBtn);
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(progressEl.hidden, true);
+  assert.equal(statusLine.classList.contains('is-error'), false);
+  assert.match(statusLine.textContent, /may still finish in the background/i);
+
+  // Subsequent poll with building: true must not re-lock the detached Video Delivery tab
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(idleWatch());
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(cancelBtn.hidden, true);
+
+  // When background encode eventually finishes, completion still surfaces cleanly
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'background_done.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+  assert.match(statusLine.textContent, /Delivery export ready/);
+  assert.ok(findAll(dialog, n => n.tagName === 'A').some(a => /background_done\.mp4/.test(a.textContent)));
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog syncFromStatus still updates Video Delivery during active non-video export and closing dialog aborts controllers', async () => {
+  let stemsSignal = null;
+  const {studio, editor} = makeExportStudio({ok: true});
+  studio.host.exportStems = (_payload, {signal} = {}) => {
+    stemsSignal = signal;
+    return new Promise(() => {});
+  };
+
+  const dialog = studio.openExportDialog({focusSection: 'stems'});
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+
+  click(exportStemsBtn);
+  assert.equal(stemsSignal.aborted, false);
+
+  // Video Delivery finishes while Stems request is still in flight
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'synced_during_stems.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+
+  // Switching to Video Delivery shows the synced completion even though Stems is still active
+  click(tabs[0]);
+  assert.match(statusLine.textContent, /Delivery export ready/);
+  assert.ok(findAll(dialog, n => n.tagName === 'A').some(a => /synced_during_stems\.mp4/.test(a.textContent)));
+
+  // Closing the dialog aborts active tab AbortControllers cleanly
+  studio.closeExportDialog();
+  assert.equal(stemsSignal.aborted, true);
+});
+
+test('TimelineHost.buildVideo is decoupled from this.request concurrent refresh races and always schedules 15s fallback poll when building', async () => {
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  comfyMock.reset();
+
+  let resolveFetch;
+  comfyMock.fetchHandler = (_url, options) => new Promise((resolve) => {
+    resolveFetch = () => resolve({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => JSON.stringify({
+        ok: true,
+        delivery_video: {building: true},
+      }),
+    });
+    assert.ok(options.signal instanceof AbortSignal);
+  });
+
+  const host = Object.create(TimelineHost.prototype);
+  const scheduled = [];
+  const statuses = [];
+  host.projectAttached = false;
+  host.project = null;
+  host.removed = false;
+  host.request = 1;
+  host.videoBuildRequest = 0;
+  host.node = {widgets: [{name: 'name', value: 'demo_seq'}]};
+  host.requestBody = () => ({name: 'demo_seq', timeline: '{"boxes":[]}', settings: {}});
+  host.editor = {
+    status: {ok: true},
+    setStatus(s) { this.status = s; statuses.push(s); },
+  };
+  host.schedule = (delay, opts) => { scheduled.push({delay, opts}); };
+
+  const controller = new AbortController();
+  const buildPromise = host.buildVideo('master', {profile: 'h264_mp4'}, {signal: controller.signal});
+
+  // Simulate concurrent refresh() incrementing this.request while buildVideo() POST is in flight
+  host.request += 3;
+
+  resolveFetch();
+  const result = await buildPromise;
+  assert.equal(result.ok, true);
+  assert.equal(result.delivery_video.building, true);
+  assert.equal(statuses.length, 1);
+  assert.equal(statuses[0].delivery_video.building, true);
+  assert.deepEqual(scheduled, [{delay: 15000, opts: {force: true}}]);
+});
+
+test('TimelineHost export handlers parse HTTP 502 HTML errors safely and surface readable HTTP 502 error in Export modal footer', async () => {
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  comfyMock.reset();
+
+  const html502 = '<!doctype html><html><body><h1>502 Bad Gateway</h1></body></html>';
+  comfyMock.fetchHandler = async () => ({
+    ok: false,
+    status: 502,
+    statusText: 'Bad Gateway',
+    text: async () => html502,
+    json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0'); },
+  });
+
+  const realHost = Object.create(TimelineHost.prototype);
+  realHost.projectAttached = false;
+  realHost.project = null;
+  realHost.removed = false;
+  realHost.request = 0;
+  realHost.videoBuildRequest = 0;
+  realHost.node = {widgets: [{name: 'name', value: 'demo_seq'}]};
+  realHost.requestBody = () => ({name: 'demo_seq', timeline: '{"boxes":[]}', settings: {}});
+  realHost.editor = {status: {ok: true}, setStatus() {}};
+  realHost.schedule = () => {};
+
+  for (const [label, call] of [
+    ['buildVideo', () => realHost.buildVideo('master', {profile: 'h264_mp4'})],
+    ['exportStems', () => realHost.exportStems({stem_format: 'wav'})],
+    ['exportInterchange', () => realHost.exportInterchange({format: 'fcpxml'})],
+    ['exportSubtitles', () => realHost.exportSubtitles({format: 'srt'})],
+  ]) {
+    const res = await call();
+    assert.equal(res.ok, false, `${label} should return ok: false on HTTP 502`);
+    assert.equal(res.status, 502, `${label} should preserve HTTP 502 status`);
+    assert.match(res.error, /HTTP 502/, `${label} error should mention HTTP 502`);
+    assert.doesNotMatch(res.error, /SyntaxError|Unexpected token|<html/i, `${label} error must not leak SyntaxError or HTML`);
+  }
+
+  // Verify the Export modal footer renders the readable HTTP 502 error and keeps button ready to retry
+  const {studio} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 0, total: 2},
+  });
+  studio.host.exportSubtitles = (payload, extra) => realHost.exportSubtitles(payload, extra);
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const exportSubtitlesBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+
+  exportSubtitlesBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+
+  assert.equal(statusLine.classList.contains('is-error'), true);
+  assert.match(statusLine.textContent, /HTTP 502/);
+  assert.doesNotMatch(statusLine.textContent, /SyntaxError/i);
+  assert.equal(exportSubtitlesBtn.disabled, false);
+
   studio.closeExportDialog();
 });
