@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e6198f96ea1a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=8ee986e37a1b';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -3511,6 +3511,11 @@ export class Studio {
           if (!host) return null;
           const pid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
           return pid || host.projectStore?.projectId || host.existingProjectId?.() || null;
+        },
+        currentFolder: () => {
+          const host = this.host;
+          if (!host) return '';
+          return String(host._pendingFolder || host._currentFolder || host.projectStore?.lastLoaded?.folder || '').trim();
         },
         canOpen: () => true,
         supportsDeleteMediaOption: () => true,
