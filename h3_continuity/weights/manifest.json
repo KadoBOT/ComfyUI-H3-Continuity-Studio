@@ -106,7 +106,8 @@
       "sha256": null,
       "comfyui_loader": "LoraLoaderModelOnly",
       "compatible_nodes": [
-        "H3C_ContinuationModel"
+        "H3C_ContinuationModel",
+        "H3C_ClipLoraRouter"
       ],
       "lora_spec": {
         "rank": 8,
