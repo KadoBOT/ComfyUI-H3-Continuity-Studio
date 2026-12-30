@@ -439,7 +439,9 @@ export function hasStillData(state) {
 
 export function hasActiveStillJob(host) {
   if (!host || typeof host !== 'object') return false;
-  return Boolean(host.stillBatch?.() || host.stillPromptJob?.());
+  const stillBatch = typeof host.stillBatch === 'function' ? host.stillBatch() : host.stillBatch;
+  const stillPromptJob = typeof host.stillPromptJob === 'function' ? host.stillPromptJob() : host.stillPromptJob;
+  return Boolean(stillBatch || stillPromptJob);
 }
 
 export function computeStudioCapabilities(host, state = host?.editor?.state ?? null) {
