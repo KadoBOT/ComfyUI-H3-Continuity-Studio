@@ -2,7 +2,6 @@
 import http.server
 import os
 import pathlib
-import socketserver
 import threading
 
 from playwright.sync_api import sync_playwright
@@ -150,8 +149,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def main():
-    socketserver.TCPServer.allow_reuse_address = True
-    server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+    class _ThreadingServer(http.server.ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    server = _ThreadingServer(('127.0.0.1', 0), Handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
