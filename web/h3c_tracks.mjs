@@ -42,6 +42,8 @@ export function buildIndex(state, duration = length) {
   const nextIndex = new Array(n).fill(null);
   const prevById = new Map();
   const nextById = new Map();
+  let maxEnd = 0;
+
   if (!isTracks) {
     const legacyGroup = new Array(n);
     for (let i = 0; i < n; i++) {
@@ -56,11 +58,28 @@ export function buildIndex(state, duration = length) {
       nextById.set(boxes[i].id, after != null ? boxes[after].id : null);
     }
     if (n > 0) byTrack.set('legacy', legacyGroup);
+    const partialIndex = {enabled: false, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex};
+    let cursor = 0;
+    for (let i = 0; i < n; i++) {
+      const box = boxes[i];
+      const start = cursor;
+      const count = duration(box, i, partialIndex);
+      const end = start + count;
+      cursor = end;
+      if (end > maxEnd) maxEnd = end;
+      const track = box.track ?? 'legacy';
+      const item = {id: box.id, track, start, end};
+      list[i] = item;
+      placementById.set(box.id, item);
+      startById.set(box.id, start);
+      endById.set(box.id, end);
+      indexById.set(box.id, i);
+    }
   } else {
     for (let i = 0; i < n; i++) {
-      const groupKey = boxes[i].track ?? 'legacy';
-      let group = byTrack.get(groupKey);
-      if (!group) { group = []; byTrack.set(groupKey, group); }
+      const track = boxes[i].track ?? 'legacy';
+      let group = byTrack.get(track);
+      if (!group) { group = []; byTrack.set(track, group); }
       group.push(i);
     }
     for (const group of byTrack.values()) {
@@ -71,26 +90,21 @@ export function buildIndex(state, duration = length) {
         prevAnyIndex[i] = p > 0 ? group[p - 1] : null;
       }
     }
-  }
-  const partialIndex = {enabled: isTracks, byTrack, posInTrack, prevIndex, prevAnyIndex, nextIndex};
-  let cursor = 0;
-  let maxEnd = 0;
-  for (let i = 0; i < n; i++) {
-    const box = boxes[i];
-    const start = isTracks ? box.start : cursor;
-    const count = duration(box, i, partialIndex);
-    const end = start + count;
-    cursor = end;
-    if (end > maxEnd) maxEnd = end;
-    const track = box.track ?? 'legacy';
-    const item = {id: box.id, track, start, end};
-    list[i] = item;
-    placementById.set(box.id, item);
-    startById.set(box.id, start);
-    endById.set(box.id, end);
-    indexById.set(box.id, i);
-  }
-  if (isTracks) {
+    const partialIndex = {enabled: true, byTrack, posInTrack, prevAnyIndex};
+    for (let i = 0; i < n; i++) {
+      const box = boxes[i];
+      const start = box.start;
+      const count = duration(box, i, partialIndex);
+      const end = start + count;
+      if (end > maxEnd) maxEnd = end;
+      const track = box.track ?? 'legacy';
+      const item = {id: box.id, track, start, end};
+      list[i] = item;
+      placementById.set(box.id, item);
+      startById.set(box.id, start);
+      endById.set(box.id, end);
+      indexById.set(box.id, i);
+    }
     for (const group of byTrack.values()) {
       for (let p = 0; p < group.length; p++) {
         const i = group[p];
@@ -148,36 +162,101 @@ export function visibleSpans(state, durationOrIndex = null) {
   const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
-  const disabledIds = new Set(
-    (state?.boxes ?? []).filter((b) => b?.disabled === true).map((b) => b.id),
-  );
-  const spans = disabledIds.size ? allSpans.filter((p) => !disabledIds.has(p.id)) : allSpans;
-  const priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
+  const boxes = state?.boxes;
+  let disabledIds = null;
+  if (Array.isArray(boxes)) {
+    for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i]?.disabled === true) {
+        if (!disabledIds) disabledIds = new Set();
+        disabledIds.add(boxes[i].id);
+      }
+    }
+  }
+  const spans = disabledIds ? allSpans.filter((p) => !disabledIds.has(p.id)) : allSpans;
+  const trackList = state.tracks;
+  const priority = new Map();
+  if (trackList) {
+    for (let i = 0; i < trackList.length; i++) priority.set(trackList[i].id, i);
+  } else {
+    priority.set('legacy', 0);
+  }
   const result = [];
-  const boundaries = [...new Set([0, ...allSpans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const switches = state.overlap_switches;
+  const switchCount = switches ? switches.length : 0;
+  const allSpanCount = allSpans.length;
+  const spanCount = spans.length;
+  const boundaries = new Float64Array(1 + allSpanCount * 2 + switchCount);
+  let bLen = 0;
+  boundaries[bLen++] = 0;
+  for (let i = 0; i < allSpanCount; i++) {
+    const p = allSpans[i];
+    boundaries[bLen++] = p.start;
+    boundaries[bLen++] = p.end;
+  }
+  for (let i = 0; i < switchCount; i++) {
+    boundaries[bLen++] = switches[i].at;
+  }
+  boundaries.sort();
+  let uniqueLen = 0;
+  for (let i = 0; i < bLen; i++) {
+    if (uniqueLen === 0 || boundaries[i] !== boundaries[uniqueLen - 1]) {
+      boundaries[uniqueLen++] = boundaries[i];
+    }
+  }
+  let alreadySorted = true;
+  for (let i = 1; i < spanCount; i++) {
+    if (spans[i].start < spans[i - 1].start) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  const sorted = alreadySorted ? spans : spans.slice().sort((a, b) => a.start - b.start);
   const active = [];
   let cursor = 0;
-  const switches = state.overlap_switches ?? [];
-  for (let i = 0; i < boundaries.length - 1; i++) {
+  for (let i = 0; i < uniqueLen - 1; i++) {
     const start = boundaries[i], end = boundaries[i + 1];
-    while (cursor < sorted.length && sorted[cursor].start <= start) {
+    while (cursor < spanCount && sorted[cursor].start <= start) {
       if (sorted[cursor].end > start) active.push(sorted[cursor]);
       cursor++;
     }
     let write = 0;
     for (let k = 0; k < active.length; k++) if (active[k].end > start) active[write++] = active[k];
     active.length = write;
-    if (active.length > 1) active.sort((a, b) => priority.get(a.track) - priority.get(b.track));
-    let top = active.at(-1);
-    if (top && switches.length) {
-      for (const sw of switches) {
-        if (top && [sw.from, sw.to].includes(top.id) && [sw.from, sw.to].every(id => active.some(p => p.id === id))) {
-          top = active.find(p => p.id === (start < sw.at ? sw.from : sw.to));
+    let top = null;
+    if (write === 1) {
+      top = active[0];
+    } else if (write > 1) {
+      top = active[0];
+      let topPrio = priority.get(top.track) ?? -1;
+      for (let k = 1; k < write; k++) {
+        const p = active[k];
+        const prio = priority.get(p.track) ?? -1;
+        if (prio >= topPrio) {
+          top = p;
+          topPrio = prio;
         }
       }
     }
-    const id = top?.id ?? null, last = result.at(-1);
+    if (top && switchCount > 0) {
+      for (let s = 0; s < switchCount; s++) {
+        const sw = switches[s];
+        if (top && (top.id === sw.from || top.id === sw.to)) {
+          let fromSpan = null;
+          let toSpan = null;
+          for (let k = 0; k < write; k++) {
+            const p = active[k];
+            if (fromSpan === null && p.id === sw.from) fromSpan = p;
+            if (toSpan === null && p.id === sw.to) toSpan = p;
+            if (fromSpan !== null && toSpan !== null) break;
+          }
+          if (fromSpan !== null && toSpan !== null) {
+            top = start < sw.at ? fromSpan : toSpan;
+          }
+        }
+      }
+    }
+    const id = top ? top.id : null;
+    const last = result.length > 0 ? result[result.length - 1] : null;
     if (last && last.id === id) last.end = end;
     else result.push({start, end, id});
   }
@@ -189,8 +268,9 @@ export function trackIndices(state, index, trackIndex = null) {
   return state.boxes.map((_,i)=>i).filter(i=>state.boxes[i].track===state.boxes[index].track).sort((a,b)=>state.boxes[a].start-state.boxes[b].start);
 }
 export function previousIndex(state, index, adjacent = true, durationOrIndex = null) {
-  if (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.prevIndex) {
-    return (adjacent ? durationOrIndex.prevIndex[index] : durationOrIndex.prevAnyIndex[index]) ?? null;
+  if (durationOrIndex && typeof durationOrIndex === 'object') {
+    if (adjacent && durationOrIndex.prevIndex) return durationOrIndex.prevIndex[index] ?? null;
+    if (!adjacent && durationOrIndex.prevAnyIndex) return durationOrIndex.prevAnyIndex[index] ?? null;
   }
   if (!enabled(state)) return index ? index-1 : null;
   const dur = typeof durationOrIndex === 'function' ? durationOrIndex : length;

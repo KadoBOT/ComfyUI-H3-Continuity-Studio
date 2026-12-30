@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=6c7bfefe04f7';
-import * as tracks from './h3c_tracks.mjs?v=e394bad93f6b';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=b98cc063e2f6';
+import * as model from './h3c_timeline_model.mjs?v=bc976434eac1';
+import * as tracks from './h3c_tracks.mjs?v=4ef76b4c7c6f';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=48daf5049476';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';

@@ -1,8 +1,8 @@
 // Videos in one clip: up to four H3 generations sharing the clip's time, and the switch plan that says which one is
 // on screen. The main video is the box itself; the others live in its `layers`. Mirrors h3_continuity/layers.py.
-import {isFresh, newId, playedFrames, visibleFrames} from './h3c_timeline_model.mjs?v=6c7bfefe04f7';
-import * as tracks from './h3c_tracks.mjs?v=e394bad93f6b';
-export {LAYERS_FEATURE as FEATURE} from './h3c_timeline_model.mjs?v=6c7bfefe04f7';
+import {isFresh, newId, playedFrames, visibleFrames} from './h3c_timeline_model.mjs?v=bc976434eac1';
+import * as tracks from './h3c_tracks.mjs?v=4ef76b4c7c6f';
+export {LAYERS_FEATURE as FEATURE} from './h3c_timeline_model.mjs?v=bc976434eac1';
 
 export const MAX_VIDEOS = 4;
 export const MAX_FADE = 12;
