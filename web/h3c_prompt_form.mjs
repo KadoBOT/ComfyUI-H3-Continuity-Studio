@@ -1,15 +1,15 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {MentionLayer} from './h3c_mentions.mjs?v=990cc25cfeac';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=e093db99c352';
+import {MentionLayer} from './h3c_mentions.mjs?v=98a6608aba5c';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=28c824450f68';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=f141d36c863e';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=39518c8ddde9';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=c7d76f48b833';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=710043208cf0';
+import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=b0dc949b8419';
 import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
 let nextPromptFormId = 0;
