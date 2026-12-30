@@ -47,6 +47,7 @@ enhanceDom();
 
 const model = await import('../../web/h3c_timeline_model.mjs');
 const {AudioLanes} = await import('../../web/h3c_audio_lanes.mjs');
+const {closeHandleStepper, getActiveHandleStepper} = await import('../../web/h3c_accessible_handle.mjs');
 const {
   buildSequencePlaylist,
   SequencePlayer,
@@ -1380,6 +1381,57 @@ test('SequencePlayer reschedules volume_keyframes automation on clearRegion() wh
     player.destroy();
   } finally {
     globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('updateMixOverlay preserves keyframe and fade steppers across re-renders while closing hidden gainBar stepper', () => {
+  try {
+    const {lanes, state} = makeEditor();
+    const clip = state.audio_clips[0];
+    model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 2, gain_db: -12}]});
+    lanes.renderLanes(800);
+
+    // 1) Open keyframe node inline stepper and click '+' twice across re-renders
+    const kfNode = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'keyframe' && n.dataset.audioSlot === 'audio4');
+    assert.ok(kfNode, 'keyframe handle rendered');
+    const kfHandleKey = kfNode.dataset.handleKey;
+    kfNode.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    const kfStepper = getActiveHandleStepper();
+    assert.ok(kfStepper, 'clicking keyframe node opens inline stepper');
+    assert.equal(kfStepper.dataset.forHandle, kfHandleKey);
+
+    const incBtn = all(kfStepper).find((n) => n.dataset?.step === 'inc');
+    assert.ok(incBtn, 'stepper has + increment button');
+    incBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(clip.volume_keyframes[0].gain_db, -11, 'first + click raises keyframe gain by 1 dB');
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, kfHandleKey, 'keyframe stepper stays open after first + click re-render');
+
+    incBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(clip.volume_keyframes[0].gain_db, -10, 'second + click raises keyframe gain by another 1 dB');
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, kfHandleKey, 'keyframe stepper stays open across repeated + clicks');
+
+    // 2) Fade handle stepper on a keyframed clip also survives audio lane re-renders
+    const fadeInHandle = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-in' && n.dataset.audioSlot === 'audio4');
+    assert.ok(fadeInHandle, 'fade-in handle rendered');
+    const fadeHandleKey = fadeInHandle.dataset.handleKey;
+    fadeInHandle.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, fadeHandleKey);
+    lanes.renderLanes(800);
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, fadeHandleKey, 'fade stepper survives keyframed clip re-render');
+
+    // 3) Hiding an open gainBar stepper when keyframes are added closes it
+    model.setAudioClipMix(clip, {volume_keyframes: []});
+    lanes.renderLanes(800);
+    const gainBar = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+    assert.ok(gainBar, 'gainBar rendered when clip has no keyframes');
+    gainBar.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, gainBar.dataset.handleKey, 'clicking gainBar opens its inline stepper');
+
+    model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 3, gain_db: -6}]});
+    lanes.renderLanes(800);
+    assert.equal(getActiveHandleStepper(), null, 'hiding gainBar closes its open stepper');
+  } finally {
+    closeHandleStepper();
   }
 });
 

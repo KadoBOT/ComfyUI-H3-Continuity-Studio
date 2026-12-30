@@ -1,5 +1,5 @@
 import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
-import {attachAccessibleSlider, closeHandleStepper} from './h3c_accessible_handle.mjs?v=623d7a13445c';
+import {attachAccessibleSlider, closeHandleStepper, getActiveHandleStepper} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -153,7 +153,10 @@ export function updateMixOverlay(
     if (hasKfs) {
       refs.gainBar.tabIndex = -1;
       refs.gainBar.setAttribute?.('aria-hidden', 'true');
-      if (!wasHidden) closeHandleStepper();
+      const gainHandleKey = refs.gainBar.dataset?.handleKey;
+      if (!wasHidden && gainHandleKey && getActiveHandleStepper()?.dataset?.forHandle === gainHandleKey) {
+        closeHandleStepper();
+      }
     } else {
       const sliderDisabled = refs.gainBar.getAttribute?.('aria-disabled') === 'true';
       refs.gainBar.tabIndex = sliderDisabled ? -1 : 0;

@@ -22,7 +22,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=98511dd6a478';
+} from './h3c_audio_mix_overlay.mjs?v=1d483d4aafed';
 
 export {gainDbToPercent, percentToGainDb};
 
