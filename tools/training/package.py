@@ -125,7 +125,7 @@ def load_manifest(manifest_path: str | Path = MANIFEST_PATH) -> dict[str, Any]:
 def save_manifest(manifest: dict[str, Any], manifest_path: str | Path = MANIFEST_PATH) -> Path:
     path = Path(manifest_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return path
 
 
@@ -292,7 +292,7 @@ def extract_metrics_payload(
         key in payload
         for key in ("manifest_metrics", "invariants_passed", "passed", "sequence_benchmark", "dataset_evaluation")
     )
-    is_train_results = not is_eval_report and "metrics" in payload and "recipe" in payload
+    is_train_results = not is_eval_report and "metrics" in payload
 
     if is_eval_report or is_train_results:
         gate_overridden = False
@@ -336,6 +336,36 @@ def extract_metrics_payload(
                         "Refusing to package: evaluation report 'dataset_evaluation' must be a JSON object "
                         f"(got {type(ds_eval).__name__})"
                     )
+                if expected_kind is not None and "kind" in ds_eval:
+                    raw_ds_kind = ds_eval["kind"]
+                    if not isinstance(raw_ds_kind, str) or raw_ds_kind.strip() != expected_kind:
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation kind mismatch: "
+                            f"expected {expected_kind!r}, got {raw_ds_kind!r}"
+                        )
+                if expected_recipe is not None and "recipe" in ds_eval:
+                    raw_ds_recipe = ds_eval["recipe"]
+                    if not isinstance(raw_ds_recipe, str) or raw_ds_recipe.strip() != expected_recipe:
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation recipe mismatch: "
+                            f"expected {expected_recipe!r}, got {raw_ds_recipe!r}"
+                        )
+                if expected_sha256 is not None and "sha256" in ds_eval:
+                    raw_ds_sha = ds_eval["sha256"]
+                    if (
+                        not isinstance(raw_ds_sha, str)
+                        or raw_ds_sha.strip().lower() != expected_sha256.strip().lower()
+                    ):
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation sha256 mismatch: "
+                            f"expected {expected_sha256}, got {raw_ds_sha!r}"
+                        )
+                ds_gate_overridden = False
+                if "regression_gate" in ds_eval:
+                    ds_gate_overridden = _validate_regression_gate_field(
+                        ds_eval["regression_gate"],
+                        source_label="evaluation report dataset_evaluation",
+                    )
                 raw_summary = ds_eval.get("summary")
                 if raw_summary is not None and not isinstance(raw_summary, dict):
                     raise ValueError(
@@ -353,7 +383,7 @@ def extract_metrics_payload(
                 _enforce_metrics_non_finite_and_gate(
                     summary_dict,
                     source_label="evaluation report dataset_evaluation.summary",
-                    allow_regression=gate_overridden,
+                    allow_regression=gate_overridden or ds_gate_overridden,
                     used_train_split_fallback=used_fallback,
                 )
             if "metrics" in payload and "manifest_metrics" not in payload:
@@ -378,6 +408,12 @@ def extract_metrics_payload(
             )
 
         payload_label = "Evaluation report" if is_eval_report else "Training results"
+        if expected_kind is not None and "kind" in payload:
+            raw_kind = payload["kind"]
+            if not isinstance(raw_kind, str) or raw_kind.strip() != expected_kind:
+                raise ValueError(
+                    f"{payload_label} kind mismatch: expected {expected_kind!r}, got {raw_kind!r}"
+                )
         if expected_recipe is not None:
             if "recipe" not in payload:
                 raise ValueError(
@@ -422,8 +458,20 @@ def extract_metrics_payload(
             return dict(payload["metrics"])
         return {}
 
-    if "summary" in payload and isinstance(payload["summary"], dict) and "kind" in payload and "dataset" in payload:
+    is_dataset_summary = any(
+        key in payload for key in ("summary", "kind", "dataset", "evaluation_config")
+    )
+    if is_dataset_summary:
+        if "summary" not in payload or not isinstance(payload["summary"], dict):
+            raise ValueError(
+                "Refusing to package: dataset evaluation payload must contain a JSON object 'summary' "
+                f"(got {type(payload.get('summary')).__name__ if 'summary' in payload else 'missing'})"
+            )
         if expected_kind is not None:
+            if "kind" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'kind' provenance field (expected {expected_kind!r})"
+                )
             raw_kind = payload["kind"]
             if not isinstance(raw_kind, str) or raw_kind.strip() != expected_kind:
                 raise ValueError(
@@ -474,11 +522,32 @@ def extract_metrics_payload(
             if isinstance(v, (int, float, bool)) and not (isinstance(v, float) and not math.isfinite(v))
         }
 
-    stray_provenance = [k for k in ("recipe", "sha256") if k in payload]
-    if stray_provenance:
+    stray_envelope_keys = [
+        k
+        for k in (
+            "recipe",
+            "sha256",
+            "kind",
+            "dataset",
+            "summary",
+            "metrics",
+            "regression_gate",
+            "evaluation_config",
+        )
+        if k in payload
+    ]
+    if stray_envelope_keys:
         raise ValueError(
-            f"Unexpected provenance key(s) {stray_provenance} in flat metrics payload; "
-            "pass a full evaluation report or training results JSON, or omit provenance keys from flat metrics"
+            f"Unexpected provenance/envelope key(s) {stray_envelope_keys} in flat metrics payload; "
+            "pass a full evaluation report, training results JSON, or dataset evaluation summary, "
+            "or omit envelope keys from flat metrics"
+        )
+
+    non_finite_items = find_non_finite_metric_items(payload)
+    if non_finite_items:
+        details = "; ".join(f"{path}={val}" for path, val in non_finite_items)
+        raise ValueError(
+            f"Refusing to package: flat metrics payload contains non-finite values: {details}"
         )
 
     return dict(payload)

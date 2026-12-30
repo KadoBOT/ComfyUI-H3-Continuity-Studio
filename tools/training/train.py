@@ -2048,7 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.package:
         from tools.training.package import package_artifact
 
-        package_artifact(recipe, out_path, metrics=results["metrics"], copy_to_weights_dir=(recipe.storage == "bundled"))
+        package_artifact(recipe, out_path, metrics=results, copy_to_weights_dir=(recipe.storage == "bundled"))
 
     print(json.dumps(results, indent=2, allow_nan=False))
     return 0

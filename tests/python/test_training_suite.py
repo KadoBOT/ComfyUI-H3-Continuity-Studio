@@ -7075,6 +7075,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertTrue(best_ckpt.is_file())
             self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
             res_best = json.loads((out_best / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(mock_pkg_best.call_args.kwargs["metrics"], res_best)
             self.assertEqual(res_best["recipe"], "seam_continuity_lora")
             self.assertEqual(res_best["sha256"], train_pkg.sha256_file(exported_path))
             self.assertEqual(res_best["selected_best_step"], 2)
@@ -8282,6 +8283,294 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                             root=REPO_ROOT,
                             require_metrics=True,
                         )
+            self.assertFalse(m_path.exists())
+
+    def test_extract_metrics_payload_blocks_flat_dict_smuggling_and_enforces_expected_kind(self) -> None:
+        """Close flat-dict smuggling bypasses, enforce expected_kind on reports/nested dataset_evaluation, and reject NaN in save_manifest."""
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+        valid_metrics = {"val_rf_velocity_mse_before": 0.45, "val_rf_velocity_mse_after": 0.31}
+
+        # 1. Train results smuggling: missing 'recipe' (with or without 'sha256' or failing regression_gate)
+        for label, payload, pattern in (
+            (
+                "train_missing_recipe_only",
+                {"sha256": lora_sha, "metrics": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "train_missing_recipe_and_sha256",
+                {"metrics": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "train_missing_recipe_with_failing_gate",
+                {
+                    "metrics": dict(valid_metrics),
+                    "regression_gate": {"checked": True, "passed": False, "overridden": False},
+                },
+                "failed regression gate",
+            ),
+            (
+                "train_missing_recipe_with_non_finite_metrics",
+                {"metrics": {**valid_metrics, "bad": float("nan")}},
+                "non-finite",
+            ),
+            (
+                "train_mismatched_kind_when_present",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "kind": "seam_adapter",
+                    "metrics": dict(valid_metrics),
+                },
+                "Training results kind mismatch",
+            ),
+        ):
+            with self.subTest(category="train_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 2. Direct dataset summary smuggling: omitted 'dataset', omitted 'kind', non-dict/missing 'summary'
+        for label, payload, pattern in (
+            (
+                "dataset_summary_missing_dataset_and_provenance",
+                {"kind": "seam_adapter", "summary": dict(valid_metrics)},
+                "kind mismatch",
+            ),
+            (
+                "dataset_summary_missing_dataset_missing_recipe",
+                {"kind": lora_recipe.kind, "summary": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "dataset_summary_missing_kind",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": dict(valid_metrics),
+                },
+                "missing 'kind'",
+            ),
+            (
+                "dataset_summary_none",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "kind": lora_recipe.kind,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": None,
+                },
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_summary_non_dict",
+                {"kind": lora_recipe.kind, "summary": "not_a_dict"},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_evaluation_config",
+                {"evaluation_config": {"used_train_split_fallback": True}},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_dataset_key",
+                {"dataset": "/tmp/ds.pt", "custom_metric": 1.0},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_kind_key",
+                {"kind": "seam_adapter", "custom_metric": 1.0},
+                "must contain a JSON object 'summary'",
+            ),
+        ):
+            with self.subTest(category="dataset_summary_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 3. Flat-metrics fallback: reject stray envelope/gate keys and non-finite floats
+        for label, payload, pattern in (
+            (
+                "flat_stray_regression_gate",
+                {"custom_metric": 1.0, "regression_gate": {"checked": True, "passed": False}},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_stray_recipe",
+                {"custom_metric": 1.0, "recipe": lora_recipe.name},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_stray_sha256",
+                {"custom_metric": 1.0, "sha256": lora_sha},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_nan",
+                {"custom_metric": float("nan")},
+                "non-finite",
+            ),
+            (
+                "flat_inf",
+                {"custom_metric": float("inf")},
+                "non-finite",
+            ),
+            (
+                "flat_nested_neg_inf",
+                {"nested": [1.0, float("-inf")]},
+                "non-finite",
+            ),
+        ):
+            with self.subTest(category="flat_metrics_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 4. expected_kind on evaluation reports and nested dataset_evaluation provenance + regression_gate
+        base_eval_report = {
+            "recipe": lora_recipe.name,
+            "kind": lora_recipe.kind,
+            "sha256": lora_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "manifest_metrics": dict(valid_metrics),
+        }
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "recipe": lora_recipe.name,
+                        "kind": lora_recipe.kind,
+                        "sha256": lora_sha.upper(),
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            valid_metrics,
+        )
+
+        for label, eval_payload, pattern in (
+            (
+                "eval_report_mismatched_kind",
+                {**base_eval_report, "kind": "seam_adapter"},
+                "Evaluation report kind mismatch",
+            ),
+            (
+                "eval_report_non_string_kind",
+                {**base_eval_report, "kind": 123},
+                "Evaluation report kind mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_kind",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": "seam_adapter",
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation kind mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_recipe",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": "seam_transition_adapter",
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation recipe mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_sha256",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": lora_recipe.name,
+                        "sha256": "0" * 64,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation sha256 mismatch",
+            ),
+            (
+                "nested_ds_eval_failed_regression_gate",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                        "regression_gate": {"checked": True, "passed": False, "overridden": False},
+                    },
+                },
+                "failed regression gate",
+            ),
+        ):
+            with self.subTest(category="eval_expected_kind_and_nested_ds", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        eval_payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 5. End-to-end package_artifact and save_manifest(allow_nan=False) checks
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            for label, bad_payload in (
+                ("smuggled_train_no_recipe", {"metrics": dict(valid_metrics)}),
+                ("smuggled_summary_no_dataset", {"kind": "seam_adapter", "summary": dict(valid_metrics)}),
+                ("smuggled_flat_nan", {"custom_metric": float("nan")}),
+                ("eval_wrong_kind", {**base_eval_report, "kind": "seam_adapter"}),
+            ):
+                with self.subTest(category="package_artifact_e2e", case=label):
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            lora_recipe,
+                            lora_artifact,
+                            manifest_path=m_path,
+                            weights_dir=tmp_dir / "weights",
+                            metrics=bad_payload,
+                            root=REPO_ROOT,
+                            require_metrics=True,
+                        )
+            self.assertFalse(m_path.exists())
+
+            with self.assertRaises(ValueError):
+                train_pkg.save_manifest(
+                    {"manifest_version": 1, "bundled_budget_bytes": 1024, "artifacts": {"bad": float("nan")}},
+                    manifest_path=m_path,
+                )
             self.assertFalse(m_path.exists())
 
     def test_dataset_evaluators_emit_recipe_and_sha256_provenance(self) -> None:
