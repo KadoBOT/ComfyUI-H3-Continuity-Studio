@@ -663,6 +663,99 @@ test('AudioLanes and TrackEditor restore @slot label when reverting from multi-t
   assert.equal(slotLabel.textContent, '@audio4');
 });
 
+test('SequencePlayer Web Audio GainNode skips redundant writes over 600 steady ticks and updates smoothly during fades', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const createdGains = [];
+  class FakeAudioContext {
+    constructor() {
+      this.currentTime = 0;
+      this.state = 'running';
+      this.destination = {kind: 'destination'};
+      this.closed = false;
+    }
+    createMediaElementSource(el) {
+      return {el, connectedTo: null, connect(dst) { this.connectedTo = dst; }, disconnect() { this.connectedTo = null; }};
+    }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setCalls: [],
+          setValueAtTime(v, t) { this.value = v; this.setCalls.push([v, t]); },
+        },
+        connectedTo: null,
+        connect(dst) { this.connectedTo = dst; },
+        disconnect() { this.connectedTo = null; },
+      };
+      createdGains.push(node);
+      return node;
+    }
+    close() { this.closed = true; return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const steadyPl = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, gain_db: -6},
+      {slot: 'audio5', file: {filename: 'voice.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, gain_db: 3},
+    ]);
+    const player = new SequencePlayer(steadyPl);
+    player.play();
+    assert.equal(createdGains.length, 2);
+
+    // Clear initial setup calls and run 600 steady-state _syncAudio ticks.
+    for (const g of createdGains) g.gain.setCalls.length = 0;
+    for (let tick = 0; tick < 600; tick++) {
+      player._outputTime = (tick / 600) * 3.9;
+      player._syncAudio(false);
+    }
+    assert.equal(createdGains[0].gain.setCalls.length, 0, 'no redundant GainNode writes on steady track 0');
+    assert.equal(createdGains[1].gain.setCalls.length, 0, 'no redundant GainNode writes on steady track 1');
+
+    // Mix changes via volume/muted/updatePlaylist invalidate cache and write immediately.
+    player.volume = 0.5;
+    assert.ok(createdGains[0].gain.setCalls.length > 0, 'volume change updates GainNode');
+    assert.ok(Math.abs(createdGains[0].gain.value - 0.5 * dbToLinear(-6)) < 1e-4);
+
+    // Update playlist to enable fade-in & fade-out on audio4.
+    const fadePl = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, gain_db: 0, fade_in_sec: 1, fade_out_sec: 1},
+      {slot: 'audio5', file: {filename: 'voice.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, gain_db: 0},
+    ]);
+    player.volume = 1;
+    player.updatePlaylist(fadePl);
+    for (const g of createdGains) g.gain.setCalls.length = 0;
+
+    // Step through fade-in [0..1s]
+    for (let i = 1; i <= 10; i++) {
+      player._outputTime = i * 0.1;
+      player._syncAudio(false);
+    }
+    assert.ok(createdGains[0].gain.setCalls.length >= 8, 'fade-in updates GainNode smoothly');
+    assert.equal(createdGains[1].gain.setCalls.length, 0, 'non-fading track skips redundant GainNode writes even when sibling fades');
+    assert.ok(Math.abs(createdGains[0].gain.value - 1) < 1e-4);
+
+    // Flat sustain [1.2..2.8s]: zero GainNode writes
+    createdGains[0].gain.setCalls.length = 0;
+    for (let i = 0; i < 16; i++) {
+      player._outputTime = 1.2 + i * 0.1;
+      player._syncAudio(false);
+    }
+    assert.equal(createdGains[0].gain.setCalls.length, 0, 'flat sustain skips redundant GainNode writes');
+
+    // Fade-out [3..4s] reaches exact 0
+    for (let i = 1; i <= 10; i++) {
+      player._outputTime = 3.0 + i * 0.1;
+      player._syncAudio(false);
+    }
+    assert.ok(createdGains[0].gain.setCalls.length >= 8, 'fade-out updates GainNode smoothly');
+    assert.equal(createdGains[0].gain.value, 0, 'fade-out reaches exact 0');
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
 // ============================================================================
 // 5. Volume Keyframes: Model, Trimming, Web Audio Ramps & Interactive Overlay
 // ============================================================================
@@ -1434,4 +1527,3 @@ test('updateMixOverlay preserves keyframe and fade steppers across re-renders wh
     closeHandleStepper();
   }
 });
-

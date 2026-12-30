@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=b054f9741100';
-import {LibraryManager} from './h3c_library_manager.mjs?v=5528be7037a0';
+import {LibraryManager} from './h3c_library_manager.mjs?v=4810ed0f1193';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=1cee3c1c8584';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=422525e2c0f5';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=dfdf59431bfd';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=1ff2ef476da4';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=c471f21b824b';
 import {historyShortcut} from './h3c_history.mjs?v=4c05d0cc546f';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -5573,6 +5573,7 @@ export class Studio {
           client.fail(formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.'), generation);
           return preflight;
         }
+        let queueOpts = {};
         if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
           const skipped = preflight.warnings.join(', ');
           const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
@@ -5588,8 +5589,9 @@ export class Studio {
             );
             return {...preflight, cancelled: true};
           }
+          queueOpts = {allow_ignored_edits: true};
         }
-        const queued = await this.host.queueContinuousExport?.({}, {generation});
+        const queued = await this.host.queueContinuousExport?.(queueOpts, {generation});
         if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
         if (queued?.ok === false && !queued.cancelled) {
           client.fail(formatUserError(queued.error, 'Could not queue Continuous Export.'), generation);
@@ -5619,6 +5621,7 @@ export class Studio {
         this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
+      let queueOpts = {};
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
         const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
@@ -5629,10 +5632,11 @@ export class Studio {
           this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
           return { ...preflight, cancelled: true };
         }
+        queueOpts = {allow_ignored_edits: true};
       }
       this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
-      const queued = await this.host.queueContinuousExport?.();
+      const queued = await this.host.queueContinuousExport?.(queueOpts);
       if (queued?.ok === false) {
         this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
