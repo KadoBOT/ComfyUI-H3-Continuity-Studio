@@ -8,6 +8,8 @@ import { icon } from '../../web/h3c_icons.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { collectTextLanes } from '../../web/h3c_expanded_timeline.mjs';
+import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
+import { historyShortcut } from '../../web/h3c_history.mjs';
 
 function setupStudioDom({ savedLayout = null } = {}) {
   installDom();
@@ -3017,6 +3019,7 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
   const editor = host.editor;
   studio.host = host;
   studio.borrow();
+  studio.root.hidden = false;
   studio.setTimelineExpanded(true);
   const et = editor.expandedTimeline;
   try {
@@ -3040,9 +3043,35 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
     speedChip0.click();
     const pop = et.root.querySelector('[data-popover="speed-reverse"]');
     assert.ok(pop, 'Speed & reverse popover opens from Speed chip');
+    assert.equal(pop.getAttribute('role'), 'dialog', 'Speed & reverse popover uses dialog role, not menu');
+    assert.equal(pop.getAttribute('aria-modal'), 'true', 'Speed & reverse popover sets aria-modal="true"');
+    assert.equal(speedChip0.getAttribute('aria-haspopup'), 'dialog', 'Speed chip declares aria-haspopup="dialog"');
+    assert.equal(speedChip0.getAttribute('aria-expanded'), 'true', 'Speed chip declares aria-expanded="true" while open');
+
+    // Stacked focus trap: popover layer is pushed above _composerFocus so composer does not steal focus
+    const layersWhileOpen = getActiveModalLayers();
+    assert.ok(layersWhileOpen.length >= 2, 'Speed & reverse popover pushes a stacked modal focus trap');
+    assert.ok(layersWhileOpen.at(-1).getContainer() === pop, 'Speed & reverse popover focus trap is topmost');
+
+    const customIn = pop.querySelector('[data-speed-input="c2"]');
+    const revIn = pop.querySelector('[data-speed-reverse="c2"]');
     const pitchIn = pop.querySelector('[data-speed-pitch="c2"]');
     const resetBtn = pop.querySelector('[data-speed-reset="c2"]');
     const readout = pop.querySelector('[data-speed-readout="c2"]');
+    const preset1x = pop.querySelector('[data-speed-preset="1"]');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'true', 'Active preset uses aria-pressed="true"');
+    assert.equal(preset1x.getAttribute('role'), null, 'Preset button keeps native button role');
+    assert.equal(customIn.getAttribute('role'), null, 'Numeric speed input keeps native number/spinbutton role');
+    assert.equal(revIn.getAttribute('role'), null, 'Reverse checkbox keeps native checkbox role');
+    assert.equal(pitchIn.getAttribute('role'), null, 'Preserve pitch checkbox keeps native checkbox role');
+    assert.notEqual(customIn.tabIndex, -1, 'Numeric speed input remains in Tab order');
+    assert.notEqual(revIn.tabIndex, -1, 'Reverse checkbox remains in Tab order');
+    assert.equal(customIn.dataset.h3cCommittedValue, '1.00', 'Initial speed input is marked committed for Ctrl+Z undo');
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      'undo',
+      'Ctrl+Z runs Studio undo when speed input value is committed',
+    );
     assert.equal(pitchIn.disabled, true, 'Preserve pitch is disabled when speed is 1×');
     assert.equal(resetBtn.disabled, true, 'Reset retime is disabled when unretimed');
     assert.equal(readout.textContent, `Source ${model.seconds(c2Rendered)} s → On screen ${model.seconds(c2Rendered)} s`);
@@ -3053,6 +3082,8 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
     assert.equal(editor.state.boxes[1].speed, 2);
     assert.equal(editor.state.boxes[1].frames, c2OrigFrames, 'Speed preset does not mutate box.frames');
     assert.ok(undoSteps > undoBefore, 'Speed preset records undoStep');
+    assert.equal(pop.querySelector('[data-speed-preset="2"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'false');
     assert.equal(pitchIn.disabled, false, 'Preserve pitch enables when speed != 1×');
     assert.equal(resetBtn.disabled, false, 'Reset retime enables when retimed');
     assert.equal(
@@ -3069,23 +3100,50 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
     pitchIn.fire('change');
     assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
 
-    const revIn = pop.querySelector('[data-speed-reverse="c2"]');
     revIn.checked = true;
     revIn.fire('change');
     assert.equal(editor.state.boxes[1].reverse, true);
     assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 2×');
 
-    // Custom speed input
-    const customIn = pop.querySelector('[data-speed-input="c2"]');
+    // Custom speed input: uncommitted edit preserves native undo; committed edit enables Studio Ctrl+Z undo
+    customIn.focus();
     customIn.value = '0.5';
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      null,
+      'Uncommitted speed input edit lets native text undo handle Ctrl+Z',
+    );
     customIn.fire('change');
     assert.equal(editor.state.boxes[1].speed, 0.5);
+    assert.equal(customIn.value, '0.50');
+    assert.equal(customIn.dataset.h3cCommittedValue, '0.50');
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      'undo',
+      'Committed speed input edit routes Ctrl+Z to Studio undo',
+    );
     assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 0.5×');
+
+    // External state change (Undo/Redo) refreshes open Speed & reverse popover in place
+    model.setClipRetime(editor.state, 1, { speed: 1, reverse: false, audio_pitch_preserve: true });
+    editor.render();
+    assert.equal(customIn.value, '1.00', 'Open popover speed input syncs on Undo/Redo refresh');
+    assert.equal(revIn.checked, false, 'Open popover Reverse checkbox syncs on Undo/Redo refresh');
+    assert.equal(pitchIn.disabled, true, 'Open popover Preserve pitch disables on Undo/Redo back to 1×');
+    assert.equal(resetBtn.disabled, true, 'Open popover Reset retime disables on Undo/Redo back to 1×');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'true', 'Open popover preset highlight syncs on Undo/Redo');
+
+    // Restore 0.5× reversed varispeed state for subsequent durIn trim assertions
+    model.setClipRetime(editor.state, 1, { speed: 0.5, reverse: true, audio_pitch_preserve: false });
+    editor.render();
+    assert.equal(customIn.value, '0.50');
+    assert.equal(revIn.checked, true);
 
     // Escape closes popover and restores focus to live Speed chip
     pop.dispatchEvent({ type: 'keydown', key: 'Escape', target: pop, preventDefault() {}, stopPropagation() {} });
     assert.equal(et.root.querySelector('[data-popover="speed-reverse"]'), null, 'Escape closes Speed & reverse popover');
-    assert.equal(document.activeElement, et._composerEl.querySelector('[data-speed-clip="c2"]'), 'Escape restores focus to live Speed chip');
+    assert.ok(document.activeElement === et._composerEl.querySelector('[data-speed-clip="c2"]'), 'Escape restores focus to live Speed chip');
+    assert.ok(getActiveModalLayers().at(-1)?.getContainer() === et._composerEl, 'Composer focus trap returns to top after popover closes');
 
     // 3. Editing durIn on reversed retimed clip trims trim_in backward from trim_out without deleting speed/reverse/pitch
     const durInRev = et._composerEl.querySelector('[data-dur-input="c2"]');
@@ -3159,6 +3217,8 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
     assert.ok(roBadge, 'Read-only timeline still displays retime badge');
     assert.equal(roBadge.tagName, 'SPAN', 'Read-only timeline renders non-interactive span badge');
   } finally {
+    et.closeComposer();
+    studio.root.hidden = true;
     editor.destroy();
   }
 });

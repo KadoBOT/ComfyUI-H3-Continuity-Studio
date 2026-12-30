@@ -311,6 +311,12 @@ window.mountStudio = (opts = {}) => {
     undoStep() {
       host.history?.capture?.();
     },
+    undo() {
+      return host.history?.undo?.() ?? false;
+    },
+    redo() {
+      return host.history?.redo?.() ?? false;
+    },
     story: () => null,
     node: { id: 1, widgets: [], inputs: [] },
     hasVideo: () => true,
@@ -2034,8 +2040,25 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
     after_2x = page.evaluate("""() => {
       const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
       const pr = pop?.getBoundingClientRect();
-      const badge = document.querySelector('.h3cet-clip-card[data-clip-id="c2"] button[data-retime-badge="c2"]');
+      const card = document.querySelector('.h3cet-clip-card[data-clip-id="c2"]');
+      const badge = card?.querySelector('button[data-retime-badge="c2"]');
+      const rightHandle = card?.querySelector('.h3cet-edge-handle.right');
       const speedBtn = document.querySelector('.h3cet-composer [data-speed-clip="c2"]');
+      const speedIn = pop?.querySelector('[data-speed-input="c2"]');
+      const revIn = pop?.querySelector('[data-speed-reverse="c2"]');
+      const pitchIn = pop?.querySelector('[data-speed-pitch="c2"]');
+      const resetBtn = pop?.querySelector('[data-speed-reset="c2"]');
+      const presets = [...(pop?.querySelectorAll('.h3cet-speed-preset') ?? [])];
+      const rectOf = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height };
+      };
+      const br = rectOf(badge);
+      const hr = rectOf(rightHandle);
+      const badgeOverlapsHandle = Boolean(
+        br && hr && br.left < hr.right && br.right > hr.left && br.top < hr.bottom && br.bottom > hr.top
+      );
       return {
         speed: stored().boxes[1].speed,
         frames: stored().boxes[1].frames,
@@ -2043,10 +2066,24 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
         speedBtnText: speedBtn?.textContent?.trim(),
         speedBtnRetimed: speedBtn?.classList?.contains('is-retimed'),
         readout: pop?.querySelector('[data-speed-readout="c2"]')?.textContent?.trim(),
-        pitchDisabled: pop?.querySelector('[data-speed-pitch="c2"]')?.disabled,
-        resetDisabled: pop?.querySelector('[data-speed-reset="c2"]')?.disabled,
+        pitchDisabled: pitchIn?.disabled,
+        resetDisabled: resetBtn?.disabled,
+        popRole: pop?.getAttribute('role'),
+        popModal: pop?.getAttribute('aria-modal'),
+        speedBtnHasPopup: speedBtn?.getAttribute('aria-haspopup'),
+        speedInRole: speedIn?.getAttribute('role'),
+        revInRole: revIn?.getAttribute('role'),
+        pitchInRole: pitchIn?.getAttribute('role'),
+        activeInPop: Boolean(pop && pop.contains(document.activeElement)),
         popFits: Boolean(pr && pr.left >= 0 && pr.top >= 0 && pr.right <= window.innerWidth + 1 && pr.bottom <= window.innerHeight + 1),
         popOverflowX: pop ? pop.scrollWidth - pop.clientWidth : -1,
+        badgeRect: br,
+        badgeOverlapsHandle,
+        speedBtnRect: rectOf(speedBtn),
+        resetBtnRect: rectOf(resetBtn),
+        speedWrapRect: rectOf(pop?.querySelector('.h3cet-speed-input-wrap')),
+        minPresetW: Math.min(...presets.map(p => p.getBoundingClientRect().width)),
+        minPresetH: Math.min(...presets.map(p => p.getBoundingClientRect().height)),
       };
     }""")
     width_after = page.locator('.h3cet-clip-card[data-clip-id="c2"]').bounding_box()['width']
@@ -2054,8 +2091,69 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
     assert after_2x['badgeText'] == '2×' and after_2x['speedBtnText'] == '2×' and after_2x['speedBtnRetimed'], after_2x
     assert after_2x['readout'] == 'Source 3.5 s → On screen 1.8 s', after_2x
     assert not after_2x['pitchDisabled'] and not after_2x['resetDisabled'], after_2x
+    assert after_2x['popRole'] == 'dialog' and after_2x['popModal'] == 'true', after_2x
+    assert after_2x['speedBtnHasPopup'] == 'dialog', after_2x
+    assert after_2x['speedInRole'] is None and after_2x['revInRole'] is None and after_2x['pitchInRole'] is None, after_2x
+    assert after_2x['activeInPop'], f'Composer focus trap stole focus from Speed & reverse popover: {after_2x}'
     assert after_2x['popFits'] and after_2x['popOverflowX'] <= 1, after_2x
+    assert not after_2x['badgeOverlapsHandle'], f'Retime badge overlaps right trim handle: {after_2x}'
+    assert after_2x['badgeRect']['w'] >= 23.5 and after_2x['badgeRect']['h'] >= 23.5, after_2x
+    assert after_2x['speedBtnRect']['w'] >= 23.5 and after_2x['speedBtnRect']['h'] >= 23.5, after_2x
+    assert after_2x['resetBtnRect']['w'] >= 23.5 and after_2x['resetBtnRect']['h'] >= 23.5, after_2x
+    assert after_2x['speedWrapRect']['h'] >= 23.5, after_2x
+    assert after_2x['minPresetW'] >= 23.5 and after_2x['minPresetH'] >= 23.5, after_2x
     assert width_after < width_before, f'Expected 2x clip width ({width_after}) < 1x width ({width_before})'
+
+    # 2b. Real-browser focus retention, Tab navigation, ArrowUp stepping in speedIn, and Ctrl+Z undo + live popover sync
+    speed_in = pop.locator('[data-speed-input="c2"]')
+    speed_in.click()
+    page.evaluate(settle_fn)
+    assert page.evaluate('document.activeElement?.dataset?.speedInput === "c2"'), 'speedIn must retain focus in real Chromium'
+    page.keyboard.press('ArrowUp')
+    page.evaluate(settle_fn)
+    assert float(speed_in.input_value()) > 2.0, f'ArrowUp should step speedIn natively, got {speed_in.input_value()}'
+    speed_in.fill('1.5')
+    page.keyboard.press('Enter')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') == 1.5
+    assert speed_in.input_value() == '1.50'
+
+    # Tab moves from speedIn to Reverse checkbox without closing popover or escaping to composer
+    page.keyboard.press('Tab')
+    page.evaluate(settle_fn)
+    assert pop.is_visible(), 'Tab must not close Speed & reverse dialog popover'
+    assert page.evaluate('document.activeElement?.dataset?.speedReverse === "c2"'), (
+        f'Expected Tab from speedIn to focus Reverse checkbox, got {page.evaluate("document.activeElement?.outerHTML")}'
+    )
+
+    # Focus committed speedIn and press Ctrl+Z -> runs Studio Undo and syncs open popover live
+    # (ArrowUp stepped 2.00 -> 2.05 before fill('1.5'), so undo twice back to 2.00, then redo/undo once)
+    speed_in.focus()
+    page.evaluate(settle_fn)
+    page.keyboard.press('Control+z')
+    page.evaluate(settle_fn)
+    if page.evaluate('stored().boxes[1].speed') != 2:
+        page.keyboard.press('Control+z')
+        page.evaluate(settle_fn)
+    after_undo = page.evaluate("""() => {
+      const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
+      return {
+        speed: stored().boxes[1].speed,
+        inputVal: pop?.querySelector('[data-speed-input="c2"]')?.value,
+        preset2Active: pop?.querySelector('[data-speed-preset="2"]')?.getAttribute('aria-pressed'),
+        readout: pop?.querySelector('[data-speed-readout="c2"]')?.textContent?.trim(),
+      };
+    }""")
+    assert after_undo['speed'] == 2 and after_undo['inputVal'] == '2.00' and after_undo['preset2Active'] == 'true', after_undo
+
+    # Redo (Ctrl+Y) from focused speedIn also updates the open popover live, then Undo back to 2×
+    page.keyboard.press('Control+y')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') != 2
+    assert float(speed_in.input_value()) == page.evaluate('stored().boxes[1].speed')
+    page.keyboard.press('Control+z')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') == 2 and speed_in.input_value() == '2.00'
 
     if screenshot_dir:
         page.screenshot(path=str(Path(screenshot_dir) / 'speed_chip_popover_1280x800.png'))
@@ -2103,7 +2201,7 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
     assert after_trim['speed'] == 2 and after_trim['reverse'] is True and after_trim['pitch'] is False, after_trim
     assert after_trim['trim_in'] == orig_frames - 48 and after_trim['trim_out'] is None, after_trim
 
-    # 6. Narrow viewport wraps chips row cleanly without horizontal overflow
+    # 6. Narrow viewport wraps chips row cleanly and Speed & reverse popover does not clip < 412px
     page.set_viewport_size({'width': 768, 'height': 900})
     page.evaluate(settle_fn)
     narrow_check = page.evaluate("""() => {
@@ -2115,6 +2213,40 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
       };
     }""")
     assert narrow_check['compOverflowX'] <= 1 and narrow_check['rowOverflowX'] <= 1, narrow_check
+
+    # Test < 412px container width (380px): Speed & reverse popover wraps cleanly with zero clipping
+    page.evaluate("""() => {
+      const root = document.querySelector('.h3cet-root');
+      root.style.maxWidth = '380px';
+      editor.expandedTimeline.openClipComposer(1);
+    }""")
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-composer [data-speed-clip="c2"]').click()
+    page.evaluate(settle_fn)
+    mobile_pop = page.evaluate("""() => {
+      const root = document.querySelector('.h3cet-root');
+      const rr = root?.getBoundingClientRect();
+      const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
+      const r = pop?.getBoundingClientRect();
+      return {
+        visible: Boolean(pop && r && r.width > 0),
+        left: r?.left ?? -1,
+        right: r?.right ?? -1,
+        width: r?.width ?? -1,
+        rootLeft: rr?.left ?? -1,
+        rootRight: rr?.right ?? -1,
+        overflowX: pop ? pop.scrollWidth - pop.clientWidth : -1,
+      };
+    }""")
+    assert (
+        mobile_pop['visible']
+        and mobile_pop['left'] >= mobile_pop['rootLeft'] - 1
+        and mobile_pop['right'] <= mobile_pop['rootRight'] + 1
+        and mobile_pop['overflowX'] <= 1
+    ), mobile_pop
+    page.keyboard.press('Escape')
+    page.evaluate("() => { document.querySelector('.h3cet-root').style.maxWidth = ''; }")
+    page.evaluate(settle_fn)
 
     # 7. Freeze clip and read-only timeline disable Speed chip and keep retime badge non-interactive
     page.evaluate("""() => {

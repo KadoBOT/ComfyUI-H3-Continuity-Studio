@@ -1372,14 +1372,14 @@ const CSS = `
 .h3cet-edge-handle.right:hover { background: linear-gradient(270deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
 .h3cet-onscreen-track { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: rgba(0,0,0,0.72); z-index: 3; pointer-events: none; }
 .h3cet-onscreen-span { position: absolute; top: 0; bottom: 0; background: #f1c25b; }
-.h3cet-thumb-tags { position: absolute; bottom: 5px; right: 5px; display: flex; gap: 3px; pointer-events: none; z-index: 6; }
+.h3cet-thumb-tags { position: absolute; bottom: 5px; right: calc(min(var(--h3c-target-min, 24px), 35%) + var(--h3c-target-gap, 4px)); max-width: calc(100% - 56px); display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); pointer-events: none; z-index: 6; }
 .h3cet-thumb-badge { font-size: 9.5px; padding: 1px 5px; border-radius: 3px; background: rgba(12,14,20,0.86); color: #cdd5e3; border: 1px solid rgba(255,255,255,0.14); }
 .h3cet-thumb-badge.is-next { color: #f5d27b; border-color: rgba(232,188,84,0.45); }
 .h3cet-thumb-badge.is-warn { color: #ffb3ad; border-color: rgba(224,96,90,0.5); }
 .h3cet-thumb-badge.is-retime { color: #e5d8ff; background: rgba(54,36,78,0.9); border-color: rgba(155,116,232,0.65); border-radius: 999px; font-weight: 600; line-height: 1.25; }
-.h3cet-root button.h3cet-thumb-badge.is-retime { pointer-events: auto; cursor: pointer; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root button.h3cet-thumb-badge.is-retime { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 7px; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease; }
 .h3cet-root button.h3cet-thumb-badge.is-retime:hover { background: rgba(84,54,126,0.95); border-color: #c2a2ff; color: #f4eeff; }
-.h3cet-root button.h3cet-thumb-badge.is-retime:focus-visible { outline: 2px solid #c2a2ff; outline-offset: 1px; }
+.h3cet-root button.h3cet-thumb-badge.is-retime:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cet-relink-btn { position: absolute; top: 6px; right: 6px; z-index: 6; }
 .h3cet-stack-wrap { position: relative; margin-top: 5px; padding-left: 8px; display: flex; flex-direction: column; gap: 5px; }
 .h3cet-stack-bracket { position: absolute; left: 0; top: -118px; bottom: 5px; width: 6px; border-left: 2px solid #f1c25b; border-top: 2px solid #f1c25b; border-bottom: 2px solid #f1c25b; border-radius: 4px 0 0 4px; opacity: 0.84; pointer-events: none; }
@@ -1626,7 +1626,7 @@ const CSS = `
 .h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #45b8a8; display: inline-block; flex-shrink: 0; }
 .h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: #7e8798; }
 /* Bottom inline borderless chip row (Higgsfield / Dreamina style) */
-.h3cet-chips-row { display: flex; align-items: center; gap: 4px 2px; flex-wrap: nowrap; padding-top: 2px; }
+.h3cet-chips-row { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: nowrap; padding-top: 2px; }
 .h3cet-root .h3cet-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; padding: 0 3px; background: transparent; border: 1px solid transparent; border-radius: 8px; color: #d6dae2; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease; }
 .h3cet-root .h3cet-chip-cam { flex: 0 1 auto; min-width: 72px; max-width: 148px; overflow: hidden; }
 .h3cet-root .h3cet-chip-mem { flex: 0 1 auto; min-width: 72px; max-width: 152px; overflow: hidden; }
@@ -1643,8 +1643,8 @@ const CSS = `
 .h3cet-root .h3cet-chip-length { padding-left: 2px; }
 .h3cet-root .h3cet-chip-length input { width: auto; min-width: 22px; max-width: 40px; field-sizing: content; text-align: right; cursor: text; appearance: textfield; -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
 .h3cet-root .h3cet-chip-length input::-webkit-inner-spin-button, .h3cet-root .h3cet-chip-length input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.h3cet-root .h3cet-chip-speed { padding: 0 5px; font-variant-numeric: tabular-nums; }
-.h3cet-root .h3cet-chip-speed.is-retimed { border-radius: 999px; min-height: 22px; padding: 0 6px; background: rgba(139,92,246,0.24); border-color: rgba(167,139,250,0.7); color: #e9ddff; font-weight: 600; }
+.h3cet-root .h3cet-chip-speed { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-chip-speed.is-retimed { border-radius: 999px; min-height: var(--h3c-target-min, 24px); padding: 0 7px; background: rgba(139,92,246,0.24); border-color: rgba(167,139,250,0.75); color: #efe7ff; font-weight: 600; }
 .h3cet-root .h3cet-chip-speed.is-retimed:hover:not(:disabled), .h3cet-root .h3cet-chip-speed.is-retimed.is-open { background: rgba(139,92,246,0.36); border-color: #c4b5fd; color: #f5efff; }
 .h3cet-root .h3cet-chip-speed.is-retimed svg { color: #d8c6ff; }
 .h3cet-chip-mem.mem-scene .h3cet-chip-k, .h3cet-chip-mem.mem-scene_tail .h3cet-chip-k { color: #7edba4; }
@@ -1693,25 +1693,25 @@ const CSS = `
 .h3cet-popover.h3cet-sec-menu { min-width: 216px; padding: 4px; gap: 1px; }
 .h3cet-popover.h3cet-ctx-more-menu { min-width: 184px; }
 .h3cet-popover.h3cet-mem-menu { min-width: 310px; max-width: min(360px, calc(100% - 16px)); }
-.h3cet-popover.h3cet-speed-menu { min-width: 396px; max-width: min(424px, calc(100% - 16px)); padding: 10px 11px; gap: 8px; }
-.h3cet-speed-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: nowrap; }
-.h3cet-speed-presets { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; }
-.h3cet-root .h3cet-speed-preset { min-height: 22px; padding: 2px 5px; border-radius: 5px; border: 1px solid #303747; background: #222634; color: #c8d0e0; font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1.1; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, border-color 120ms ease; }
-.h3cet-root .h3cet-speed-preset:hover:not(:disabled) { background: #2b3143; border-color: #4f5972; color: #eef2fb; }
-.h3cet-root .h3cet-speed-preset.is-active { background: rgba(139,92,246,0.3); border-color: rgba(167,139,250,0.75); color: #efe7ff; font-weight: 600; }
+.h3cet-popover.h3cet-speed-menu { min-width: min(320px, calc(100% - 16px)); max-width: min(448px, calc(100% - 16px)); padding: 10px 11px; gap: 8px; }
+.h3cet-speed-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.h3cet-speed-presets { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: wrap; }
+.h3cet-root .h3cet-speed-preset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; border-radius: 5px; border: 1px solid var(--h3c-border-control, #6b768c); background: #222634; color: #dfe3ea; font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root .h3cet-speed-preset:hover:not(:disabled) { background: #2b3143; border-color: #8b98b2; color: #eef2fb; }
+.h3cet-root .h3cet-speed-preset.is-active { background: rgba(139,92,246,0.32); border-color: #b794f4; color: #f4eeff; font-weight: 600; }
 .h3cet-root .h3cet-speed-preset:disabled { opacity: 0.45; cursor: default; }
-.h3cet-speed-input-wrap { display: inline-flex; align-items: center; gap: 2px; background: #12151d; border: 1px solid #343a46; border-radius: 5px; padding: 2px 6px; flex-shrink: 0; }
-.h3cet-speed-input-wrap:focus-within { border-color: #a78bfa; }
-.h3cet-root .h3cet-speed-input { width: 34px; min-height: 20px; padding: 0; border: 0; background: transparent; color: #eef2fb; font-family: inherit; font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
-.h3cet-root .h3cet-speed-input:focus { outline: none; }
+.h3cet-speed-input-wrap { display: inline-flex; align-items: center; gap: 2px; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; background: #12151d; border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 5px; padding: 0 6px; flex-shrink: 0; }
+.h3cet-speed-input-wrap:focus-within { border-color: #a78bfa; outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3cet-root .h3cet-speed-input { width: 36px; min-height: var(--h3c-target-min, 24px); padding: 0; border: 0; background: transparent; color: #eef2fb; font-family: inherit; font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.h3cet-root .h3cet-speed-input:focus, .h3cet-root .h3cet-speed-input:focus-visible { outline: none; }
 .h3cet-root .h3cet-speed-input::-webkit-inner-spin-button, .h3cet-root .h3cet-speed-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-.h3cet-speed-suffix { font-size: 11px; color: #8b93a1; user-select: none; }
-.h3cet-speed-checks { display: flex; align-items: center; gap: 16px; }
-.h3cet-speed-checks .h3cet-pop-check { font-size: 11.5px; }
+.h3cet-speed-suffix { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); user-select: none; }
+.h3cet-speed-checks { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.h3cet-speed-checks .h3cet-pop-check { font-size: 11.5px; min-height: var(--h3c-target-min, 24px); }
 .h3cet-speed-checks .h3cet-pop-check.is-disabled { opacity: 0.5; cursor: default; }
-.h3cet-speed-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 7px; border-top: 1px solid #2b3140; font-size: 10.5px; }
-.h3cet-speed-readout { color: #8b93a1; font-variant-numeric: tabular-nums; }
-.h3cet-root .h3cet-speed-reset { background: transparent; border: 0; padding: 2px 4px; border-radius: 4px; color: #9aa3b4; font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; }
+.h3cet-speed-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 7px; border-top: 1px solid #2b3140; font-size: 10.5px; }
+.h3cet-speed-readout { color: var(--h3c-text-muted, #9ca5b5); font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-speed-reset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; padding: 0 6px; border-radius: 4px; color: var(--h3c-text-muted, #9ca5b5); font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; }
 .h3cet-root .h3cet-speed-reset:hover:not(:disabled) { color: #eef2fb; text-decoration: underline; text-underline-offset: 2px; }
 .h3cet-root .h3cet-speed-reset:disabled { opacity: 0.4; cursor: default; }
 .h3cet-mem-menu .h3cet-pop-list { max-height: 360px; }
@@ -3387,6 +3387,7 @@ export class ExpandedTimeline {
           } else {
             this._renderComposer();
           }
+          this._activePopover?.sync?.();
         }
       }
     } finally {
@@ -8311,7 +8312,7 @@ export class ExpandedTimeline {
     const speedBtn = el('button', `h3cet-chip h3cet-chip-speed${isRetimed ? ' is-retimed' : ''}${speedPopOpen ? ' is-open' : ''}`);
     speedBtn.type = 'button';
     speedBtn.dataset.speedClip = box.id;
-    speedBtn.setAttribute('aria-haspopup', 'menu');
+    speedBtn.setAttribute('aria-haspopup', 'dialog');
     speedBtn.setAttribute('aria-expanded', String(speedPopOpen));
     speedBtn.setAttribute('aria-label', `Speed & reverse: ${speedBadge}`);
     speedBtn.disabled = readOnly || Boolean(box.freeze);
@@ -9935,7 +9936,19 @@ export class ExpandedTimeline {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '', role = 'dialog', ariaLabel = null, onMount = null } = {}) {
+  _openAnchoredPopover(key, anchorEl, build, {
+    preferUp = false,
+    align = 'center',
+    className = '',
+    label = '',
+    role = 'dialog',
+    ariaLabel = null,
+    initialFocus = null,
+    resolveAnchor = null,
+    onMount = null,
+    onClose = null,
+    sync = null,
+  } = {}) {
     if (this._activePopover?.key === key) {
       this._closeSubPopover({ restoreFocus: true });
       return;
@@ -9949,6 +9962,15 @@ export class ExpandedTimeline {
     const explicitLabel = ariaLabel || label;
     if (explicitLabel) pop.setAttribute('aria-label', explicitLabel);
     pop.addEventListener('click', (event) => event.stopPropagation());
+    if (role === 'dialog') {
+      pop.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          this._closeSubPopover({ restoreFocus: true });
+        }
+      });
+    }
     build(pop);
     if (pop.getAttribute('aria-label') == null && pop.getAttribute('aria-labelledby') == null) {
       const derivedLabel = explicitLabel
@@ -9961,26 +9983,38 @@ export class ExpandedTimeline {
     this.root.append(pop);
     this._positionPopover(pop, anchorEl, { preferUp, align });
     anchorEl.classList.add('is-open');
+    if (anchorEl.getAttribute?.('aria-expanded') != null || anchorEl.getAttribute?.('aria-haspopup') != null) {
+      anchorEl.setAttribute('aria-expanded', 'true');
+    }
+    const isAttached = (node) => Boolean(node && ('isConnected' in node ? node.isConnected : node.parentNode));
+    const resolveCurrentAnchor = () => {
+      const resolved = typeof resolveAnchor === 'function' ? resolveAnchor() : null;
+      if (isAttached(resolved)) return resolved;
+      const cur = this._activePopover?.anchor;
+      if (isAttached(cur)) return cur;
+      if (isAttached(anchorEl)) return anchorEl;
+      return null;
+    };
     const mountHandle = typeof onMount === 'function' ? onMount(pop) : null;
     const focusTrap = mountHandle ? null : createModalFocusManager({
       container: pop,
+      initialFocus,
       fallbackFocus: () => {
-        if (anchorEl?.isConnected) return anchorEl;
-        if (this._composerEl?.isConnected) return this._composerEl;
+        const live = resolveCurrentAnchor();
+        if (live) return live;
+        if (isAttached(this._composerEl)) return this._composerEl;
         return this.root;
       },
     });
-    focusTrap?.activate();
+    focusTrap?.activate({ previousFocus: typeof resolveAnchor === 'function' ? null : anchorEl });
     this._activePopover = {
       key,
       el: pop,
       anchor: anchorEl,
+      sync: typeof sync === 'function' ? sync : null,
       reposition: () => {
-        if (!pop.isConnected) return;
-        const curAnchor = this._activePopover?.anchor;
-        const liveAnchor = curAnchor?.isConnected
-          ? curAnchor
-          : (anchorEl?.isConnected ? anchorEl : (this._composerEl?.isConnected ? this._composerEl : null));
+        if (!isAttached(pop)) return;
+        const liveAnchor = resolveCurrentAnchor() ?? (isAttached(this._composerEl) ? this._composerEl : null);
         if (!liveAnchor) { this._closeSubPopover(); return; }
         this._positionPopover(pop, liveAnchor, { preferUp, align });
       },
@@ -9988,7 +10022,14 @@ export class ExpandedTimeline {
         if (typeof mountHandle?.destroy === 'function') mountHandle.destroy(opts);
         else if (typeof mountHandle === 'function') mountHandle(opts);
         pop.remove();
-        anchorEl.classList.remove('is-open');
+        const liveAnchor = resolveCurrentAnchor();
+        for (const btn of new Set([anchorEl, liveAnchor].filter(Boolean))) {
+          btn.classList.remove('is-open');
+          if (btn.getAttribute?.('aria-expanded') != null || btn.getAttribute?.('aria-haspopup') != null) {
+            btn.setAttribute('aria-expanded', 'false');
+          }
+        }
+        onClose?.(opts);
         focusTrap?.deactivate({ restoreFocus: opts.restoreFocus !== false });
       },
     };
@@ -10331,7 +10372,8 @@ export class ExpandedTimeline {
       return { curState, curIdx, curBox: curIdx >= 0 ? curState.boxes[curIdx] : null };
     };
 
-    const menuItems = [];
+    const presetBtns = [];
+    let syncPopover = () => {};
     this._openAnchoredPopover(key, anchorEl, (pop) => {
       pop.dataset.popover = 'speed-reverse';
       pop.append(el('div', 'h3cet-pop-title', 'Speed & reverse'));
@@ -10340,7 +10382,6 @@ export class ExpandedTimeline {
       const presetRow = el('div', 'h3cet-speed-presets');
       presetRow.setAttribute('role', 'group');
       presetRow.setAttribute('aria-label', 'Speed presets');
-      const presetBtns = [];
 
       const speedWrap = el('label', 'h3cet-speed-input-wrap');
       speedWrap.title = 'Constant clip speed (0.25× to 4×)';
@@ -10380,9 +10421,12 @@ export class ExpandedTimeline {
       resetBtn.dataset.speedReset = boxId;
       foot.append(readoutEl, resetBtn);
 
-      const syncPopover = () => {
+      syncPopover = () => {
         const { curState, curIdx, curBox } = resolveClip();
-        if (!curBox) return;
+        if (!curBox) {
+          this._closeSubPopover({ restoreFocus: false });
+          return;
+        }
         const curReadOnly = (editor.readOnly?.length ?? 0) > 0;
         const disabled = curReadOnly || Boolean(curBox.freeze);
         const curSpeed = model.clipSpeed(curBox);
@@ -10393,12 +10437,16 @@ export class ExpandedTimeline {
         for (const { btn, rate } of presetBtns) {
           const active = Math.abs(curSpeed - rate) < 1e-6;
           btn.classList.toggle('is-active', active);
-          btn.setAttribute('aria-checked', String(active));
+          btn.setAttribute('aria-pressed', String(active));
           btn.disabled = disabled;
         }
         const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        if (speedIn !== activeEl) {
+        const speedUncommitted = speedIn === activeEl
+          && speedIn.dataset.h3cCommittedValue !== undefined
+          && speedIn.value !== speedIn.dataset.h3cCommittedValue;
+        if (!speedUncommitted) {
           speedIn.value = curSpeed.toFixed(2);
+          markCommittedNumberInput(speedIn);
         }
         speedIn.disabled = disabled;
         revIn.checked = curRev;
@@ -10418,6 +10466,14 @@ export class ExpandedTimeline {
         setText(readoutEl, `Source ${model.seconds(srcFrames)} s → On screen ${model.seconds(visFrames)} s`);
 
         resetBtn.disabled = disabled || !curRetimed;
+
+        const liveAnchor = resolveLiveAnchor();
+        if (this._activePopover?.key === key && liveAnchor?.isConnected) {
+          this._activePopover.anchor = liveAnchor;
+          liveAnchor.classList.add('is-open');
+          liveAnchor.setAttribute('aria-expanded', 'true');
+          this._activePopover.reposition?.();
+        }
       };
 
       const applyRetime = (patch) => {
@@ -10430,20 +10486,13 @@ export class ExpandedTimeline {
         editor.commit();
         editor.host?.undoStep?.();
         syncPopover();
-        const liveAnchor = resolveLiveAnchor();
-        if (this._activePopover?.key === key && liveAnchor?.isConnected) {
-          this._activePopover.anchor = liveAnchor;
-          liveAnchor.classList.add('is-open');
-          liveAnchor.setAttribute('aria-expanded', 'true');
-          this._activePopover.reposition?.();
-        }
       };
 
       for (const rate of model.CLIP_SPEED_PRESETS) {
         const btn = el('button', 'h3cet-speed-preset', `${rate}×`);
         btn.type = 'button';
         btn.dataset.speedPreset = String(rate);
-        btn.setAttribute('role', 'menuitemradio');
+        btn.setAttribute('aria-pressed', 'false');
         btn.addEventListener('click', () => applyRetime({ speed: rate }));
         btn.addEventListener('keydown', (event) => {
           if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -10458,19 +10507,24 @@ export class ExpandedTimeline {
         });
         presetBtns.push({ btn, rate });
         presetRow.append(btn);
-        menuItems.push(btn);
       }
 
       const commitCustomSpeed = () => {
         const val = Number(speedIn.value);
         if (!Number.isFinite(val) || val <= 0) {
           const { curBox } = resolveClip();
-          if (curBox) speedIn.value = model.clipSpeed(curBox).toFixed(2);
+          if (curBox) {
+            speedIn.value = model.clipSpeed(curBox).toFixed(2);
+            markCommittedNumberInput(speedIn);
+          }
           return;
         }
         applyRetime({ speed: val });
         const { curBox } = resolveClip();
-        if (curBox) speedIn.value = model.clipSpeed(curBox).toFixed(2);
+        if (curBox) {
+          speedIn.value = model.clipSpeed(curBox).toFixed(2);
+          markCommittedNumberInput(speedIn);
+        }
       };
       speedIn.addEventListener('change', commitCustomSpeed);
       speedIn.addEventListener('keydown', (event) => {
@@ -10478,8 +10532,6 @@ export class ExpandedTimeline {
           event.preventDefault();
           event.stopPropagation();
           commitCustomSpeed();
-        } else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-          event.stopPropagation();
         }
       });
 
@@ -10487,7 +10539,6 @@ export class ExpandedTimeline {
       pitchIn.addEventListener('change', () => applyRetime({ audio_pitch_preserve: pitchIn.checked }));
       resetBtn.addEventListener('click', () => applyRetime({ reset: true }));
 
-      menuItems.push(speedIn, revIn, pitchIn, resetBtn);
       topRow.append(presetRow, speedWrap);
       pop.append(topRow, checksRow, foot);
       syncPopover();
@@ -10495,31 +10546,13 @@ export class ExpandedTimeline {
       className: 'h3cet-speed-menu',
       preferUp: true,
       align: 'left',
-      role: 'menu',
+      role: 'dialog',
       ariaLabel: 'Speed & reverse',
-      onMount: (pop) => {
-        const menuHandle = bindMenuPopover({
-          menu: pop,
-          trigger: anchorEl,
-          items: menuItems,
-          itemRole: 'menuitem',
-          label: 'Speed & reverse',
-          onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
-        });
-        return {
-          destroy: (opts = {}) => {
-            menuHandle.destroy({ restoreFocus: false });
-            const liveBtn = resolveLiveAnchor();
-            if (liveBtn) {
-              liveBtn.classList.remove('is-open');
-              liveBtn.setAttribute('aria-expanded', 'false');
-            }
-            if (opts.restoreFocus && liveBtn?.isConnected) {
-              liveBtn.focus?.();
-            }
-          },
-        };
-      },
+      resolveAnchor: resolveLiveAnchor,
+      initialFocus: () => presetBtns.find(({ btn }) => btn.classList.contains('is-active') && !btn.disabled)?.btn
+        ?? presetBtns.find(({ btn }) => !btn.disabled)?.btn
+        ?? null,
+      sync: () => syncPopover(),
     });
   }
 
