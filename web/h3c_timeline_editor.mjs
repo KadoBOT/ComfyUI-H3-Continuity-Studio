@@ -4178,15 +4178,6 @@ export class TimelineEditor {
     const hasTrim = trimIn > 0 || trimOut < rendered;
 
     const evaluateCore = () => {
-      if (box.layers?.length) {
-        return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
-      }
-      if (box.freeze) {
-        return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
-      }
-      if (model.isClipRetimed(box)) {
-        return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
-      }
       const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
       const unrendered = active.filter((p) => {
         if (!model.isAiPatch(p)) return false;
@@ -4201,6 +4192,15 @@ export class TimelineEditor {
           reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
           needs_audio_vae: true,
         };
+      }
+      if (box.layers?.length) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
+      }
+      if (box.freeze) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
+      }
+      if (model.isClipRetimed(box)) {
+        return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
       }
       if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
         return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };

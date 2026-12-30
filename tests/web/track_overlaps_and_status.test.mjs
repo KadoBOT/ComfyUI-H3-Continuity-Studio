@@ -488,6 +488,89 @@ test('flattenEligibilityOf mirrors imported GPU routing and 991-frame cap when s
   }
 });
 
+test('flattenEligibilityOf allows 960f continuing retimed clip, blocks >991f, and blocks unrendered AI patches on retimed/frozen/layered clips', () => {
+  const ed = makeEditor({
+    version: 1,
+    requires: ['clip-edits-1', 'video-layers-1'],
+    boxes: [
+      { id: 'prev', frames: 107, cut: true, prompt: 'Prev' },
+      { id: 'retimed960', frames: 960, cut: false, exact: true, reverse: true, prompt: 'Long continuing reversed' },
+      { id: 'retimed992', frames: 992, cut: false, exact: true, reverse: true, prompt: 'Too long continuing reversed' },
+      {
+        id: 'retimedPending',
+        frames: 124,
+        cut: true,
+        speed: 1.5,
+        prompt: 'Retimed with pending AI patch',
+        patches: [{ id: 'p_ret', kind: 'ai_chunk', in_frame: 17, out_frame: 51 }],
+      },
+      {
+        id: 'frozenPending',
+        frames: 60,
+        cut: true,
+        exact: true,
+        prompt: 'Frozen with pending AI patch',
+        freeze: { source_take: 'T1', source_frame: 12, frames: 60 },
+        patches: [{ id: 'p_frz', kind: 'ai_chunk', in_frame: 17, out_frame: 51 }],
+      },
+      {
+        id: 'layeredPending',
+        frames: 124,
+        cut: true,
+        prompt: 'Layered with pending AI patch',
+        layers: [{ id: 'v2', prompt: 'Alt.' }],
+        switch: { fade: 0, cuts: [{ at: 51, to: 'v2' }], sound: 'screen' },
+        patches: [{ id: 'p_lay', kind: 'ai_chunk', in_frame: 17, out_frame: 51 }],
+      },
+    ],
+  });
+  try {
+    ed.stale = true;
+    // Continuing retimed clip with 960 visible frames and 39 base context frames -> outCtx=0, 974 grid frames <= 991
+    const elig960 = ed.flattenEligibilityOf(1);
+    assert.equal(elig960.mode, 'gpu');
+    assert.notEqual(elig960.blocked, true);
+
+    // Continuing retimed clip exceeding 991 visible grid frames (992 -> 1008) -> blocked with 991 message
+    const elig992 = ed.flattenEligibilityOf(2);
+    assert.equal(elig992.mode, 'gpu');
+    assert.equal(elig992.blocked, true);
+    assert.match(elig992.reason, /991/);
+
+    // Active unrendered (pending) AI patch blocks retimed, frozen, and layered clips
+    ed.status = {
+      patches: {
+        p_ret: { id: 'p_ret', status: 'pending' },
+        p_frz: { id: 'p_frz', status: 'pending' },
+        p_lay: { id: 'p_lay', status: 'pending' },
+      },
+    };
+    for (const idx of [3, 4, 5]) {
+      const elig = ed.flattenEligibilityOf(idx);
+      assert.equal(elig.mode, 'gpu');
+      assert.equal(elig.blocked, true);
+      assert.match(elig.reason, /unrendered/i);
+    }
+
+    // Bypassing the AI patch on the retimed clip clears the block and restores GPU Flatten eligibility
+    ed.state.boxes[3].patches[0].bypass = true;
+    const eligBypassed = ed.flattenEligibilityOf(3);
+    assert.equal(eligBypassed.mode, 'gpu');
+    assert.notEqual(eligBypassed.blocked, true);
+    assert.match(eligBypassed.reason, /Retimed or reversed/i);
+
+    // Un-bypassing and marking the AI patch rendered also clears the block and restores GPU Flatten eligibility
+    ed.state.boxes[3].patches[0].bypass = false;
+    ed.status.patches.p_ret.status = 'rendered';
+    const eligRendered = ed.flattenEligibilityOf(3);
+    assert.equal(eligRendered.mode, 'gpu');
+    assert.notEqual(eligRendered.blocked, true);
+    assert.match(eligRendered.reason, /Retimed or reversed/i);
+  } finally {
+    ed.destroy();
+  }
+});
+
 test('ExpandedTimeline end-cap + Cut applies join to the live tracks state without overlap, and errors stay visible in hintEl', () => {
   const ed = makeEditor(tracksTimeline([
     { id: 'b1', track: 'v1', start: 0, frames: 107, cut: true, prompt: 'One' },
