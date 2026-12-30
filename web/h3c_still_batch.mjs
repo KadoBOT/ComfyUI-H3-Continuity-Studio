@@ -1401,12 +1401,18 @@ export class StillBatchControl {
       this.button.title = isPaused
         ? 'Open paused batch still generation to retry, skip, or cancel'
         : 'Open batch still generation progress';
+      const canCancel = typeof this.host?.cancelStillBatch === 'function';
       this.stopButton.hidden = isPaused;
       this.stopButton.disabled = Boolean(batch.stop);
       setText(this.stopButton, batch.stop ? 'Stopping…' : 'Stop after current');
       this.retryButton.hidden = !isPaused;
       this.skipButton.hidden = !isPaused;
-      this.cancelButton.hidden = !isPaused;
+      this.cancelButton.hidden = !isPaused && !canCancel;
+      this.cancelButton.disabled = false;
+      setText(this.cancelButton, isPaused ? 'Cancel' : 'Cancel now');
+      this.cancelButton.title = isPaused
+        ? 'Cancel remaining stills in this batch'
+        : 'Interrupt the active still render and cancel the batch now';
       this._syncWarnPill(this.toolbarWarnEl, isPaused ? null : status);
       this.statusEl.hidden = false;
       setText(
@@ -1604,10 +1610,16 @@ export class StillBatchControl {
         `${count} selected` + (disabledCount ? ` · ${disabledCount} continuous Last disabled` : ''),
       );
     }
+    const canCancel = typeof this.host?.cancelStillBatch === 'function';
     this.dialogStopButton.hidden = !busy || isPaused;
     this.dialogStopButton.disabled = Boolean(batch?.stop);
     setText(this.dialogStopButton, batch?.stop ? 'Stopping…' : 'Stop after current');
-    this.dialogCancelButton.hidden = !isPaused;
+    this.dialogCancelButton.hidden = !busy || (!isPaused && !canCancel);
+    this.dialogCancelButton.disabled = false;
+    setText(this.dialogCancelButton, isPaused ? 'Cancel' : 'Cancel now');
+    this.dialogCancelButton.title = isPaused
+      ? 'Cancel remaining stills in this batch'
+      : 'Interrupt the active still render and cancel the batch now';
     this.dialogSkipButton.hidden = !isPaused;
     this.dialogRetryButton.hidden = !isPaused;
     this.runButton.hidden = isPaused;

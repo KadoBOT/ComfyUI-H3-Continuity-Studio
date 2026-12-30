@@ -976,6 +976,37 @@ test('StillBatchControl renders live telemetry, fractional progress, warning pil
   assert.match(control.statusEl.textContent, /step 10 of 20/);
   assert.equal(control.progressWarnEl.hidden, true);
   assert.equal(control.dialogRetryButton.hidden, true);
+  assert.equal(control.stopButton.hidden, false);
+  assert.equal(control.stopButton.disabled, false);
+  assert.equal(control.stopButton.textContent, 'Stop after current');
+  assert.equal(control.cancelButton.hidden, false);
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.cancelButton.textContent, 'Cancel now');
+  assert.match(control.cancelButton.title, /Interrupt/i);
+  assert.equal(control.dialogStopButton.hidden, false);
+  assert.equal(control.dialogStopButton.disabled, false);
+  assert.equal(control.dialogStopButton.textContent, 'Stop after current');
+  assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.dialogCancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancel now');
+  assert.match(control.dialogCancelButton.title, /Interrupt/i);
+
+  // Stopping state (soft stop requested): Stop after current disables, Cancel now stays enabled to escalate.
+  activeBatch = {...activeBatch, stop: true};
+  control.render();
+  assert.equal(control.stopButton.hidden, false);
+  assert.equal(control.stopButton.disabled, true);
+  assert.equal(control.stopButton.textContent, 'Stopping…');
+  assert.equal(control.cancelButton.hidden, false);
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.cancelButton.textContent, 'Cancel now');
+  assert.equal(control.dialogStopButton.hidden, false);
+  assert.equal(control.dialogStopButton.disabled, true);
+  assert.equal(control.dialogStopButton.textContent, 'Stopping…');
+  assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.dialogCancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancel now');
+  activeBatch = {...activeBatch, stop: false};
 
   // Reconnecting state surfaces warning pill in dialog and toolbar.
   liveWatch = {...liveWatch, connection: 'reconnecting'};
@@ -1001,9 +1032,15 @@ test('StillBatchControl renders live telemetry, fractional progress, warning pil
   assert.equal(control.dialogRetryButton.hidden, false);
   assert.equal(control.dialogSkipButton.hidden, false);
   assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.dialogCancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancel');
+  assert.match(control.dialogCancelButton.title, /Cancel remaining/i);
   assert.equal(control.retryButton.hidden, false);
   assert.equal(control.skipButton.hidden, false);
   assert.equal(control.cancelButton.hidden, false);
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.cancelButton.textContent, 'Cancel');
+  assert.match(control.cancelButton.title, /Cancel remaining/i);
 
   await control.retry();
   assert.equal(retried, 1);
@@ -1012,6 +1049,83 @@ test('StillBatchControl renders live telemetry, fractional progress, warning pil
   control.cancel();
   assert.equal(cancelled, 1);
   assert.match(control.statusEl.textContent, /Cancelled after 1 of 3 stills/);
+
+  // Idle state hides both cancel buttons.
+  assert.equal(control.cancelButton.hidden, true);
+  assert.equal(control.dialogCancelButton.hidden, true);
+  control.destroy();
+});
+
+test('StillBatchControl hides running Cancel now when host omits cancelStillBatch and escalates soft stop when present', () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'Opening'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Follow'},
+  ]);
+  let activeBatch = {
+    state: 'running',
+    items: [{key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}],
+    index: 0,
+    total: 1,
+    completed: 0,
+    accepted: 0,
+    skipped: 0,
+    current: {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    currentPromptId: 'still-live-2',
+    stop: false,
+    warnings: [],
+  };
+
+  // Host without cancelStillBatch hides Cancel now while running, keeps Cancel when paused.
+  const hostWithoutCancel = {
+    context: () => 17,
+    connected: () => ({images: []}),
+    referenceContext: () => 'g-no-cancel',
+    stillBatch: () => activeBatch,
+    stillBatchOutcome: () => null,
+    watch: () => null,
+    startStillBatch: async () => null,
+    stopStillBatch: () => {},
+  };
+  const controlNoCancel = new StillBatchControl({host: hostWithoutCancel, state, selected: 0, readOnly: [], status: null});
+  controlNoCancel.open();
+  assert.equal(controlNoCancel.stopButton.hidden, false);
+  assert.equal(controlNoCancel.dialogStopButton.hidden, false);
+  assert.equal(controlNoCancel.cancelButton.hidden, true);
+  assert.equal(controlNoCancel.dialogCancelButton.hidden, true);
+
+  activeBatch = {...activeBatch, state: 'paused', failedItem: activeBatch.current, error: 'Failed'};
+  controlNoCancel.render();
+  assert.equal(controlNoCancel.cancelButton.hidden, false);
+  assert.equal(controlNoCancel.cancelButton.textContent, 'Cancel');
+  assert.equal(controlNoCancel.dialogCancelButton.hidden, false);
+  assert.equal(controlNoCancel.dialogCancelButton.textContent, 'Cancel');
+  controlNoCancel.destroy();
+
+  // Host with cancelStillBatch allows escalating from Stop after current to Cancel now.
+  activeBatch = {...activeBatch, state: 'running', failedItem: null, error: '', stop: false};
+  let stopped = 0;
+  let cancelled = 0;
+  const hostWithCancel = {
+    ...hostWithoutCancel,
+    referenceContext: () => 'g-with-cancel',
+    stopStillBatch: () => { stopped++; activeBatch = {...activeBatch, stop: true}; },
+    cancelStillBatch: () => { cancelled++; activeBatch = null; return {state: 'cancelled', completed: 0, total: 1, accepted: 0, skipped: 0, warnings: []}; },
+  };
+  const control = new StillBatchControl({host: hostWithCancel, state, selected: 0, readOnly: [], status: null});
+  control.open();
+  control.stopButton.dispatchEvent({type: 'click'});
+  assert.equal(stopped, 1);
+  assert.equal(control.stopButton.disabled, true);
+  assert.equal(control.dialogStopButton.disabled, true);
+  assert.equal(control.cancelButton.hidden, false);
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.dialogCancelButton.disabled, false);
+
+  control.dialogCancelButton.dispatchEvent({type: 'click'});
+  assert.equal(cancelled, 1);
+  assert.equal(control.cancelButton.hidden, true);
+  assert.equal(control.dialogCancelButton.hidden, true);
   control.destroy();
 });
 
