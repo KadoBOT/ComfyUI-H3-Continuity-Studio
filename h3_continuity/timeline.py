@@ -67,6 +67,7 @@ CLIP_LORAS_FEATURE = "clip-loras-1"
 AUDIO_MIX_FEATURE = "audio-mix-1"
 AUDIO_GAIN_MIN_DB = -60.0
 AUDIO_GAIN_MAX_DB = 24.0
+AUDIO_VOLUME_KEYFRAMES_MAX = 256
 MIN_CLIP_SPEED = 0.25
 MAX_CLIP_SPEED = 4.0
 DEFAULT_CLIP_SPEED = 1.0
@@ -486,6 +487,8 @@ def parse(text):
             kfs = clip["volume_keyframes"]
             if not isinstance(kfs, list):
                 raise _error("audio clip volume_keyframes must be a list")
+            if len(kfs) > AUDIO_VOLUME_KEYFRAMES_MAX:
+                raise _error(f"audio clip volume_keyframes supports at most {AUDIO_VOLUME_KEYFRAMES_MAX} keyframes")
             clip_dur = float(clip["duration"])
             prev_t = None
             for kf in kfs:

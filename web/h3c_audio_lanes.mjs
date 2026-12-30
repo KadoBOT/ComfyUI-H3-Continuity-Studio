@@ -1,14 +1,14 @@
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import * as model from './h3c_timeline_model.mjs?v=233df52ef698';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=fc8c88c73643';
+import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=c881787187e7';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=c2106fa1c772';
+import {freeAudioSlot} from './h3c_voices.mjs?v=3833b085768f';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1666ee5b8f27';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -21,7 +21,7 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=e1796d391c65';
+} from './h3c_audio_mix_overlay.mjs?v=f2d71f6ed989';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -563,6 +563,11 @@ export class AudioLanes {
         }
       }
       const segments = recording.box_windows ? windows.map(window=>({...recording,...window})) : [recording];
+      const segSpanStart = segments.length > 0 ? Math.min(...segments.map((s) => Number(s.start) || 0)) : 0;
+      const segSpanEnd = segments.length > 0
+        ? Math.max(...segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
+        : 0;
+      const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
       for(let segIdx = 0; segIdx < segments.length; segIdx += 1) {
       const clip = segments[segIdx];
       const item = node('div', 'h3ct-audio-clip');
@@ -634,6 +639,9 @@ export class AudioLanes {
         clipEl: item,
         recording,
         clipDuration,
+        segmentOffsetSec: Math.max(0, clipStart - segSpanStart),
+        totalDurationSec: totalSpanDuration > 0 ? totalSpanDuration : clipDuration,
+        segmentIndex: segIdx,
         handleKeyPrefix: mixHandlePrefix,
         isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
         getClip: (s) => this.clips.find(c => c.slot === s),
@@ -757,9 +765,7 @@ export class AudioLanes {
     const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     this.editor.host?.undoStep?.();
-    Object.assign(live, next);
-    if (!Object.hasOwn(next, 'fade_in_sec')) delete live.fade_in_sec;
-    if (!Object.hasOwn(next, 'fade_out_sec')) delete live.fade_out_sec;
+    model.applyAudioClipEdit(live, next);
     this.editor.commit();
     this.editor.host?.undoStep?.();
   }
@@ -885,7 +891,7 @@ export class AudioLanes {
         );
         if (changed) {
           this.editor.host?.undoStep?.();
-          Object.assign(clip, preview);
+          model.applyAudioClipEdit(clip, preview);
           this.editor.commit();
           this.editor.host?.undoStep?.();
         } else if (mutatedStyle) {

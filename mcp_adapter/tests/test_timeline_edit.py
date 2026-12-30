@@ -247,6 +247,7 @@ class TimelineEditTest(unittest.TestCase):
             [{'t_sec': 2.0, 'gain_db': -65.0}],
             [{'t_sec': 2.0, 'gain_db': 25.0}],
             [{'t_sec': float('nan'), 'gain_db': 0.0}],
+            [{'t_sec': 0.0, 'gain_db': 0.0}] * 257,
             'not-a-list',
         ):
             with self.assertRaises(StudioError) as ctx_kf:
@@ -256,9 +257,23 @@ class TimelineEditTest(unittest.TestCase):
                 )
             self.assertEqual(ctx_kf.exception.code, 'invalid_arguments')
 
-        # Clearing volume_keyframes omits the key and removes audio-mix-1
-        clear_kf = self.tools.h3_timeline_edit(
+        # 24fps fractional duration (16/24 = 0.666666...) must not round t_sec above duration
+        dur_16f = 16 / 24.0
+        frac_res = self.tools.h3_timeline_edit(
             self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={
+                'duration': dur_16f,
+                'volume_keyframes': [{'t_sec': dur_16f, 'gain_db': -6.0}],
+            })],
+        )
+        saved_frac = json.loads(frac_res['document_json'])['timeline']
+        frac_clip = next(c for c in saved_frac['audio_clips'] if c['slot'] == clip['slot'])
+        self.assertLessEqual(frac_clip['volume_keyframes'][0]['t_sec'], dur_16f)
+
+        # Clearing volume_keyframes omits the key and removes audio-mix-1
+        self.doc['timeline'] = saved_frac
+        clear_kf = self.tools.h3_timeline_edit(
+            self.target, {'project': 5, 'snapshot': 1},
             [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'volume_keyframes': []})],
         )
         saved_clear = json.loads(clear_kf['document_json'])['timeline']

@@ -880,3 +880,196 @@ test('AudioLanes volume keyframes support Alt-click add, 2D drag, Escape cancel,
   assert.equal(clip.volume_keyframes, undefined);
 });
 
+test('volume_keyframes 24fps rounding stays <= duration, max cap is enforced, and trim commit deletes omitted keyframes', () => {
+  for (const frames of [16, 100]) {
+    const dur = frames / model.FPS; // 0.666666... and 4.166666... (4-decimal round would exceed dur + 1e-6)
+    const normalized = model.normalizeVolumeKeyframes([{t_sec: dur, gain_db: -6}], dur);
+    assert.equal(normalized.length, 1);
+    assert.ok(normalized[0].t_sec <= dur, `normalized t_sec (${normalized[0].t_sec}) must not exceed ${dur}`);
+
+    const clip = {slot: 'audio4', start: 0, source_start: 0, duration: dur + 1, source_duration: dur + 4, volume_keyframes: [{t_sec: dur, gain_db: -6}]};
+    const trimmed = model.editAudioClip(clip, 'right', -1);
+    assert.ok(trimmed.volume_keyframes[0].t_sec <= trimmed.duration, 'editAudioClip t_sec must not exceed trimmed duration');
+  }
+
+  // Max keyframe cap (256)
+  const many = Array.from({length: model.AUDIO_VOLUME_KEYFRAMES_MAX + 20}, (_, i) => ({t_sec: i * 0.01, gain_db: 0}));
+  const capped = model.normalizeVolumeKeyframes(many, 10);
+  assert.equal(capped.length, model.AUDIO_VOLUME_KEYFRAMES_MAX);
+
+  // AudioLanes.nudgeAudioTrim deletes clip.volume_keyframes when trimming past the last keyframe
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 7.5, gain_db: -12}]});
+  lanes.render(240);
+  lanes.nudgeAudioTrim('audio4', 'right', -24); // 8.0s -> 7.0s, dropping kf at 7.5s
+  assert.equal(clip.duration, 7);
+  assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'trimming past last keyframe deletes volume_keyframes from live clip');
+});
+
+test('gain-bar hitbox is hidden and non-focusable when volume_keyframes are active, and restored when cleared', () => {
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  const clipElBefore = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElBefore._mixOverlay.gainBar.hidden, false);
+  assert.equal(clipElBefore._mixOverlay.gainBar.tabIndex, 0);
+  assert.equal(clipElBefore._mixOverlay.gainBar.getAttribute('aria-hidden'), null);
+
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 2, gain_db: -6}]});
+  lanes.render(240);
+  const clipElWithKfs = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.dataset.hasKeyframes, '1');
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.hidden, true);
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.tabIndex, -1);
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.getAttribute('aria-hidden'), 'true');
+
+  model.setAudioClipMix(clip, {volume_keyframes: []});
+  lanes.render(240);
+  const clipElCleared = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElCleared._mixOverlay.gainBar.dataset.hasKeyframes, '0');
+  assert.equal(clipElCleared._mixOverlay.gainBar.hidden, false);
+  assert.equal(clipElCleared._mixOverlay.gainBar.tabIndex, 0);
+  assert.equal(clipElCleared._mixOverlay.gainBar.getAttribute('aria-hidden'), null);
+});
+
+test('SequencePlayer handles duplicate-t_sec step changes via linearRampToValueAtTime + setValueAtTime', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const createdGains = [];
+  class FakeAudioContext {
+    constructor() {
+      this.currentTime = 5;
+      this.state = 'running';
+      this.destination = {kind: 'destination'};
+    }
+    createMediaElementSource(el) {
+      return {el, connect() {}, disconnect() {}};
+    }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setCalls: [],
+          cancelCalls: [],
+          rampCalls: [],
+          cancelScheduledValues(t) { this.cancelCalls.push(t); },
+          setValueAtTime(v, t) { this.value = v; this.setCalls.push([v, t]); },
+          linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+      createdGains.push(node);
+      return node;
+    }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const kfs = [
+      {t_sec: 0, gain_db: -12},
+      {t_sec: 0, gain_db: 0},
+      {t_sec: 1, gain_db: 0},
+      {t_sec: 1, gain_db: -12},
+      {t_sec: 2, gain_db: -12},
+    ];
+    const playlist = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, volume_keyframes: kfs},
+    ]);
+    const track = playlist.audioTracks[0];
+    const gDuck = dbToLinear(-12);
+    // Right-limit at t=0.0 is 0 dB (1.0), at t=1.0 is -12 dB (gDuck)
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.0) - 1.0) < 1e-5);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.999) - 1.0) < 1e-5);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 1.0) - gDuck) < 1e-5);
+
+    const player = new SequencePlayer(playlist);
+    player.play();
+    const g = createdGains[0].gain;
+    // At ctxTime = 5 + 1 = 6: ramp to left-limit (1.0), then step to right-limit (gDuck)
+    const stepRamp = g.rampCalls.find(([, t]) => Math.abs(t - 6) < 1e-3);
+    const stepSet = g.setCalls.find(([, t]) => Math.abs(t - 6) < 1e-3);
+    assert.ok(stepRamp, 'ramps to left-limit at step timestamp');
+    assert.ok(Math.abs(stepRamp[0] - 1.0) < 1e-4, 'left-limit before step holds 0 dB');
+    assert.ok(stepSet, 'steps to right-limit via setValueAtTime at step timestamp');
+    assert.ok(Math.abs(stepSet[0] - gDuck) < 1e-4, 'right-limit after step drops to -12 dB');
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('multi-segment box_windows audio clips project volume_keyframes into each segment window', () => {
+  const state = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},  // 0..4s
+      {id: 'b2', frames: 48, exact: true},  // 4..6s (silent gap)
+      {id: 'b3', frames: 96, exact: true},  // 6..10s
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: {type: 'input', filename: 'music.wav'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 12,
+        box_windows: {
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 4},
+            b3: {offset: 0, source_start: 6, duration: 4},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 1.0, gain_db: -6},
+          {t_sec: 8.0, gain_db: -12},
+        ],
+      },
+    ],
+  }));
+  const editor = {
+    state,
+    readOnly: [],
+    playheadFrame: 0,
+    host: {
+      connected: () => ({audios: []}),
+      viewUrl: () => '',
+      undoStep() {},
+    },
+    commit() { lanes.render(240); },
+    inspect() {},
+    promptDraftsReady: () => true,
+  };
+  const lanes = new AudioLanes(editor);
+  lanes.render(240);
+  const segEls = all(lanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(segEls.length, 2, 'renders 2 box_windows segments');
+
+  const seg0Kfs = all(segEls[0]).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  const seg1Kfs = all(segEls[1]).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  assert.equal(seg0Kfs.length, 1, 'segment 0 renders only keyframes in [0, 4s]');
+  assert.equal(seg0Kfs[0].dataset.kfIndex, '0');
+  assert.equal(seg0Kfs[0].style.left, '25.00%'); // 1.0 / 4.0 = 25%
+
+  assert.equal(seg1Kfs.length, 1, 'segment 1 renders only keyframes in [6, 10s]');
+  assert.equal(seg1Kfs[0].dataset.kfIndex, '1');
+  assert.equal(seg1Kfs[0].style.left, '50.00%'); // (8.0 - 6.0) / 4.0 = 50%
+
+  // Alt-click at 25% of segment 1 (t = 6.0 + 1.0 = 7.0s) inserts at t_sec = 7.0, not 1.0
+  segEls[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  segEls[1].dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    altKey: true,
+    clientX: 100,
+    clientY: 21,
+    target: segEls[1],
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepEqual(
+    state.audio_clips[0].volume_keyframes.map((k) => k.t_sec),
+    [1, 7, 8],
+  );
+});
+

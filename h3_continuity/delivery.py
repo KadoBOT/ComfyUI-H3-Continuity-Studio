@@ -835,6 +835,9 @@ def clamp_audio_fades(fade_in_sec: float, fade_out_sec: float, duration_sec: flo
     return fin, fout
 
 
+AUDIO_VOLUME_KEYFRAMES_MAX = 256
+
+
 def _normalize_volume_keyframes(volume_keyframes: Any, duration_sec: float) -> list[tuple[float, float]]:
     """Return sorted `[(t_sec, linear_gain), ...]` pairs from raw `volume_keyframes`, or `[]`."""
     if not isinstance(volume_keyframes, (list, tuple)) or len(volume_keyframes) == 0:
@@ -859,12 +862,14 @@ def _normalize_volume_keyframes(volume_keyframes: Any, duration_sec: float) -> l
         db_val = max(-60.0, min(24.0, float(raw_db)))
         pts.append((t_val, _db_to_linear(db_val)))
     pts.sort(key=lambda item: item[0])
+    if len(pts) > AUDIO_VOLUME_KEYFRAMES_MAX:
+        pts = pts[:AUDIO_VOLUME_KEYFRAMES_MAX]
     return pts
 
 
 def _eval_keyframe_gain_scalar(local_t: float, kfs: list[tuple[float, float]]) -> float:
     """Evaluate piecewise-linear keyframe linear gain at clip-local `local_t` (right-limit on duplicate t)."""
-    if len(kfs) == 1 or local_t <= kfs[0][0]:
+    if len(kfs) == 1 or local_t < kfs[0][0]:
         return kfs[0][1]
     if local_t >= kfs[-1][0]:
         return kfs[-1][1]
@@ -963,7 +968,21 @@ def apply_clip_mix_envelope(
             else:
                 kt = np.array([p[0] for p in kfs], dtype=np.float64)
                 kg = np.array([p[1] for p in kfs], dtype=np.float64)
-                env = np.interp(local_t, kt, kg)
+                idx = np.searchsorted(kt, local_t, side="right")
+                idx_hi = np.minimum(idx, len(kfs) - 1)
+                idx_lo = np.maximum(idx - 1, 0)
+                t0 = kt[idx_lo]
+                t1 = kt[idx_hi]
+                g0 = kg[idx_lo]
+                g1 = kg[idx_hi]
+                dt = t1 - t0
+                safe_dt = np.where(dt > 1e-12, dt, 1.0)
+                frac = np.where(dt > 1e-12, (local_t - t0) / safe_dt, 0.0)
+                env = np.where(
+                    idx == 0,
+                    kg[0],
+                    np.where(idx >= len(kfs), kg[-1], np.where(dt > 1e-12, g0 + (g1 - g0) * frac, g1)),
+                )
         else:
             env = np.full(num_samples, float(gain), dtype=np.float64)
         if fin > 1e-9:

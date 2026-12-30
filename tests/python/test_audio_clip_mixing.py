@@ -521,6 +521,65 @@ class AudioTracksTorchMixTests(unittest.TestCase):
         range_wave, _ = _audio_tracks.place([clip], sources, range_parts, movie_offset=24)
         self.assertTrue(torch.allclose(range_wave, full_wave[:, 1 * rate : 3 * rate], atol=1e-5))
 
+    def test_volume_keyframes_duplicate_t_sec_parity_across_backends(self):
+        import numpy as np
+        import torch
+
+        rate = 100
+        # Duplicate t_sec at start (t=0.0), middle (t=1.0), and end (t=2.0)
+        kfs = [
+            {"t_sec": 0.0, "gain_db": -12.0},
+            {"t_sec": 0.0, "gain_db": 0.0},
+            {"t_sec": 1.0, "gain_db": 0.0},
+            {"t_sec": 1.0, "gain_db": -12.0},
+            {"t_sec": 2.0, "gain_db": -12.0},
+            {"t_sec": 2.0, "gain_db": 0.0},
+        ]
+        n = 2 * rate + 1
+        kw = dict(window_start_sec=0.0, clip_start_sec=0.0, clip_end_sec=2.0, volume_keyframes=kfs)
+        out_py = delivery.apply_clip_mix_envelope([[1.0] * n], rate, **kw)[0]
+        out_np = delivery.apply_clip_mix_envelope(np.ones((1, n), dtype=np.float32), rate, **kw)[0].tolist()
+        out_pt = delivery.apply_clip_mix_envelope(torch.ones((1, n), dtype=torch.float32), rate, **kw)[0].tolist()
+
+        g_duck = 10.0 ** (-12.0 / 20.0)
+        for i in range(n):
+            self.assertAlmostEqual(out_py[i], out_np[i], places=5, msg=f"py vs np diverged at sample {i}")
+            self.assertAlmostEqual(out_py[i], out_pt[i], places=5, msg=f"py vs pt diverged at sample {i}")
+        # Right-limit at t=0.0 is 0 dB (1.0), before t=1.0 is 1.0, at t=1.0 steps to -12 dB, at t=2.0 steps to 1.0
+        self.assertAlmostEqual(out_py[0], 1.0, places=5)
+        self.assertAlmostEqual(out_py[rate - 1], 1.0, places=5)
+        self.assertAlmostEqual(out_py[rate], g_duck, places=5)
+        self.assertAlmostEqual(out_py[2 * rate - 1], g_duck, places=5)
+        self.assertAlmostEqual(out_py[2 * rate], 1.0, places=5)
+
+    def test_volume_keyframes_max_cap_enforced_in_schema(self):
+        max_kfs = timeline.AUDIO_VOLUME_KEYFRAMES_MAX
+        ok_kfs = [{"t_sec": round(i * 4.0 / max_kfs, 4), "gain_db": 0.0} for i in range(max_kfs)]
+        ok_doc = {
+            "requires": [timeline.AUDIO_MIX_FEATURE],
+            "boxes": [{"id": "b1", "frames": 96, "exact": True}],
+            "audio_clips": [
+                {
+                    "slot": "audio4",
+                    "file": {"type": "input", "filename": "music.wav"},
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "volume_keyframes": ok_kfs,
+                }
+            ],
+        }
+        parsed = timeline.parse(json.dumps(ok_doc))
+        self.assertEqual(len(parsed.audio_clips[0]["volume_keyframes"]), max_kfs)
+
+        too_many_kfs = [{"t_sec": round(i * 4.0 / (max_kfs + 1), 4), "gain_db": 0.0} for i in range(max_kfs + 1)]
+        bad_doc = {
+            **ok_doc,
+            "audio_clips": [{**ok_doc["audio_clips"][0], "volume_keyframes": too_many_kfs}],
+        }
+        with self.assertRaisesRegex(ValueError, f"at most {max_kfs}"):
+            timeline.parse(json.dumps(bad_doc))
+
 
 if __name__ == "__main__":
     unittest.main()

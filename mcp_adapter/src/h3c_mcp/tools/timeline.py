@@ -3084,6 +3084,7 @@ def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
 _AUDIO_MIX_FEATURE = 'audio-mix-1'
 _AUDIO_GAIN_MIN_DB = -60.0
 _AUDIO_GAIN_MAX_DB = 24.0
+_AUDIO_VOLUME_KEYFRAMES_MAX = 256
 
 
 def _has_audio_clip_mix(clip: Any) -> bool:
@@ -3162,6 +3163,11 @@ def _validate_and_normalize_audio_clip_mix(clip: dict[str, Any]) -> None:
         else:
             if not isinstance(raw_kfs, list):
                 raise StudioError('audio_clip.volume_keyframes must be a list of {t_sec, gain_db} objects.', code='invalid_arguments')
+            if len(raw_kfs) > _AUDIO_VOLUME_KEYFRAMES_MAX:
+                raise StudioError(
+                    f'audio_clip.volume_keyframes supports at most {_AUDIO_VOLUME_KEYFRAMES_MAX} keyframes.',
+                    code='invalid_arguments',
+                )
             normalized_kfs: list[dict[str, float]] = []
             for idx, kf in enumerate(raw_kfs):
                 if not isinstance(kf, dict):
@@ -3178,8 +3184,11 @@ def _validate_and_normalize_audio_clip_mix(clip: dict[str, Any]) -> None:
                 db_val = float(raw_db)
                 if db_val < _AUDIO_GAIN_MIN_DB or db_val > _AUDIO_GAIN_MAX_DB:
                     raise StudioError(f'audio_clip.volume_keyframes[{idx}].gain_db must be between -60 and +24 dB.', code='invalid_arguments')
+                clamped_t = min(t_val, float(dur)) if valid_dur else t_val
+                rounded_t = round(clamped_t, 4)
+                safe_t = min(float(dur), rounded_t) if valid_dur else rounded_t
                 normalized_kfs.append({
-                    't_sec': round(min(t_val, float(dur)) if valid_dur else t_val, 4),
+                    't_sec': max(0.0, safe_t),
                     'gain_db': round(db_val, 3),
                 })
             normalized_kfs.sort(key=lambda item: item['t_sec'])

@@ -1,6 +1,6 @@
-import * as model from './h3c_timeline_model.mjs?v=233df52ef698';
+import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
 import {attachAccessibleSlider} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1666ee5b8f27';
+import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -23,33 +23,67 @@ export function percentToGainDb(pct) {
   return model.AUDIO_GAIN_MAX_DB - (clamped / 100) * (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB);
 }
 
-export function evaluateKeyframeDb(kfs, localSec, fallbackGainDb = 0) {
+export function evaluateKeyframeDb(kfs, localSec, fallbackGainDb = 0, { side = 'right' } = {}) {
   if (!Array.isArray(kfs) || kfs.length === 0) return Number.isFinite(Number(fallbackGainDb)) ? Number(fallbackGainDb) : 0;
   const t = Number.isFinite(Number(localSec)) ? Number(localSec) : 0;
-  if (kfs.length === 1 || t <= kfs[0].t_sec) return kfs[0].gain_db;
-  if (t >= kfs[kfs.length - 1].t_sec) return kfs[kfs.length - 1].gain_db;
-  for (let i = 0; i < kfs.length - 1; i += 1) {
-    const a = kfs[i];
-    const b = kfs[i + 1];
-    if (t <= b.t_sec) {
-      const dt = b.t_sec - a.t_sec;
-      if (dt <= 1e-12) return b.gain_db;
-      return a.gain_db + (b.gain_db - a.gain_db) * ((t - a.t_sec) / dt);
+  if (side === 'left') {
+    if (kfs.length === 1 || t <= kfs[0].t_sec) return kfs[0].gain_db;
+    if (t > kfs[kfs.length - 1].t_sec) return kfs[kfs.length - 1].gain_db;
+    let lo = 0;
+    let hi = kfs.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (kfs[mid].t_sec < t) lo = mid;
+      else hi = mid;
     }
+    const a = kfs[lo];
+    const b = kfs[hi];
+    const dt = b.t_sec - a.t_sec;
+    if (dt <= 1e-12) return a.gain_db;
+    return a.gain_db + (b.gain_db - a.gain_db) * ((t - a.t_sec) / dt);
   }
-  return kfs[kfs.length - 1].gain_db;
+  if (kfs.length === 1 || t < kfs[0].t_sec) return kfs[0].gain_db;
+  if (t >= kfs[kfs.length - 1].t_sec) return kfs[kfs.length - 1].gain_db;
+  let lo = 0;
+  let hi = kfs.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kfs[mid].t_sec <= t) lo = mid;
+    else hi = mid;
+  }
+  const a = kfs[lo];
+  const b = kfs[hi];
+  const dt = b.t_sec - a.t_sec;
+  if (dt <= 1e-12) return b.gain_db;
+  return a.gain_db + (b.gain_db - a.gain_db) * ((t - a.t_sec) / dt);
 }
 
-export function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOutSec, volumeKeyframes = null) {
+export function updateMixOverlay(
+  clipEl,
+  clipDuration,
+  gainDb,
+  fadeInSec,
+  fadeOutSec,
+  volumeKeyframes = null,
+  { segmentOffsetSec = 0, totalDurationSec = null } = {},
+) {
   if (!clipEl) return;
-  const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : 0;
-  const { fade_in_sec: fin, fade_out_sec: fout } = model.clampAudioFades(fadeInSec, fadeOutSec, dur);
+  const segDur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : 0;
+  const segStart = Math.max(0, Number.isFinite(Number(segmentOffsetSec)) ? Number(segmentOffsetSec) : 0);
+  const segEnd = segStart + segDur;
+  const fullDur = Number.isFinite(Number(totalDurationSec)) && Number(totalDurationSec) > 0
+    ? Math.max(segEnd, Number(totalDurationSec))
+    : Math.max(segEnd, segDur);
+  const { fade_in_sec: fin, fade_out_sec: fout } = model.clampAudioFades(fadeInSec, fadeOutSec, fullDur);
   const yPct = gainDbToPercent(gainDb);
-  const inPct = dur > 0 ? Math.max(0, Math.min(100, (fin / dur) * 100)) : 0;
-  const outPct = dur > 0 ? Math.max(0, Math.min(100, (fout / dur) * 100)) : 0;
-  const outX = Math.max(inPct, 100 - outPct);
+  const inPct = segDur > 0 && fin > segStart ? Math.max(0, Math.min(100, ((fin - segStart) / segDur) * 100)) : 0;
+  const fadeOutStart = fullDur - fout;
+  const outX = segDur > 0 && fout > 0 && segEnd > fadeOutStart
+    ? Math.max(inPct, Math.min(100, ((fadeOutStart - segStart) / segDur) * 100))
+    : 100;
+  const outPct = 100 - outX;
   const rawKfs = Array.isArray(volumeKeyframes) ? volumeKeyframes : null;
-  const kfs = rawKfs && rawKfs.length > 0 ? model.normalizeVolumeKeyframes(rawKfs, dur > 0 ? dur : null) : [];
+  const kfs = rawKfs && rawKfs.length > 0 ? model.normalizeVolumeKeyframes(rawKfs, fullDur > 0 ? fullDur : null) : [];
 
   const refs = clipEl._mixOverlay;
   if (!refs) return;
@@ -60,28 +94,40 @@ export function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOu
     refs.fadeOutPoly.setAttribute('points', outPct > 0 ? `${outX.toFixed(2)},0 100,0 100,100` : '100,0 100,0 100,0');
   }
   if (refs.gainCurve) {
-    if (kfs.length > 0 && dur > 0) {
-      const xVals = [0];
-      if (inPct > 0) xVals.push(inPct);
+    if (kfs.length > 0 && segDur > 0) {
+      const tVals = [segStart, segEnd];
+      if (fin > segStart && fin < segEnd) tVals.push(fin);
+      if (fout > 0 && fadeOutStart > segStart && fadeOutStart < segEnd) tVals.push(fadeOutStart);
       for (const kf of kfs) {
-        xVals.push(Math.max(0, Math.min(100, (kf.t_sec / dur) * 100)));
+        if (kf.t_sec >= segStart - 1e-6 && kf.t_sec <= segEnd + 1e-6) {
+          tVals.push(Math.max(segStart, Math.min(segEnd, kf.t_sec)));
+        }
       }
-      if (outPct > 0) xVals.push(outX);
-      xVals.push(100);
-      xVals.sort((a, b) => a - b);
-      const pts = [];
-      for (const x of xVals) {
-        if (pts.length > 0 && Math.abs(x - pts[pts.length - 1].x) < 1e-4) continue;
-        const localT = (x / 100) * dur;
-        const db = evaluateKeyframeDb(kfs, localT, gainDb);
+      tVals.sort((a, b) => a - b);
+      const applyFadeY = (localT, db) => {
         let y = gainDbToPercent(db);
-        if (inPct > 0 && x < inPct) {
-          y = x <= 1e-4 ? 100 : 100 - (100 - y) * (x / inPct);
+        if (fin > 1e-9 && localT < fin) {
+          y = localT <= 1e-6 ? 100 : 100 - (100 - y) * Math.max(0, Math.min(1, localT / fin));
         }
-        if (outPct > 0 && x > outX) {
-          y = x >= 100 - 1e-4 ? 100 : 100 - (100 - y) * ((100 - x) / outPct);
+        if (fout > 1e-9 && localT > fadeOutStart) {
+          y = localT >= fullDur - 1e-6 ? 100 : 100 - (100 - y) * Math.max(0, Math.min(1, (fullDur - localT) / fout));
         }
-        pts.push({ x, y });
+        return y;
+      };
+      const pts = [];
+      let prevT = null;
+      for (const localT of tVals) {
+        if (prevT !== null && Math.abs(localT - prevT) < 1e-6) continue;
+        prevT = localT;
+        const x = Math.max(0, Math.min(100, ((localT - segStart) / segDur) * 100));
+        const dbLeft = evaluateKeyframeDb(kfs, localT, gainDb, { side: 'left' });
+        const dbRight = evaluateKeyframeDb(kfs, localT, gainDb, { side: 'right' });
+        if (Math.abs(dbRight - dbLeft) > 1e-4) {
+          pts.push({ x, y: applyFadeY(localT, dbLeft) });
+          pts.push({ x, y: applyFadeY(localT, dbRight) });
+        } else {
+          pts.push({ x, y: applyFadeY(localT, dbRight) });
+        }
       }
       refs.gainCurve.setAttribute(
         'points',
@@ -96,16 +142,29 @@ export function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOu
       );
     }
   }
-  if (refs.gainBar?.style) {
-    refs.gainBar.style.top = `clamp(12px, ${yPct.toFixed(2)}%, calc(100% - 12px))`;
-    if (refs.gainBar.dataset) refs.gainBar.dataset.hasKeyframes = kfs.length > 0 ? '1' : '0';
+  if (refs.gainBar) {
+    const hasKfs = kfs.length > 0;
+    if (refs.gainBar.style) {
+      refs.gainBar.style.top = `clamp(12px, ${yPct.toFixed(2)}%, calc(100% - 12px))`;
+    }
+    if (refs.gainBar.dataset) refs.gainBar.dataset.hasKeyframes = hasKfs ? '1' : '0';
+    refs.gainBar.hidden = hasKfs;
+    if (hasKfs) {
+      refs.gainBar.tabIndex = -1;
+      refs.gainBar.setAttribute?.('aria-hidden', 'true');
+    } else {
+      const sliderDisabled = refs.gainBar.getAttribute?.('aria-disabled') === 'true';
+      refs.gainBar.tabIndex = sliderDisabled ? -1 : 0;
+      refs.gainBar.removeAttribute?.('aria-hidden');
+    }
   }
-  if (Array.isArray(refs.keyframeNodes) && rawKfs && refs.keyframeNodes.length === rawKfs.length && dur > 0) {
-    for (let i = 0; i < rawKfs.length; i += 1) {
-      const kf = rawKfs[i];
+  if (Array.isArray(refs.keyframeNodes) && rawKfs && segDur > 0) {
+    for (let i = 0; i < refs.keyframeNodes.length; i += 1) {
       const kfNode = refs.keyframeNodes[i];
+      const idx = Number.isInteger(Number(kfNode?.dataset?.kfIndex)) ? Number(kfNode.dataset.kfIndex) : i;
+      const kf = rawKfs[idx];
       if (!kf || !kfNode?.style) continue;
-      const xPct = Math.max(0, Math.min(100, (Number(kf.t_sec) / dur) * 100));
+      const xPct = Math.max(0, Math.min(100, ((Number(kf.t_sec) - segStart) / segDur) * 100));
       const kfYPct = gainDbToPercent(kf.gain_db);
       kfNode.style.left = `${xPct.toFixed(2)}%`;
       kfNode.style.top = `clamp(12px, ${kfYPct.toFixed(2)}%, calc(100% - 12px))`;
@@ -273,13 +332,16 @@ export function addAudioClipKeyframe(editor, slot, tSec, gainDb, { onCommit, max
   if (!editor || isEditorReadOnly(editor)) return false;
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live) return false;
+  const existing = Array.isArray(live.volume_keyframes) ? live.volume_keyframes.map((k) => ({ ...k })) : [];
+  if (existing.length >= model.AUDIO_VOLUME_KEYFRAMES_MAX) return false;
   const dur = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0
     ? Number(maxDuration)
     : (Number.isFinite(Number(live.duration)) ? Number(live.duration) : 0);
   const clampedT = dur > 0 ? Math.max(0, Math.min(dur, Number(tSec) || 0)) : Math.max(0, Number(tSec) || 0);
+  const roundedT = Number(clampedT.toFixed(4));
+  const safeT = Math.max(0, dur > 0 ? Math.min(dur, roundedT) : roundedT);
   const clampedDb = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, Number(gainDb) || 0));
-  const existing = Array.isArray(live.volume_keyframes) ? live.volume_keyframes.map((k) => ({ ...k })) : [];
-  existing.push({ t_sec: Number(clampedT.toFixed(4)), gain_db: Number(clampedDb.toFixed(3)) });
+  existing.push({ t_sec: safeT, gain_db: Number(clampedDb.toFixed(3)) });
   model.setAudioClipMix(live, { volume_keyframes: existing });
   if (onCommit) onCommit();
   else commitAudioMixEdit(editor);
@@ -329,6 +391,8 @@ export function startKeyframeDrag({
   kfIndex,
   clipEl,
   clipDuration,
+  segmentOffsetSec = 0,
+  totalDurationSec = null,
   isDisabled,
   getFallbackWidth,
   target,
@@ -344,9 +408,18 @@ export function startKeyframeDrag({
   event.stopPropagation?.();
   event.preventDefault?.();
 
-  const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0
+  const segDur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0
     ? Number(clipDuration)
     : (Number(clip.duration) || 0);
+  const segStart = Math.max(0, Number.isFinite(Number(segmentOffsetSec)) ? Number(segmentOffsetSec) : 0);
+  const segEnd = segStart + segDur;
+  const fullDur = Number.isFinite(Number(totalDurationSec)) && Number(totalDurationSec) > 0
+    ? Math.max(segEnd, Number(totalDurationSec))
+    : Math.max(segEnd, Number(clip.duration) || segDur);
+  const clipLimit = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0
+    ? Math.min(fullDur, Number(clip.duration))
+    : fullDur;
+  const maxT = Math.max(segStart, Math.min(segEnd, clipLimit));
   const beforeGain = Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0;
   const beforeFadeIn = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
   const beforeFadeOut = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
@@ -356,11 +429,12 @@ export function startKeyframeDrag({
 
   const rect = clipEl?.getBoundingClientRect?.() ?? {};
   const clipHeight = Number.isFinite(rect.height) && rect.height > 4 ? rect.height : 44;
-  const fallbackWidth = Number(getFallbackWidth?.(dur)) || 200;
+  const fallbackWidth = Number(getFallbackWidth?.(segDur)) || 200;
   const clipWidth = Number.isFinite(rect.width) && rect.width > 4 ? rect.width : Math.max(20, fallbackWidth);
 
+  const overlayOpts = { segmentOffsetSec: segStart, totalDurationSec: fullDur };
   const restore = () => {
-    updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, beforeFadeOut, beforeKfs);
+    updateMixOverlay(clipEl, segDur, beforeGain, beforeFadeIn, beforeFadeOut, beforeKfs, overlayOpts);
   };
 
   let abort = null;
@@ -376,13 +450,14 @@ export function startKeyframeDrag({
       onSelect?.(clip.slot);
     },
     onMove: (_e, { dx, dy }) => {
-      const deltaT = dur > 0 ? (dx / clipWidth) * dur : 0;
-      const nextT = Math.max(0, Math.min(dur, Number((beforePt.t_sec + deltaT).toFixed(3))));
+      const deltaT = segDur > 0 ? (dx / clipWidth) * segDur : 0;
+      const clampedT = Math.max(segStart, Math.min(maxT, beforePt.t_sec + deltaT));
+      const nextT = Math.max(segStart, Math.min(maxT, Number(clampedT.toFixed(3))));
       const deltaDb = -(dy / clipHeight) * (model.AUDIO_GAIN_MAX_DB - model.AUDIO_GAIN_MIN_DB);
       const rawDb = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, beforePt.gain_db + deltaDb));
       const nextDb = Math.round(rawDb * 2) / 2;
       draftKfs = beforeKfs.map((k, idx) => (idx === kfIndex ? { t_sec: nextT, gain_db: nextDb } : { ...k }));
-      updateMixOverlay(clipEl, dur, beforeGain, beforeFadeIn, beforeFadeOut, draftKfs);
+      updateMixOverlay(clipEl, segDur, beforeGain, beforeFadeIn, beforeFadeOut, draftKfs, overlayOpts);
     },
     onEnd: (_e, { dragged }) => {
       onDragEnd?.();
@@ -523,6 +598,9 @@ export function attachAudioMixOverlay({
   clipEl,
   recording,
   clipDuration,
+  segmentOffsetSec = 0,
+  totalDurationSec = null,
+  segmentIndex = 0,
   handleKeyPrefix = 'audio',
   isDisabled,
   getClip,
@@ -541,9 +619,15 @@ export function attachAudioMixOverlay({
   const gainDb = Number.isFinite(Number(recording.gain_db)) ? Number(recording.gain_db) : 0;
   const fadeInSec = Number.isFinite(Number(recording.fade_in_sec)) && Number(recording.fade_in_sec) > 0 ? Number(recording.fade_in_sec) : 0;
   const fadeOutSec = Number.isFinite(Number(recording.fade_out_sec)) && Number(recording.fade_out_sec) > 0 ? Number(recording.fade_out_sec) : 0;
-  const dur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : (Number(recording.duration) || 0);
+  const segDur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : (Number(recording.duration) || 0);
+  const segStart = Math.max(0, Number.isFinite(Number(segmentOffsetSec)) ? Number(segmentOffsetSec) : 0);
+  const segEnd = segStart + segDur;
+  const fullDur = Number.isFinite(Number(totalDurationSec)) && Number(totalDurationSec) > 0
+    ? Math.max(segEnd, Number(totalDurationSec))
+    : Math.max(segEnd, Number(recording.duration) || segDur);
+  const overlayOpts = { segmentOffsetSec: segStart, totalDurationSec: fullDur };
   const volumeKeyframes = Array.isArray(recording.volume_keyframes) && recording.volume_keyframes.length > 0
-    ? model.normalizeVolumeKeyframes(recording.volume_keyframes, dur > 0 ? dur : null)
+    ? model.normalizeVolumeKeyframes(recording.volume_keyframes, fullDur > 0 ? fullDur : null)
     : [];
 
   const mixSvg = document.createElementNS(SVG_NS, 'svg');
@@ -563,22 +647,27 @@ export function attachAudioMixOverlay({
     if (!event?.altKey || event.button !== 0 || isDisabled?.()) return false;
     if (event.target?.closest?.('.h3ct-audio-kf-node, .h3ct-audio-fade-handle, .h3ct-audio-handle, .h3cet-audio-handle')) return false;
     const live = getClip?.(slot) ?? recording;
-    if (!live || dur <= 0) return false;
+    if (!live || segDur <= 0) return false;
+    const existing = Array.isArray(live.volume_keyframes) ? live.volume_keyframes.map((k) => ({ ...k })) : [];
+    if (existing.length >= model.AUDIO_VOLUME_KEYFRAMES_MAX) return false;
     event.stopPropagation?.();
     event.preventDefault?.();
     const rect = clipEl?.getBoundingClientRect?.() ?? {};
-    const fallbackWidth = Number(getFallbackWidth?.(dur)) || 200;
+    const fallbackWidth = Number(getFallbackWidth?.(segDur)) || 200;
     const width = Number.isFinite(rect.width) && rect.width > 4 ? rect.width : Math.max(20, fallbackWidth);
     const left = Number.isFinite(rect.left) ? rect.left : 0;
-    const relX = Number.isFinite(Number(event.clientX)) ? (event.clientX - left) / width : 0.5;
-    const tSec = Math.max(0, Math.min(dur, Number((relX * dur).toFixed(3))));
+    const relX = Number.isFinite(Number(event.clientX)) ? Math.max(0, Math.min(1, (event.clientX - left) / width)) : 0.5;
+    const clipLimit = Number.isFinite(Number(live.duration)) && Number(live.duration) > 0
+      ? Math.min(fullDur, Number(live.duration))
+      : fullDur;
+    const rawT = Math.max(0, Math.min(clipLimit, segStart + relX * segDur));
+    const tSec = Math.max(0, Math.min(clipLimit, Number(rawT.toFixed(3))));
     let nextDb = Number.isFinite(Number(live.gain_db)) ? Number(live.gain_db) : 0;
     if (Number.isFinite(rect.height) && rect.height > 4 && Number.isFinite(Number(event.clientY))) {
       const top = Number.isFinite(rect.top) ? rect.top : 0;
       const pct = Math.max(0, Math.min(100, ((event.clientY - top) / rect.height) * 100));
       nextDb = Math.round(percentToGainDb(pct) * 2) / 2;
     }
-    const existing = Array.isArray(live.volume_keyframes) ? live.volume_keyframes.map((k) => ({ ...k })) : [];
     existing.push({ t_sec: tSec, gain_db: nextDb });
     model.setAudioClipMix(live, { volume_keyframes: existing });
     if (clipEl) {
@@ -717,6 +806,9 @@ export function attachAudioMixOverlay({
   const keyframeNodes = [];
   for (let kfIdx = 0; kfIdx < volumeKeyframes.length; kfIdx += 1) {
     const kf = volumeKeyframes[kfIdx];
+    const inSegment = kf.t_sec >= segStart - 1e-6 && kf.t_sec <= segEnd + 1e-6
+      && (segmentIndex === 0 || kf.t_sec > segStart + 1e-6);
+    if (!inSegment) continue;
     const kfNode = createNode('div', 'h3ct-audio-kf-node');
     kfNode.dataset.audioSlot = slot;
     kfNode.dataset.mixHandle = 'keyframe';
@@ -735,6 +827,8 @@ export function attachAudioMixOverlay({
       kfIndex: kfIdx,
       clipEl,
       clipDuration,
+      segmentOffsetSec: segStart,
+      totalDurationSec: fullDur,
       isDisabled,
       getFallbackWidth,
       target: dragTarget ?? event.currentTarget,
@@ -804,7 +898,7 @@ export function attachAudioMixOverlay({
     keyframeLayer,
     keyframeNodes,
   };
-  updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOutSec, volumeKeyframes);
+  updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOutSec, volumeKeyframes, overlayOpts);
 
   return { svg: mixSvg, gainBar, fadeInHandle, fadeOutHandle, keyframeLayer, gainDb, fadeInSec, fadeOutSec, volumeKeyframes };
 }

@@ -1,6 +1,6 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=233df52ef698';
+import {FPS, visibleFrames, isLoopTrimActive, AUDIO_VOLUME_KEYFRAMES_MAX} from './h3c_timeline_model.mjs?v=63a367caf033';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -339,13 +339,29 @@ export function normalizeTrackVolumeKeyframes(raw, durationSec = null) {
     pts.push({tSec, gainDb, gain: dbToLinear(gainDb)});
   }
   pts.sort((a, b) => a.tSec - b.tSec);
-  return pts;
+  return pts.length > AUDIO_VOLUME_KEYFRAMES_MAX ? pts.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : pts;
 }
 
-export function evaluateVolumeKeyframesGain(kfs, localTimeSec) {
+export function evaluateVolumeKeyframesGain(kfs, localTimeSec, {side = 'right'} = {}) {
   if (!Array.isArray(kfs) || kfs.length === 0) return null;
   const t = Number.isFinite(Number(localTimeSec)) ? Number(localTimeSec) : 0;
-  if (kfs.length === 1 || t <= kfs[0].tSec) return kfs[0].gain;
+  if (side === 'left') {
+    if (kfs.length === 1 || t <= kfs[0].tSec) return kfs[0].gain;
+    if (t > kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
+    let lo = 0;
+    let hi = kfs.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (kfs[mid].tSec < t) lo = mid;
+      else hi = mid;
+    }
+    const p0 = kfs[lo];
+    const p1 = kfs[hi];
+    const dt = p1.tSec - p0.tSec;
+    if (dt <= 1e-12) return p0.gain;
+    return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
+  }
+  if (kfs.length === 1 || t < kfs[0].tSec) return kfs[0].gain;
   if (t >= kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
   let lo = 0;
   let hi = kfs.length - 1;
@@ -361,7 +377,7 @@ export function evaluateVolumeKeyframesGain(kfs, localTimeSec) {
   return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
 }
 
-export function computeTrackMixGain(track, tracksList, outputTimeSec) {
+export function computeTrackMixGain(track, tracksList, outputTimeSec, options = {}) {
   if (!isAudioTrackAudible(track, tracksList)) return 0;
   const spanStart = Number.isFinite(Number(track.spanStartSec))
     ? Number(track.spanStartSec)
@@ -375,7 +391,7 @@ export function computeTrackMixGain(track, tracksList, outputTimeSec) {
     ? track.volumeKeyframes
     : null;
   const baseGain = kfs
-    ? evaluateVolumeKeyframesGain(kfs, t - spanStart)
+    ? evaluateVolumeKeyframesGain(kfs, t - spanStart, options)
     : dbToLinear(track.gainDb ?? 0);
   const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
   if (fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return baseGain;
@@ -1597,9 +1613,13 @@ export class SequencePlayer {
       if (evT - lastScheduled < 1e-4) continue;
       lastScheduled = evT;
       const ctxTime = now + (evT - t0) / rate;
-      const targetGain = Math.max(0, computeTrackMixGain(track, tracksList, evT) * scale);
+      const leftGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'left'}) * scale);
+      const rightGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'right'}) * scale);
       try {
-        gainNode.gain.linearRampToValueAtTime(targetGain, ctxTime);
+        gainNode.gain.linearRampToValueAtTime(leftGain, ctxTime);
+        if (Math.abs(rightGain - leftGain) > 1e-6 && typeof gainNode.gain.setValueAtTime === 'function') {
+          gainNode.gain.setValueAtTime(rightGain, ctxTime);
+        }
       } catch { /* ignore */ }
     }
   }

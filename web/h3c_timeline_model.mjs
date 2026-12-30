@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=233df52ef698';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=63a367caf033';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=233df52ef698';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=63a367caf033';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -1675,6 +1675,7 @@ export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 export const AUDIO_MIX_FEATURE = 'audio-mix-1';
 export const AUDIO_GAIN_MIN_DB = -60;
 export const AUDIO_GAIN_MAX_DB = 24;
+export const AUDIO_VOLUME_KEYFRAMES_MAX = 256;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
@@ -1691,14 +1692,16 @@ export function normalizeVolumeKeyframes(raw, durationSec = null) {
     const rawDb = Number(item.gain_db);
     if (!Number.isFinite(rawT) || !Number.isFinite(rawDb)) continue;
     const clampedT = dur !== null ? Math.max(0, Math.min(dur, rawT)) : Math.max(0, rawT);
+    const roundedT = Number(clampedT.toFixed(4));
+    const safeT = Math.max(0, dur !== null ? Math.min(dur, roundedT) : roundedT);
     const clampedDb = Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, rawDb));
     out.push({
-      t_sec: Number(clampedT.toFixed(4)),
+      t_sec: safeT,
       gain_db: Number(clampedDb.toFixed(3)),
     });
   }
   out.sort((a, b) => a.t_sec - b.t_sec);
-  return out;
+  return out.length > AUDIO_VOLUME_KEYFRAMES_MAX ? out.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : out;
 }
 
 export function hasAudioClipMix(clip) {
@@ -2762,16 +2765,28 @@ export function editAudioClip(clip, mode, delta) {
       const db = Number(kf.gain_db);
       if (!Number.isFinite(t) || !Number.isFinite(db)) continue;
       if (t < -1e-6 || t > result.duration + 1e-6) continue;
+      const clampedT = Math.max(0, Math.min(result.duration, t));
+      const roundedT = Number(clampedT.toFixed(4));
       kept.push({
-        t_sec: Number(Math.max(0, Math.min(result.duration, t)).toFixed(4)),
+        t_sec: Math.max(0, Math.min(result.duration, roundedT)),
         gain_db: Number(Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, db)).toFixed(3)),
       });
     }
     kept.sort((a, b) => a.t_sec - b.t_sec);
-    if (kept.length > 0) result.volume_keyframes = kept;
+    const capped = kept.length > AUDIO_VOLUME_KEYFRAMES_MAX ? kept.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : kept;
+    if (capped.length > 0) result.volume_keyframes = capped;
     else delete result.volume_keyframes;
   }
   return result;
+}
+
+export function applyAudioClipEdit(target, next) {
+  if (!record(target) || !record(next)) return target;
+  Object.assign(target, next);
+  for (const key of ['fade_in_sec', 'fade_out_sec', 'volume_keyframes']) {
+    if (!Object.hasOwn(next, key)) delete target[key];
+  }
+  return target;
 }
 
 export function soundtrackSlots(state) {
