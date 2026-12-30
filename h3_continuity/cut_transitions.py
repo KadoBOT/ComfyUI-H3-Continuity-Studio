@@ -327,16 +327,24 @@ def resolve_audio_cut(
     curr_vis = max(0, int(curr_visible_samples or 0))
     prev_handle = max(0, int(prev_tail_handle_samples or 0))
     curr_handle = max(0, int(curr_head_handle_samples or 0))
+    if prev_vis <= 0 or curr_vis <= 0:
+        return {
+            "shift_samples": 0,
+            "fade_samples": 0,
+            "fade_left_samples": 0,
+            "fade_right_samples": 0,
+            "used_handle_samples": 0,
+        }
 
     raw_shift = round(int(offset_frames or 0) * sr / float(fps))
     if raw_shift < 0:
-        # J-cut: bounded by previous clip's visible span (leaving >=1 sample if non-empty) and incoming head handle
-        max_earlier = min(max(0, prev_vis - 1) if prev_vis > 0 else 0, curr_handle)
+        # J-cut: bounded by previous clip's visible span (leaving >=1 sample) and incoming head handle
+        max_earlier = min(max(0, prev_vis - 1), curr_handle)
         shift = -min(-raw_shift, max_earlier)
         used_handle = -shift
     elif raw_shift > 0:
-        # L-cut: bounded by incoming clip's visible span (leaving >=1 sample if non-empty) and outgoing tail handle
-        max_later = min(max(0, curr_vis - 1) if curr_vis > 0 else 0, prev_handle)
+        # L-cut: bounded by incoming clip's visible span (leaving >=1 sample) and outgoing tail handle
+        max_later = min(max(0, curr_vis - 1), prev_handle)
         shift = min(raw_shift, max_later)
         used_handle = shift
     else:

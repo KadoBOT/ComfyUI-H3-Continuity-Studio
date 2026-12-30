@@ -419,6 +419,24 @@ class CutTransitionsMathTests(unittest.TestCase):
         self.assertEqual(spec_short["fade_left_samples"], 1000)
         self.assertEqual(spec_short["fade_right_samples"], 800)
 
+        # Zero visible span on either side returns all zeros immediately
+        for prev_v, curr_v in ((0, 48000), (48000, 0), (0, 0)):
+            spec_empty = cut_transitions.resolve_audio_cut(
+                offset_frames=12,
+                crossfade_frames=8,
+                prev_visible_samples=prev_v,
+                curr_visible_samples=curr_v,
+                prev_tail_handle_samples=24000,
+                curr_head_handle_samples=24000,
+                sample_rate=24000,
+                fps=24.0,
+            )
+            self.assertEqual(spec_empty["shift_samples"], 0)
+            self.assertEqual(spec_empty["fade_samples"], 0)
+            self.assertEqual(spec_empty["fade_left_samples"], 0)
+            self.assertEqual(spec_empty["fade_right_samples"], 0)
+            self.assertEqual(spec_empty["used_handle_samples"], 0)
+
         # Raised cosine weights sum to 1.0
         w_out, w_in = cut_transitions.raised_cosine_weights(8)
         self.assertEqual(len(w_out), 8)
@@ -779,6 +797,84 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         # Tapered end of short clip A before silence gap should approach 0 (no abrupt click into zero-padding)
         self.assertLess(abs(float(out_short[0, sr * 2 - 4001])), 0.05)
         self.assertAlmostEqual(float(out_short[0, sr * 2 - 3999]), 0.0, places=5)
+
+    def test_assemble_audio_short_incoming_clip_with_right_crossfade_retapers_tail(self):
+        try:
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        sr = 24000
+        # Clip A: 48f visible + 24f tail handle (+0.8); Clip B: declared 48f visible, zero head handle,
+        # but decoded waveform is short (only 6f = 6000 samples, constant -0.8).
+        # Boundary 1 applies an asymmetric right-side crossfade of 6000 samples reaching real_end.
+        a = torch.full((2, sr * 3), 0.8, dtype=torch.float32)
+        b_short = torch.full((2, 6000), -0.8, dtype=torch.float32)
+        out, _ = media.assemble_audio(
+            [
+                (48, 0, a, sr, None, None),
+                (48, 0, b_short, sr, None, {"offset_frames": 0, "crossfade_frames": 8}),
+            ],
+            crossfade_seconds=0.02,
+        )
+        self.assertEqual(out.shape, (2, sr * 4))
+        real_end = sr * 2 + 6000
+        # Trailing silence past real_end must remain zero
+        self.assertTrue(torch.allclose(out[:, real_end:], torch.zeros_like(out[:, real_end:]), atol=1e-6))
+        # Tail taper must be applied *after* Loop 2 crossfade so there is no full-scale step into silence
+        self.assertLess(abs(float(out[0, real_end - 1])), 0.05)
+        self.assertLess(abs(float(out[0, real_end]) - float(out[0, real_end - 1])), 0.05)
+
+    def test_assemble_audio_three_clips_adjacent_crossfades_and_continuation_fade_disjoint(self):
+        try:
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        sr = 24000
+        # 1) Three clips with a short middle clip B (8f = 8000 samples visible) and generous handles on all sides.
+        #    Both cuts request 20f (20000 samples) crossfades -> each wants 10000 samples inside B (8000 samples wide).
+        #    Disjoint clamping splits B's 8000 samples to 4000 (right of cut 1) + 4000 (left of cut 2) with zero clobber.
+        a = torch.full((2, sr * 2 + 12000), 0.9, dtype=torch.float32)
+        b = torch.full((2, 12000 + 8000 + 12000), -0.7, dtype=torch.float32)
+        c = torch.full((2, 12000 + sr * 2), 0.6, dtype=torch.float32)
+        out_adj, _ = media.assemble_audio(
+            [
+                (48, 0, a, sr, None, None),
+                (20, 12, b, sr, None, {"offset_frames": 0, "crossfade_frames": 20}),
+                (60, 12, c, sr, None, {"offset_frames": 0, "crossfade_frames": 20}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        cut1 = sr * 2
+        cut2 = sr * 2 + 8000
+        mid = cut1 + 4000
+        self.assertEqual(out_adj.shape, (2, sr * 4 + 8000))
+        # No step clicks anywhere across the entire double-crossfade span
+        span_diff = (out_adj[0, cut1 - 11000 : cut2 + 11000].diff()).abs()
+        self.assertLess(float(span_diff.max()), 0.01)
+        # Cut 1 finishes blending to B (-0.7) at mid - 1, and cut 2 starts blending from B (-0.7) at mid
+        self.assertAlmostEqual(float(out_adj[0, mid - 1]), -0.7, places=2)
+        self.assertAlmostEqual(float(out_adj[0, mid]), -0.7, places=2)
+
+        # 2) Custom right-side crossfade on cut 1 followed by non-custom Loop-1 continuation fade on cut 2:
+        #    cut 1's fade_r must reserve cut 2's Loop-1 continuation fade `[cut2 - fade_std, cut2)`.
+        fade_sec = 0.25  # 6000 samples at 24 kHz inside 8000-sample clip B
+        out_cont, _ = media.assemble_audio(
+            [
+                (48, 0, a, sr, None, None),
+                (8, 0, torch.full((2, 8000), -0.6, dtype=torch.float32), sr, None, {"offset_frames": 0, "crossfade_frames": 20}),
+                (60, 12, c, sr, None, None),
+            ],
+            crossfade_seconds=fade_sec,
+        )
+        self.assertEqual(out_cont.shape, (2, sr * 4 + 8000))
+        # Cut 2's Loop-1 continuation fade [cut2 - 6000, cut2) must remain intact (smoothly reaching C = +0.6 at cut2)
+        self.assertLess(abs(float(out_cont[0, cut2]) - float(out_cont[0, cut2 - 1])), 0.02)
+        # And cut 1's right fade [cut1, cut1 + 2000) must transition smoothly into B (-0.6) before cut 2's fade begins
+        self.assertAlmostEqual(float(out_cont[0, cut1 + 1999]), -0.6, places=2)
 
     def test_build_full_video_mixed_fps_resamples_trim_handles(self):
         try:
