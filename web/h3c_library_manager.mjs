@@ -2,10 +2,10 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=af075c4944b9';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ca3d0e0c021a';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=913c5beeec5e';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {
@@ -1077,11 +1077,13 @@ export class LibraryManager {
         },
         onClose: () => {
           this._dialogController = null;
+          this.adapter.onOpenChange?.(false);
         },
       });
     } else {
       this.searchInput.focus?.();
     }
+    this.adapter.onOpenChange?.(true);
     const refreshPromise = this.refresh();
     const refreshSeq = this.requestSeq;
     const data = await refreshPromise;
@@ -1134,7 +1136,10 @@ export class LibraryManager {
       controller.close({restoreFocus: true});
     } else if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
-      else this.dialog.open = false;
+      else {
+        this.dialog.open = false;
+        this.adapter.onOpenChange?.(false);
+      }
     }
   }
 
@@ -3042,6 +3047,11 @@ export class LibraryManager {
     event.stopPropagation();
     const target = event.target;
     if (event.key === 'Escape') return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(event.key ?? '').toLowerCase() === 'k') {
+      event.preventDefault();
+      this.close();
+      return;
+    }
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (

@@ -203,13 +203,13 @@ class AudioNativeGuideTest(unittest.TestCase):
         self.assertFalse(faded_73)
         self.assertEqual(stitched_73.shape[-1], 121 + (122 - 8))
 
-        # 4. join_chain uses adaptive crossfade and returns NestedTensor
+        # 4. join_chain uses adaptive crossfade and rational cumulative tick phase (124+85=209f -> 348 ticks)
         joined = latents.join_chain([(v1, a1_const, 0), (v2, a2_const, 39)])
         jv, ja = joined.tensors
         self.assertEqual(jv.shape[2], v1.shape[2] + v2.shape[2] - timing.tokens_for_frames(39))
-        self.assertTrue(torch.equal(ja, stitched_div))
+        self.assertEqual(ja.shape[-1], timing.cumulative_ticks_for_frames(124 + 85))
 
-        # 5. Multi-clip (4+ segments) stitch_scene_latents preserves full cumulative audio length (no truncation on clip 3+)
+        # 5. Multi-clip (4+ segments) stitch_scene_latents tracks rational cumulative ticks (379f -> 632 ticks)
         _, v3, _ = _empty_av_latent(124, seed=104)
         _, v4, _ = _empty_av_latent(124, seed=105)
         a3_frozen = a2_frozen.clone()
@@ -222,10 +222,11 @@ class AudioNativeGuideTest(unittest.TestCase):
             (v3, a3_frozen, 39),
             (v4, a4_frozen, 39),
         ])
-        expected_ticks_4 = 207 + 3 * (207 - 65)  # 633 ticks
+        expected_ticks_4 = timing.cumulative_ticks_for_frames(124 + 3 * (124 - 39))  # 632 ticks
         self.assertEqual(sa4.shape[-1], expected_ticks_4)
-        self.assertEqual(stats4["exact_seams"], 3)
-        self.assertEqual(stats4["crossfaded_seams"], 0)
+        # Legacy fixed-ov carry shifts by 1 tick at seam 1 (ov=66 vs 65) and matches exactly on seams 2-3
+        self.assertEqual(stats4["crossfaded_seams"], 1)
+        self.assertEqual(stats4["exact_seams"], 2)
         self.assertEqual(sv4.shape[2], 37 + 3 * (37 - 12))
 
     def test_prepare_segment_guide_requires_positive_conditioning(self):

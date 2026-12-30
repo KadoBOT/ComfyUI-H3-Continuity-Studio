@@ -69,6 +69,17 @@
   outline-offset: 2px;
 }
 
+#h3-wizard-root a:not(.h3w-btn),
+#h3-wizard-root a:not(.h3w-btn):visited {
+  color: var(--h3w-signal);
+}
+
+#h3-wizard-root a:not(.h3w-btn):hover,
+#h3-wizard-root a:not(.h3w-btn):focus-visible {
+  color: var(--h3w-signal);
+  text-decoration: underline;
+}
+
 /* Header & Workspace Switcher */
 .h3w-topbar {
   display: flex;
@@ -866,7 +877,7 @@
     border-bottom: 2px solid Highlight;
   }
 
-  .h3w-table tr.is-highlighted :is(a, .h3w-muted, .h3w-badge) {
+  #h3-wizard-root .h3w-table tr.is-highlighted :is(a, a:visited, a:hover, a:focus-visible, .h3w-muted, .h3w-badge) {
     forced-color-adjust: none;
     background: transparent;
     color: HighlightText;

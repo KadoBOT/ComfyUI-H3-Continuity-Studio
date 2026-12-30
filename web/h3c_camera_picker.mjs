@@ -4,7 +4,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=af075c4944b9';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=d89bc6b31170';
 
 let nextCameraPickerId = 0;
@@ -644,6 +644,7 @@ export class CameraPickerModal {
       this.root = el('div', 'h3cam');
       this.root.setAttribute('data-h3c-surface', '');
       this.root.addEventListener('click', (event) => {
+        event.stopPropagation();
         if (event.target === this.root) this.close();
       });
       this.root.addEventListener('keydown', this._onKeyDown);
@@ -1505,6 +1506,12 @@ export class CameraPickerModal {
     this._a11yPrefix ??= `h3cam-${++nextCameraPickerId}`;
     let modesEl = null;
     const modeEntries = [];
+    const selectMode = (id, {viaKeyboard = false} = {}) => {
+      if (this.mode === id) return;
+      this._focusModeTab = viaKeyboard ? id : null;
+      this.mode = id;
+      this.render();
+    };
 
     if (this.modes.length > 1) {
       modesEl = el('div', 'h3cam-modes');
@@ -1517,7 +1524,7 @@ export class CameraPickerModal {
         tab.type = 'button';
         tab.append(icon(iconName), el('span', null, `${label} (${count})`));
         if (staged) tab.append(el('span', 'h3cam-dot'));
-        tab.addEventListener('click', () => { this.mode = id; this.render(); });
+        tab.addEventListener('click', () => selectMode(id));
         this._modeTabs.set(id, tab);
         modeEntries.push({key: id, tab});
         modesEl.append(tab);
@@ -1584,11 +1591,7 @@ export class CameraPickerModal {
         activeKey: this.mode,
         prefix: this._a11yPrefix,
         label: 'Camera picker mode',
-        onSelect: (id, {viaKeyboard}) => {
-          this._focusModeTab = viaKeyboard ? id : null;
-          this.mode = id;
-          this.render();
-        },
+        onSelect: (id, {viaKeyboard}) => selectMode(id, {viaKeyboard}),
       });
     }
 

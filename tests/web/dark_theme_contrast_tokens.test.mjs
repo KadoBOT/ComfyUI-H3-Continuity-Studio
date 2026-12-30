@@ -144,6 +144,7 @@ test('forced-colors: active maps non-text contrast border tokens to system color
     '.h3w-choice[aria-pressed="true"]',
     '.h3w-item-row[aria-current="true"]',
     '.h3w-table tr.is-highlighted td',
+    '#h3-wizard-root .h3w-table tr.is-highlighted :is(a, a:visited, a:hover, a:focus-visible, .h3w-muted, .h3w-badge)',
   ]) {
     assert.ok(wizardForced.includes(selector), `wizard.css forced-colors block missing ${selector}`);
   }

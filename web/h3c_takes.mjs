@@ -1,11 +1,12 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=ecce52bf4ab4';
+import * as model from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=30f290e56bef';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=2a07ead1377a';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=95ff016fac67';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
 export const MAX_TAKES = 6;
@@ -136,10 +137,10 @@ const CSS = `
 .h3ctk-takes { display: inline-flex; align-items: center; gap: 4px; }
 .h3ctk-render { display: inline-flex; align-items: center; gap: 6px; }
 .h3ctk-marks { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-.h3ctk-stars { display: inline-flex; align-items: center; gap: 0; }
-.h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 1px 1.5px; margin: 0;
-  min-width: 18px; min-height: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
-  font-size: 13px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+  .h3ctk-stars { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); }
+.h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 0; margin: 0;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
+  font-size: 14px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
 .h3ctk-star[aria-pressed="true"], .h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"] { color: #eab308; }
 .h3ctk-stars:hover .h3ctk-star, .h3cx-studio .h3ctk-stars:hover .h3ctk-star { color: #f5c542; }
 .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: var(--h3c-icon-muted, #8892a4); }
@@ -435,6 +436,8 @@ class Section {
     this.root.setAttribute('aria-label', this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     this.root.hidden = true;
     this.titleEl = el('span', 'h3ctk-title');
+    this.compareButton = withIcon(button('Compare A/B', 'Compare takes side-by-side, split-wipe, or rapid A/B flip',
+      () => openTakeCompare(this), 'h3ctk-compare'), 'viewer', 'Compare A/B', {text: true});
     this.viewToggleEl = el('div', 'h3ctk-view-toggle');
     this.viewToggleEl.setAttribute('role', 'group');
     this.viewToggleEl.setAttribute('aria-label', 'Takes view mode');
@@ -442,7 +445,7 @@ class Section {
     this.gridViewButton = button('Grid', 'Show takes in thumbnail grid view', () => this.setViewMode('grid'), 'h3ctk-view-btn');
     this.viewToggleEl.append(this.listViewButton, this.gridViewButton);
     const head = el('div', 'h3ctk-head');
-    head.append(this.titleEl, this.viewToggleEl);
+    head.append(this.titleEl, this.compareButton, this.viewToggleEl);
     this.headEl = head;
     this.inUseEl = el('div', 'h3ctk-in-use');
     this.rowsEl = el('div', 'h3ctk-rows');
@@ -566,6 +569,8 @@ class Section {
     this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note && !showSequenceActions);
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
+    const canCmp = canCompareTakes(this, part);
+    this.compareButton.hidden = !canCmp;
     this.viewToggleEl.hidden = !(part.takes?.length > 0);
     const inUse = part.in_use, inUseNodes = [];
     const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
@@ -996,6 +1001,7 @@ export class TakesPanel {
 
   compare(section, take) {
     if (!take?.video) return;
+    const modal = canCompareTakes(section) ? openTakeCompare(section, {takeB: take}) : null;
     const boxId = this.list?.box ?? this.editor.box()?.id ?? null;
     const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
@@ -1025,8 +1031,10 @@ export class TakesPanel {
         label,
         inUseLabel,
         autoplay: false,
+        openedModal: Boolean(modal),
       },
     }));
+    return modal;
   }
 
   // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)
