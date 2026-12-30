@@ -19,6 +19,7 @@ enable_comfy_cpu()
 
 import comfy.nested_tensor  # noqa: E402
 from h3_continuity import (  # noqa: E402
+    batch_plan,
     bridges,
     latents,
     media,
@@ -1372,6 +1373,148 @@ class FixRound1RegressionsTest(unittest.TestCase):
             os.utime(kf_mask_path, ns=(st_kf_before.st_atime_ns, st_kf_before.st_mtime_ns + 1_000_000_000))
             d_after_kf_png = _edge_digest_for(copy.deepcopy(sm_before))
             self.assertNotEqual(d_after_kf_png, d_after_base_png)
+
+
+class SharedTakeIndexTests(unittest.TestCase):
+    """Verify bridges.* and batch_plan.inspect share one lazy TakeIndex per request."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="h3c_shared_take_idx_")
+        self.known = {
+            "width": SIZE,
+            "height": SIZE,
+            "context_frames": 39,
+            "carry_audio": True,
+            "audio_context_frames": 0,
+            "trigger_words": "",
+        }
+        self.bridge_known = bridges.settings(SIZE, SIZE, 39, True, audio_context_frames=0, trigger_words="")
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def _build_pinned_multi_bridge_sequence(self):
+        seg_a = _write_segment(
+            self.folder, "seg_001", coded(90, 0, SIZE), 0.1, created="2026-11-30T01:00:00", index=1, box_id="a"
+        )
+        # Create archived takes in takes/ for pinned source_take and freeze clips
+        take_b_dir = os.path.join(self.folder, "takes", "seg_002_archived")
+        os.makedirs(take_b_dir, exist_ok=True)
+        take_b = _write_segment(
+            take_b_dir, "seg_002", coded(90, 1, SIZE), 0.15, created="2026-11-30T00:50:00", index=2, box_id="b_orig"
+        )
+        take_c_dir = os.path.join(self.folder, "takes", "seg_003_archived")
+        os.makedirs(take_c_dir, exist_ok=True)
+        take_c = _write_segment(
+            take_c_dir, "seg_003", coded(90, 2, SIZE), 0.2, created="2026-11-30T00:51:00", index=3, box_id="c_orig"
+        )
+        take_d_dir = os.path.join(self.folder, "takes", "seg_004_archived")
+        os.makedirs(take_d_dir, exist_ok=True)
+        _write_segment(
+            take_d_dir, "seg_004", coded(90, 0, SIZE), 0.25, created="2026-11-30T00:52:00", index=4, box_id="d_orig"
+        )
+
+        manifest = {"version": 1, "segments": [seg_a], "bridges": [], "patches": []}
+        store.write_manifest(self.folder, manifest)
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", 90, "First.", cut=True),
+                box("b", 90, "Pinned split.", cut=True, trim_in=17, trim_out=90,
+                    source_take="2026-11-30T00:50:00", source_box="b_orig"),
+                box("c", 90, "Freeze clip.", cut=True,
+                    freeze={"source_take": "2026-11-30T00:51:00", "source_frame": 10, "frames": 90}),
+                box("d", 90, "Second pinned.", cut=True,
+                    source_take="2026-11-30T00:52:00", source_box="d_orig"),
+            ],
+            bridges=[
+                {"before": "b", "frames": 29, "seed": 11, "prompt": "Bridge A->B."},
+                {"before": "c", "frames": 29, "seed": 12, "prompt": "Bridge B->C."},
+                {"before": "d", "frames": 29, "seed": 13, "prompt": "Bridge C->D."},
+            ],
+            requires=[patches.FEATURE],
+        )))
+
+        # Render and save the first bridge so we exercise both done and pending/next bridge paths
+        plan_b = bridges.plan(tl, tl.bridges[0], 39, True, SIZE, SIZE, seg_a, take_b)
+        br_b = _write_bridge_entry(self.folder, tl, tl.bridges[0], plan_b, seg_a, None, self.bridge_known, manifest)
+        manifest["bridges"] = [br_b]
+        store.write_manifest(self.folder, manifest)
+        return tl, manifest, seg_a, take_b, take_c
+
+    def test_bridges_states_scans_takes_at_most_once(self):
+        tl, manifest, *_ = self._build_pinned_multi_bridge_sequence()
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            found = bridges.states(self.folder, tl, manifest, {0}, self.bridge_known)
+
+        self.assertEqual(spy_scan.call_count, 1, "bridges.states must scan takes/ at most once per call")
+        self.assertEqual([st.bridge["before"] for st in found], ["b", "c", "d"])
+        self.assertEqual([st.status for st in found], ["done", "next", "pending"])
+        self.assertEqual([st.note for st in found], ["", "", ""])
+        self.assertTrue(all(st.edited_edges for st in found))
+
+    def test_batch_plan_inspect_scans_takes_at_most_once(self):
+        tl, _manifest, *_ = self._build_pinned_multi_bridge_sequence()
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            plan = batch_plan.inspect(self.folder, tl, self.known)
+
+        self.assertEqual(spy_scan.call_count, 1, "batch_plan.inspect must share one TakeIndex across clips and bridges")
+        bridge_statuses = {b["id"]: b["status"] for b in plan["bridges_meta"]}
+        self.assertEqual(bridge_statuses, {"b": "done", "c": "next", "d": "pending"})
+        self.assertEqual(plan["order"], ["a"])
+
+    def test_bridges_splice_spliced_and_splicer_share_take_index(self):
+        tl, manifest, *_ = self._build_pinned_multi_bridge_sequence()
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            keys = bridges.splice(tl, self.bridge_known, folder=self.folder, manifest=manifest)
+        self.assertEqual(spy_scan.call_count, 1, "bridges.splice must scan takes/ at most once")
+        self.assertEqual(set(keys.keys()), {"b", "c", "d"})
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            kept = bridges.spliced(self.folder, manifest, keys, timeline=tl)
+        self.assertEqual(spy_scan.call_count, 1, "bridges.spliced must scan takes/ at most once")
+        self.assertEqual([entry["box"] for entry in kept], ["b"])
+
+        resolve_fn = bridges.splicer(tl, self.bridge_known)
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            resolved = resolve_fn(self.folder, manifest)
+        self.assertEqual(spy_scan.call_count, 1, "bridges.splicer must share one TakeIndex across splice and spliced")
+        self.assertEqual([entry["box"] for entry in resolved], ["b"])
+
+    def test_take_index_is_lazy_when_no_archived_takes_referenced(self):
+        seg_a = _write_segment(
+            self.folder, "seg_001", coded(90, 0, SIZE), 0.1, created="2026-11-30T01:00:00", index=1, box_id="a"
+        )
+        seg_b = _write_segment(
+            self.folder, "seg_002", coded(90, 1, SIZE), 0.2, created="2026-11-30T01:01:00", index=2, box_id="b"
+        )
+        manifest = {"version": 1, "segments": [seg_a, seg_b], "bridges": []}
+        store.write_manifest(self.folder, manifest)
+        tl = rules.parse(json.dumps(document(
+            [box("a", 90, "First.", cut=True), box("b", 90, "Second.", cut=True)],
+            bridges=[{"before": "b", "frames": 29, "seed": 7, "prompt": "Bridge."}],
+        )))
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            found = bridges.states(self.folder, tl, manifest, {0, 1}, self.bridge_known)
+            plan = batch_plan.inspect(self.folder, tl, self.known)
+
+        self.assertEqual(spy_scan.call_count, 0, "TakeIndex must remain lazy with zero disk scans when unpinned")
+        self.assertEqual(found[0].status, "next")
+        self.assertEqual(plan["bridges_meta"][0]["status"], "next")
+
+    def test_empty_folder_keeps_take_index_none(self):
+        tl = rules.parse(json.dumps(document(
+            [box("a", 90, "First.", cut=True), box("b", 90, "Second.", cut=True)],
+            bridges=[{"before": "b", "frames": 29, "seed": 7, "prompt": "Bridge."}],
+        )))
+        keys = bridges.splice(tl, self.bridge_known, folder=None, manifest=None)
+        self.assertIn("b", keys)
+        found = bridges.states("", tl, {"segments": [], "bridges": []}, set(), self.bridge_known)
+        self.assertEqual(found[0].status, "waiting")
 
 
 if __name__ == "__main__":

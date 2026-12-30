@@ -548,11 +548,12 @@ def inspect(
     done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
     kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
     status_done = set(done)
+    take_index = stacks.TakeIndex(folder) if folder else None
     for i in range(count):
         if i in status_done or i in kept:
             continue
         if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-            resolved_base = stacks._resolve_base_entry(folder, parsed, manifest, i)
+            resolved_base = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
             if (
                 resolved_base is not None
                 and resolved_base[1].get("video")
@@ -647,7 +648,10 @@ def inspect(
         trigger_words=known.get("trigger_words"),
     )
     found_bridges = (
-        bridges.states(folder, parsed, manifest, taken, bridge_known, pin_target_audio=bool(pin_target_audio))
+        bridges.states(
+            folder, parsed, manifest, taken, bridge_known,
+            pin_target_audio=bool(pin_target_audio), take_index=take_index,
+        )
         if parsed.bridges else []
     )
     bridge_by_id = {state.bridge["before"]: state for state in found_bridges}
