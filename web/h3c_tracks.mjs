@@ -489,11 +489,12 @@ export function retargetSplitOverlapSwitches(state, originalId, targetOrLeftId, 
   }
   return retargeted;
 }
-export function reconcileOverlapSwitches(state, { duration = length } = {}) {
+export function reconcileOverlapSwitches(state, { duration = length, trackIndex = null } = {}) {
   if (!enabled(state) || !Array.isArray(state.overlap_switches) || !state.overlap_switches.length) {
     return { clamped: 0, removed: 0, changed: false };
   }
-  const byId = new Map(placements(state, duration).map((p) => [p.id, p]));
+  const ti = trackIndex?.trackIndex ?? trackIndex ?? buildIndex(state, duration);
+  const byId = ti.placementById;
   const usedIds = new Set([
     ...(state.tracks ?? []).map((t) => t?.id).filter((id) => typeof id === 'string' && id),
     ...(state.boxes ?? []).flatMap((b) => [b?.id, ...(b?.layers ?? []).map((l) => l?.id)]).filter((id) => typeof id === 'string' && id),
@@ -554,14 +555,23 @@ export function reconcileOverlapSwitches(state, { duration = length } = {}) {
   if (summary.changed) recordReconcileSummary(state, summary);
   return summary;
 }
-export function resolveOverlaps(state, { trackId = null, duration = length } = {}) {
+export function resolveOverlaps(state, { trackId = null, trackIds = null, duration = length, trackIndex = null, reconcileSwitches = true } = {}) {
   if (!enabled(state)) return [];
+  const allowedTracks = trackIds != null
+    ? (trackIds instanceof Set ? trackIds : new Set(trackIds))
+    : null;
+  const suppliedTi = trackIndex?.trackIndex ?? trackIndex;
+  const ti = suppliedTi ?? buildIndex(state, duration);
   const moved = [];
   for (const track of state.tracks) {
     if (track?.type !== 'video') continue;
     if (trackId != null && track.id !== trackId) continue;
+    if (allowedTracks && !allowedTracks.has(track.id)) continue;
+    const indices = ti.byTrack.get(track.id);
+    if (!indices || !indices.length) continue;
     const items = [];
-    for (let i = 0; i < state.boxes.length; i++) {
+    for (let k = 0; k < indices.length; k++) {
+      const i = indices[k];
       const box = state.boxes[i];
       if (box?.track === track.id && Number.isSafeInteger(box.start) && box.start >= 0) {
         items.push({ box, index: i });
@@ -575,10 +585,12 @@ export function resolveOverlaps(state, { trackId = null, duration = length } = {
         box.start = cursor;
         moved.push({ id: box.id, index, track: track.id, trackName: track.name, from, to: cursor, delta: cursor - from });
       }
-      cursor = box.start + Math.max(0, duration(box, index));
+      cursor = box.start + Math.max(0, duration(box, index, ti));
     }
   }
-  reconcileOverlapSwitches(state, { duration });
+  if (reconcileSwitches) {
+    reconcileOverlapSwitches(state, { duration, trackIndex: (moved.length || suppliedTi) ? null : ti });
+  }
   return moved;
 }
 export function validate(state, duration = length) {
