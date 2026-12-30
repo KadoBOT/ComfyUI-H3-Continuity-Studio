@@ -106,56 +106,56 @@ const CSS = `
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
 }
 .h3cl-mode-bar {
-  display: flex; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid #262b35;
+  display: flex; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--h3c-border-subtle, #262b36);
 }
 .h3cl-mode-btn {
   display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 11px;
-  border-radius: 6px; border: 1px solid transparent; background: transparent; color: #aab1bd;
+  border-radius: var(--h3c-control-radius, 6px); border: 1px solid transparent; background: transparent; color: var(--h3b-muted, #aab1bd);
   font: 600 12px/1.2 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3cl-mode-btn:hover { background: #252a33; color: #dfe3ea; }
-.h3cl-mode-btn[aria-pressed="true"] { background: #252a33; border-color: #3d6bb8; color: #f0f3f8; }
-.h3cl-mode-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cl-mode-btn:hover { background: var(--h3c-surface-hover, #252a33); color: var(--h3c-text, #dfe3ea); }
+.h3cl-mode-btn[aria-pressed="true"] { background: var(--h3c-surface-hover, #252a33); border-color: var(--h3c-state-active-border, #5b84c9); color: var(--h3c-text-strong, #f0f3f8); }
+.h3cl-mode-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset-inset, -2px); }
 .h3cl-cast-filters { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3cl-cast-row {
-  display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-bottom: 1px solid #2c313c;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--h3c-border, #2c313c);
 }
-.h3cl-cast-row:hover { background: #1e222a; }
+.h3cl-cast-row:hover { background: var(--h3c-surface, #1d2027); }
 .h3cl-cast-row-top { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
 .h3cl-cast-thumb, .h3cl-cast-mark {
-  flex: 0 0 44px; width: 44px; height: 44px; border-radius: 6px;
+  flex: 0 0 44px; width: 44px; height: 44px; border-radius: var(--h3c-control-radius, 6px);
 }
-.h3cl-cast-thumb { object-fit: cover; background: #12151b; border: 1px solid #303642; }
+.h3cl-cast-thumb { object-fit: cover; background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-border-strong, #414754); }
 .h3cl-cast-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  background: #222630; border: 1px solid #303642; color: #aab1bd; font-size: 16px;
+  background: var(--h3c-surface-elevated, #222630); border: 1px solid var(--h3c-border-strong, #414754); color: var(--h3b-muted, #aab1bd); font-size: 16px;
 }
 .h3cl-cast-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .h3cl-cast-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.h3cl-cast-name { font-weight: 600; color: #f0f3f8; }
+.h3cl-cast-name { font-weight: 600; color: var(--h3c-text-strong, #f0f3f8); }
 .h3cl-cast-kind {
-  font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid #3a414d;
-  color: #aab1bd; text-transform: capitalize;
+  font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3c-border-control, #6b768c);
+  color: var(--h3b-muted, #aab1bd); text-transform: capitalize;
 }
-.h3cl-cast-meta { font-size: 12px; color: #aab1bd; }
-.h3cl-cast-desc { font-size: 12px; color: #c7cdd8; line-height: 1.4; }
+.h3cl-cast-meta { font-size: 12px; color: var(--h3b-muted, #aab1bd); }
+.h3cl-cast-desc { font-size: 12px; color: var(--h3c-text, #dfe3ea); line-height: 1.4; }
 .h3cl-cast-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .h3cl-cast-tag {
-  font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #252a33; color: #c7cdd8;
+  font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--h3c-surface-hover, #252a33); color: var(--h3c-text, #dfe3ea);
 }
 .h3cl-cast-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3cl-cast-editor {
-  display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 6px;
-  background: #12151b; border: 1px solid #3d6bb8;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--h3c-control-radius, 6px);
+  background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-state-active-border, #5b84c9);
 }
 .h3cl-cast-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; }
 .h3cl-cast-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.h3cl-cast-field label { font-size: 11px; color: #aab1bd; }
+.h3cl-cast-field label { font-size: 11px; color: var(--h3b-muted, #aab1bd); }
 .h3cl-cast-input, .h3cl-cast-textarea {
   width: 100%; min-width: 0; padding: 5px 8px; border-radius: 5px;
-  border: 1px solid #3a414d; background: #1a1d24; color: #dfe3ea; font: 13px/1.35 system-ui, sans-serif;
+  border: 1px solid var(--h3c-border-control, #6b768c); background: var(--h3c-surface-low, #181c23); color: var(--h3c-text, #dfe3ea); font: 13px/1.35 system-ui, sans-serif;
 }
-.h3cl-cast-input:focus, .h3cl-cast-textarea:focus { outline: 2px solid #3d6bb8; outline-offset: 0; }
+.h3cl-cast-input:focus, .h3cl-cast-textarea:focus { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: 0; }
 .h3cl-views {
   display: flex; align-items: center; gap: 4px; overflow-x: auto; min-width: 0;
   scrollbar-width: thin;
@@ -168,9 +168,11 @@ const CSS = `
 }
 .h3cl-pill:hover { background: #252a33; color: #dfe3ea; }
 .h3cl-pill:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
-.h3cl-pill[aria-selected="true"] { background: #252a33; border-color: #3d6bb8; color: #dfe3ea; }
-.h3cl-pill-count { font-variant-numeric: tabular-nums; color: #aab1bd; }
-.h3cl-pill[aria-selected="true"] .h3cl-pill-count { color: #dfe3ea; }
+.h3cl-pill[aria-selected="true"],
+.h3cl-pill[aria-pressed="true"] { background: var(--h3c-surface-hover, #252a33); border-color: var(--h3c-state-active-border, #5b84c9); color: var(--h3c-text, #dfe3ea); }
+.h3cl-pill-count { font-variant-numeric: tabular-nums; color: var(--h3b-muted, #aab1bd); }
+.h3cl-pill[aria-selected="true"] .h3cl-pill-count,
+.h3cl-pill[aria-pressed="true"] .h3cl-pill-count { color: var(--h3c-text, #dfe3ea); }
 
 .h3cl-controls {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -635,13 +637,15 @@ export class LibraryManager {
     }
 
     const castFilters = this.castFiltersEl = el('div', 'h3cl-cast-filters');
+    castFilters.setAttribute('role', 'group');
+    castFilters.setAttribute('aria-label', 'Filter Cast assets by kind');
     castFilters.hidden = true;
     this.castKindButtons = {};
     for (const [kKey, kLabel] of [['', 'All'], ['character', 'Characters'], ['place', 'Places'], ['prop', 'Props']]) {
       const kBtn = el('button', 'h3cl-pill');
       kBtn.type = 'button';
       kBtn.dataset.castKind = kKey;
-      kBtn.setAttribute('aria-selected', String(this.castKind === kKey));
+      kBtn.setAttribute('aria-pressed', String(this.castKind === kKey));
       kBtn.append(el('span', 'h3cl-pill-label', kLabel), el('span', 'h3cl-pill-count', ''));
       kBtn.addEventListener('click', (event) => {
         event.preventDefault();
@@ -981,8 +985,10 @@ export class LibraryManager {
   dismissSubState() {
     if (this.editingCastAssetId) {
       if (this.mutationLock.busy) return;
+      const closedAssetId = this.editingCastAssetId;
       this.editingCastAssetId = null;
       this.renderList();
+      this._findCastEditButton(closedAssetId)?.focus?.();
       return;
     }
     if (this.renamingId) {
@@ -1196,8 +1202,8 @@ export class LibraryManager {
       }
     }
     if (this.listEl) {
-      for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap') ?? []) {
-        for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
+      for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap, .h3cl-cast-actions, .h3cl-cast-editor') ?? []) {
+        for (const control of container.querySelectorAll?.('button, select, input, textarea') ?? []) {
           control.disabled = busy;
         }
       }
@@ -1743,13 +1749,23 @@ export class LibraryManager {
 
   renderCastFilters() {
     for (const [kKey, btn] of Object.entries(this.castKindButtons ?? {})) {
-      btn.setAttribute('aria-selected', String(this.castKind === kKey));
+      btn.setAttribute('aria-pressed', String(this.castKind === kKey));
       const countEl = btn.querySelector?.('.h3cl-pill-count');
       if (countEl) {
         const count = kKey ? (this.castCounts?.[kKey] ?? 0) : (this.castCounts?.all ?? 0);
         countEl.textContent = String(count);
       }
     }
+  }
+
+  _findCastEditButton(assetId) {
+    if (!this.listEl || !assetId) return null;
+    for (const row of this.listEl.querySelectorAll?.('.h3cl-cast-row') ?? []) {
+      if (row?.dataset?.castAssetId === assetId) {
+        return row.querySelector?.('[data-action="edit-cast-asset"]') ?? null;
+      }
+    }
+    return null;
   }
 
   async refreshCastAssets() {
@@ -1880,10 +1896,14 @@ export class LibraryManager {
 
       const isEditing = this.editingCastAssetId === asset.id;
       const editBtn = makeButton(isEditing ? 'Close' : 'Edit', 'h3cl-btn', () => {
-        this.editingCastAssetId = isEditing ? null : asset.id;
+        if (this.mutationLock.busy) return;
+        const closing = isEditing;
+        this.editingCastAssetId = closing ? null : asset.id;
         this.renderList();
+        if (closing) this._findCastEditButton(asset.id)?.focus?.();
       }, {title: `Edit ${asset.name} metadata`});
       editBtn.dataset.action = 'edit-cast-asset';
+      editBtn.setAttribute('aria-expanded', String(isEditing));
 
       const deleteBtn = makeButton('Delete', 'h3cl-btn h3cl-btn-danger-quiet', () => {
         this.openConfirm({kind: 'delete-cast-asset', asset});
@@ -1899,10 +1919,24 @@ export class LibraryManager {
       }
       this.listEl.append(row);
     }
+    this._syncMutationControls();
   }
 
   _renderCastAssetEditor(asset) {
     const form = el('div', 'h3cl-cast-editor');
+    const closeEditor = ({restoreFocus = true} = {}) => {
+      if (this.mutationLock.busy) return;
+      this.editingCastAssetId = null;
+      this.renderList();
+      if (restoreFocus) this._findCastEditButton(asset.id)?.focus?.();
+    };
+    form.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditor({restoreFocus: true});
+      }
+    });
     const grid = el('div', 'h3cl-cast-editor-grid');
 
     const nameField = el('div', 'h3cl-cast-field');
@@ -1976,11 +2010,15 @@ export class LibraryManager {
     });
     saveBtn.dataset.action = 'save-cast-asset';
     const cancelBtn = makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
-      this.editingCastAssetId = null;
-      this.renderList();
+      closeEditor({restoreFocus: true});
     });
     footer.append(saveBtn, cancelBtn);
     form.append(grid, descField, voiceField, tagsField, footer);
+    queueMicrotask(() => {
+      if (!this._destroyed && this.editingCastAssetId === asset.id) {
+        nameInput.focus?.();
+      }
+    });
     return form;
   }
 
@@ -2959,7 +2997,12 @@ export class LibraryManager {
     if (event.key === 'Escape') return;
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
-    if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {
+    if (
+      target?.classList?.contains('h3cl-rename-input')
+      || target?.classList?.contains('h3cl-folder-input')
+      || target?.classList?.contains('h3cl-cast-input')
+      || target?.classList?.contains('h3cl-cast-textarea')
+    ) {
       return;
     }
     const targetTag = String(target?.tagName ?? '').toUpperCase();
@@ -2968,6 +3011,16 @@ export class LibraryManager {
       || targetTag === 'TEXTAREA'
       || (targetTag === 'INPUT' && target.type !== 'search' && target.type !== 'checkbox')
     ) {
+      return;
+    }
+
+    if (this.mode === 'cast') {
+      if (event.key === 'Enter' && target === this.searchInput && this.searchTimer) {
+        event.preventDefault();
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        this.refresh();
+      }
       return;
     }
 

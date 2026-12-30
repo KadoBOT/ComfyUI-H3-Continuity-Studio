@@ -42,11 +42,38 @@ MAX_SOURCE_ID = 128
 MEDIA_DIRNAME = "cast_assets"
 IMPORT_SUBFOLDER = "h3c_cast_imports"
 
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$")
 _ENTITY_ID_RE = re.compile(r"e[1-9]\d*")
-_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$")
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,179}[A-Za-z0-9_-])?$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _MENTION_RE = re.compile(r"@(image[1-9]\d*|audio[1-9]\d*)")
+
+_IMAGE_CONTENT_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".avif": "image/avif",
+}
+_AUDIO_CONTENT_TYPES: dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".opus": "audio/opus",
+    ".webm": "audio/webm",
+}
+_ALLOWED_IMAGE_EXTS = frozenset(_IMAGE_CONTENT_TYPES)
+_ALLOWED_AUDIO_EXTS = frozenset(_AUDIO_CONTENT_TYPES)
+_MEDIA_CONTENT_TYPES: dict[str, str] = {**_IMAGE_CONTENT_TYPES, **_AUDIO_CONTENT_TYPES}
+_ALLOWED_MEDIA_EXTS = frozenset(_MEDIA_CONTENT_TYPES)
 
 
 def _clean_text(value: Any, *, max_len: int, field_name: str) -> str:
@@ -115,17 +142,50 @@ def _validate_asset_id(asset_id: Any) -> str:
     if not isinstance(asset_id, str) or not asset_id.strip():
         raise ValueError("Cast asset id must be a non-empty string.")
     cleaned = asset_id.strip()
-    if not _ID_RE.fullmatch(cleaned) or cleaned in (".", "..") or "/" in cleaned or "\\" in cleaned:
+    if (
+        not _ID_RE.fullmatch(cleaned)
+        or cleaned in (".", "..")
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ":" in cleaned
+        or cleaned.endswith(".")
+    ):
         raise ValueError(f"Invalid cast asset id: {asset_id!r}")
     return cleaned
 
 
-def _safe_filename(raw_name: str, *, prefix: str, default_ext: str) -> str:
-    base = os.path.basename(str(raw_name or "").strip())
+def media_content_type(filename: str) -> str | None:
+    """Return a safe allowlisted MIME type for a stored Cast asset media filename, or None."""
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or "\x00" in filename
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or ".." in filename
+        or filename.endswith(".")
+        or not _SAFE_FILENAME_RE.fullmatch(filename)
+    ):
+        return None
+    ext = os.path.splitext(filename)[1].lower()
+    return _MEDIA_CONTENT_TYPES.get(ext)
+
+
+def _safe_filename(
+    raw_name: str,
+    *,
+    prefix: str,
+    default_ext: str,
+    allowed_exts: frozenset[str] | None = None,
+) -> str:
+    base = ntpath.basename(os.path.basename(str(raw_name or "").strip()))
     stem, ext = os.path.splitext(base)
     clean_stem = _SLUG_RE.sub("_", stem).strip("._-") or "media"
-    clean_ext = _SLUG_RE.sub("", ext.lower())
-    if not clean_ext.startswith(".") or len(clean_ext) > 12:
+    clean_ext = _SLUG_RE.sub("", ext.lower()).rstrip(".")
+    valid_exts = allowed_exts if allowed_exts is not None else _ALLOWED_MEDIA_EXTS
+    if not clean_ext.startswith(".") or clean_ext not in valid_exts:
         clean_ext = default_ext
     candidate = f"{prefix}_{clean_stem[:60]}{clean_ext}"
     if not _SAFE_FILENAME_RE.fullmatch(candidate):
@@ -155,15 +215,7 @@ def _asset_media_dir(asset_id: str, *, path: str | None = None) -> str:
 def resolve_asset_media_path(asset_id: str, filename: str, *, path: str | None = None) -> str | None:
     """Resolve a stored workspace Cast asset media file with strict directory containment."""
     aid = _validate_asset_id(asset_id)
-    if (
-        not isinstance(filename, str)
-        or not filename
-        or "\x00" in filename
-        or "/" in filename
-        or "\\" in filename
-        or filename in (".", "..")
-        or not _SAFE_FILENAME_RE.fullmatch(filename)
-    ):
+    if media_content_type(filename) is None:
         return None
     asset_dir = _asset_media_dir(aid, path=path)
     if not os.path.isdir(asset_dir):
@@ -243,6 +295,16 @@ def _resolve_comfy_file_stdlib(file_desc: dict[str, Any], *, label: str) -> str 
     return found if os.path.isfile(found) else None
 
 
+def _validate_source_extension(file_path: str, orig_name: str, *, allowed_exts: frozenset[str], label: str) -> None:
+    for candidate in (orig_name, os.path.basename(file_path)):
+        ext = os.path.splitext(str(candidate or "").strip())[1].lower()
+        if ext and ext not in allowed_exts:
+            raise ValueError(f"Unsupported {label} file extension: {ext!r}")
+    real_ext = os.path.splitext(os.path.basename(file_path))[1].lower()
+    if real_ext not in allowed_exts:
+        raise ValueError(f"Unsupported {label} file extension: {real_ext!r}")
+
+
 def _resolve_source_picture_path(spec: Any) -> tuple[str, str, str]:
     """Validate and resolve a source picture descriptor inside ComfyUI's allowed folders.
 
@@ -262,6 +324,7 @@ def _resolve_source_picture_path(spec: Any) -> tuple[str, str, str]:
         if not found:
             raise ValueError(f"Reference picture not found or outside allowed ComfyUI folders: {spec!r}")
         orig = os.path.basename(found)
+        _validate_source_extension(found, orig, allowed_exts=_ALLOWED_IMAGE_EXTS, label="reference picture")
         return found, orig, orig
     if not isinstance(spec, dict):
         raise ValueError("Reference picture entry must be a JSON object or annotated image path.")
@@ -277,6 +340,7 @@ def _resolve_source_picture_path(spec: Any) -> tuple[str, str, str]:
             f"{file_desc.get('type', 'input')} folder."
         )
     orig = str(file_desc.get("filename") or os.path.basename(found))
+    _validate_source_extension(found, orig, allowed_exts=_ALLOWED_IMAGE_EXTS, label="reference picture")
     title = _clean_text(spec.get("title") or orig, max_len=MAX_NAME, field_name="picture title") or orig
     return found, orig, title
 
@@ -305,6 +369,7 @@ def _resolve_source_voice_path(spec: Any) -> tuple[str, str]:
             f"{file_desc.get('type', 'input')} folder."
         )
     orig = str(file_desc.get("filename") or os.path.basename(found))
+    _validate_source_extension(found, orig, allowed_exts=_ALLOWED_AUDIO_EXTS, label="voice clip")
     return found, orig
 
 
@@ -437,7 +502,7 @@ def create_asset(
     skipped_pictures: list[dict[str, str]] = []
     source_entity_id = ""
     resolved_pictures: list[tuple[str, str, str, str]] = []  # (real_path, orig_filename, title, slot_hint)
-    resolved_voice: tuple[str, str] | None = None
+    resolved_voice: tuple[str, str, str] | None = None  # (real_path, orig_filename, slot_hint)
 
     if timeline is not None or entity_id is not None:
         if timeline is None or not entity_id:
@@ -488,7 +553,8 @@ def create_asset(
                 None,
             )
             if vc_entry is not None:
-                resolved_voice = _resolve_source_voice_path(vc_entry)
+                v_path, v_orig = _resolve_source_voice_path(vc_entry)
+                resolved_voice = (v_path, v_orig, str(vc_slot))
 
     clean_name = _normalize_name(name)
     clean_kind = _normalize_kind(kind)
@@ -513,7 +579,9 @@ def create_asset(
     if voice_clip is not None:
         if clean_kind != "character":
             raise ValueError("Only character Cast assets can store a voice clip.")
-        resolved_voice = _resolve_source_voice_path(voice_clip)
+        v_path, v_orig = _resolve_source_voice_path(voice_clip)
+        v_slot_hint = str(voice_clip.get("slot", "")) if isinstance(voice_clip, dict) else ""
+        resolved_voice = (v_path, v_orig, v_slot_hint)
     elif clean_kind != "character":
         resolved_voice = None
 
@@ -522,18 +590,29 @@ def create_asset(
     else:
         aid = f"cast_{uuid.uuid4().hex[:12]}"
 
+    # Fail fast before touching the filesystem if an asset with this ID already exists.
+    if studio_db.cast_asset_get(aid, path=path) is not None:
+        raise FileExistsError(f"Cast asset already exists: {aid}")
+
     dest_dir = _asset_media_dir(aid, path=path)
     stored_pictures: list[dict[str, Any]] = []
     stored_voice: dict[str, Any] | None = None
-    created_dir = False
+    staging_dir: str | None = None
+    inserted_row = False
 
     try:
         if resolved_pictures or resolved_voice is not None:
-            os.makedirs(dest_dir, exist_ok=True)
-            created_dir = True
+            os.makedirs(os.path.dirname(dest_dir), exist_ok=True)
+            staging_dir = os.path.join(os.path.dirname(dest_dir), f".staging_{aid}_{uuid.uuid4().hex[:8]}")
+            os.makedirs(staging_dir, exist_ok=False)
             for idx, (src_path, orig_name, title, slot_hint) in enumerate(resolved_pictures, 1):
-                dst_name = _safe_filename(orig_name, prefix=f"pic_{idx:02d}", default_ext=".png")
-                dst_path = os.path.join(dest_dir, dst_name)
+                dst_name = _safe_filename(
+                    orig_name,
+                    prefix=f"pic_{idx:02d}",
+                    default_ext=".png",
+                    allowed_exts=_ALLOWED_IMAGE_EXTS,
+                )
+                dst_path = os.path.join(staging_dir, dst_name)
                 _copy_file_atomic(src_path, dst_path)
                 entry: dict[str, Any] = {
                     "filename": dst_name,
@@ -544,14 +623,21 @@ def create_asset(
                     entry["slot_hint"] = slot_hint
                 stored_pictures.append(entry)
             if resolved_voice is not None:
-                src_voice, orig_voice = resolved_voice
-                dst_voice_name = _safe_filename(orig_voice, prefix="voice", default_ext=".wav")
-                dst_voice_path = os.path.join(dest_dir, dst_voice_name)
+                src_voice, orig_voice, v_slot_hint = resolved_voice
+                dst_voice_name = _safe_filename(
+                    orig_voice,
+                    prefix="voice",
+                    default_ext=".wav",
+                    allowed_exts=_ALLOWED_AUDIO_EXTS,
+                )
+                dst_voice_path = os.path.join(staging_dir, dst_voice_name)
                 _copy_file_atomic(src_voice, dst_voice_path)
                 stored_voice = {
                     "filename": dst_voice_name,
                     "original_filename": orig_voice,
                 }
+                if v_slot_hint:
+                    stored_voice["slot_hint"] = v_slot_hint
 
         row = studio_db.cast_asset_insert(
             aid,
@@ -566,9 +652,21 @@ def create_asset(
             source_entity_id=source_entity_id,
             path=path,
         )
+        inserted_row = True
+
+        if staging_dir is not None:
+            if os.path.exists(dest_dir):
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            os.rename(staging_dir, dest_dir)
+            staging_dir = None
     except BaseException:
-        if created_dir and os.path.isdir(dest_dir):
-            shutil.rmtree(dest_dir, ignore_errors=True)
+        if staging_dir is not None and os.path.isdir(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if inserted_row:
+            try:
+                studio_db.cast_asset_delete(aid, path=path)
+            except Exception:
+                pass
         raise
 
     return {
@@ -625,20 +723,50 @@ def delete_asset(asset_id: str, *, path: str | None = None) -> dict[str, Any]:
     return {"ok": True, "deleted": True, "id": aid}
 
 
+def _collect_strings(obj: Any, out: list[str]) -> None:
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            _collect_strings(val, out)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_strings(item, out)
+
+
 def _mentioned_slots(timeline: dict[str, Any]) -> set[str]:
     used: set[str] = set()
-    texts: list[Any] = [timeline.get("prompt")]
+    texts: list[str] = []
+    _collect_strings(timeline.get("prompt"), texts)
     for box in timeline.get("boxes") or []:
         if isinstance(box, dict):
-            texts.append(box.get("prompt"))
+            _collect_strings(box.get("prompt"), texts)
+            if box.get("prompt_spec") is not None:
+                _collect_strings(box.get("prompt_spec"), texts)
     for bridge in timeline.get("bridges") or []:
         if isinstance(bridge, dict):
-            texts.append(bridge.get("prompt"))
+            _collect_strings(bridge.get("prompt"), texts)
+            if bridge.get("prompt_spec") is not None:
+                _collect_strings(bridge.get("prompt_spec"), texts)
+    bible = timeline.get("bible")
+    if isinstance(bible, dict):
+        for entity in bible.get("entities") or []:
+            if isinstance(entity, dict):
+                _collect_strings(entity.get("description"), texts)
+                _collect_strings(entity.get("voice"), texts)
+                for look in entity.get("looks") or []:
+                    if isinstance(look, dict):
+                        _collect_strings(look.get("description"), texts)
     for text in texts:
-        if isinstance(text, str):
-            for match in _MENTION_RE.finditer(text):
-                used.add(match.group(1))
+        for match in _MENTION_RE.finditer(text):
+            used.add(match.group(1))
     return used
+
+
+def _remap_mentions(text: str, slot_map: dict[str, str]) -> str:
+    if not text or not slot_map:
+        return text
+    return _MENTION_RE.sub(lambda m: f"@{slot_map[m.group(1)]}" if m.group(1) in slot_map else m.group(0), text)
 
 
 def free_picture_slot(timeline: dict[str, Any], *, extra_used: set[str] | None = None) -> str:
@@ -744,7 +872,14 @@ def _next_entity_number(bible: dict[str, Any]) -> int:
     return max(highest + 1, next_val)
 
 
-def _copy_asset_file_to_input(src_path: str, original_filename: str, *, prefix: str, default_ext: str) -> dict[str, str]:
+def _copy_asset_file_to_input(
+    src_path: str,
+    original_filename: str,
+    *,
+    prefix: str,
+    default_ext: str,
+    allowed_exts: frozenset[str],
+) -> tuple[dict[str, str], str]:
     """Copy a workspace Cast asset media file into ComfyUI's input/h3c_cast_imports/ folder."""
     import folder_paths
 
@@ -757,7 +892,12 @@ def _copy_asset_file_to_input(src_path: str, original_filename: str, *, prefix: 
         raise ValueError("Import destination escaped ComfyUI input directory.") from exc
 
     token = uuid.uuid4().hex[:10]
-    filename = _safe_filename(original_filename, prefix=f"{prefix}_{token}", default_ext=default_ext)
+    filename = _safe_filename(
+        original_filename,
+        prefix=f"{prefix}_{token}",
+        default_ext=default_ext,
+        allowed_exts=allowed_exts,
+    )
     dst_path = os.path.realpath(os.path.join(target_dir, filename))
     try:
         if os.path.commonpath([target_dir, dst_path]) != target_dir:
@@ -766,11 +906,14 @@ def _copy_asset_file_to_input(src_path: str, original_filename: str, *, prefix: 
         raise ValueError("Import file path escaped ComfyUI input directory.") from exc
 
     _copy_file_atomic(src_path, dst_path)
-    return {
-        "filename": filename,
-        "subfolder": IMPORT_SUBFOLDER,
-        "type": "input",
-    }
+    return (
+        {
+            "filename": filename,
+            "subfolder": IMPORT_SUBFOLDER,
+            "type": "input",
+        },
+        dst_path,
+    )
 
 
 def import_assets(
@@ -813,81 +956,102 @@ def import_assets(
     imported: list[dict[str, Any]] = []
     used_pic_slots: set[str] = set()
     used_voice_slots: set[str] = set()
+    copied_paths: list[str] = []
 
-    for asset in assets:
-        aid = asset["id"]
-        next_num = _next_entity_number(bible)
-        new_entity_id = f"e{next_num}"
-        bible["next"] = next_num + 1
-
-        assigned_pictures: list[str] = []
-        for pic in asset.get("pictures") or []:
-            if not isinstance(pic, dict) or not pic.get("filename"):
-                continue
-            src_pic = resolve_asset_media_path(aid, pic["filename"], path=path)
-            if src_pic is None:
-                continue
-            slot = free_picture_slot(working_tl, extra_used=used_pic_slots)
-            used_pic_slots.add(slot)
-            file_desc = _copy_asset_file_to_input(
-                src_pic,
-                pic.get("original_filename") or pic["filename"],
-                prefix=f"cast_{new_entity_id}",
-                default_ext=".png",
-            )
-            title = str(pic.get("title") or pic.get("original_filename") or asset["name"])
-            pictures.append({"slot": slot, "file": file_desc, "title": title})
-            assigned_pictures.append(slot)
-
-        assigned_voice_slot: str | None = None
-        vc = asset.get("voice_clip")
-        if asset.get("kind") == "character" and isinstance(vc, dict) and vc.get("filename"):
-            src_voice = resolve_asset_media_path(aid, vc["filename"], path=path)
-            if src_voice is not None:
-                v_slot = free_voice_slot(working_tl, extra_used=used_voice_slots)
-                used_voice_slots.add(v_slot)
-                file_desc = _copy_asset_file_to_input(
-                    src_voice,
-                    vc.get("original_filename") or vc["filename"],
-                    prefix=f"voice_{new_entity_id}",
-                    default_ext=".wav",
-                )
-                voice_clips_list.append({"slot": v_slot, "file": file_desc})
-                assigned_voice_slot = v_slot
-
-        entity: dict[str, Any] = {
-            "id": new_entity_id,
-            "kind": asset["kind"],
-            "name": asset["name"],
-            "pictures": assigned_pictures,
-            "description": asset.get("description") or "",
-            "looks": [],
-        }
-        if asset.get("voice"):
-            entity["voice"] = asset["voice"]
-        if assigned_voice_slot is not None:
-            entity["voice_clip"] = assigned_voice_slot
-
-        bible["entities"].append(entity)
-        imported.append(
-            {
-                "asset_id": aid,
-                "entity_id": new_entity_id,
-                "name": entity["name"],
-                "kind": entity["kind"],
-                "pictures": assigned_pictures,
-                "voice_clip": assigned_voice_slot,
-            }
-        )
-
-    # Validate the resulting bible and voice clip references against story_bible invariants when available.
     try:
-        from . import story_bible
-    except ImportError:
-        story_bible = None
-    if story_bible is not None:
-        story_bible.entities(bible)
-        story_bible.held_voices(bible, working_tl)
+        for asset in assets:
+            aid = asset["id"]
+            next_num = _next_entity_number(bible)
+            new_entity_id = f"e{next_num}"
+            bible["next"] = next_num + 1
+
+            slot_remap: dict[str, str] = {}
+            assigned_pictures: list[str] = []
+            for pic in asset.get("pictures") or []:
+                if not isinstance(pic, dict) or not pic.get("filename"):
+                    continue
+                src_pic = resolve_asset_media_path(aid, pic["filename"], path=path)
+                if src_pic is None:
+                    continue
+                slot = free_picture_slot(working_tl, extra_used=used_pic_slots)
+                used_pic_slots.add(slot)
+                file_desc, dst_path = _copy_asset_file_to_input(
+                    src_pic,
+                    pic.get("original_filename") or pic["filename"],
+                    prefix=f"cast_{new_entity_id}",
+                    default_ext=".png",
+                    allowed_exts=_ALLOWED_IMAGE_EXTS,
+                )
+                copied_paths.append(dst_path)
+                title = str(pic.get("title") or pic.get("original_filename") or asset["name"])
+                pictures.append({"slot": slot, "file": file_desc, "title": title})
+                assigned_pictures.append(slot)
+                if isinstance(pic.get("slot_hint"), str) and pic["slot_hint"]:
+                    slot_remap[pic["slot_hint"]] = slot
+
+            assigned_voice_slot: str | None = None
+            vc = asset.get("voice_clip")
+            if asset.get("kind") == "character" and isinstance(vc, dict) and vc.get("filename"):
+                src_voice = resolve_asset_media_path(aid, vc["filename"], path=path)
+                if src_voice is not None:
+                    v_slot = free_voice_slot(working_tl, extra_used=used_voice_slots)
+                    used_voice_slots.add(v_slot)
+                    file_desc, dst_path = _copy_asset_file_to_input(
+                        src_voice,
+                        vc.get("original_filename") or vc["filename"],
+                        prefix=f"voice_{new_entity_id}",
+                        default_ext=".wav",
+                        allowed_exts=_ALLOWED_AUDIO_EXTS,
+                    )
+                    copied_paths.append(dst_path)
+                    voice_clips_list.append({"slot": v_slot, "file": file_desc})
+                    assigned_voice_slot = v_slot
+                    if isinstance(vc.get("slot_hint"), str) and vc["slot_hint"]:
+                        slot_remap[vc["slot_hint"]] = v_slot
+
+            description = _remap_mentions(asset.get("description") or "", slot_remap)
+            voice_notes = _remap_mentions(asset.get("voice") or "", slot_remap)
+            entity: dict[str, Any] = {
+                "id": new_entity_id,
+                "kind": asset["kind"],
+                "name": asset["name"],
+                "pictures": assigned_pictures,
+                "description": description,
+                "looks": [],
+            }
+            if voice_notes:
+                entity["voice"] = voice_notes
+            if assigned_voice_slot is not None:
+                entity["voice_clip"] = assigned_voice_slot
+
+            bible["entities"].append(entity)
+            imported.append(
+                {
+                    "asset_id": aid,
+                    "entity_id": new_entity_id,
+                    "name": entity["name"],
+                    "kind": entity["kind"],
+                    "pictures": assigned_pictures,
+                    "voice_clip": assigned_voice_slot,
+                }
+            )
+
+        # Validate the resulting bible and voice clip references against story_bible invariants when available.
+        try:
+            from . import story_bible
+        except ImportError:
+            story_bible = None
+        if story_bible is not None:
+            story_bible.entities(bible)
+            story_bible.held_voices(bible, working_tl)
+    except BaseException:
+        for copied in copied_paths:
+            try:
+                if os.path.isfile(copied):
+                    os.unlink(copied)
+            except OSError:
+                pass
+        raise
 
     return {
         "ok": True,

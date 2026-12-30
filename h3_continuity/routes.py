@@ -2416,9 +2416,21 @@ async def cast_assets_media(request):
     try:
         asset_id = request.match_info.get("id", "")
         filename = request.match_info.get("filename", "")
+        content_type = cast_library.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
         found = await _run(_FAST_EXECUTOR, lambda: cast_library.resolve_asset_media_path(asset_id, filename))
         if found:
-            return web.FileResponse(found)
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
     except (ValueError, OSError):
         pass
     raise web.HTTPNotFound()

@@ -2043,6 +2043,7 @@ export class CastPage {
       () => (this.importPickerOpen ? this.closeImportPicker() : this.openImportPicker()),
     );
     importBtn.dataset.key = 'import-from-library';
+    importBtn.setAttribute('aria-expanded', String(Boolean(this.importPickerOpen)));
     addActions.append(importBtn);
     if (!bible || !(bible.entities ?? []).length) {
       parts.push(el('p', 'h3cc-intro', EMPTY_CAST));
@@ -2623,14 +2624,18 @@ export class CastPage {
     this.importSelected = new Set();
     this.importError = '';
     this.render();
+    this.root.querySelector?.('[data-key="cast-library-search"]')?.focus?.();
     await this.loadImportAssets();
   }
 
-  closeImportPicker() {
+  closeImportPicker({restoreFocus = false} = {}) {
     this.importPickerOpen = false;
     this.importSelected = new Set();
     this.importError = '';
     this.render();
+    if (restoreFocus) {
+      this.root.querySelector?.('[data-key="import-from-library"]')?.focus?.();
+    }
   }
 
   async loadImportAssets() {
@@ -2697,10 +2702,17 @@ export class CastPage {
   importPicker() {
     const panel = el('section', 'h3cc-library-picker');
     panel.setAttribute('aria-label', 'Import from Workspace Cast Library');
+    panel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeImportPicker({restoreFocus: true});
+      }
+    });
 
     const head = el('div', 'h3cc-library-head');
     head.append(el('span', 'h3cc-library-title', 'Import from Workspace Cast Library'));
-    const closeBtn = button('Cancel', 'Close workspace Cast library picker', () => this.closeImportPicker());
+    const closeBtn = button('Cancel', 'Close workspace Cast library picker', () => this.closeImportPicker({restoreFocus: true}));
     closeBtn.dataset.key = 'cast-library-cancel';
     head.append(closeBtn);
 

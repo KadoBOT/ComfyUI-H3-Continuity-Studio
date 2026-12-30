@@ -391,3 +391,134 @@ test('LibraryManager Cast Assets mode lists, filters, edits, imports, and delete
     globalThis.fetch = originalFetch;
   }
 });
+
+test('LibraryManager Cast Assets mode uses valid aria-pressed, guards Projects shortcuts, and restores focus on Escape', async () => {
+  const originalFetch = globalThis.fetch;
+  let openedProjects = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/h3c/cast-assets')) {
+      return jsonResponse({
+        ok: true,
+        assets: [
+          {
+            id: 'asset_maya',
+            name: 'Maya Chen',
+            kind: 'character',
+            description: 'Red raincoat.',
+            voice: '',
+            tags: ['lead'],
+            pictures: [],
+            voice_clip: null,
+            updated_at: 1760000000,
+          },
+        ],
+        counts: {all: 1, character: 1, place: 0, prop: 0},
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  try {
+    const mount = document.createElement('div');
+    document.body.append(mount);
+    const mgr = new LibraryManager({
+      mount,
+      request: async () => ({
+        ok: true,
+        projects: [{id: 'p1', title: 'Hidden Project'}],
+        folders: [{name: 'General', count: 1}],
+        counts: {active: 1, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 1},
+        total_disk_bytes: 0,
+      }),
+      openProject: async () => { openedProjects += 1; },
+      createProject: async () => {},
+    });
+
+    await mgr.open();
+    mgr.projects = [{id: 'p1', title: 'Hidden Project'}];
+    buttonNamed(mgr.dialog, 'Cast Assets').click();
+    await flushMicrotasks();
+
+    // Kind filter pills use role="group" + aria-pressed (never invalid aria-selected on plain buttons)
+    assert.equal(mgr.castFiltersEl.getAttribute('role'), 'group');
+    assert.equal(mgr.castKindButtons[''].getAttribute('aria-pressed'), 'true');
+    assert.equal(mgr.castKindButtons[''].getAttribute('aria-selected'), null);
+    assert.equal(mgr.castKindButtons.character.getAttribute('aria-pressed'), 'false');
+
+    // Pressing Enter or F2 in Cast Assets mode must NOT open or rename hidden projects
+    mgr.dialog.dispatchEvent({
+      type: 'keydown',
+      key: 'Enter',
+      target: mgr.searchInput,
+      bubbles: true,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    mgr.dialog.dispatchEvent({
+      type: 'keydown',
+      key: 'F2',
+      target: mgr.dialog,
+      bubbles: true,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(openedProjects, 0, 'Enter in Cast Assets mode must not open hidden projects');
+    assert.equal(mgr.renamingId, null, 'F2 in Cast Assets mode must not start renaming hidden projects');
+
+    // Opening inline editor focuses nameInput; pressing Escape closes editor and restores focus to Edit button
+    const editBtn = buttonNamed(mgr.dialog, 'Edit');
+    editBtn.click();
+    await flushMicrotasks();
+    const editor = mgr.dialog.querySelector('.h3cl-cast-editor');
+    assert.ok(editor);
+    assert.equal(document.activeElement, editor.querySelector('input[type="text"]'));
+
+    editor.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      target: editor.querySelector('input[type="text"]'),
+      bubbles: true,
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    assert.equal(mgr.editingCastAssetId, null);
+    assert.equal(document.activeElement?.dataset?.action, 'edit-cast-asset');
+
+    mgr.destroy();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Studio openLibrary wires LibraryManager importCastAsset to editor.cast.importSelectedAssets', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const importedCalls = [];
+  const fakeStudio = Object.create(Studio.prototype);
+  fakeStudio.root = document.createElement('div');
+  document.body.append(fakeStudio.root);
+  fakeStudio.host = {
+    project: null,
+    libraryRequest: async () => ({
+      ok: true,
+      projects: [],
+      folders: [],
+      counts: {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0},
+    }),
+    editor: {
+      host: {projectAttached: false},
+      cast: {
+        note: '',
+        async importSelectedAssets(ids) {
+          importedCalls.push(ids);
+          return true;
+        },
+      },
+    },
+  };
+
+  fakeStudio.openLibrary();
+  assert.ok(fakeStudio.libraryManager, 'Expected Studio.openLibrary to instantiate LibraryManager');
+  await fakeStudio.libraryManager.adapter.importCastAsset({id: 'asset_maya', name: 'Maya'});
+  assert.deepEqual(importedCalls, [['asset_maya']]);
+  fakeStudio.libraryManager.destroy();
+});

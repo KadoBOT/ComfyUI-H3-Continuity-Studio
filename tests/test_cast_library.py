@@ -309,6 +309,149 @@ class CastLibraryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cast_library.resolve_asset_media_path("../escape", "pic.png", path=self.db_file)
 
+    def test_duplicate_asset_id_preserves_existing_media(self):
+        self._write_file("input", "orig.png", b"\x89PNG-ORIGINAL")
+        self._write_file("input", "orig.wav", b"RIFF-ORIGINAL")
+        self._write_file("input", "other.png", b"\x89PNG-OTHER")
+
+        first = self.cast_library.create_asset(
+            asset_id="hero_1",
+            name="Hero Original",
+            kind="character",
+            pictures=[{"file": {"filename": "orig.png", "subfolder": "", "type": "input"}}],
+            voice_clip={"filename": "orig.wav", "subfolder": "", "type": "input"},
+            path=self.db_file,
+        )
+        orig_pic_name = first["asset"]["pictures"][0]["filename"]
+        orig_voice_name = first["asset"]["voice_clip"]["filename"]
+
+        with self.assertRaises(FileExistsError):
+            self.cast_library.create_asset(
+                asset_id="hero_1",
+                name="Hero Duplicate",
+                kind="character",
+                pictures=[{"file": {"filename": "other.png", "subfolder": "", "type": "input"}}],
+                path=self.db_file,
+            )
+
+        # Original asset and its workspace media files must remain completely intact!
+        pic_path = self.cast_library.resolve_asset_media_path("hero_1", orig_pic_name, path=self.db_file)
+        voice_path = self.cast_library.resolve_asset_media_path("hero_1", orig_voice_name, path=self.db_file)
+        self.assertIsNotNone(pic_path)
+        self.assertIsNotNone(voice_path)
+        with open(pic_path, "rb") as fh:
+            self.assertEqual(fh.read(), b"\x89PNG-ORIGINAL")
+        with open(voice_path, "rb") as fh:
+            self.assertEqual(fh.read(), b"RIFF-ORIGINAL")
+
+    def test_rejects_colon_trailing_dot_and_stored_xss_extensions(self):
+        for bad_id in ("hero:1", "C:evil", "hero.", "hero..1", ".leading"):
+            with self.assertRaises(ValueError, msg=f"Should reject asset_id={bad_id!r}"):
+                self.cast_library.create_asset(asset_id=bad_id, name="Bad", kind="prop", path=self.db_file)
+
+        self._write_file("input", "xss.svg", b"<svg onload=alert(1)></svg>")
+        self._write_file("input", "xss.html", b"<script>alert(1)</script>")
+
+        with self.assertRaises(ValueError):
+            self.cast_library.create_asset(
+                name="SvgPic",
+                kind="character",
+                pictures=[{"file": {"filename": "xss.svg", "subfolder": "", "type": "input"}}],
+                path=self.db_file,
+            )
+        with self.assertRaises(ValueError):
+            self.cast_library.create_asset(
+                name="HtmlVoice",
+                kind="character",
+                voice_clip={"filename": "xss.html", "subfolder": "", "type": "input"},
+                path=self.db_file,
+            )
+
+        self.assertIsNone(self.cast_library.media_content_type("pic_01.svg"))
+        self.assertIsNone(self.cast_library.media_content_type("pic_01.html"))
+        self.assertIsNone(self.cast_library.media_content_type("pic:01.png"))
+        self.assertIsNone(self.cast_library.media_content_type("pic_01.png."))
+        self.assertEqual(self.cast_library.media_content_type("pic_01_hero.png"), "image/png")
+        self.assertEqual(self.cast_library.media_content_type("voice_hero.wav"), "audio/wav")
+
+    def test_import_scans_prompt_spec_remaps_mentions_and_rolls_back_on_error(self):
+        self._write_file("input", "a.png", b"\x89PNG-A")
+        self._write_file("input", "a.wav", b"RIFF-A")
+
+        source_tl = {
+            "bible": {
+                "next": 2,
+                "entities": [
+                    {
+                        "id": "e1",
+                        "kind": "character",
+                        "name": "Nova",
+                        "description": "Pilot shown in @image17 speaking with @audio4.",
+                        "voice": "Crisp radio tone like @audio4.",
+                        "pictures": ["image17"],
+                        "voice_clip": "audio4",
+                        "looks": [],
+                    }
+                ],
+            },
+            "pictures": [
+                {"slot": "image17", "file": {"filename": "a.png", "subfolder": "", "type": "input"}, "title": "Nova"},
+            ],
+            "voice_clips": [
+                {"slot": "audio4", "file": {"filename": "a.wav", "subfolder": "", "type": "input"}},
+            ],
+            "boxes": [],
+        }
+        created = self.cast_library.create_asset(timeline=source_tl, entity_id="e1", path=self.db_file)
+        aid = created["asset"]["id"]
+
+        # Target timeline mentions @image17 and @audio4 only inside prompt_spec (empty raw prompt)
+        target_tl = {
+            "bible": {"next": 1, "entities": []},
+            "pictures": [],
+            "voice_clips": [],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "prompt": "",
+                    "prompt_spec": {
+                        "subject": "Pilot matching @image17",
+                        "sound": "Voice from @audio4",
+                    },
+                }
+            ],
+        }
+        imported = self.cast_library.import_assets(asset_ids=[aid], timeline=target_tl, path=self.db_file)
+        rec = imported["imported"][0]
+        self.assertEqual(rec["pictures"], ["image18"])
+        self.assertEqual(rec["voice_clip"], "audio5")
+        new_ent = imported["bible"]["entities"][0]
+        self.assertEqual(new_ent["description"], "Pilot shown in @image18 speaking with @audio5.")
+        self.assertEqual(new_ent["voice"], "Crisp radio tone like @audio5.")
+
+        # Verify rollback cleans up already-copied files if a later copy fails
+        imports_dir = os.path.join(self.dirs["input"], self.cast_library.IMPORT_SUBFOLDER)
+        before_files = set(os.listdir(imports_dir)) if os.path.isdir(imports_dir) else set()
+        orig_copy = self.cast_library._copy_file_atomic
+        call_count = 0
+
+        def _fail_second(src, dst):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 2:
+                raise OSError("Simulated disk full")
+            return orig_copy(src, dst)
+
+        self.cast_library._copy_file_atomic = _fail_second
+        try:
+            with self.assertRaises(OSError):
+                self.cast_library.import_assets(asset_ids=[aid], timeline=target_tl, path=self.db_file)
+        finally:
+            self.cast_library._copy_file_atomic = orig_copy
+
+        after_files = set(os.listdir(imports_dir)) if os.path.isdir(imports_dir) else set()
+        self.assertEqual(before_files, after_files, "Failed import_assets must roll back copied files")
+
 
 if __name__ == "__main__":
     unittest.main()
