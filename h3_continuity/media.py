@@ -456,6 +456,20 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
     return apply_loop_audio_crossfade(out, out_sr, extra_tail=extra_tail), out_sr
 
 
+def slice_audio_frames(assembled, offset_frames: int, count_frames: int):
+    """Slice an `(waveform, sample_rate)` pair to exact sample bounds for `count_frames` starting at `offset_frames`."""
+    if assembled is None:
+        return None
+    waveform, sample_rate = assembled
+    start = sample_at_frame(max(0, int(offset_frames)), sample_rate)
+    target = sample_at_frame(max(0, int(count_frames)), sample_rate)
+    avail = waveform.shape[-1]
+    sliced = waveform[..., min(start, avail):min(avail, start + target)]
+    if sliced.shape[-1] < target:
+        sliced = torch.nn.functional.pad(sliced, (0, target - sliced.shape[-1]))
+    return sliced, sample_rate
+
+
 LOOP_AUDIO_CROSSFADE_SECONDS = 0.035
 
 

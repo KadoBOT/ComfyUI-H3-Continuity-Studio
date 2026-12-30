@@ -1344,6 +1344,150 @@ class InterchangeRangeExportTests(unittest.TestCase):
                     str(tmp), "partial_fail", parsed, manifest, in_frame=36, out_frame=60
                 )
 
+    def test_range_cross_boundary_jl_spillover_emits_connected_audio_lanes_and_dtd_order(self):
+        """Cross-boundary L-cut at in_frame and J-cut at out_frame emit audio-only connected clips and clamped spine offsets."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "spill_a.mp4")
+            f2 = _touch_media(tmp, "spill_b.mp4")
+            f3 = _touch_media(tmp, "spill_c.mp4")
+
+            # Clip A [0..24) (36f source, trim_out=24 -> 12f tail handle)
+            # Clip B [24..60) (36f source)
+            # Clip C [60..84) (36f source, trim_in=12 -> 12f head handle)
+            # L-cut (+12f, crossfade 6f) at A->B; J-cut (-10f, crossfade 4f) at B->C
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=36, name="Clip A"),
+                    types.SimpleNamespace(id="b", frames=36, name="Clip B"),
+                    types.SimpleNamespace(id="c", frames=36, name="Clip C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 6},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 4},
+                ],
+                trim_in=[0, 0, 12],
+                trim_out=[24, 36, 36],
+                audio_clips=[],
+                markers=[{"id": "m1", "frame": 30, "label": "Mid", "color": "#4EA1F3"}],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 36, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "b"}, "frames": 36, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "c"}, "frames": 36, "video": {"file": f3, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+
+            # 1. Range [24, 60) = exactly Clip B (both A and C dropped)
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp), "both_spill", parsed, manifest, in_frame=24, out_frame=60
+            )
+            self.assertEqual(stats["duration_frames"], 36)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            assets_by_id = {a.attrib["id"]: a for a in root.findall("./resources/asset")}
+            # 3 assets: Clip B (video+audio) + Clip A audio-only + Clip C audio-only
+            self.assertEqual(len(assets_by_id), 3)
+            spine = root.find("./library/event/project/sequence/spine")
+            spine_clips = spine.findall("asset-clip")
+            self.assertEqual(len(spine_clips), 1)
+            sb = spine_clips[0]
+            # Surviving Clip B keeps clamped audio_offset_in=+12f and audio_offset_out=-10f -> audioStart=12f, audioDuration=14f
+            self.assertEqual(sb.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(sb.attrib["audioDuration"], "1400/2400s")
+            # Connected audio-only clips anchored to sb on negative lanes
+            conn_clips = sb.findall("asset-clip")
+            self.assertEqual(len(conn_clips), 2)
+            l_clip, j_clip = conn_clips
+            self.assertEqual(l_clip.attrib["lane"], "-1")
+            self.assertEqual(l_clip.attrib["offset"], "0s")
+            self.assertEqual(l_clip.attrib["start"], "2400/2400s")  # Clip A tail handle starts at 24f
+            self.assertEqual(l_clip.attrib["duration"], "1200/2400s")
+            self.assertEqual(l_clip.attrib["audioRole"], "dialogue")
+            self.assertEqual(assets_by_id[l_clip.attrib["ref"]].attrib["hasVideo"], "0")
+            self.assertEqual(assets_by_id[l_clip.attrib["ref"]].attrib["hasAudio"], "1")
+
+            self.assertEqual(j_clip.attrib["lane"], "-2")
+            self.assertEqual(j_clip.attrib["offset"], "2600/2400s")  # 36 - 10 = 26f
+            self.assertEqual(j_clip.attrib["start"], "200/2400s")  # Clip C head handle 12 - 10 = 2f
+            self.assertEqual(j_clip.attrib["duration"], "1000/2400s")
+            self.assertEqual(j_clip.attrib["audioRole"], "dialogue")
+            self.assertEqual(assets_by_id[j_clip.attrib["ref"]].attrib["hasVideo"], "0")
+            self.assertEqual(assets_by_id[j_clip.attrib["ref"]].attrib["hasAudio"], "1")
+
+            # FCPXML 1.11 DTD ordering inside <asset-clip>: <note> before connected <asset-clip> before <marker>
+            child_tags = [ch.tag for ch in list(sb)]
+            self.assertEqual(child_tags, ["note", "asset-clip", "asset-clip", "marker"])
+
+            # 2. Mid-spillover range [28, 56): L-cut has 8f remaining, J-cut has 6f remaining
+            xml_mid, stats_mid = nle_interchange.build_fcpxml(
+                str(tmp), "mid_spill", parsed, manifest, in_frame=28, out_frame=56
+            )
+            self.assertEqual(stats_mid["duration_frames"], 28)
+            mid_root = ET.fromstring(xml_mid.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            mid_sb = mid_root.find("./library/event/project/sequence/spine/asset-clip")
+            # Clip B source_start=4f, dur=28f; ao_in=+8f -> audioStart=12f; ao_out=-6f -> audioDuration=14f
+            self.assertEqual(mid_sb.attrib["start"], "400/2400s")
+            self.assertEqual(mid_sb.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(mid_sb.attrib["audioDuration"], "1400/2400s")
+            mid_l, mid_j = mid_sb.findall("asset-clip")
+            self.assertEqual(mid_l.attrib["start"], "2800/2400s")
+            self.assertEqual(mid_l.attrib["duration"], "800/2400s")
+            self.assertEqual(mid_j.attrib["start"], "200/2400s")
+            self.assertEqual(mid_j.attrib["duration"], "600/2400s")
+
+    def test_range_omits_spillover_clip_and_asset_when_neighbor_has_no_audio_or_is_unrendered(self):
+        """Dropped boundary neighbors without audio or unrendered media emit no spillover clip or asset and do not fail."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "silent_a.mp4")
+            f2 = _touch_media(tmp, "rendered_b.mp4")
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=24, name="Silent A"),
+                    types.SimpleNamespace(id="b", frames=24, name="Rendered B"),
+                    types.SimpleNamespace(id="c", frames=24, name="Unrendered C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 10, "audio_crossfade": 0},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+                ],
+                trim_in=[0, 0, 0],
+                trim_out=[24, 24, 24],
+                audio_clips=[],
+            )
+            # Clip A has NO audio_sample_rate; Clip C is unrendered (not in manifest)
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp), "omit_spill", parsed, manifest, in_frame=24, out_frame=48
+            )
+            self.assertEqual(stats["duration_frames"], 24)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            # Only Clip B's asset is registered (neither silent A nor unrendered C)
+            assets = root.findall("./resources/asset")
+            self.assertEqual(len(assets), 1)
+            sb = root.find("./library/event/project/sequence/spine/asset-clip")
+            self.assertEqual(sb.findall("asset-clip"), [])
+            self.assertNotIn("audioStart", sb.attrib)
+            self.assertNotIn("audioDuration", sb.attrib)
+
     def test_range_soundtrack_piece_fade_keyframes_under_range_trimming(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)

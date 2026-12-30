@@ -3426,9 +3426,23 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 )
                 ordered = continuity._slice_parts_to_range(virtual_parts, in_frame, out_frame)
                 movie_offset = continuity._leading_movie_frames(virtual_parts, in_frame)
+                from . import cut_transitions as _ct
+                audio_pad = _ct.audio_range_pad(getattr(parsed, "cut_transitions", None))
+                if audio_pad > 0:
+                    total_vframes = sum(p[2] for p in virtual_parts)
+                    pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_vframes, pad=audio_pad)
+                    audio_ordered = continuity._slice_parts_to_range(
+                        virtual_parts, pad_in, pad_out, allow_missing=True
+                    )
+                    audio_trim = (in_frame - pad_in, out_frame - in_frame)
+                else:
+                    audio_ordered = None
+                    audio_trim = None
             else:
                 ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
                 movie_offset = 0
+                audio_ordered = None
+                audio_trim = None
             parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
             if soundtrack and parts_for_st is not None:
                 if has_range:
@@ -3459,6 +3473,8 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 movie_offset=movie_offset,
                 loudness_report=loudness_report,
                 clip_spans=clip_spans,
+                audio_ordered=audio_ordered,
+                audio_trim=audio_trim,
             )
         stems = _delivery.export_audio_stems(
             folder,
