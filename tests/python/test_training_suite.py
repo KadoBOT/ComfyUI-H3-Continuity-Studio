@@ -3741,7 +3741,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "seam_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal.assert_called_once_with(path=custom_cal)
+                spy_cal.assert_called_once_with(path=custom_cal, use_cache=False)
 
             # 3) Verify train_dit_lora calls load_vae_roundtrip_calibrator(path=custom_cal)
             class _TinyAttn(torch.nn.Module):
@@ -3814,7 +3814,196 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "dit_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal_dit.assert_called_once_with(path=custom_cal)
+                spy_cal_dit.assert_called_once_with(path=custom_cal, use_cache=False)
+
+    def test_training_loops_use_isolated_frozen_projector_without_mutating_cpu_cache(self) -> None:
+        from h3_continuity import learned_continuity as lc
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # Pre-populate the shared CPU calibrator singleton cache.
+        cached_proj, cached_cal = lc.load_vae_roundtrip_calibrator()
+        self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[1], cached_cal)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 1) Direct helper check: moving isolated projector to a non-CPU device ('meta')
+        #    must leave _CACHED_CALIBRATOR_PAIR strictly on CPU and freeze all parameters.
+        meta_proj = train_mod._load_frozen_projector(None, torch.device("meta"))
+        self.assertIsNot(meta_proj, cached_proj)
+        self.assertFalse(meta_proj.training)
+        meta_params = list(meta_proj.parameters())
+        self.assertGreater(len(meta_params), 0)
+        for p in meta_params:
+            self.assertEqual(p.device, torch.device("meta"))
+            self.assertFalse(p.requires_grad)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 2) Verify train_seam_adapter(calibrator_path=None) uses an isolated frozen projector,
+        #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
+            base_seam = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            fast_seam = train_cfg.TrainingRecipe(
+                schema_version=base_seam.schema_version,
+                name=base_seam.name,
+                description=base_seam.description,
+                kind=base_seam.kind,
+                artifact=dict(base_seam.artifact),
+                base_checkpoints=dict(base_seam.base_checkpoints),
+                dataset=dict(base_seam.dataset),
+                runtime=dict(base_seam.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={"steps": 2, "batch_size": 1},
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan_seam = train_cfg.resolve_runtime_plan(fast_seam, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_seam_projectors: list[torch.nn.Module] = []
+            orig_helper = train_mod._load_frozen_projector
+
+            def _capture_seam_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_seam_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_seam_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                train_mod.train_seam_adapter(
+                    fast_seam,
+                    plan_seam,
+                    ds_path,
+                    Path(tmp) / "seam_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_seam_projectors), 1)
+            seam_proj = captured_seam_projectors[0]
+            self.assertIsNot(seam_proj, cached_proj)
+            self.assertFalse(seam_proj.training)
+            seam_proj_params = list(seam_proj.parameters())
+            self.assertGreater(len(seam_proj_params), 0)
+            for p in seam_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 3) Verify train_dit_lora(calibrator_path=None) uses an isolated frozen projector,
+            #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+            class _TinyAttn(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.qkv_proj = torch.nn.Linear(24, 24)
+                    self.out_proj = torch.nn.Linear(24, 24)
+
+            class _TinyBlock(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.attn = _TinyAttn()
+
+            class _TinyDiT(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.blocks = torch.nn.ModuleList([_TinyBlock()])
+                    self.grad_from_block = 0
+                    self.use_checkpointing = False
+
+                def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                    x = z_noisy.permute(0, 2, 3, 4, 1)
+                    x = self.blocks[0].attn.out_proj(self.blocks[0].attn.qkv_proj(x))
+                    return x.permute(0, 4, 1, 2, 3)
+
+            dit_recipe = train_cfg.TrainingRecipe(
+                schema_version=1,
+                name="tiny_lora_proj_freeze",
+                description="tiny test lora for projector freeze",
+                kind="dit_lora",
+                artifact={"filename": "tiny_lora_proj_freeze.safetensors", "storage": "external"},
+                base_checkpoints={"dit": "org/repo:dit.safetensors", "vae": "org/repo:vae.safetensors"},
+                dataset={},
+                runtime={"precision": "fp32"},
+                model={
+                    "lora_rank": 2,
+                    "lora_alpha": 2.0,
+                    "target_blocks": [0],
+                    "target_projections": ["qkv_proj", "out_proj"],
+                },
+                training={"steps": 2, "steps_16gb": 2, "ctx_tokens": [7], "photometric_loss_weight": 0.5},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 1, "max_eval_windows_16gb": 1},
+            )
+            plan_dit = train_cfg.resolve_runtime_plan(dit_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            ds_dit = Path(tmp) / "ds_dit.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "tr", "split": "train", "video": torch.randn(1, 24, 12, 12, 12)},
+                        {"seq": "te", "split": "test", "video": torch.randn(1, 24, 12, 12, 12)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_dit),
+            )
+            captured_dit_projectors: list[torch.nn.Module] = []
+
+            def _capture_dit_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_dit_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_dit_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/dit.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    return_value=_TinyDiT(),
+                ),
+            ):
+                train_mod.train_dit_lora(
+                    dit_recipe,
+                    plan_dit,
+                    ds_dit,
+                    Path(tmp) / "dit_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_dit_projectors), 1)
+            dit_proj = captured_dit_projectors[0]
+            self.assertIsNot(dit_proj, cached_proj)
+            self.assertFalse(dit_proj.training)
+            dit_proj_params = list(dit_proj.parameters())
+            self.assertGreater(len(dit_proj_params), 0)
+            for p in dit_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 4) Verify autograd still flows through frozen projector.project_srgb01 into upstream inputs
+            #    while projector parameters keep grad=None.
+            z_in = torch.randn(1, 24, 4, 4, 4, requires_grad=True)
+            rgb_out = dit_proj.project_srgb01(z_in, abs_offset=0, linear_only=True)
+            rgb_out.sum().backward()
+            self.assertIsNotNone(z_in.grad)
+            self.assertGreater(float(z_in.grad.abs().sum().item()), 0.0)
+            for p in dit_proj.parameters():
+                self.assertIsNone(p.grad)
 
     def test_evaluate_cli_cpu_default_and_optional_dataset_mode(self) -> None:
         from tools.training import h3_standalone_models
