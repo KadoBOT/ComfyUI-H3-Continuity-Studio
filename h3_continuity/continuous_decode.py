@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import os
 import re
@@ -27,6 +28,7 @@ from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, la
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
+_LOGGER = logging.getLogger(__name__)
 _CANCEL_CHECK_INTERVAL = 16
 
 EXPORT_AUDIO_NORMALIZE_MODES = ("raw", "film_std5")
@@ -1094,67 +1096,6 @@ def preflight_continuous_export(
     }
 
 
-_CALIBRATE_WINDOW_TOKENS = 25  # Phase-aligned multiple of 5 tokens (H3 5-token cycle)
-_CALIBRATE_HALO_TOKENS = 1     # Matches 3-tap temporal Conv3d radius in H3LatentRoundtripCalibrator
-
-
-def _calibrate_scene_video_windowed(
-    scene_video: torch.Tensor,
-    calibrator: Any,
-    *,
-    strength: float,
-    vae: Any = None,
-    window_tokens: int = _CALIBRATE_WINDOW_TOKENS,
-    halo_tokens: int = _CALIBRATE_HALO_TOKENS,
-    check_cancel: Callable[[], None] | None = None,
-) -> torch.Tensor:
-    """Calibrate stitched `scene_video` in bounded phase-aligned token windows to preserve O(1) RAM streaming."""
-    squeeze_4d = scene_video.ndim == 4
-    z5 = scene_video.unsqueeze(0) if squeeze_4d else scene_video
-    t_total = int(z5.shape[2])
-    if t_total <= 0 or float(strength) <= 0.0:
-        return scene_video
-
-    step = max(5, int(window_tokens))
-    step = ((step + 4) // 5) * 5
-    halo = max(0, int(halo_tokens))
-    target_device = getattr(vae, "device", None)
-    if target_device is None:
-        target_device = z5.device
-
-    chunks = []
-    with torch.no_grad():
-        for start in range(0, t_total, step):
-            if check_cancel is not None:
-                check_cancel()
-            end = min(t_total, start + step)
-            pad_left = min(halo, start)
-            pad_right = min(halo, t_total - end)
-            win_start = start - pad_left
-            win_end = end + pad_right
-
-            window = z5[:, :, win_start:win_end]
-            if target_device is not None and window.device != target_device:
-                window = window.to(device=target_device)
-            calibrated = calibrator(
-                window,
-                abs_offset=win_start,
-                strength=strength,
-                preserve_prefix_tokens=0,
-            )
-            keep_end = (win_end - win_start) - pad_right
-            core = calibrated[:, :, pad_left:keep_end]
-            if core.device != z5.device or core.dtype != z5.dtype:
-                core = core.to(device=z5.device, dtype=z5.dtype)
-            elif hasattr(core, "cpu"):
-                core = core.cpu()
-            chunks.append(core)
-            del window, calibrated
-
-    out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=2)
-    return out.squeeze(0) if squeeze_4d else out
-
-
 def export_continuous_latent(
     folder: str,
     name: str,
@@ -1193,6 +1134,12 @@ def export_continuous_latent(
             f"H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0, got {vae_calibrator_strength!r}."
         )
     cal_strength = float(vae_calibrator_strength)
+    if cal_strength > 0.0:
+        _LOGGER.warning(
+            "H3 Export Continuous Latent: vae_calibrator_strength=%.2f is deprecated and ignored; "
+            "VAE calibration now runs strictly at encode time via H3C_Timeline settings.",
+            cal_strength,
+        )
     while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
         vae = vae._vae
     norm_profile = _normalize_auto(profile)
@@ -1288,13 +1235,6 @@ def export_continuous_latent(
     decoder_modes: list[str] = []
     scene_waves: list[torch.Tensor] = []
     loop_extra_tail: torch.Tensor | None = None
-    calibrator = None
-    if cal_strength > 0.0:
-        import sys as _sys
-        lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
-        if lc_mod is None:
-            from . import learned_continuity as lc_mod
-        _, calibrator = lc_mod.load_vae_roundtrip_calibrator()
 
     try:
         with av.open(tmp_path, mode="w") as container_out:
@@ -1413,15 +1353,6 @@ def export_continuous_latent(
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
-
-                if calibrator is not None:
-                    scene_video = _calibrate_scene_video_windowed(
-                        scene_video,
-                        calibrator,
-                        strength=cal_strength,
-                        vae=vae,
-                        check_cancel=check_cancel,
-                    )
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(
                     vae,
@@ -1617,8 +1548,9 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                tooltip="Audio stream codec (auto chooses default audio format for the container)."),
                 io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
                                optional=True, advanced=True,
-                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
-                                       "(0 = off, default export output unchanged)."),
+                               tooltip="Deprecated (ignored): VAE calibration runs strictly at encode time via "
+                                       "H3C_Timeline chain settings (vae_calibrator_strength). "
+                                       "Kept for saved workflow compatibility."),
                 io.Combo.Input("vae_streaming", options=list(vae_streaming_fusion.VAE_STREAMING_MODES), default="auto",
                                optional=True, advanced=True,
                                tooltip="auto: native ViT3D/Sol-H3 streaming or Phase-0 Warm-Halo + Hann Overlap-Add on generic/causal VAEs; "
@@ -1894,19 +1826,14 @@ def decode_context_av(
 
     context_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
     cal_strength = float(vae_calibrator_strength or 0.0)
-    calibrator = None
     if cal_strength > 0.0:
-        import sys as _sys
-        lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
-        if lc_mod is None:
-            from . import learned_continuity as lc_mod
-        _, calibrator = lc_mod.load_vae_roundtrip_calibrator()
-
-    def _calibrate_video(z: torch.Tensor) -> torch.Tensor:
-        if calibrator is None:
-            return z
-        with torch.no_grad():
-            return calibrator(z, strength=cal_strength, preserve_prefix_tokens=0)
+        _LOGGER.warning(
+            "H3 Context AV Decode: vae_calibrator_strength=%.2f is deprecated and ignored; "
+            "VAE calibration now runs strictly at encode time via H3C_Timeline settings.",
+            cal_strength,
+        )
+    while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+        vae = vae._vae
 
     seq = getattr(segment, "sequence", None) if segment is not None else None
     prev_video = getattr(seq, "video", None) if seq is not None else None
@@ -1952,7 +1879,7 @@ def decode_context_av(
             and int(prev_video.shape[2]) >= 7
         ):
             pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
-            warmed_v = _calibrate_video(torch.cat([pre_v, video], dim=2))
+            warmed_v = torch.cat([pre_v, video], dim=2)
             dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel, **vae_kw)
             images = _collect_video_chunks(chunks)[17 : 17 + total_frames]
             video_note = f"{dec_mode} (5-token seam warm-up)"
@@ -1967,7 +1894,7 @@ def decode_context_av(
             prev_head_len = int(prev_video.shape[2]) - ctx_tokens
             if prev_head_len >= 5:
                 pre_v = prev_video[:1, :, :prev_head_len]
-                dec_mode, chunks = iter_video_vae_chunks(vae, _calibrate_video(video), prepend_latent=_calibrate_video(pre_v), check_cancel=check_cancel, **vae_kw)
+                dec_mode, chunks = iter_video_vae_chunks(vae, video, prepend_latent=pre_v, check_cancel=check_cancel, **vae_kw)
                 images = _collect_video_chunks(chunks)[:total_frames]
                 _, halo_blocks, _ = vae_streaming_fusion.resolve_block_geometry(
                     int(vae_chunk_frames), int(vae_halo_frames), int(vae_overlap_frames)
@@ -1975,20 +1902,17 @@ def decode_context_av(
                 used_tok = 5 * min(halo_blocks, prev_head_len // 5)
                 video_note = f"{dec_mode} ({used_tok}-token prev warm-up)"
             else:
-                cal_video = _calibrate_video(video)
-                dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+                dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
                 images = _collect_video_chunks(chunks)[:total_frames]
                 video_note = dec_mode
         else:
-            cal_video = _calibrate_video(video)
-            dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
             images = _collect_video_chunks(chunks)[:total_frames]
             video_note = dec_mode
     else:
         # Lightweight `new_frames_only` mode
         if is_noncausal and vae_streaming == "auto":
-            cal_video = _calibrate_video(video)
-            dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
             images = _collect_video_chunks(chunks)[context_frames:total_frames]
             video_note = f"{dec_mode} (noncausal cropped to new frames)"
         elif on_h3_ctx_grid:
@@ -1999,10 +1923,9 @@ def decode_context_av(
             eff_halo_blocks = 1 if is_native_temporal_fsm else max(1, halo_blocks)
             need_warm_tokens = 5 * eff_halo_blocks + 2
             if ctx_tokens >= need_warm_tokens:
-                cal_video = _calibrate_video(video)
                 start_tok = ctx_tokens - need_warm_tokens
                 skipped_chunks = start_tok // 5
-                dec_mode, chunks = iter_video_vae_chunks(vae, cal_video[:, :, start_tok:], check_cancel=check_cancel, **vae_kw)
+                dec_mode, chunks = iter_video_vae_chunks(vae, video[:, :, start_tok:], check_cancel=check_cancel, **vae_kw)
                 warmup_frames = timing.frames_for_tokens(need_warm_tokens)
                 images = _collect_video_chunks(chunks)[warmup_frames:]
                 video_note = f"{dec_mode} (skipped {skipped_chunks} carried {'chunk' if skipped_chunks == 1 else 'chunks'})"
@@ -2015,24 +1938,21 @@ def decode_context_av(
                     pre_v = prev_video[:1, :, prev_head_len - pre_tok : prev_head_len].to(
                         device=video.device, dtype=video.dtype
                     )
-                    warmed_v = _calibrate_video(torch.cat([pre_v, video], dim=2))
+                    warmed_v = torch.cat([pre_v, video], dim=2)
                     dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel, **vae_kw)
                     warmup_frames = timing.GRID_STEP * pre_blocks + context_frames
                     images = _collect_video_chunks(chunks)[warmup_frames:]
                     video_note = f"{dec_mode} ({pre_tok}-token prev warm-up)"
                 else:
-                    cal_video = _calibrate_video(video)
-                    dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+                    dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
                     images = _collect_video_chunks(chunks)[context_frames:total_frames]
                     video_note = dec_mode
             else:
-                cal_video = _calibrate_video(video)
-                dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+                dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
                 images = _collect_video_chunks(chunks)[context_frames:total_frames]
                 video_note = dec_mode
         else:
-            cal_video = _calibrate_video(video)
-            dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel, **vae_kw)
+            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel, **vae_kw)
             images = _collect_video_chunks(chunks)[context_frames:total_frames]
             video_note = dec_mode
 
@@ -2155,8 +2075,9 @@ class H3C_ContextAVDecode(io.ComfyNode):
                                        "new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview."),
                 io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
                                optional=True, advanced=True,
-                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
-                                       "(0 = off, default render output unchanged)."),
+                               tooltip="Deprecated (ignored): VAE calibration runs strictly at encode time via "
+                                       "H3C_Timeline chain settings (vae_calibrator_strength). "
+                                       "Kept for saved workflow compatibility."),
                 io.Combo.Input("vae_streaming", options=list(vae_streaming_fusion.VAE_STREAMING_MODES), default="auto",
                                optional=True, advanced=True,
                                tooltip="auto: native ViT3D/Sol-H3 streaming or Phase-0 Warm-Halo + Hann Overlap-Add on generic/causal VAEs; "
