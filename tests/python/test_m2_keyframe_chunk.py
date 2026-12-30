@@ -553,11 +553,11 @@ class M2KeyframeChunkTests(unittest.TestCase):
         self.assertIsNone(originals_n)
         self.assertIn("noise_mask", prepared_n)
 
-        # 3c. Near-start fresh clip with regenerate_tail & no spatial mask (no pins at all -> skip): passes through
+        # 3c. Near-start fresh clip with continue_to_end & no spatial mask (no pins at all -> skip): passes through
         p_near_skip = {
             **p_near,
             "id": "p_near_skip",
-            "exit_mode": "regenerate_tail",
+            "exit_mode": "continue_to_end",
         }
         doc_skip = document([box("a", 124, "Kitchen.", cut=True, patches=[p_near_skip])], requires=[patches.FEATURE])
         doc_skip["render_patch"] = "p_near_skip"

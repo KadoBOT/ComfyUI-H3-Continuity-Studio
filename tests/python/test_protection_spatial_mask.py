@@ -1003,6 +1003,22 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "video noise mask"):
             protection.prepare_latent(latent_s, plan_s, front_s)
 
+        # ending_audio without ending_video -> ValueError (not AttributeError)
+        latent_ea, plan_ea, front_ea, _, _ = make_prefixless_patch(ending=False, has_spatial_mask=True)
+        plan_ea.ending_audio = torch.zeros((1, 32, 2, 10), dtype=torch.float32)
+        with self.assertRaisesRegex(ValueError, "ending audio requires ending video"):
+            protection.prepare_latent(latent_ea, plan_ea, front_ea)
+
+        # Degenerate all-frozen or zero-length ending_video -> ValueError
+        latent_all, plan_all, front_all, _, _ = make_prefixless_patch(ending=True, has_spatial_mask=False)
+        vid_all = latent_all["samples"].tensors[0]
+        plan_all.ending_video = vid_all.clone()
+        with self.assertRaisesRegex(ValueError, "ending length"):
+            protection.prepare_latent(latent_all, plan_all, front_all)
+        plan_all.ending_video = vid_all[:, :, :0].clone()
+        with self.assertRaisesRegex(ValueError, "ending length"):
+            protection.prepare_latent(latent_all, plan_all, front_all)
+
     def test_load_anchor_clip_prefixless_matches_ending_or_opening_not_tail(self):
         torch.manual_seed(91)
         total_tok = 30
@@ -1026,7 +1042,7 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
         def fake_load_window(_folder, _src, start, length):
             return full_anc[:, :, start : start + length].clone()
 
-        # 1. No ending_video (spatial-mask regenerate_tail): picks opening span [0:TAIL_ANCHOR_TOKENS], not tail
+        # 1. No ending_video (spatial-mask continue_to_end): picks opening span [0:TAIL_ANCHOR_TOKENS], not tail
         _, plan_open, _, _, _ = make_prefixless_patch(ending=False, has_spatial_mask=True)
         plan_open.latent_size = (h_lat, w_lat)
         with (
@@ -1039,7 +1055,21 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
             self.assertEqual(anc_open.shape[2], protection.TAIL_ANCHOR_TOKENS)
             self.assertTrue(torch.equal(anc_open, full_anc[:, :, : protection.TAIL_ANCHOR_TOKENS]))
 
-        # 2. With ending_video whose head matches middle pattern (tokens 12..19): selects window covering middle
+        # 2. Spatially flat ending_video: falls back to opening span [0:TAIL_ANCHOR_TOKENS], not tail
+        _, plan_flat, _, _, _ = make_prefixless_patch(ending=True, has_spatial_mask=False)
+        plan_flat.latent_size = (h_lat, w_lat)
+        plan_flat.ending_video = torch.full((1, 24, 5, h_lat, w_lat), 0.25, dtype=torch.float32)
+        with (
+            mock.patch.object(protection, "_current_source", return_value=(source, [1, 2], "/tmp")),
+            mock.patch.object(protection.store, "video_tokens", return_value=total_tok),
+            mock.patch.object(protection.store, "load_video_window", side_effect=fake_load_window),
+        ):
+            anc_flat, off_flat = protection.load_anchor_clip(plan_flat)
+            self.assertEqual(off_flat, 0)
+            self.assertEqual(anc_flat.shape[2], protection.TAIL_ANCHOR_TOKENS)
+            self.assertTrue(torch.equal(anc_flat, full_anc[:, :, : protection.TAIL_ANCHOR_TOKENS]))
+
+        # 3. With ending_video whose head matches middle pattern (tokens 12..19): selects window covering middle
         _, plan_end, _, _, _ = make_prefixless_patch(ending=True, has_spatial_mask=False)
         plan_end.latent_size = (h_lat, w_lat)
         plan_end.ending_video = full_anc[:, :, 15:20].clone()
@@ -1056,6 +1086,7 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
     def test_prefixless_sampling_stabilizes_and_restores_without_prefix_hooks(self):
         for ending, has_mask, mode in (
             (False, True, "photometric"),
+            (False, True, "full"),
             (True, False, "full"),
             (True, True, "full"),
         ):
@@ -1112,6 +1143,30 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
                     self.assertIs(owned.protection_receipt.descriptor["has_prefix_pin"], False)
                     self.assertEqual(owned.protection_receipt.descriptor["seam_adapter_strength"], 0.0)
 
+                    # Receipt & cache_descriptor round-trip
+                    cache_desc = protection.cache_descriptor(
+                        owned,
+                        strength=0.75,
+                        mode=mode,
+                        attention_balance=1.5,
+                        feature_guard=0.55,
+                        tail_noise_aug=0.05,
+                        seam_adapter_strength=0.4,
+                    )
+                    self.assertEqual(cache_desc["anchor"]["mode"], "patch_prefixless")
+                    self.assertIs(cache_desc["has_prefix_pin"], False)
+                    self.assertIs(cache_desc["anchor"]["has_prefix_pin"], False)
+                    raw_receipt = protection.serialize_receipt(owned.protection_receipt, normal["samples"])
+                    restored_receipt = protection.deserialize_receipt(raw_receipt)
+                    self.assertIsNotNone(restored_receipt)
+                    self.assertEqual(restored_receipt.descriptor["mode"], "patch_prefixless")
+                    self.assertIs(restored_receipt.descriptor["has_prefix_pin"], False)
+                    owned.protection_receipt = restored_receipt
+                    cached_latent = dict(normal, **{protection.RECEIPT_KEY: restored_receipt})
+                    validated = protection.validate_save(owned, cached_latent)
+                    self.assertEqual(validated["mode"], "patch_prefixless")
+                    self.assertIs(validated["has_prefix_pin"], False)
+
                     vm = prepared["noise_mask"].tensors[0]
                     for output in (normal, denoised):
                         vid_out, aud_out = output["samples"].tensors
@@ -1140,6 +1195,13 @@ class PrefixlessPatchProtectionTest(unittest.TestCase):
                                     base_video[:, :, :gen_end].to(vid_out).masked_select(frozen),
                                 )
                             )
+
+    def test_restored_guards_ending_audio_without_ending_video(self):
+        latent, plan, _, _, _ = make_prefixless_patch(ending=False, has_spatial_mask=True)
+        plan.ending_audio = torch.ones((1, 32, 2, 10), dtype=torch.float32)
+        shapes = [t.shape for t in latent["samples"].tensors]
+        restored = protection._restored(latent["samples"], shapes, plan, None, core=None)
+        self.assertTrue(torch.equal(restored.tensors[1], latent["samples"].tensors[1]))
 
 
 if __name__ == "__main__":

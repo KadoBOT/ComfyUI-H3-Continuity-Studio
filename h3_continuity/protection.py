@@ -896,8 +896,12 @@ def prepare_latent(latent, segment, front=None):
         start = segment.carried_audio_start
         same(audio[..., start:start + segment.carried_audio.shape[-1]], segment.carried_audio, 'carried audio')
     if segment.ending_video is not None:
+        if segment.ending_video.ndim != 5 or not (0 < segment.ending_video.shape[2] < video.shape[2] - count):
+            raise ValueError(f'{WHO}: ending length does not match this latent.')
         same(video[:, :, -segment.ending_video.shape[2]:], segment.ending_video, 'ending video')
     if segment.ending_audio is not None:
+        if segment.ending_video is None:
+            raise ValueError(f'{WHO}: ending audio requires ending video.')
         start = timing.audio_tail_start(segment.frames, audio.shape[-1],
                                         timing.frames_for_tokens(segment.ending_video.shape[2]))
         same(audio[..., start:start + segment.ending_audio.shape[-1]], segment.ending_audio, 'ending audio')
@@ -2258,7 +2262,7 @@ def _restored(value, shapes, segment, originals, core, *, internal=False,
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
         audio[..., start:start + segment.carried_audio.shape[-1]] = converted(segment.carried_audio, audio, sound=True)
-    if segment.ending_audio is not None:
+    if segment.ending_audio is not None and segment.ending_video is not None:
         start = timing.audio_tail_start(segment.frames, audio.shape[-1],
                                         timing.frames_for_tokens(segment.ending_video.shape[2]))
         audio[..., start:start + segment.ending_audio.shape[-1]] = converted(segment.ending_audio, audio, sound=True)

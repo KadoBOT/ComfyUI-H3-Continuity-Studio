@@ -600,13 +600,13 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertIsNone(originals_n)
         self.assertIn("noise_mask", prepared_n)
 
-        # Near-start fresh clip with regenerate_tail and no spatial mask (no pins at all): protection skips cleanly
+        # Near-start fresh clip with continue_to_end and no spatial mask (no pins at all): protection skips cleanly
         patch_unpinned = {
             **patch_obj,
             "id": "p_near_regen",
             "in_frame": 0,
             "out_frame": 20,
-            "exit_mode": "regenerate_tail",
+            "exit_mode": "continue_to_end",
         }
         doc_unpinned = document(
             [box("a", 124, "Kitchen.", cut=True, patches=[patch_unpinned])], requires=[patches.FEATURE]
