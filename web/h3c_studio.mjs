@@ -1,22 +1,22 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=41e40abb78f6';
+import {LibraryManager} from './h3c_library_manager.mjs?v=b721a98cd093';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a82820e07944';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=be41fe8ba224';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=63a367caf033';
-import { addPictures } from './h3c_pictures.mjs?v=4a229a509376';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8bea59ec975e';
+import { addPictures } from './h3c_pictures.mjs?v=35afffaf7eb7';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=635584e05fc9';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=9e5b76e87831';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=0e24f80b3a28';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=d75ee2e86419';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -28,13 +28,13 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=93dfba1e25f7';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5393c8deb238';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2164861121d6';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=76f4c8ae83d3';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7d4363e70859';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
-import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=710043208cf0';
+import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=b0dc949b8419';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9f2da2dc70fe';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=1b6e40e3e051';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -2243,7 +2243,11 @@ export class Studio {
     });
     this.autosaveRow = el('label', 'h3cx-autosave-row');
     this.autosaveRow.append(this.autosaveInput, el('span', null, 'Autosave'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Lightweight JSON project export (zero media duplication), duplicate, and instant checkpoints.');
+    this.archiveIncludeTakesInput = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
+    this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
+    this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
+    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
@@ -2258,7 +2262,7 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section('Project & Checkpoints', this.autosaveRow, this.archiveIncludeTakesRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
@@ -3660,6 +3664,17 @@ export class Studio {
           }
         },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        exportArchive: async (proj, opts = {}) => {
+          const host = this.host;
+          if (!host?.projectStore) throw new Error('Project store unavailable.');
+          if (proj?.id && proj.id === host.projectStore.projectId) {
+            await host.saved?.flush?.();
+          }
+          const {url, filename} = await host.projectStore.exportArchive(proj.id, opts);
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
+          document.body.append(link); link.click(); link.remove();
+          return {filename};
+        },
         clientId: () => this.host?.projectStore?.clientId ?? null,
         onCurrentRenamed: async (title, updatedProject) => {
           const host = this.host;
@@ -3957,6 +3972,42 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not duplicate project. Try again.'); }
       });
     });
+    const exportArchiveBtn = button('Export archive', 'Download a self-contained .h3c-archive.zip backup with rendered takes, audio, stills, and scene maps', () => {
+      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…'}, async () => {
+        try {
+          await host.saved.flush();
+          const includeArchivedTakes = Boolean(this.archiveIncludeTakesInput?.checked);
+          const {url, filename} = await host.projectStore.exportArchive(undefined, {includeArchivedTakes});
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
+          document.body.append(link); link.click(); link.remove();
+          this.projectActionNote.textContent = includeArchivedTakes
+            ? `Exporting project archive (${filename}) with archived takes…`
+            : `Exporting project archive (${filename})…`;
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
+      });
+    });
+    const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
+      if (projectLock.busy) return;
+      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.zip,.h3c-archive.zip,application/zip'});
+      picker.onchange = () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        return runAsyncAction({button: importArchiveBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
+          try {
+            const res = await host.projectStore.importArchive(file);
+            if (res?.project) {
+              host.applyLoadedProject(res.project);
+              const seqCount = res?.summary?.sequence_files ?? 0;
+              const assetCount = res?.summary?.assets ?? 0;
+              this.projectActionNote.textContent = `Restored “${res.project.title}” (${res.project.sequence}; ${seqCount} sequence file(s), ${assetCount} asset(s)).`;
+              this.refreshProjectTrigger();
+              await this.refreshCheckpoints();
+            }
+          } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import project archive. Try again.'); }
+        });
+      };
+      picker.click();
+    });
     const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
       return runAsyncAction({button: exportBtn, busyLabel: 'Exporting…'}, async () => {
         try {
@@ -4034,9 +4085,9 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
     });
-    this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
+    this._projectMutationButtons = [saveCp, dupBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
+    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
 
