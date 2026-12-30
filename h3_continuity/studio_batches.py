@@ -3198,7 +3198,7 @@ class StudioBatchRunner:
             if batch["state"] in ("running", "queued") and prompt_id:
                 cancel_prompt(self.instance, prompt_id)
                 after_state, _ = await asyncio.to_thread(self._inspect_prompt, prompt_id)
-                if after_state == "running":
+                if after_state != "missing":
                     summary = await asyncio.to_thread(
                         update_batch,
                         batch_id,
