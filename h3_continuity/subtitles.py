@@ -201,7 +201,9 @@ def _resolve_placements(
     )
     if not needs_placements:
         return None
-    if active_bridges is not None and audio_boxes is not None:
+    if audio_boxes is not None and (
+        active_bridges is not None or any(getattr(timeline, "disabled", ()) or ())
+    ):
         disabled = set(getattr(timeline, "disabled_refs", None) or ())
         return [
             dict(window, slot=clip["slot"])
@@ -249,6 +251,17 @@ def _box_trim_out_frames(timeline: Any, idx: int | None, box: Any) -> int | None
     return None
 
 
+def _box_disabled(timeline: Any, idx: int | None, box: Any) -> bool:
+    flags = getattr(timeline, "disabled", None)
+    if idx is not None and isinstance(flags, (list, tuple)) and 0 <= idx < len(flags):
+        return bool(flags[idx])
+    if isinstance(box, dict):
+        return box.get("disabled") is True
+    if box is not None:
+        return getattr(box, "disabled", False) is True
+    return False
+
+
 def _box_played_frames(timeline: Any, idx: int | None, box: Any, rules: Any, *, default: int = 0) -> int:
     if rules is not None and idx is not None and box is not None and not isinstance(box, dict):
         try:
@@ -294,6 +307,7 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
                 "trim_in": trim_in,
                 "base_start": start - trim_in,
                 "played": played,
+                "disabled": _box_disabled(timeline, idx, box),
             })
         return result
     if not boxes:
@@ -322,6 +336,7 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
             "trim_in": trim_in,
             "base_start": cursor,
             "played": played,
+            "disabled": _box_disabled(timeline, idx, box),
         })
         cursor += vis
     return result
@@ -341,6 +356,13 @@ def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str
     if bridges is None:
         bridges = getattr(timeline, "bridges", None) or ()
     start_by_id = {p["id"]: p["start"] for p in box_spans}
+    disabled_ids = {p["id"] for p in box_spans if p.get("disabled")}
+    pred_by_id: dict[str, str] = {}
+    if disabled_ids:
+        ordered = sorted(box_spans, key=lambda p: p["start"])
+        for prev, curr in zip(ordered, ordered[1:]):
+            if prev["end"] == curr["start"]:
+                pred_by_id[curr["id"]] = prev["id"]
     events = sorted(
         (
             {"at": start_by_id[b["before"]], "frames": int(b.get("frames") or 0), "id": b["before"]}
@@ -349,6 +371,8 @@ def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str
             and b.get("mode", "insert") in ("insert", "flf2va")
             and not b.get("bypass")
             and b.get("before") in start_by_id
+            and b.get("before") not in disabled_ids
+            and pred_by_id.get(b.get("before")) not in disabled_ids
             and int(b.get("frames") or 0) > 0
             and (active_set is None or b.get("before") in active_set)
         ),
@@ -411,10 +435,17 @@ def _output_parts(
         for i, t in enumerate(track_list)
         if isinstance(t, dict) and t.get("id")
     }
+    disabled_ids: set[str] = set()
+    boxes = getattr(timeline, "boxes", None) or ()
+    for box_idx, box in enumerate(boxes):
+        if _box_disabled(timeline, box_idx, box):
+            bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{box_idx}")
+            disabled_ids.add(bid)
+
     ranked_placements = [
         ((priority.get(p.get("track"), -1), idx), p)
         for idx, p in enumerate(box_placements)
-        if p["end"] > p["start"]
+        if p["end"] > p["start"] and not p.get("disabled") and p.get("id") not in disabled_ids
     ]
     overlap_switches = getattr(timeline, "overlap_switches", None) or ()
     switches_by_box: dict[str, list[dict[str, Any]]] = {}
