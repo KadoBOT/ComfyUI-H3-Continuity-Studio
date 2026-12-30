@@ -1348,6 +1348,311 @@ class InterchangeRangeExportTests(unittest.TestCase):
                     str(tmp), "partial_fail", parsed, manifest, in_frame=36, out_frame=60
                 )
 
+    def test_range_cross_boundary_jl_spillover_emits_connected_audio_lanes_and_dtd_order(self):
+        """Cross-boundary L-cut at in_frame and J-cut at out_frame emit audio-only connected clips and clamped spine offsets."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "spill_a.mp4")
+            f2 = _touch_media(tmp, "spill_b.mp4")
+            f3 = _touch_media(tmp, "spill_c.mp4")
+
+            # Clip A [0..24) (36f source, trim_out=24 -> 12f tail handle)
+            # Clip B [24..60) (36f source)
+            # Clip C [60..84) (36f source, trim_in=12 -> 12f head handle)
+            # L-cut (+12f, crossfade 6f) at A->B; J-cut (-10f, crossfade 4f) at B->C
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=36, name="Clip A"),
+                    types.SimpleNamespace(id="b", frames=36, name="Clip B"),
+                    types.SimpleNamespace(id="c", frames=36, name="Clip C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 6},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 4},
+                ],
+                trim_in=[0, 0, 12],
+                trim_out=[24, 36, 36],
+                audio_clips=[],
+                markers=[{"id": "m1", "frame": 30, "label": "Mid", "color": "#4EA1F3"}],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 36, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "b"}, "frames": 36, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "c"}, "frames": 36, "video": {"file": f3, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+
+            # 1. Range [24, 60) = exactly Clip B (both A and C dropped)
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp), "both_spill", parsed, manifest, in_frame=24, out_frame=60
+            )
+            self.assertEqual(stats["duration_frames"], 36)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            assets_by_id = {a.attrib["id"]: a for a in root.findall("./resources/asset")}
+            # 3 assets: Clip B (video+audio) + Clip A audio-only + Clip C audio-only
+            self.assertEqual(len(assets_by_id), 3)
+            spine = root.find("./library/event/project/sequence/spine")
+            spine_clips = spine.findall("asset-clip")
+            self.assertEqual(len(spine_clips), 1)
+            sb = spine_clips[0]
+            # Surviving Clip B keeps clamped audio_offset_in=+12f and audio_offset_out=-10f -> audioStart=12f, audioDuration=14f
+            self.assertEqual(sb.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(sb.attrib["audioDuration"], "1400/2400s")
+            # Connected audio-only clips anchored to sb on negative lanes
+            conn_clips = sb.findall("asset-clip")
+            self.assertEqual(len(conn_clips), 2)
+            l_clip, j_clip = conn_clips
+            self.assertEqual(l_clip.attrib["lane"], "-1")
+            self.assertEqual(l_clip.attrib["offset"], "0s")
+            self.assertEqual(l_clip.attrib["start"], "2400/2400s")  # Clip A tail handle starts at 24f
+            self.assertEqual(l_clip.attrib["duration"], "1200/2400s")
+            self.assertEqual(l_clip.attrib["audioRole"], "dialogue")
+            self.assertEqual(assets_by_id[l_clip.attrib["ref"]].attrib["hasVideo"], "0")
+            self.assertEqual(assets_by_id[l_clip.attrib["ref"]].attrib["hasAudio"], "1")
+
+            self.assertEqual(j_clip.attrib["lane"], "-2")
+            self.assertEqual(j_clip.attrib["offset"], "2600/2400s")  # 36 - 10 = 26f
+            self.assertEqual(j_clip.attrib["start"], "200/2400s")  # Clip C head handle 12 - 10 = 2f
+            self.assertEqual(j_clip.attrib["duration"], "1000/2400s")
+            self.assertEqual(j_clip.attrib["audioRole"], "dialogue")
+            self.assertEqual(assets_by_id[j_clip.attrib["ref"]].attrib["hasVideo"], "0")
+            self.assertEqual(assets_by_id[j_clip.attrib["ref"]].attrib["hasAudio"], "1")
+
+            # FCPXML 1.11 DTD ordering inside <asset-clip>: <note> before connected <asset-clip> before <marker>
+            child_tags = [ch.tag for ch in list(sb)]
+            self.assertEqual(child_tags, ["note", "asset-clip", "asset-clip", "marker"])
+
+            # 2. Mid-spillover range [28, 56): L-cut has 8f remaining, J-cut has 6f remaining
+            xml_mid, stats_mid = nle_interchange.build_fcpxml(
+                str(tmp), "mid_spill", parsed, manifest, in_frame=28, out_frame=56
+            )
+            self.assertEqual(stats_mid["duration_frames"], 28)
+            mid_root = ET.fromstring(xml_mid.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            mid_sb = mid_root.find("./library/event/project/sequence/spine/asset-clip")
+            # Clip B source_start=4f, dur=28f; ao_in=+8f -> audioStart=12f; ao_out=-6f -> audioDuration=14f
+            self.assertEqual(mid_sb.attrib["start"], "400/2400s")
+            self.assertEqual(mid_sb.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(mid_sb.attrib["audioDuration"], "1400/2400s")
+            mid_l, mid_j = mid_sb.findall("asset-clip")
+            self.assertEqual(mid_l.attrib["start"], "2800/2400s")
+            self.assertEqual(mid_l.attrib["duration"], "800/2400s")
+            self.assertEqual(mid_j.attrib["start"], "200/2400s")
+            self.assertEqual(mid_j.attrib["duration"], "600/2400s")
+
+    def test_range_omits_spillover_clip_and_asset_when_neighbor_has_no_audio_or_is_unrendered(self):
+        """Dropped boundary neighbors without audio or unrendered media emit no spillover clip or asset and do not fail."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "silent_a.mp4")
+            f2 = _touch_media(tmp, "rendered_b.mp4")
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=24, name="Silent A"),
+                    types.SimpleNamespace(id="b", frames=24, name="Rendered B"),
+                    types.SimpleNamespace(id="c", frames=24, name="Unrendered C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 10, "audio_crossfade": 0},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+                ],
+                trim_in=[0, 0, 0],
+                trim_out=[24, 24, 24],
+                audio_clips=[],
+            )
+            # Clip A has NO audio_sample_rate; Clip C is unrendered (not in manifest)
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp), "omit_spill", parsed, manifest, in_frame=24, out_frame=48
+            )
+            self.assertEqual(stats["duration_frames"], 24)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            # Only Clip B's asset is registered (neither silent A nor unrendered C)
+            assets = root.findall("./resources/asset")
+            self.assertEqual(len(assets), 1)
+            sb = root.find("./library/event/project/sequence/spine/asset-clip")
+            self.assertEqual(sb.findall("asset-clip"), [])
+            self.assertNotIn("audioStart", sb.attrib)
+            self.assertNotIn("audioDuration", sb.attrib)
+
+    def test_range_spillover_respects_real_handles_and_suppresses_under_soundtrack(self):
+        """Boundary spillover must clamp strictly to real handles (#572) and stay suppressed when soundtrack is active."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "nh_a.mp4")
+            f2 = _touch_media(tmp, "nh_b.mp4")
+            f3 = _touch_media(tmp, "nh_c.mp4")
+            st_wav = _touch_media(tmp, "st.wav")
+
+            # 1. Zero handles on A (trim_out=24 of 24f) and C (trim_in=0 of 24f) -> no spillover emitted!
+            parsed_no_handles = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=24, name="Clip A"),
+                    types.SimpleNamespace(id="b", frames=24, name="Clip B"),
+                    types.SimpleNamespace(id="c", frames=24, name="Clip C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 10, "audio_crossfade": 4},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+                ],
+                trim_in=[0, 0, 0],
+                trim_out=[24, 24, 24],
+                audio_clips=[],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "b"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "c"}, "frames": 24, "video": {"file": f3, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+            xml_nh, _ = nle_interchange.build_fcpxml(
+                str(tmp), "no_handles", parsed_no_handles, manifest, in_frame=24, out_frame=48
+            )
+            root_nh = ET.fromstring(xml_nh.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            self.assertEqual(len(root_nh.findall("./resources/asset")), 1)
+            sb_nh = root_nh.find("./library/event/project/sequence/spine/asset-clip")
+            self.assertEqual(sb_nh.findall("asset-clip"), [])
+            self.assertNotIn("audioStart", sb_nh.attrib)
+            self.assertNotIn("audioDuration", sb_nh.attrib)
+
+            # 2. Partial handles (A has 4f tail, C has 5f head) + active soundtrack -> suppressed under soundtrack!
+            parsed_handles = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=28, name="Clip A"),
+                    types.SimpleNamespace(id="b", frames=24, name="Clip B"),
+                    types.SimpleNamespace(id="c", frames=29, name="Clip C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 0},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 0},
+                ],
+                trim_in=[0, 0, 5],
+                trim_out=[24, 24, 29],
+                audio_clips=[],
+            )
+            manifest_h = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 28, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "b"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "c"}, "frames": 29, "video": {"file": f3, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+            # Without soundtrack: clamped to 4f (L-cut) and 5f (J-cut)
+            xml_clamped, _ = nle_interchange.build_fcpxml(
+                str(tmp), "clamped_handles", parsed_handles, manifest_h, in_frame=24, out_frame=48
+            )
+            root_c = ET.fromstring(xml_clamped.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            sb_c = root_c.find("./library/event/project/sequence/spine/asset-clip")
+            self.assertEqual(sb_c.attrib["audioStart"], "400/2400s")
+            self.assertEqual(sb_c.attrib["audioDuration"], "1500/2400s")  # 24 - 4 - 5 = 15f
+            l_el, j_el = sb_c.findall("asset-clip")
+            self.assertEqual(l_el.attrib["duration"], "400/2400s")
+            self.assertEqual(j_el.attrib["duration"], "500/2400s")
+
+            # With active soundtrack: no dialogue spillover clips emitted over soundtrack
+            parsed_handles.audio_clips = [{"slot": "audio1", "in_full_video": True}]
+            st_clips = [{"slot": "audio1", "path": str(tmp / st_wav), "start": 0.0, "source_start": 0.0, "duration": 3.0, "in_full_video": True}]
+            xml_st, _ = nle_interchange.build_fcpxml(
+                str(tmp), "soundtrack_active", parsed_handles, manifest_h,
+                in_frame=24, out_frame=48, soundtrack_clips=st_clips,
+            )
+            root_st = ET.fromstring(xml_st.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            sb_st = root_st.find("./library/event/project/sequence/spine/asset-clip")
+            dialogue_conns = [c for c in sb_st.findall("asset-clip") if c.attrib.get("audioRole") == "dialogue"]
+            self.assertEqual(dialogue_conns, [])
+
+    def test_range_spillover_retimed_and_reversed_neighbors_emit_timemap_and_source_bounds(self):
+        """Retimed 2.0x L-cut neighbor and reversed J-cut neighbor align handles and emit <timeMap> (#583)."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "rt_a.mp4")
+            f2 = _touch_media(tmp, "rt_b.mp4")
+            f3 = _touch_media(tmp, "rt_c.mp4")
+
+            # Clip A: 60f source, trim_out=48, speed=2.0 -> 24f timeline, 12f source tail handle (= 6f timeline handle)
+            # Clip B: 24f source, normal 1.0x -> [24, 48)
+            # Clip C: 36f source, trim_out=24, reverse=True -> 24f timeline, 12f source head handle above src_end=24
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="a", frames=60, name="Fast A"),
+                    types.SimpleNamespace(id="b", frames=24, name="Mid B"),
+                    types.SimpleNamespace(id="c", frames=36, name="Rev C"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 0},
+                    {"before": "c", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+                ],
+                trim_in=[0, 0, 0],
+                trim_out=[48, 24, 24],
+                speed=[2.0, 1.0, 1.0],
+                reverse=[False, False, True],
+                audio_clips=[],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a"}, "frames": 60, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "b"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    {"timeline": {"box": "c"}, "frames": 36, "video": {"file": f3, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                ],
+                "bridges": [],
+            }
+            xml_text, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retimed_spill", parsed, manifest, in_frame=24, out_frame=48
+            )
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            sb = root.find("./library/event/project/sequence/spine/asset-clip")
+            # A's 12f source tail at 2.0x = 6f timeline L-cut; C's 12f reversed head = 10f J-cut -> B audio [6..14) = 8f
+            self.assertEqual(sb.attrib["audioStart"], "600/2400s")
+            self.assertEqual(sb.attrib["audioDuration"], "800/2400s")
+            l_el, j_el = sb.findall("asset-clip")
+            # Fast A L-cut audio: start=48f, dur=6f, timeMap 0s->48f, 6f->60f
+            self.assertEqual(l_el.attrib["start"], "4800/2400s")
+            self.assertEqual(l_el.attrib["duration"], "600/2400s")
+            l_tpts = l_el.findall("./timeMap/timept")
+            self.assertEqual(len(l_tpts), 2)
+            self.assertEqual((l_tpts[0].attrib["value"], l_tpts[1].attrib["value"]), ("4800/2400s", "6000/2400s"))
+            # Reversed C J-cut audio: start=24f, dur=10f, timeMap 0s->34f, 10f->24f
+            self.assertEqual(j_el.attrib["start"], "2400/2400s")
+            self.assertEqual(j_el.attrib["duration"], "1000/2400s")
+            j_tpts = j_el.findall("./timeMap/timept")
+            self.assertEqual(len(j_tpts), 2)
+            self.assertEqual((j_tpts[0].attrib["value"], j_tpts[1].attrib["value"]), ("3400/2400s", "2400/2400s"))
+
     def test_range_soundtrack_piece_fade_keyframes_under_range_trimming(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -3178,6 +3483,74 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
         self.assertEqual(cues[1]["text"], "Early")
         self.assertAlmostEqual(cues[1]["start_sec"], 2.5, places=3)
         self.assertAlmostEqual(cues[1]["end_sec"], 3.5, places=3)
+
+    def test_boundary_spillover_offline_folder_none_dedupe_stream_key_and_otio_edl_retiming(self):
+        """Regression tests for folder=None offline spillover, ZIP dedupe stream keys, and OTIO/EDL retimed spillover."""
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            shared_mp4 = tmp / "shared.mp4"
+            shared_mp4.write_bytes(b"mp4-shared")
+            doc = {
+                "version": 1,
+                "requires": ["clip-edits-1", "cut-transitions-1"],
+                "boxes": [
+                    {"id": "a", "frames": 48, "trim_in": 12, "speed": 2.0, "reverse": True, "cut": True, "exact": True, "prompt": "a"},
+                    {"id": "b", "frames": 36, "cut": True, "exact": True, "prompt": "b"},
+                ],
+                "cut_transitions": [
+                    {"before": "b", "type": "none", "frames": 0, "audio_offset": 6, "audio_crossfade": 2},
+                ],
+            }
+            parsed = rules.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "seg_a", "frames": 48, "context_frames": 0, "video": {"file": "shared.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "a"}},
+                    {"index": 2, "stem": "seg_b", "frames": 36, "context_frames": 0, "video": {"file": "shared.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "b"}},
+                ],
+                "bridges": [],
+            }
+            # 1. Offline folder=None with boundary J/L cut must not raise TypeError in _try_ensure_box_audio_asset
+            offline_model = nle_interchange._collect_interchange_model(
+                None, "offline_spill", parsed, manifest,
+                in_frame=18, out_frame=54, allow_offline_media=True,
+            )
+            self.assertEqual(len(offline_model["spine"]), 1)
+
+            # 2. ZIP dedupe_shared_media=True: surviving spine video keeps hasVideo="1" while negative-lane spillover
+            #    gets its own hasVideo="0" hasAudio="1" asset ID sharing the same deduplicated archive_path.
+            dedupe_model = nle_interchange._collect_interchange_model(
+                str(tmp), "dedupe_spill", parsed, manifest,
+                in_frame=18, out_frame=54, dedupe_shared_media=True,
+            )
+            assets_by_id = {a["id"]: a for a in dedupe_model["assets"]}
+            spine_asset = assets_by_id[dedupe_model["spine"][0]["asset_id"]]
+            self.assertTrue(spine_asset["has_video"])
+            self.assertEqual(len(dedupe_model["connected_audio"]), 1)
+            spill_item = dedupe_model["connected_audio"][0]
+            spill_asset = assets_by_id[spill_item["asset_id"]]
+            self.assertNotEqual(spill_asset["id"], spine_asset["id"])
+            self.assertFalse(spill_asset["has_video"])
+            self.assertTrue(spill_asset["has_audio"])
+            self.assertEqual(spill_asset["archive_path"], spine_asset["archive_path"])
+
+            # 3. OTIO connected audio emits LinearTimeWarp.1 effect with negative speed for reversed 2.0x spillover
+            otio_text, _ = nle_interchange.build_otio(
+                str(tmp), "otio_spill", parsed, manifest, in_frame=18, out_frame=54,
+            )
+            otio_doc = json.loads(otio_text)
+            audio_tracks = [t for t in otio_doc["tracks"]["children"] if t["kind"] == "Audio"]
+            self.assertEqual(len(audio_tracks), 1)
+            audio_clip = [c for c in audio_tracks[0]["children"] if c["OTIO_SCHEMA"] == "Clip.1"][0]
+            self.assertEqual(len(audio_clip["effects"]), 1)
+            self.assertEqual(audio_clip["effects"][0]["OTIO_SCHEMA"], "LinearTimeWarp.1")
+            self.assertEqual(audio_clip["effects"][0]["time_scalar"], -2.0)
+
+            # 4. EDL with include_audio_events=True (used in ZIP bundles) uses source_duration and emits M2 -48.0
+            edl_text, _ = nle_interchange._render_edl(
+                dedupe_model, include_audio_events=True,
+            )
+            self.assertRegex(edl_text, r"AA\s+C\s+00:00:00:00 00:00:00:12 00:00:00:00 00:00:00:06")
+            self.assertRegex(edl_text, r"M2\s+\S+\s+-48\.0\s+00:00:00:00")
 
 
 if __name__ == "__main__":

@@ -1280,7 +1280,13 @@ def _collect_interchange_model(
         norm_abs = os.path.normcase(os.path.abspath(media_path)) if exists and media_path else None
         effective_key = key
         if dedupe_shared_media and norm_abs is not None:
-            effective_key = "media:" + hashlib.sha1(norm_abs.encode("utf-8")).hexdigest()[:16]
+            media_hash = hashlib.sha1(norm_abs.encode("utf-8")).hexdigest()[:16]
+            if not has_video and has_audio:
+                effective_key = f"media_audio:{media_hash}"
+            elif has_video and not has_audio:
+                effective_key = f"media_video:{media_hash}"
+            else:
+                effective_key = f"media:{media_hash}"
         if effective_key in assets:
             scaled_dur = max(1, _scale_frames(duration_tl_frames, out_fps))
             if scaled_dur > assets[effective_key]["duration_frames"]:
@@ -1439,6 +1445,38 @@ def _collect_interchange_model(
         ba["asset_id"] = aid
         ba["path"] = media_path
         return ba
+
+    def _try_ensure_box_audio_asset(box_id: str) -> dict[str, Any] | None:
+        """Register an audio-only asset for a dropped boundary neighbor when it has audio and its media file exists."""
+        ba = box_assets.get(box_id)
+        if not ba or not ba.get("has_audio"):
+            return None
+        entry = ba.get("entry")
+        if not entry or not isinstance(entry.get("video"), dict):
+            return None
+        video_file = entry["video"].get("file")
+        if not video_file:
+            return None
+        raw_dir = entry.get("_dir") if isinstance(entry.get("_dir"), str) and entry.get("_dir") else None
+        entry_dir = raw_dir or folder
+        if not entry_dir:
+            return None
+        try:
+            media_path = _validate_media_file(
+                entry_dir, video_file, f"clip {box_id!r}", allow_external=bool(raw_dir)
+            )
+        except ValueError:
+            return None
+        aid = register_asset(
+            f"clip_audio:{box_id}",
+            media_path,
+            f"{ba['name']} (Audio)",
+            ba["source_frames"],
+            has_video=False,
+            has_audio=True,
+            audio_sample_rate=ba["audio_sample_rate"],
+        )
+        return {"asset_id": aid, "path": media_path, "name": ba["name"]}
 
     # Collect active bridge metadata; defer media validation in range mode until after slicing
     is_multitrack = getattr(parsed, "tracks", None) is not None
@@ -2407,17 +2445,9 @@ def _collect_interchange_model(
                 "end_sec": round(new_ef / float(FPS), 4),
             })
 
-        spine_items = sliced_spine
-        transitions_out = sliced_transitions
-        connected_video = sliced_connected_video
-        connected_audio = sliced_connected_audio
-        overlap_switches_out = sliced_switches
-        markers_out = sliced_markers
-        captions_out = sliced_captions
-        total_tl_frames = resolved_out - resolved_in
-
         # Validate media and register assets strictly for boxes/bridges surviving inside [resolved_in, resolved_out)
-        for item in (*spine_items, *connected_video):
+        # before registering dropped-neighbor audio-only spillover assets so dedupe_shared_media preserves hasVideo=1.
+        for item in (*sliced_spine, *sliced_connected_video):
             if item["kind"] == "clip":
                 ba = _ensure_box_asset(item["box_id"])
                 item["asset_id"] = ba["asset_id"]
@@ -2426,6 +2456,166 @@ def _collect_interchange_model(
                 br_info = _ensure_bridge_asset(item["box_id"])
                 item["asset_id"] = br_info["asset_id"]
                 item["path"] = br_info["path"]
+
+        # 7. Preserve cross-boundary J/L audio spillover across dropped range neighbors
+        # Bounded to real media handles (#572), aligned to source frames for retimed/reversed clips (#583),
+        # and suppressed when soundtrack or split sync audio mutes primary spine dialogue.
+        if old_to_new_idx and not soundtrack_active and not sync_audio_items:
+            def _clip_handle_info(clip_item: dict[str, Any]) -> tuple[float, bool, int, int, int, int, int, int]:
+                c_speed = float(clip_item.get("speed", 1.0) or 1.0)
+                c_rev = bool(clip_item.get("reverse", False))
+                c_src_start = int(clip_item.get("source_start", 0) or 0)
+                c_src_dur = int(clip_item.get("source_duration", clip_item["duration"]) or clip_item["duration"])
+                c_src_end = c_src_start + c_src_dur
+                c_src_frames = int(clip_item.get("source_frames") or c_src_end)
+                if c_rev:
+                    head_src = max(0, c_src_frames - c_src_end)
+                    tail_src = max(0, c_src_start)
+                else:
+                    head_src = max(0, c_src_start)
+                    tail_src = max(0, c_src_frames - c_src_end)
+                return c_speed, c_rev, c_src_start, c_src_end, c_src_frames, head_src, tail_src, c_src_dur
+
+            first_old = min(old_to_new_idx)
+            prev_old = first_old - 1
+            if (
+                prev_old >= 0
+                and spine_items[prev_old]["kind"] == "clip"
+                and spine_items[first_old]["kind"] == "clip"
+                and not spine_items[prev_old].get("disabled")
+                and not spine_items[first_old].get("disabled")
+                and spine_items[prev_old]["timeline_start"] + spine_items[prev_old]["duration"]
+                == spine_items[first_old]["timeline_start"]
+            ):
+                prev_orig = spine_items[prev_old]
+                first_orig = spine_items[first_old]
+                ao_in = int(first_orig.get("audio_offset_in") or 0)
+                if ao_in > 0:
+                    p_speed, p_rev, p_src_start, p_src_end, p_src_frames, _, avail_tail_src, _ = _clip_handle_info(prev_orig)
+                    avail_tail_tl = avail_tail_src if p_speed == 1.0 else int(math.floor(avail_tail_src / p_speed))
+                    cut_frame = first_orig["timeline_start"]
+                    eff_ao = min(ao_in, int(first_orig["duration"]), avail_tail_tl)
+                    spill_dur = min(resolved_out, cut_frame + eff_ao) - resolved_in
+                    if spill_dur > 0:
+                        lead_trim = max(0, resolved_in - cut_frame)
+                        lead_src = _scale_signed_offset(lead_trim, p_speed)
+                        spill_src_dur = min(
+                            max(1, _scale_signed_offset(spill_dur, p_speed)),
+                            max(0, avail_tail_src - lead_src),
+                        )
+                        if spill_src_dur > 0:
+                            spill_asset = _try_ensure_box_audio_asset(prev_orig["box_id"])
+                            if spill_asset is not None:
+                                cur = sliced_spine[old_to_new_idx[first_old]]
+                                cur["audio_offset_in"] = spill_dur
+                                orig_axf = int(first_orig.get("audio_crossfade") or 0)
+                                if orig_axf > 0 and spill_dur < int(cur["duration"]):
+                                    f_speed, _, _, _, _, f_head_src, _, _ = _clip_handle_info(first_orig)
+                                    f_head_tl = f_head_src if f_speed == 1.0 else int(math.floor(f_head_src / f_speed))
+                                    rem_tail_tl = max(0, avail_tail_tl - eff_ao)
+                                    real_overlap_tl = min(spill_dur, eff_ao + f_head_tl) + min(
+                                        int(cur["duration"]) - spill_dur, rem_tail_tl
+                                    )
+                                    clamped_axf = min(orig_axf, int(cur["duration"]), real_overlap_tl)
+                                    if clamped_axf > 0:
+                                        cur["audio_crossfade"] = clamped_axf
+                                if p_rev:
+                                    spill_src_end = max(0, p_src_start - lead_src)
+                                    spill_src_start = max(0, spill_src_end - spill_src_dur)
+                                else:
+                                    spill_src_start = max(
+                                        0,
+                                        min(p_src_end + lead_src, max(0, p_src_frames - spill_src_dur)),
+                                    )
+                                spill_entry: dict[str, Any] = {
+                                    "asset_id": spill_asset["asset_id"],
+                                    "name": f"{spill_asset['name']} (L-cut Audio)",
+                                    "role": "dialogue",
+                                    "lane": audio_lane_cursor,
+                                    "timeline_start": 0,
+                                    "source_start": spill_src_start,
+                                    "source_duration": spill_src_dur,
+                                    "duration": spill_dur,
+                                    "speed": p_speed,
+                                    "reverse": p_rev,
+                                    "path": spill_asset["path"],
+                                    "audible": True,
+                                    "gain_db": 0.0,
+                                    "fade_in_sec": 0.0,
+                                    "fade_out_sec": 0.0,
+                                }
+                                sliced_connected_audio.append(spill_entry)
+                                audio_lane_cursor -= 1
+
+            last_old = max(old_to_new_idx)
+            next_old = last_old + 1
+            if (
+                next_old < len(spine_items)
+                and spine_items[last_old]["kind"] == "clip"
+                and spine_items[next_old]["kind"] == "clip"
+                and not spine_items[last_old].get("disabled")
+                and not spine_items[next_old].get("disabled")
+                and spine_items[last_old]["timeline_start"] + spine_items[last_old]["duration"]
+                == spine_items[next_old]["timeline_start"]
+            ):
+                last_orig = spine_items[last_old]
+                next_orig = spine_items[next_old]
+                ao_out = int(next_orig.get("audio_offset_in") or 0)
+                if ao_out < 0:
+                    n_speed, n_rev, n_src_start, n_src_end, n_src_frames, avail_head_src, _, _ = _clip_handle_info(next_orig)
+                    avail_head_tl = avail_head_src if n_speed == 1.0 else int(math.floor(avail_head_src / n_speed))
+                    cut_frame = next_orig["timeline_start"]
+                    eff_ao = max(ao_out, -int(last_orig["duration"]), -avail_head_tl)
+                    spill_start = max(resolved_in, cut_frame + eff_ao)
+                    spill_dur = resolved_out - spill_start
+                    if spill_dur > 0:
+                        before_cut = max(0, cut_frame - spill_start)
+                        before_cut_src = _scale_signed_offset(before_cut, n_speed)
+                        spill_src_dur = min(
+                            max(1, _scale_signed_offset(spill_dur, n_speed)),
+                            avail_head_src,
+                        )
+                        if spill_src_dur > 0:
+                            spill_asset = _try_ensure_box_audio_asset(next_orig["box_id"])
+                            if spill_asset is not None:
+                                cur = sliced_spine[old_to_new_idx[last_old]]
+                                cur["audio_offset_out"] = -spill_dur
+                                if n_rev:
+                                    spill_src_end = min(n_src_frames, n_src_end + before_cut_src)
+                                    spill_src_start = max(0, spill_src_end - spill_src_dur)
+                                else:
+                                    spill_src_start = max(
+                                        0,
+                                        min(n_src_start - before_cut_src, max(0, n_src_frames - spill_src_dur)),
+                                    )
+                                spill_entry = {
+                                    "asset_id": spill_asset["asset_id"],
+                                    "name": f"{spill_asset['name']} (J-cut Audio)",
+                                    "role": "dialogue",
+                                    "lane": audio_lane_cursor,
+                                    "timeline_start": spill_start - resolved_in,
+                                    "source_start": spill_src_start,
+                                    "source_duration": spill_src_dur,
+                                    "duration": spill_dur,
+                                    "speed": n_speed,
+                                    "reverse": n_rev,
+                                    "path": spill_asset["path"],
+                                    "audible": True,
+                                    "gain_db": 0.0,
+                                    "fade_in_sec": 0.0,
+                                    "fade_out_sec": 0.0,
+                                }
+                                sliced_connected_audio.append(spill_entry)
+                                audio_lane_cursor -= 1
+
+        spine_items = sliced_spine
+        transitions_out = sliced_transitions
+        connected_video = sliced_connected_video
+        connected_audio = sliced_connected_audio
+        overlap_switches_out = sliced_switches
+        markers_out = sliced_markers
+        captions_out = sliced_captions
+        total_tl_frames = resolved_out - resolved_in
 
     # Optional exported stems (already sliced to the active range when range export is used)
     for st in stems or ():
@@ -2808,6 +2998,18 @@ def _render_fcpxml(
                     c_attrs["enabled"] = "0"
             child_el = ET.SubElement(el, "asset-clip", c_attrs)
             if kind_tag == "audio":
+                c_speed = float(child.get("speed", 1.0) or 1.0)
+                c_reverse = bool(child.get("reverse", False))
+                if c_speed != 1.0 or c_reverse:
+                    c_src_dur = _scale_frames(child.get("source_duration", child["duration"]), fps)
+                    c_src_end = child_src_start + c_src_dur
+                    tm = ET.SubElement(child_el, "timeMap")
+                    if c_reverse:
+                        ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(c_src_end, fps), "interp": "linear"})
+                        ET.SubElement(tm, "timept", {"time": rational_time(child_dur, fps), "value": rational_time(child_src_start, fps), "interp": "linear"})
+                    else:
+                        ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(child_src_start, fps), "interp": "linear"})
+                        ET.SubElement(tm, "timept", {"time": rational_time(child_dur, fps), "value": rational_time(c_src_end, fps), "interp": "linear"})
                 gain_db = _finite_float(child.get("gain_db"), 0.0)
                 seg_start_sec = child["timeline_start"] / float(FPS)
                 seg_end_sec = (child["timeline_start"] + child["duration"]) / float(FPS)
@@ -3243,7 +3445,10 @@ def _render_edl(
                 rec_in_f = tc_base + _scale_frames(item["timeline_start"], fps)
                 rec_out_f = rec_in_f + dur_f
                 src_in_f = _scale_frames(item.get("source_start", 0), fps)
-                src_out_f = src_in_f + dur_f
+                item_speed = float(item.get("speed", 1.0) or 1.0)
+                item_reverse = bool(item.get("reverse", False))
+                src_dur_f = _scale_frames(item.get("source_duration", item["duration"]), fps)
+                src_out_f = src_in_f + (src_dur_f if (item_speed != 1.0 or item_reverse) else dur_f)
                 asset = assets_by_id.get(item.get("asset_id"))
                 reel = _reel_name(item.get("slot") or item["name"], event_num)
                 lines.append(
@@ -3253,6 +3458,11 @@ def _render_edl(
                 )
                 clip_disp = asset["filename"] if asset is not None else item["name"]
                 lines.append(f"* FROM CLIP NAME: {clip_disp}")
+                if item_speed != 1.0 or item_reverse:
+                    signed_fps = (-fps * item_speed) if item_reverse else (fps * item_speed)
+                    lines.append(
+                        f"M2   {reel:<8s}       {signed_fps:05.1f}                {frames_to_timecode(src_in_f, fps)}"
+                    )
                 lines.append(f"* SOURCE FILE: {_source_ref(item)}")
                 lines.append(f"* AUDIO TRACK: {item['name']} ({item.get('role', 'music')})")
                 lines.append("")
@@ -3557,7 +3767,7 @@ def _render_otio(
                 a_meta["volume_keyframes"] = it["volume_keyframes"]
             a_children.append({
                 "OTIO_SCHEMA": "Clip.1",
-                "effects": [],
+                "effects": make_video_effects(it),
                 "enabled": it.get("audible") is not False,
                 "markers": [],
                 "media_reference": make_media_ref(it.get("asset_id")),

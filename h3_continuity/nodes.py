@@ -2300,8 +2300,12 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
     return parts
 
 
-def _slice_parts_to_range(parts, in_frame, out_frame):
-    """Slice a list of `(entry, first, count, inserted[, label])` parts to `[in_frame, out_frame)`."""
+def _slice_parts_to_range(parts, in_frame, out_frame, *, allow_missing=False):
+    """Slice a list of `(entry, first, count, inserted[, label])` parts to `[in_frame, out_frame)`.
+
+    When `allow_missing=True` (used for padded audio margins outside the exported video range),
+    unrendered parts are retained as `(None, 0, frames, inserted)` silent placeholders instead of raising.
+    """
     total_frames = sum(part[2] for part in parts)
     if out_frame > total_frames:
         raise ValueError(
@@ -2317,10 +2321,13 @@ def _slice_parts_to_range(parts, in_frame, out_frame):
         hi = min(out_frame, part_end)
         if hi > lo:
             if entry is None or not entry.get("video"):
-                raise ValueError(
-                    f"Cannot export range [{in_frame}, {out_frame}): {label} has no saved frames."
-                )
-            sliced.append((entry, first + (lo - cursor), hi - lo, inserted))
+                if not allow_missing:
+                    raise ValueError(
+                        f"Cannot export range [{in_frame}, {out_frame}): {label} has no saved frames."
+                    )
+                sliced.append((None, 0, hi - lo, inserted))
+            else:
+                sliced.append((entry, first + (lo - cursor), hi - lo, inserted))
         cursor = part_end
     if not sliced:
         raise ValueError(f"Export range [{in_frame}, {out_frame}) contains no frames.")
@@ -2556,7 +2563,8 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, mo
 
 
 def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
-                           timeline=None, delivery=None, movie_offset=0, loudness_report=None, clip_spans=None):
+                           timeline=None, delivery=None, movie_offset=0, loudness_report=None, clip_spans=None,
+                           audio_ordered=None, audio_trim=None):
     """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
     returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
     spec = delivery or {}
@@ -2569,7 +2577,9 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     need_gen = need_stems or routing in ("mix", "generated_only") or not soundtrack
     need_st = bool(soundtrack) and (need_stems or routing in ("replace", "mix"))
 
-    gen_audio = (_generated_audio(folder, ordered, loop_wrap=loop_wrap, manifest=manifest, timeline=timeline)
+    gen_parts = audio_ordered if audio_ordered is not None else ordered
+    gen_audio = (_generated_audio(folder, gen_parts, loop_wrap=loop_wrap, manifest=manifest, timeline=timeline,
+                                  audio_trim=audio_trim)
                  if need_gen else None)
     st_audio = None
     slot_audios = {}
@@ -2597,12 +2607,15 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     return final_audio, gen_audio, slot_audios
 
 
-def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None):
+def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=None, audio_trim=None):
     """The parts' own audio, each window from its saved waveform, tick-aligned across carried seams.
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
     of their `before` tail and `after` head (zero Audio-VAE generational loss).
     Active `cut_transitions` with `audio_offset` or `audio_crossfade` apply per-cut J/L offsets and
-    raised-cosine crossfades strictly bounded to real audio handles (with +/-3 ms de-click fallback)."""
+    raised-cosine crossfades strictly bounded to real audio handles (with +/-3 ms de-click fallback).
+    When `audio_trim=(offset_frames, count_frames)` is provided, parts outside `[offset_frames, offset_frames + count_frames)`
+    tolerate unrendered entries or missing waveforms as silent placeholders, and the assembled waveform is sliced to
+    exact sample bounds for `count_frames` starting at `offset_frames`."""
     from . import cut_transitions as ct
 
     items = []
@@ -2617,19 +2630,43 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     segments = (manifest or {}).get("segments") or []
     by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
     box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
+    trim_lo = audio_trim[0] if audio_trim is not None else None
+    trim_hi = (audio_trim[0] + audio_trim[1]) if audio_trim is not None else None
+    part_cursor = 0
+
+    def _load_wave(entry, allow_missing_file):
+        sr_val = entry.get("audio_sample_rate") if entry is not None else None
+        if not sr_val:
+            return None, None
+        try:
+            return store.load_waveform(folder, entry), sr_val
+        except (FileNotFoundError, OSError):
+            if allow_missing_file:
+                return None, None
+            raise
+
     for idx, part in enumerate(parts):
         e, first, count = part[:3]
         inserted = bool(part[3]) if len(part) > 3 else False
+        in_pad_margin = (
+            trim_lo is not None and (part_cursor + count <= trim_lo or part_cursor >= trim_hi)
+        )
+        part_cursor += count
+        if e is None:
+            items.append((None, 0, count, None, None, None, True, False))
+            cut_audio.append(None)
+            prev_was_bridge = False
+            continue
         rec = e.get("timeline") or {}
         is_edit = (rec.get("mode") == "edit" and "left" in rec and "right" in rec)
         if is_edit and rec.get("audio_mode", "keep_original") == "keep_original":
             left_n, right_n = int(rec["left"]), int(rec["right"])
             before_entry = after_entry = None
             before_cut_first = after_base_first = 0
-            if idx > 0 and "box" not in parts[idx - 1][0]:
+            if idx > 0 and parts[idx - 1][0] is not None and "box" not in parts[idx - 1][0]:
                 before_entry, b_first, b_count = parts[idx - 1][:3]
                 before_cut_first = b_first + b_count
-            if idx + 1 < len(parts) and "box" not in parts[idx + 1][0]:
+            if idx + 1 < len(parts) and parts[idx + 1][0] is not None and "box" not in parts[idx + 1][0]:
                 after_entry, a_first, _ = parts[idx + 1][:3]
                 after_base_first = max(0, a_first - right_n)
             if (before_entry is None or after_entry is None) and segments:
@@ -2651,8 +2688,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                     lo = max(first, cursor)
                     hi = min(first + count, cursor + sub_len)
                     if hi > lo:
-                        sub_sr = sub_e.get("audio_sample_rate")
-                        sub_wave = store.load_waveform(folder, sub_e) if sub_sr else None
+                        sub_wave, sub_sr = _load_wave(sub_e, in_pad_margin)
                         items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
                         cut_audio.append(None)
                         added_any = True
@@ -2660,8 +2696,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                 if added_any:
                     prev_was_bridge = True
                 continue
-        sr = e.get("audio_sample_rate")
-        wave = store.load_waveform(folder, e) if sr else None
+        wave, sr = _load_wave(e, in_pad_margin)
         is_bridge = bool(inserted or is_edit or "box" in e)
         break_seam = bool(inserted or is_edit)
         box_id = rec.get("box") if not is_bridge else None
@@ -2676,7 +2711,10 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
         items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
         cut_audio.append(ca)
         prev_was_bridge = is_bridge
-    return media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
+    assembled = media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
+    if audio_trim is not None:
+        return media.slice_audio_frames(assembled, audio_trim[0], audio_trim[1])
+    return assembled
 
 
 def _video_windows(folder, parts):
@@ -3066,6 +3104,15 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
             )
             ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+            audio_pad = ct.audio_range_pad(getattr(timeline, "cut_transitions", None)) if timeline is not None else 0
+            if audio_pad > 0:
+                total_vframes = sum(p[2] for p in virtual_parts)
+                pad_in, pad_out = ct.padded_audio_range(in_frame, out_frame, total_vframes, pad=audio_pad)
+                audio_ordered = _slice_parts_to_range(virtual_parts, pad_in, pad_out, allow_missing=True)
+                audio_trim = (in_frame - pad_in, out_frame - in_frame)
+            else:
+                audio_ordered = None
+                audio_trim = None
             movie_offset = _leading_movie_frames(virtual_parts, in_frame)
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
             full_soundtrack_parts = _virtual_audio_parts(manifest, virtual_parts, timeline=timeline) if soundtrack else None
@@ -3077,6 +3124,8 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         else:
             ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+            audio_ordered = None
+            audio_trim = None
             movie_offset = 0
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
             if soundtrack and soundtrack_parts is not None:
@@ -3112,6 +3161,8 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             timeline,
             movie_offset,
             soundtrack_clip_spans,
+            copy.deepcopy(audio_ordered) if audio_ordered is not None else None,
+            audio_trim,
         )
     else:
         try:
@@ -3127,6 +3178,8 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 movie_offset=movie_offset,
                 loudness_report=loudness_report,
                 clip_spans=soundtrack_clip_spans,
+                audio_ordered=audio_ordered,
+                audio_trim=audio_trim,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
@@ -3268,6 +3321,8 @@ def _finish_full_video(plan):
         deferred_timeline = deferred[4] if len(deferred) > 4 else None
         deferred_movie_offset = deferred[5] if len(deferred) > 5 else 0
         deferred_clip_spans = deferred[6] if len(deferred) > 6 else None
+        deferred_audio_ordered = deferred[7] if len(deferred) > 7 else None
+        deferred_audio_trim = deferred[8] if len(deferred) > 8 else None
         try:
             audio, gen_audio, slot_audios = _assemble_routed_audio(
                 folder,
@@ -3281,6 +3336,8 @@ def _finish_full_video(plan):
                 movie_offset=deferred_movie_offset,
                 loudness_report=loudness_report,
                 clip_spans=deferred_clip_spans,
+                audio_ordered=deferred_audio_ordered,
+                audio_trim=deferred_audio_trim,
             )
         except ValueError as error:
             return _not_rebuilt(error)

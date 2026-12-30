@@ -17,6 +17,43 @@ MIN_AUDIO_OFFSET = -72
 MAX_AUDIO_OFFSET = 72
 MIN_AUDIO_CROSSFADE = 0
 MAX_AUDIO_CROSSFADE = 72
+MAX_AUDIO_RANGE_PAD = MAX_AUDIO_OFFSET + MAX_AUDIO_CROSSFADE
+
+
+def audio_range_pad(transitions) -> int:
+    """Return bounded frame padding around an In/Out range for active J/L offsets and audio crossfades.
+
+    Returns 0 when no active audio cut transition is present; otherwise returns at most
+    `MAX_AUDIO_OFFSET + MAX_AUDIO_CROSSFADE` frames (adding 1 frame of headroom when needed so
+    `resolve_audio_cut`'s `vis - 1` clamp matches the full timeline).
+    """
+    if not transitions:
+        return 0
+    max_pad = 0
+    for tr in transitions:
+        if not is_audio_active(tr):
+            continue
+        pad = abs(int(tr.get("audio_offset") or 0)) + int(tr.get("audio_crossfade") or 0)
+        if pad > max_pad:
+            max_pad = pad
+    if max_pad <= 0:
+        return 0
+    return min(MAX_AUDIO_RANGE_PAD, max_pad + 1)
+
+
+def padded_audio_range(
+    in_frame: int,
+    out_frame: int,
+    total_frames: int,
+    *,
+    pad: int | None = None,
+) -> tuple[int, int]:
+    """Compute `[pad_in, pad_out)` around `[in_frame, out_frame)`, bounded by `MAX_AUDIO_RANGE_PAD` and `[0, total_frames]`."""
+    eff_pad = MAX_AUDIO_RANGE_PAD if pad is None else max(0, min(int(pad), MAX_AUDIO_RANGE_PAD))
+    total = max(0, int(total_frames))
+    pad_in = min(total, max(0, int(in_frame) - eff_pad))
+    pad_out = min(total, int(out_frame) + eff_pad)
+    return pad_in, max(pad_in, pad_out)
 
 
 def is_visual_active(transition: dict | None) -> bool:
