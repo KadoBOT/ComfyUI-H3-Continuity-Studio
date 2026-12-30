@@ -1,8 +1,8 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=c90ffac958fe';
-import * as videoLayers from './h3c_layers.mjs?v=c90ffac958fe';
-import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
+import * as model from './h3c_timeline_model.mjs?v=49b498cee656';
+import * as videoLayers from './h3c_layers.mjs?v=49b498cee656';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -285,9 +285,11 @@ export function summarizeBulkSelection(state, indices) {
   const framesEligible = nonImported.filter((idx) => isEditableFreezeClip(state, idx) || (!state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx)));
   const exactEligible = nonImported.filter((idx) => !state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx));
   const protectedLengthCount = nonImported.length - framesEligible.length;
-  const duration = (_, i) => model.visibleFrames(state, i);
-  const joinEligible = valid.filter((idx) => tracks.previousIndex(state, idx, false, duration) !== null);
-  const continueEligible = valid.filter((idx) => tracks.previousIndex(state, idx, true, duration) !== null);
+  const trackIndex = valid.length && state?.boxes?.length
+    ? tracks.buildIndex(state, (_, i, ti) => model.visibleFrames(state, i, ti))
+    : null;
+  const joinEligible = valid.filter((idx) => tracks.previousIndex(state, idx, false, trackIndex) !== null);
+  const continueEligible = valid.filter((idx) => tracks.previousIndex(state, idx, true, trackIndex) !== null);
   const trackStartCount = valid.length - joinEligible.length;
   const gapPrecededCount = joinEligible.length - continueEligible.length;
   const includesFirstClip = trackStartCount > 0;
@@ -297,7 +299,7 @@ export function summarizeBulkSelection(state, indices) {
   });
   const loraIneligibleCount = valid.length - loraEligible.length;
 
-  const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx)));
+  const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx, trackIndex)));
   const exactSummary = commonOrMixed(exactEligible.map((idx) => Boolean(state.boxes[idx].exact)));
   const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
@@ -342,8 +344,12 @@ export function summarizeBulkSelection(state, indices) {
 
 function finalizeMultiTrackIfNeeded(state, context) {
   if (tracks.enabled(state)) {
-    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => model.visibleFrames(state, i) });
-    model.clearNonLastLoop(state);
+    const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+    const trackIndex = tracks.buildIndex(state, duration);
+    tracks.reconcileOverlapSwitches(state, { duration, trackIndex });
+    model.clearNonLastLoop(state, trackIndex);
+    model.normalize(state, context, { trackIndex });
+    return;
   }
   model.normalize(state, context);
 }
@@ -365,7 +371,9 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
   let skippedProtected = 0;
   let updatedFreeze = 0;
   const isTracks = tracks.enabled(state);
-  const duration = (_, i) => model.visibleFrames(state, i);
+  const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+  const trackIndex = isTracks ? tracks.buildIndex(state, duration) : null;
+  const grewTracks = new Set();
   model.withSuppressedMarkerReconcile(state, () => {
     for (const idx of indices) {
       const box = state.boxes[idx];
@@ -381,13 +389,13 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
         }
         const nextHold = Math.min(model.IMPORTED_MAX_FRAMES, Math.max(1, Math.round(num)));
         const prevHold = box.freeze.frames;
-        const prevVisible = isTracks ? model.visibleFrames(state, idx) : 0;
+        const prevVisible = isTracks ? model.visibleFrames(state, idx, trackIndex) : 0;
         if (nextHold !== prevHold) {
           box.freeze.frames = nextHold;
           changed = true;
           updatedFreeze += 1;
-          if (isTracks && model.visibleFrames(state, idx) > prevVisible) {
-            tracks.resolveOverlaps(state, { trackId: box.track, duration });
+          if (isTracks && box.track && model.visibleFrames(state, idx, trackIndex) > prevVisible) {
+            grewTracks.add(box.track);
           }
         }
         continue;
@@ -397,13 +405,22 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
         continue;
       }
       const prev = box.frames;
-      const prevVisible = model.visibleFrames(state, idx);
-      model.setFrames(state, idx, num, context);
-      if (state.boxes[idx].frames !== prev || model.visibleFrames(state, idx) !== prevVisible) {
+      const prevVisible = model.visibleFrames(state, idx, trackIndex);
+      model.setFrames(state, idx, num, context, { deferReconcile: true, trackIndex });
+      const nextVisible = model.visibleFrames(state, idx, trackIndex);
+      if (state.boxes[idx].frames !== prev || nextVisible !== prevVisible) {
         changed = true;
+        if (isTracks && box.track && nextVisible > prevVisible) {
+          grewTracks.add(box.track);
+        }
       }
     }
-    if (changed) finalizeMultiTrackIfNeeded(state, context);
+    if (changed) {
+      if (isTracks && grewTracks.size > 0) {
+        tracks.resolveOverlaps(state, { trackIds: grewTracks, duration, trackIndex, reconcileSwitches: false });
+      }
+      finalizeMultiTrackIfNeeded(state, context);
+    }
   });
   if (changed && beforeMarkers) {
     model.reconcileMarkers(state, beforeMarkers);
@@ -420,6 +437,10 @@ export function applyBulkExact(state, indices, exact, context) {
   let skippedImported = 0;
   let skippedFreeze = 0;
   let skippedProtected = 0;
+  const isTracks = tracks.enabled(state);
+  const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+  const trackIndex = isTracks ? tracks.buildIndex(state, duration) : null;
+  const grewTracks = new Set();
   model.withSuppressedMarkerReconcile(state, () => {
     for (const idx of indices) {
       const box = state.boxes[idx];
@@ -439,17 +460,26 @@ export function applyBulkExact(state, indices, exact, context) {
       }
       const prev = Boolean(box.exact);
       const prevFrames = box.frames;
-      const prevVisible = model.visibleFrames(state, idx);
-      model.setExact(state, idx, flag, context);
+      const prevVisible = model.visibleFrames(state, idx, trackIndex);
+      model.setExact(state, idx, flag, context, { deferReconcile: true, trackIndex });
+      const nextVisible = model.visibleFrames(state, idx, trackIndex);
       if (
         Boolean(state.boxes[idx].exact) !== prev
         || state.boxes[idx].frames !== prevFrames
-        || model.visibleFrames(state, idx) !== prevVisible
+        || nextVisible !== prevVisible
       ) {
         changed = true;
+        if (isTracks && box.track && nextVisible > prevVisible) {
+          grewTracks.add(box.track);
+        }
       }
     }
-    if (changed) finalizeMultiTrackIfNeeded(state, context);
+    if (changed) {
+      if (isTracks && grewTracks.size > 0) {
+        tracks.resolveOverlaps(state, { trackIds: grewTracks, duration, trackIndex, reconcileSwitches: false });
+      }
+      finalizeMultiTrackIfNeeded(state, context);
+    }
   });
   if (changed && beforeMarkers) {
     model.reconcileMarkers(state, beforeMarkers);
