@@ -1331,5 +1331,205 @@ class AssetsForPreIndexPerfTest(unittest.TestCase):
         self._run_with_prepare(run)
 
 
+class AssetsResolveBatchPerfTest(unittest.TestCase):
+    def setUp(self):
+        from h3_continuity.timeline_api import assets as assets_mod
+
+        self.assets_mod = assets_mod
+        self.root = Path(tempfile.mkdtemp(prefix="h3c-assets-resolve-perf-"))
+        self.rec_root = self.root / "records"
+        self.inp_root = self.root / "input"
+        self.out_root = self.root / "output"
+        self.usr_root = self.root / "user"
+        for directory in (self.rec_root, self.inp_root, self.out_root, self.usr_root):
+            directory.mkdir(parents=True, exist_ok=True)
+        self.records = Records(self.rec_root)
+        self.assets = assets_mod.Assets(
+            self.records,
+            {"input": self.inp_root, "output": self.out_root, "user": self.usr_root},
+        )
+        with assets_mod._FILE_HASH_LOCK:
+            assets_mod._FILE_HASH_CACHE.clear()
+
+    def tearDown(self):
+        with self.assets_mod._FILE_HASH_LOCK:
+            self.assets_mod._FILE_HASH_CACHE.clear()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _register_audio_asset(self, index: int):
+        import hashlib
+
+        payload = f"batched-audio-asset-{index:04d}".encode("utf-8") * 16
+        sha = hashlib.sha256(payload).hexdigest()
+        orig = self.rec_root / "originals" / f"{sha}.wav"
+        orig.parent.mkdir(parents=True, exist_ok=True)
+        orig.write_bytes(payload)
+        native = self.inp_root / "h3_api" / "audio" / f"{sha}.wav"
+        native.parent.mkdir(parents=True, exist_ok=True)
+        native.write_bytes(payload)
+        asset_id = "asset_" + sha
+        record = {
+            "version": 1,
+            "id": asset_id,
+            "sha256": sha,
+            "size": len(payload),
+            "kinds": ["audio"],
+            "media": {"format": "wav"},
+            "blob": f"originals/{sha}.wav",
+            "files": {"audio": {"type": "input", "subfolder": "h3_api/audio", "filename": f"{sha}.wav"}},
+        }
+        self.records.put_blob_record("asset", record)
+        return asset_id, sha, orig, native
+
+    def test_resolve_50_assets_opens_single_connection_and_runs_one_select(self):
+        bindings = []
+        expected = []
+        for idx in range(50):
+            asset_id, sha, _orig, _native = self._register_audio_asset(idx)
+            binding = {"kind": "audio_clip", "slot": f"audio{idx + 1}"}
+            bindings.append({"asset_id": asset_id, "bindings": [binding]})
+            expected.append(
+                {
+                    "file": {"type": "input", "subfolder": "h3_api/audio", "filename": f"{sha}.wav"},
+                    "sha256": sha,
+                    "bindings": [binding],
+                }
+            )
+
+        connect_count = 0
+        orig_connect = self.records._connect
+
+        def counting_connect():
+            nonlocal connect_count
+            connect_count += 1
+            return orig_connect()
+
+        with mock.patch.object(self.records, "_connect", side_effect=counting_connect), mock.patch.object(
+            self.records, "get_blob_records", wraps=self.records.get_blob_records
+        ) as spy_batch, mock.patch.object(
+            self.records,
+            "get_blob_record",
+            side_effect=AssertionError("Assets.resolve must use batched get_blob_records()"),
+        ):
+            resolved, stmts = _trace_sql(self.records, lambda: self.assets.resolve(bindings, {}, {}))
+
+        self.assertEqual(connect_count, 1, f"Expected 1 SQLite connection, got {connect_count}")
+        self.assertEqual(spy_batch.call_count, 1)
+        self.assertEqual(_count_prefix(stmts, "BEGIN IMMEDIATE"), 0, stmts)
+        self.assertEqual(_count_prefix(stmts, "BEGIN DEFERRED"), 1, stmts)
+        self.assertEqual(_count_prefix(stmts, "SELECT"), 1, stmts)
+        self.assertEqual(resolved, expected)
+
+    def test_resolve_empty_and_duplicate_bindings_and_path_parity(self):
+        # Empty bindings open zero SQLite connections
+        empty_res, empty_stmts = _trace_sql(self.records, lambda: self.assets.resolve([], {}, {}))
+        self.assertEqual(empty_res, [])
+        self.assertEqual(empty_stmts, [])
+
+        # Duplicate asset_id entries across bindings are deduplicated in SQL and grouped in input order
+        asset_id_0, sha_0, orig_0, _native_0 = self._register_audio_asset(0)
+        asset_id_1, sha_1, _orig_1, _native_1 = self._register_audio_asset(1)
+        bindings = [
+            {"asset_id": asset_id_0, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]},
+            {"asset_id": asset_id_1, "bindings": [{"kind": "audio_clip", "slot": "audio2"}]},
+            {"asset_id": asset_id_0, "bindings": [{"kind": "voice_clip", "slot": "audio9"}]},
+        ]
+        resolved, stmts = _trace_sql(self.records, lambda: self.assets.resolve(bindings, {}, {}))
+        self.assertEqual(_count_prefix(stmts, "BEGIN DEFERRED"), 1, stmts)
+        self.assertEqual(_count_prefix(stmts, "SELECT"), 1, stmts)
+        self.assertEqual(
+            resolved,
+            [
+                {
+                    "file": {"type": "input", "subfolder": "h3_api/audio", "filename": f"{sha_0}.wav"},
+                    "sha256": sha_0,
+                    "bindings": [
+                        {"kind": "audio_clip", "slot": "audio1"},
+                        {"kind": "voice_clip", "slot": "audio9"},
+                    ],
+                },
+                {
+                    "file": {"type": "input", "subfolder": "h3_api/audio", "filename": f"{sha_1}.wav"},
+                    "sha256": sha_1,
+                    "bindings": [{"kind": "audio_clip", "slot": "audio2"}],
+                },
+            ],
+        )
+
+        # Single-asset Assets.path still fetches and validates original bytes cleanly
+        self.assertEqual(self.assets.path(asset_id_0), orig_0.resolve())
+
+    def test_resolve_error_responses_unchanged_for_not_found_changed_and_missing(self):
+        asset_id_ok, _sha_ok, orig_ok, _native_ok = self._register_audio_asset(10)
+        asset_id_changed, _sha_ch, orig_ch, native_ch = self._register_audio_asset(11)
+        asset_id_missing, _sha_ms, orig_ms, native_ms = self._register_audio_asset(12)
+
+        # 404 not_found when an asset_id does not exist
+        with self.assertRaises(APIError) as ctx_404:
+            self.assets.resolve(
+                [
+                    {"asset_id": asset_id_ok, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]},
+                    {"asset_id": "asset_" + ("0" * 64), "bindings": [{"kind": "audio_clip", "slot": "audio2"}]},
+                ],
+                {},
+                {},
+            )
+        self.assertEqual(ctx_404.exception.code, "not_found")
+        self.assertEqual(ctx_404.exception.status, 404)
+        self.assertEqual(str(ctx_404.exception), "Asset or artifact was not found.")
+
+        # 422 asset_changed when original bytes have been tampered with (and takes precedence over later missing asset)
+        orig_ch.write_bytes(b"tampered-original-bytes")
+        st = os.stat(orig_ch)
+        os.utime(orig_ch, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        with self.assertRaises(APIError) as ctx_orig_changed:
+            self.assets.resolve(
+                [
+                    {"asset_id": asset_id_changed, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]},
+                    {"asset_id": "asset_" + ("f" * 64), "bindings": [{"kind": "audio_clip", "slot": "audio2"}]},
+                ],
+                {},
+                {},
+            )
+        self.assertEqual(ctx_orig_changed.exception.code, "asset_changed")
+        self.assertEqual(ctx_orig_changed.exception.status, 422)
+
+        # 422 asset_changed when native role bytes have been tampered with
+        native_ms.write_bytes(b"tampered-native-bytes")
+        st_nat = os.stat(native_ms)
+        os.utime(native_ms, ns=(st_nat.st_atime_ns, st_nat.st_mtime_ns + 1_000_000))
+        with self.assertRaises(APIError) as ctx_nat_changed:
+            self.assets.resolve(
+                [{"asset_id": asset_id_missing, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]}],
+                {},
+                {},
+            )
+        self.assertEqual(ctx_nat_changed.exception.code, "asset_changed")
+        self.assertEqual(ctx_nat_changed.exception.status, 422)
+
+        # 422 asset_missing when original file is deleted
+        orig_ok.unlink()
+        with self.assertRaises(APIError) as ctx_orig_missing:
+            self.assets.resolve(
+                [{"asset_id": asset_id_ok, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]}],
+                {},
+                {},
+            )
+        self.assertEqual(ctx_orig_missing.exception.code, "asset_missing")
+        self.assertEqual(ctx_orig_missing.exception.status, 422)
+
+        # 422 asset_missing when native role file is deleted
+        asset_id_nat_missing, _sha_nm, _orig_nm, native_nm = self._register_audio_asset(13)
+        native_nm.unlink()
+        with self.assertRaises(APIError) as ctx_nat_missing:
+            self.assets.resolve(
+                [{"asset_id": asset_id_nat_missing, "bindings": [{"kind": "audio_clip", "slot": "audio1"}]}],
+                {},
+                {},
+            )
+        self.assertEqual(ctx_nat_missing.exception.code, "asset_missing")
+        self.assertEqual(ctx_nat_missing.exception.status, 422)
+
+
 if __name__ == "__main__":
     unittest.main()

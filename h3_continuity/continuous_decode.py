@@ -689,6 +689,18 @@ def _timeline_non_latent_constructs(parsed, entries: list[dict]) -> list[str]:
         add("freeze")
 
     if any(
+        abs(rules.clip_speed(parsed, i) - rules.DEFAULT_CLIP_SPEED) > 1e-6
+        for i in selected_indices
+    ):
+        add("speed")
+
+    if any(
+        rules.clip_reverse(parsed, i)
+        for i in selected_indices
+    ):
+        add("reverse")
+
+    if any(
         i < len(parsed.source_take) and bool(parsed.source_take[i])
         for i in selected_indices
     ):
