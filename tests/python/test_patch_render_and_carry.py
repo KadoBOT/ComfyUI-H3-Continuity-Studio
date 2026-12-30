@@ -570,7 +570,7 @@ class PatchRenderAndCarryTests(unittest.TestCase):
         self.assertEqual(originals.shape[2], 12)
         self.assertTrue(torch.equal(originals, base_v[:, :, :12]))
 
-        # Near-start fresh clip (in_frame=0 -> no prefix pin): protection skips cleanly without crashing
+        # Near-start fresh clip with keep_ending (in_frame=0 -> suffix pin only): prefixless protection is active
         patch_near = {**patch_obj, "id": "p_near", "in_frame": 0, "out_frame": 20}
         doc_near = document([box("a", 124, "Kitchen.", cut=True, patches=[patch_near])], requires=[patches.FEATURE])
         doc_near["render_patch"] = "p_near"
@@ -585,9 +585,47 @@ class PatchRenderAndCarryTests(unittest.TestCase):
                 carry_audio=True,
                 timeline=json.dumps(doc_near),
             )
-        seg_near = out_near.args[3]
-        self.assertEqual(seg_near.protection_source["status"], "skip")
-        self.assertIsNotNone(protection.passthrough_reason(seg_near))
+        _, _, lat_near, seg_near, _, _, _ = out_near.args
+        self.assertIsNone(seg_near.carried_video)
+        self.assertIsNotNone(seg_near.ending_video)
+        self.assertEqual(seg_near.protection_source["status"], "ready")
+        self.assertEqual(seg_near.protection_source["mode"], "patch_prefixless")
+        self.assertIs(seg_near.protection_source["has_prefix_pin"], False)
+        self.assertIsNone(protection.passthrough_reason(seg_near))
+        front_n, back_n, desc_n = protection.load_anchors(seg_near)
+        self.assertEqual(desc_n["mode"], "patch_prefixless")
+        self.assertIs(desc_n["has_prefix_pin"], False)
+        self.assertIsNone(back_n)
+        prepared_n, originals_n = protection.prepare_latent(lat_near, seg_near, front_n)
+        self.assertIsNone(originals_n)
+        self.assertIn("noise_mask", prepared_n)
+
+        # Near-start fresh clip with continue_to_end and no spatial mask (no pins at all): protection skips cleanly
+        patch_unpinned = {
+            **patch_obj,
+            "id": "p_near_regen",
+            "in_frame": 0,
+            "out_frame": 20,
+            "exit_mode": "continue_to_end",
+        }
+        doc_unpinned = document(
+            [box("a", 124, "Kitchen.", cut=True, patches=[patch_unpinned])], requires=[patches.FEATURE]
+        )
+        doc_unpinned["render_patch"] = "p_near_regen"
+        with mock.patch.object(conditioning, "_core", return_value=fake_core):
+            out_unpinned = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(),
+                vae=fake_vae,
+                name="seq_p",
+                width=SIZE,
+                height=SIZE,
+                context_frames=39,
+                carry_audio=True,
+                timeline=json.dumps(doc_unpinned),
+            )
+        seg_unpinned = out_unpinned.args[3]
+        self.assertEqual(seg_unpinned.protection_source["status"], "skip")
+        self.assertIsNotNone(protection.passthrough_reason(seg_unpinned))
 
     # ------------------------------------------------------------------
     # 5. Extensible PATCH_HANDLERS dispatch & windowed >362f patch

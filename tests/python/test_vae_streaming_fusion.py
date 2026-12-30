@@ -437,11 +437,23 @@ class VAEStreamingFusionTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            exp_inputs[12:],
+            exp_inputs[12:20],
             [
                 "container", "audio_format", "vae_calibrator_strength",
                 "vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames",
                 "seam_continuity",
+            ],
+        )
+        self.assertEqual(
+            exp_inputs[20:],
+            [
+                "profile", "video_bitrate", "audio_bitrate",
+                "loudness_preset", "loudness_target_lufs",
+                "audio_routing", "generated_gain_db", "soundtrack_gain_db", "audio_clip_protection",
+                "export_stems", "stem_format",
+                "export_subtitles", "subtitle_format", "subtitle_source",
+                "subtitle_include_speakers", "burn_in_captions",
+                "in_frame", "out_frame",
             ],
         )
 
