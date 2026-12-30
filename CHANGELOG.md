@@ -2,7 +2,7 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [3.1.1] - 2026-12-30
 
 ### Changed
 
@@ -15,7 +15,7 @@ All notable changes to H3 Continuity Studio are recorded here. Versions follow [
 ### Fixed
 
 - **Expanded Timeline Visual Camera Picker (`644cc158`).** Keeps the Visual Camera Picker modal open when triggered from the Expanded Timeline view.
-- **Post-Wave-2 Python, UI & Browser Audit Fixes.** Resolved host ComfyUI Python regressions surfaced after Wave 2 (guarded `carried_audio_source_start` access, `_SEQUENCE_EXECUTOR` stale-media cleanup routing, and chunked encode, retiming, delivery, join-bridge, and RAM-isolated test alignment); kept `PromptFormPanel`'s `Discard draft` button mounted so inline draft validation errors surface it immediately; widened the shared LoRA `CLIP` strength input so the `"Optional"` placeholder renders without clipping; refreshed stale `README.md` Context Windows and `web/h3c_chain_settings.mjs` encode-only VAE calibrator copy; and updated `compact_perf_regression.py`, `prompt_forms.py`, `studio_tracks.py`, and `studio_workspace_capture.py` to honor `PLAYWRIGHT_CHROMIUM_EXECUTABLE` and match current Studio tabs, Undo Toast, and structured prompt controls.
+- **Post-Wave-2 Python, UI & Browser Audit Fixes.** Resolved host ComfyUI Python regressions surfaced after Wave 2 (guarded `carried_audio_source_start` access, `_SEQUENCE_EXECUTOR` stale-media cleanup routing, and chunked encode, retiming, delivery, join-bridge, and RAM-isolated test alignment); kept `PromptFormPanel`'s `Discard draft` button mounted so inline draft validation errors surface it immediately; widened the shared LoRA `CLIP` strength input so the `"Optional"` placeholder renders without clipping; refreshed stale `README.md` Context Windows and `web/h3c_chain_settings.mjs` encode-only VAE calibrator copy; updated `compact_perf_regression.py`, `prompt_forms.py`, `studio_tracks.py`, and `studio_workspace_capture.py` to honor `PLAYWRIGHT_CHROMIUM_EXECUTABLE` and match current Studio tabs, Undo Toast, and structured prompt controls; and switched `tests/browser/library_manager_focus_and_live_region.py` to `ThreadingHTTPServer` (`e8cafbff`).
 
 ## [3.1.0] - 2026-12-30
 

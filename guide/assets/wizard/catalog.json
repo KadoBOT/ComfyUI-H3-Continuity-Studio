@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0",
+  "version": "3.1.1",
   "reference_workflow": {
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
