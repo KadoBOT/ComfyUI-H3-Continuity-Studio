@@ -1964,4 +1964,338 @@ class TimelineEditTest(unittest.TestCase):
             [('m1', 23), ('m2', 60), ('m_end', 71)],
         )
 
+    def test_delete_box_reconciles_overlap_switches_bridges_transitions_and_requires(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'opaque_meta': {'keep': 'yes'},
+            'requires': ['timeline-tracks-1', 'join-bridges-1', 'cut-transitions-1', 'clip-edits-1', 'structured-prompts-1', 'clip-loras-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 18446744073709551615, 'prompt': 'A'},
+                {
+                    'id': 'b2', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B',
+                    'trim_in': 2,
+                    'prompt_spec': {'version': 1, 'shots': [{'number': 1, 'action_chain': {'subject_action': 'walks'}}]},
+                    'lora_overrides': [{'name': 'style.safetensors', 'strength_model': 0.8, 'enabled': True}],
+                },
+                {'id': 'b3', 'track': 'v2', 'start': 40, 'frames': 48, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b2', 'to': 'b3', 'at': 60, 'fade': 4, 'sound': 'screen'},
+            ],
+            'bridges': [
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+            'cut_transitions': [
+                {'before': 'b2', 'type': 'cross_dissolve', 'frames': 12, 'audio_offset': 0, 'audio_crossfade': 0},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='delete_box', box_id='b2')],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual(saved['opaque_meta'], {'keep': 'yes'})
+        self.assertEqual(saved['boxes'][0]['seed'], 18446744073709551615)
+        self.assertEqual(saved['overlap_switches'], [])
+        self.assertEqual(saved['bridges'], [])
+        self.assertNotIn('cut_transitions', saved)
+        reqs = saved.get('requires', [])
+        self.assertIn('timeline-tracks-1', reqs)
+        for cleared in ('join-bridges-1', 'cut-transitions-1', 'clip-edits-1', 'structured-prompts-1', 'clip-loras-1'):
+            self.assertNotIn(cleared, reqs)
+        self.assertEqual(
+            res['reconciliation'],
+            {
+                'overlap_switches': {'dropped': ['sw1']},
+                'bridges': {'dropped': ['b2']},
+                'cut_transitions': {'dropped': ['b2']},
+            },
+        )
+
+    def test_trim_box_resolves_overlaps_reconciles_switches_ripples_markers_and_prunes_joins(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'clip-edits-1', 'cut-transitions-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 60, 'exact': True, 'trim_out': 30, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 30, 'frames': 40, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v2', 'start': 20, 'frames': 50, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 25, 'fade': 4, 'sound': 'screen'},
+                {'id': 'sw2', 'from': 'b2', 'to': 'b3', 'at': 45, 'fade': 8, 'sound': 'screen'},
+            ],
+            'cut_transitions': [
+                {'before': 'b2', 'type': 'cross_dissolve', 'frames': 12, 'audio_offset': 0, 'audio_crossfade': 0},
+            ],
+            'markers': [
+                {'id': 'm_b2', 'frame': 35, 'label': 'On b2'},
+            ],
+        }
+        # 1. Lengthen b1 from 30f to 60f (clear_trim_out=True): b2 shifts 30 -> 60, sw2 clamps into [60, 70),
+        #    marker on b2 ripples to post-reconcile placement 65, and b2 remains adjacent so cut_transition survives.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='trim_box', box_id='b1', clear_trim_out=True)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertEqual(boxes['b2']['start'], 60)
+        sw_by_id = {s['id']: s for s in saved['overlap_switches']}
+        self.assertEqual(sw_by_id['sw1']['at'], 25)
+        self.assertGreaterEqual(sw_by_id['sw2']['at'] - sw_by_id['sw2']['fade'] // 2, 60)
+        self.assertLessEqual(sw_by_id['sw2']['at'] + (sw_by_id['sw2']['fade'] + 1) // 2, 70)
+        self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m_b2', 65)])
+        self.assertEqual(len(saved['cut_transitions']), 1)
+        self.assertEqual(res['reconciliation'], {'overlap_switches': {'clamped': ['sw2']}})
+
+        # 2. Shorten b1 to 18f: opens gap before b2 (start=60) and ends overlap with b3 (start=20).
+        #    sw1 and cut_transition before b2 must both be dropped.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='trim_box', box_id='b1', trim_out=18)],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual([s['id'] for s in saved2['overlap_switches']], ['sw2'])
+        self.assertNotIn('cut_transitions', saved2)
+        self.assertNotIn('cut-transitions-1', saved2.get('requires', []))
+        self.assertEqual(
+            res2['reconciliation'],
+            {
+                'overlap_switches': {'dropped': ['sw1']},
+                'cut_transitions': {'dropped': ['b2']},
+            },
+        )
+
+    def test_freeze_frame_resolves_overlaps_reconciles_switches_and_prunes_bridges(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'join-bridges-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v2', 'start': 40, 'frames': 48, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 44, 'fade': 4, 'sound': 'screen'},
+            ],
+            'bridges': [
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+        }
+        # 1. Lengthen b1 via freeze_frame (48 -> 72): b2 shifts 48 -> 72, sw1 stays valid, no reconciliation summary.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='freeze_frame', box_id='b1', freeze={'source_take': 't1', 'source_frame': 0, 'frames': 72})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        boxes = {b['id']: b for b in saved['boxes']}
+        self.assertEqual(boxes['b2']['start'], 72)
+        self.assertEqual(len(saved['overlap_switches']), 1)
+        self.assertEqual(len(saved['bridges']), 1)
+        self.assertNotIn('reconciliation', res)
+
+        # 2. Shorten b1 via freeze_frame (72 -> 24): drops sw1 (no overlap with b3@40) and drops bridge before b2@72.
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='freeze_frame', box_id='b1', freeze={'source_take': 't1', 'source_frame': 0, 'frames': 24})],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual(saved2['overlap_switches'], [])
+        self.assertEqual(saved2['bridges'], [])
+        self.assertNotIn('join-bridges-1', saved2.get('requires', []))
+        self.assertIn('clip-edits-1', saved2.get('requires', []))
+        self.assertEqual(
+            res2['reconciliation'],
+            {
+                'overlap_switches': {'dropped': ['sw1']},
+                'bridges': {'dropped': ['b2']},
+            },
+        )
+
+    def test_upsert_box_reconciles_overlaps_switches_bridges_transitions_and_requires(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'join-bridges-1', 'cut-transitions-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'A'},
+                {'id': 'b2', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                {'id': 'b3', 'track': 'v1', 'start': 96, 'frames': 48, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+                {'id': 'b4', 'track': 'v2', 'start': 40, 'frames': 48, 'exact': True, 'cut': True, 'seed': 4, 'prompt': 'D'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b2', 'to': 'b4', 'at': 60, 'fade': 4, 'sound': 'screen'},
+            ],
+            'bridges': [
+                {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+            ],
+            'cut_transitions': [
+                {'before': 'b3', 'type': 'cross_dissolve', 'frames': 12, 'audio_offset': 0, 'audio_crossfade': 0},
+            ],
+        }
+        # 1. Clear cut on b2 -> bridge before b2 becomes non-fresh and must be dropped.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='upsert_box', box_id='b2', box={'cut': False})],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual(saved['bridges'], [])
+        self.assertNotIn('join-bridges-1', saved.get('requires', []))
+        self.assertEqual(res['reconciliation'], {'bridges': {'dropped': ['b2']}})
+
+        # 2. Move b2 to track v2 at start=40 -> overlaps b4 on v2 (pushes b4 to 88), drops sw1 (now same track),
+        #    and drops cut_transition before b3 (no longer has adjacent predecessor on v1).
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b2', box={'track': 'v2', 'start': 40, 'cut': True})],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        boxes2 = {b['id']: b for b in saved2['boxes']}
+        # b2 is earlier in boxes than b4, so b2 stays at 40..88 and b4 shifts to 88..136
+        self.assertEqual(boxes2['b2']['start'], 40)
+        self.assertEqual(boxes2['b4']['start'], 88)
+        self.assertEqual(saved2['overlap_switches'], [])
+        self.assertNotIn('cut_transitions', saved2)
+        self.assertNotIn('cut-transitions-1', saved2.get('requires', []))
+        self.assertEqual(
+            res2['reconciliation'],
+            {
+                'overlap_switches': {'dropped': ['sw1']},
+                'cut_transitions': {'dropped': ['b3']},
+            },
+        )
+
+        # 3. Insert a new clip b5 overlapping b1 on v1 -> resolves overlap on v1 cleanly.
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box_id='b5', box={'track': 'v1', 'start': 20, 'frames': 30, 'exact': True, 'cut': True, 'seed': 5, 'prompt': 'E'})],
+        )
+        saved3 = json.loads(res3['document_json'])['timeline']
+        boxes3 = {b['id']: b for b in saved3['boxes']}
+        self.assertEqual(boxes3['b1']['start'], 0)
+        self.assertEqual(boxes3['b5']['start'], 48)
+        self.assertEqual(boxes3['b3']['start'], 96)
+        self.assertNotIn('reconciliation', res3)
+
+    def test_multi_op_batch_reconciles_each_step_and_works_on_managed_project(self):
+        managed_target = Target(kind='managed', id='mp1')
+        managed_state = {
+            'id': 'mp1',
+            'name': 'Managed Multi-Track',
+            'revision': 1,
+            'settings': {'width': 768, 'height': 448},
+            'timeline': {
+                'version': 1,
+                'opaque_tag': 'preserve-me',
+                'requires': ['timeline-tracks-1', 'join-bridges-1', 'cut-transitions-1', 'clip-edits-1'],
+                'tracks': [
+                    {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                    {'id': 'v2', 'type': 'video', 'name': 'V2'},
+                ],
+                'boxes': [
+                    {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 18446744073709551614, 'prompt': 'A'},
+                    {'id': 'b2', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+                    {'id': 'b3', 'track': 'v2', 'start': 30, 'frames': 40, 'exact': True, 'cut': True, 'seed': 3, 'prompt': 'C'},
+                ],
+                'overlap_switches': [
+                    {'id': 'sw1', 'from': 'b1', 'to': 'b3', 'at': 40, 'fade': 4, 'sound': 'screen'},
+                    {'id': 'sw2', 'from': 'b2', 'to': 'b3', 'at': 58, 'fade': 4, 'sound': 'screen'},
+                ],
+                'bridges': [
+                    {'before': 'b2', 'mode': 'flf2va', 'frames': 37, 'seam_mode': 'auto', 'prompt': ''},
+                ],
+                'markers': [
+                    {'id': 'm1', 'frame': 54, 'label': 'In b2'},
+                ],
+            },
+        }
+        self.host.routes[('GET', '/h3c/api/v1/projects/mp1')] = lambda r: (200, copy.deepcopy(managed_state))
+
+        def put_managed(request):
+            body = json.loads(request['body'])
+            self.assertEqual(body['expected_revision'], managed_state['revision'])
+            managed_state['timeline'] = body['timeline']
+            managed_state['revision'] += 1
+            return 200, copy.deepcopy(managed_state)
+
+        self.host.routes[('PUT', '/h3c/api/v1/projects/mp1')] = put_managed
+
+        # Batch:
+        # 1. retime_box b1 to 0.5x (48 -> 96f): shifts b2 48 -> 96, drops sw2 (b2@96 no longer overlaps b3@30..70),
+        #    ripples m1 from 54 (b2+6) -> 102!
+        # 2. split_box b2 at 20 -> b2 (96..116) + b2_r (116..144), m1 stays at 102.
+        # 3. upsert_box b1 to frames=24 (speed 0.5x -> 48f, ends at 48 < b2@96): opens gap before b2 -> drops bridge!
+        #    Also clamps sw1 (overlap [30, 48) still fits at=40, fade=4).
+        # 4. trim_box b1 trim_out=10 (speed 0.5x -> 20f, ends at 20 < b3@30): drops sw1!
+        res = self.tools.h3_timeline_edit(
+            managed_target,
+            {'project': 1},
+            [
+                TimelineOperation(op='retime_box', box_id='b1', speed=0.5),
+                TimelineOperation(op='split_box', box_id='b2', new_box_id='b2_r', frame=20),
+                TimelineOperation(op='upsert_box', box_id='b1', box={'frames': 24}),
+                TimelineOperation(op='trim_box', box_id='b1', trim_out=10),
+            ],
+        )
+        tl = managed_state['timeline']
+        self.assertEqual(tl['opaque_tag'], 'preserve-me')
+        boxes = {b['id']: b for b in tl['boxes']}
+        self.assertEqual(boxes['b1']['seed'], 18446744073709551614)
+        self.assertEqual(boxes['b2']['start'], 96)
+        self.assertEqual(boxes['b2_r']['start'], 116)
+        self.assertEqual(tl['overlap_switches'], [])
+        self.assertEqual(tl['bridges'], [])
+        self.assertNotIn('join-bridges-1', tl.get('requires', []))
+        self.assertEqual([(m['id'], m['frame']) for m in tl['markers']], [('m1', 102)])
+        self.assertEqual(
+            res['reconciliation'],
+            {
+                'overlap_switches': {'dropped': ['sw2', 'sw1']},
+                'bridges': {'dropped': ['b2']},
+            },
+        )
+
+    def test_mcp_adapter_has_zero_h3_continuity_imports(self):
+        src_root = Path(timeline_mod.__file__).resolve().parents[1]
+        for py_file in sorted(src_root.rglob('*.py')):
+            tree = ast.parse(py_file.read_text(encoding='utf-8'), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertFalse(
+                            alias.name == 'h3_continuity' or alias.name.startswith('h3_continuity.'),
+                            f'Forbidden host import {alias.name!r} in {py_file}',
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ''
+                    self.assertFalse(
+                        mod == 'h3_continuity' or mod.startswith('h3_continuity.'),
+                        f'Forbidden host import from {mod!r} in {py_file}',
+                    )
+
+
 

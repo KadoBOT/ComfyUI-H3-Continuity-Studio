@@ -810,11 +810,13 @@ def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
 
 def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
     freeze = box.get('freeze')
-    if isinstance(freeze, dict) and type(freeze.get('frames')) is int and freeze['frames'] > 0:
-        rendered = freeze['frames']
-        t_in = int(box.get('trim_in') or 0)
-        t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
-        return max(1, t_out - t_in)
+    if isinstance(freeze, dict):
+        freeze_frames = freeze.get('frames', 24)
+        if type(freeze_frames) is int and freeze_frames > 0:
+            rendered = freeze_frames
+            t_in = int(box.get('trim_in') or 0)
+            t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
+            return max(1, t_out - t_in)
     rendered = max(1, int(box.get('frames') or 1))
     t_in = int(box.get('trim_in') or 0)
     t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
@@ -825,7 +827,7 @@ def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
     return trimmed
 
 
-def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
+def _reconcile_overlap_switches(tl: dict[str, Any]) -> dict[str, list[str]]:
     """Pure-Python mirror of h3_continuity/tracks.py:reconcile_overlap_switches (zero host imports)."""
     if (
         not isinstance(tl, dict)
@@ -833,7 +835,7 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
         or not isinstance(tl.get('overlap_switches'), list)
         or not tl['overlap_switches']
     ):
-        return
+        return {'clamped': [], 'dropped': []}
 
     by_id: dict[str, dict[str, Any]] = {}
     used_ids: set[str] = set()
@@ -860,20 +862,27 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
 
     windows: list[tuple[int, int, set[str]]] = []
     kept: list[dict[str, Any]] = []
-    for sw in tl['overlap_switches']:
+    clamped: list[str] = []
+    dropped: list[str] = []
+    for sw_idx, sw in enumerate(tl['overlap_switches']):
+        sw_label = sw.get('id') if isinstance(sw, dict) and isinstance(sw.get('id'), str) and sw['id'] else f'index:{sw_idx}'
         if not isinstance(sw, dict) or not isinstance(sw.get('id'), str) or not sw['id'] or sw['id'] in used_ids:
+            dropped.append(sw_label)
             continue
         sw_from = sw.get('from')
         sw_to = sw.get('to')
         a = by_id.get(sw_from) if isinstance(sw_from, str) else None
         b = by_id.get(sw_to) if isinstance(sw_to, str) else None
         if not a or not b or a['track'] == b['track']:
+            dropped.append(sw_label)
             continue
         start, end = max(a['start'], b['start']), min(a['end'], b['end'])
         if end - start < 2:
+            dropped.append(sw_label)
             continue
         pair = {sw_from, sw_to}
         if any(s < end and start < e and (pair & existing) for s, e, existing in windows):
+            dropped.append(sw_label)
             continue
 
         prev_fade = sw.get('fade')
@@ -888,10 +897,17 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
                 break
             fade -= 1
         if fade < 0 or min_at > max_at:
+            dropped.append(sw_label)
             continue
         base_at = prev_at if type(prev_at) is int else (start + end) // 2
         next_at = max(min_at, min(max_at, base_at))
         next_sound = prev_sound if prev_sound in ('screen', sw_from, sw_to) else 'screen'
+        if (
+            type(prev_fade) is not int or fade != prev_fade
+            or type(prev_at) is not int or next_at != prev_at
+            or next_sound != prev_sound
+        ):
+            clamped.append(sw['id'])
         sw['fade'] = fade
         sw['at'] = next_at
         sw['sound'] = next_sound
@@ -900,11 +916,17 @@ def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
         kept.append(sw)
 
     tl['overlap_switches'] = kept
+    return {'clamped': clamped, 'dropped': dropped}
 
 
-def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
+def _resolve_track_overlaps(
+    tl: dict[str, Any],
+    track_id: str | None,
+    *,
+    reconcile_switches: bool = True,
+) -> dict[str, list[str]]:
     if not _tracks_enabled(tl) or not track_id:
-        return
+        return {'clamped': [], 'dropped': []}
     track_boxes = [
         b for b in (tl.get('boxes') or [])
         if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
@@ -915,7 +937,152 @@ def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
         if b['start'] < cursor:
             b['start'] = cursor
         cursor = b['start'] + _mcp_box_visible_frames(b)
-    _reconcile_overlap_switches(tl)
+    if reconcile_switches:
+        return _reconcile_overlap_switches(tl)
+    return {'clamped': [], 'dropped': []}
+
+
+def _reconcile_bridges_and_cut_transitions(tl: dict[str, Any]) -> dict[str, list[str]]:
+    """Prune bridges and cut_transitions whose `before` clip is missing, non-adjacent, or non-fresh."""
+    box_idx_by_id = {
+        b['id']: i
+        for i, b in enumerate(tl.get('boxes') or [])
+        if isinstance(b, dict) and isinstance(b.get('id'), str)
+    }
+    bridges_dropped: list[str] = []
+    if isinstance(tl.get('bridges'), list):
+        kept_bridges = []
+        for idx, br in enumerate(tl['bridges']):
+            if not isinstance(br, dict):
+                kept_bridges.append(br)
+                continue
+            before_id = br.get('before')
+            b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+            if (
+                b_idx is not None
+                and _previous_index(tl, b_idx, adjacent=True) is not None
+                and _is_fresh(tl, b_idx)
+            ):
+                kept_bridges.append(br)
+            else:
+                bridges_dropped.append(before_id if isinstance(before_id, str) and before_id else f'index:{idx}')
+        tl['bridges'] = kept_bridges
+
+    cut_transitions_dropped: list[str] = []
+    if isinstance(tl.get('cut_transitions'), list):
+        kept_transitions = []
+        for idx, tr in enumerate(tl['cut_transitions']):
+            if not isinstance(tr, dict):
+                kept_transitions.append(tr)
+                continue
+            before_id = tr.get('before')
+            b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+            if (
+                b_idx is not None
+                and _previous_index(tl, b_idx, adjacent=True) is not None
+                and _is_fresh(tl, b_idx)
+            ):
+                kept_transitions.append(tr)
+            else:
+                cut_transitions_dropped.append(before_id if isinstance(before_id, str) and before_id else f'index:{idx}')
+        tl['cut_transitions'] = kept_transitions
+
+    return {
+        'bridges_dropped': bridges_dropped,
+        'cut_transitions_dropped': cut_transitions_dropped,
+    }
+
+
+def _merge_reconciliation_summary(target: dict[str, Any], step: dict[str, list[str]]) -> None:
+    """Merge per-step reconciliation counts/IDs into a concise cumulative summary dict."""
+    sw_clamped = step.get('overlap_switches_clamped') or []
+    sw_dropped = step.get('overlap_switches_dropped') or []
+    if sw_clamped or sw_dropped:
+        sw_entry = target.setdefault('overlap_switches', {})
+        clamped_list = list(sw_entry.get('clamped') or [])
+        dropped_list = list(sw_entry.get('dropped') or [])
+        for sid in sw_clamped:
+            if sid not in dropped_list and sid not in clamped_list:
+                clamped_list.append(sid)
+        for sid in sw_dropped:
+            if sid in clamped_list:
+                clamped_list.remove(sid)
+            if sid not in dropped_list:
+                dropped_list.append(sid)
+        if clamped_list:
+            sw_entry['clamped'] = clamped_list
+        else:
+            sw_entry.pop('clamped', None)
+        if dropped_list:
+            sw_entry['dropped'] = dropped_list
+        else:
+            sw_entry.pop('dropped', None)
+        if not sw_entry:
+            target.pop('overlap_switches', None)
+
+    br_dropped = step.get('bridges_dropped') or []
+    if br_dropped:
+        br_entry = target.setdefault('bridges', {})
+        dropped_list = list(br_entry.get('dropped') or [])
+        for bid in br_dropped:
+            if bid not in dropped_list:
+                dropped_list.append(bid)
+        br_entry['dropped'] = dropped_list
+
+    tr_dropped = step.get('cut_transitions_dropped') or []
+    if tr_dropped:
+        tr_entry = target.setdefault('cut_transitions', {})
+        dropped_list = list(tr_entry.get('dropped') or [])
+        for tid in tr_dropped:
+            if tid not in dropped_list:
+                dropped_list.append(tid)
+        tr_entry['dropped'] = dropped_list
+
+
+def _reconcile_after_clip_op(
+    tl: dict[str, Any],
+    *,
+    affected_tracks: tuple[str | None, ...] | list[str | None] | None = None,
+    validate_loop_idx: int | None = None,
+    summary: dict[str, Any] | None = None,
+) -> dict[str, list[str]]:
+    """Unified post-mutation reconciliation pass for structural clip operations."""
+    if _tracks_enabled(tl):
+        if affected_tracks is None:
+            track_ids = [
+                t['id']
+                for t in (tl.get('tracks') or [])
+                if isinstance(t, dict) and t.get('type') == 'video' and isinstance(t.get('id'), str) and t['id']
+            ]
+        else:
+            track_ids = list(dict.fromkeys(
+                tid for tid in affected_tracks if isinstance(tid, str) and tid
+            ))
+        for track_id in track_ids:
+            _resolve_track_overlaps(tl, track_id, reconcile_switches=False)
+
+    sw_result = _reconcile_overlap_switches(tl)
+    join_result = _reconcile_bridges_and_cut_transitions(tl)
+
+    if validate_loop_idx is not None:
+        _validate_loop_target(tl, validate_loop_idx)
+    _cleanup_loop_flags(tl)
+
+    _sync_join_bridges_requires(tl)
+    _sync_cut_transitions_requires(tl)
+    _sync_clip_edits_requires(tl)
+    _sync_structured_prompts_requires(tl)
+    _sync_clip_loras_requires(tl)
+
+    step = {
+        'overlap_switches_clamped': sw_result['clamped'],
+        'overlap_switches_dropped': sw_result['dropped'],
+        'bridges_dropped': join_result['bridges_dropped'],
+        'cut_transitions_dropped': join_result['cut_transitions_dropped'],
+    }
+    if summary is not None:
+        _merge_reconciliation_summary(summary, step)
+    return step
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1668,6 +1835,7 @@ def apply_timeline_operations(
     *,
     compile_mask: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     ripple_markers: bool = True,
+    reconciliation_summary: dict[str, Any] | None = None,
 ) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -1810,6 +1978,7 @@ def apply_timeline_operations(
                         _normalize_seed_in_dict(patch_item)
             boxes = tl['boxes']
             existing_idx = next((i for i, b in enumerate(boxes) if isinstance(b, dict) and b.get('id') == box_id), None)
+            old_track = boxes[existing_idx].get('track') if existing_idx is not None else None
             if existing_idx is not None:
                 existing = boxes[existing_idx]
                 _check_prompt_spec_write_conflict(existing, payload, f'box:{box_id}')
@@ -1882,12 +2051,13 @@ def apply_timeline_operations(
                 else:
                     boxes.append(payload)
                     target_idx = len(boxes) - 1
-            if requested_loop is True:
-                _validate_loop_target(tl, target_idx)
-            _cleanup_loop_flags(tl)
-            _sync_clip_edits_requires(tl)
-            _sync_structured_prompts_requires(tl)
-            _sync_clip_loras_requires(tl)
+            new_track = tl['boxes'][target_idx].get('track') if 0 <= target_idx < len(tl['boxes']) else None
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(old_track, new_track),
+                validate_loop_idx=target_idx if requested_loop is True else None,
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -1897,46 +2067,16 @@ def apply_timeline_operations(
             if not item.box_id:
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
             before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
-            idx, _ = _find_box(tl, item.box_id)
+            idx, deleted_box = _find_box(tl, item.box_id)
+            deleted_track = deleted_box.get('track')
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
                 box_mask_compile_targets.pop(key, None)
-            box_idx_by_id = {
-                b['id']: i
-                for i, b in enumerate(tl['boxes'])
-                if isinstance(b, dict) and isinstance(b.get('id'), str)
-            }
-            if isinstance(tl.get('bridges'), list):
-                kept_bridges = []
-                for br in tl['bridges']:
-                    if not isinstance(br, dict):
-                        kept_bridges.append(br)
-                        continue
-                    before_id = br.get('before')
-                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
-                    if b_idx is not None and _previous_index(tl, b_idx, adjacent=True) is not None:
-                        kept_bridges.append(br)
-                tl['bridges'] = kept_bridges
-            if isinstance(tl.get('cut_transitions'), list):
-                kept_transitions = []
-                for tr in tl['cut_transitions']:
-                    if not isinstance(tr, dict):
-                        kept_transitions.append(tr)
-                        continue
-                    before_id = tr.get('before')
-                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
-                    if (
-                        b_idx is not None
-                        and _previous_index(tl, b_idx, adjacent=True) is not None
-                        and _is_fresh(tl, b_idx)
-                    ):
-                        kept_transitions.append(tr)
-                tl['cut_transitions'] = kept_transitions
-            _cleanup_loop_flags(tl)
-            _sync_join_bridges_requires(tl)
-            _sync_structured_prompts_requires(tl)
-            _sync_cut_transitions_requires(tl)
-            _sync_clip_loras_requires(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(deleted_track,),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -1961,8 +2101,11 @@ def apply_timeline_operations(
             _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
             box.clear()
             box.update(candidate)
-            _cleanup_loop_flags(tl)
-            _ensure_requires(tl, 'clip-edits-1')
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -2012,10 +2155,11 @@ def apply_timeline_operations(
                         box.pop('audio_pitch_preserve', None)
                 if abs(float(box.get('speed', 1.0) or 1.0) - 1.0) <= 1e-6:
                     box.pop('audio_pitch_preserve', None)
-            if _tracks_enabled(tl) and isinstance(box.get('track'), str):
-                _resolve_track_overlaps(tl, box.get('track'))
-            _cleanup_loop_flags(tl)
-            _sync_clip_edits_requires(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -2074,10 +2218,11 @@ def apply_timeline_operations(
             else:
                 right.pop('loop_to_start', None)
             tl['boxes'].insert(idx + 1, right)
-            if _tracks_enabled(tl) and isinstance(left.get('track'), str):
-                _resolve_track_overlaps(tl, left.get('track'))
-            _cleanup_loop_flags(tl)
-            _ensure_requires(tl, 'clip-edits-1')
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(left.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right) + item.frame)
@@ -2115,9 +2260,11 @@ def apply_timeline_operations(
             _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
             box.clear()
             box.update(candidate)
-            if item.freeze is not None:
-                _ensure_requires(tl, 'clip-edits-1')
-            _cleanup_loop_flags(tl)
+            _reconcile_after_clip_op(
+                tl,
+                affected_tracks=(box.get('track'),),
+                summary=reconciliation_summary,
+            )
             clip_op_ran = True
             if before_markers is not None:
                 _reconcile_markers(tl, before_markers, ripple=True)
@@ -3311,6 +3458,7 @@ class TimelineTools(ToolGroup):
     ) -> dict[str, Any]:
         """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
+        reconciliation: dict[str, Any] = {}
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)
@@ -3319,13 +3467,22 @@ class TimelineTools(ToolGroup):
                                   code='revision_conflict', status=409,
                                   details={'current_revision': {'project': project.get('revision')}})
             doc = {key: project[key] for key in ('name', 'timeline', 'settings', 'assets', 'consumer', 'semantic_boxes') if key in project}
-            applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
+            applied = apply_timeline_operations(
+                doc,
+                operations,
+                compile_mask=compile_mask,
+                ripple_markers=ripple_markers,
+                reconciliation_summary=reconciliation,
+            )
             saved = self.client.json(
                 managed_project_path(target),
                 method='PUT',
                 body={**doc, 'expected_revision': expected_num},
             )
-            return {**managed_view(saved), 'applied_operations': applied}
+            result = {**managed_view(saved), 'applied_operations': applied}
+            if reconciliation:
+                result['reconciliation'] = reconciliation
+            return result
 
         view = self.post('/h3c/agent/projects/read', {'target': target.wire()})
         if view.get('revision') != expected_revision:
@@ -3333,12 +3490,21 @@ class TimelineTools(ToolGroup):
                               code='revision_conflict', status=409,
                               details={'current_revision': view.get('revision')})
         doc = parse_json_object(view['document_json'])
-        applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
+        applied = apply_timeline_operations(
+            doc,
+            operations,
+            compile_mask=compile_mask,
+            ripple_markers=ripple_markers,
+            reconciliation_summary=reconciliation,
+        )
         saved = self.post(
             '/h3c/agent/projects/save',
             dict(target=target.wire(), expected_revision=expected_revision, document=doc),
         )
-        return {**saved, 'applied_operations': applied}
+        result = {**saved, 'applied_operations': applied}
+        if reconciliation:
+            result['reconciliation'] = reconciliation
+        return result
 
     @studio_tool(
         'h3_plan_video',
