@@ -1799,11 +1799,13 @@ export class SequencePlayer {
       ? Number(seg.sourceDurationSec)
       : Math.max(seg.sourceEndSec, raw);
     const atEof = raw >= maxDur - 1e-3;
+    const beforeBof = raw < -1e-3;
     return {
       sourceSec: clamp(raw, 0, maxDur),
       raw,
       maxDur,
       atEof,
+      beforeBof,
     };
   }
 
@@ -1972,6 +1974,7 @@ export class SequencePlayer {
     const srcState = this._transitionSourceState(ctx.standbySeg, this._outputTime);
     const targetStandbySource = srcState.sourceSec;
     const standbyAtEof = srcState.atEof;
+    const standbyBeforeBof = srcState.beforeBof;
     const standbyRate = clamp(this._playbackRate * this._segRate(ctx.standbySeg), 0.0625, 16);
     if (standby) {
       standby.playbackRate = standbyRate;
@@ -1985,7 +1988,7 @@ export class SequencePlayer {
         if (forceSeek || Math.abs((Number(standby.currentTime) || 0) - targetStandbySource) > 0.02) {
           safeSetCurrentTime(standby, targetStandbySource);
         }
-      } else if (!standbyAtEof && !standby.seeking
+      } else if (!standbyAtEof && !standbyBeforeBof && !standby.seeking
         && (standby.paused !== false || (standby.readyState ?? 0) >= 2)
         && Math.abs((Number(standby.currentTime) || 0) - targetStandbySource) > CUT_AUDIO_DRIFT_SEC) {
         safeSetCurrentTime(standby, targetStandbySource);
@@ -2108,7 +2111,9 @@ export class SequencePlayer {
     if (standby) standby.playbackRate = standbyRate;
     if (applyTransitionGains) {
       const ctx = this._activeCutTransitionContext(this._outputTime, this._activeIndex);
-      this._applyCutTransitionGains(ctx, this._outputTime, {allowCurve: this._playing});
+      const standbyAtEof = Boolean(ctx && this._transitionSourceState(ctx.standbySeg, this._outputTime).atEof);
+      const effectiveCtx = (ctx && standbyAtEof) ? {...ctx, standbyGain: 0, inFade: false} : ctx;
+      this._applyCutTransitionGains(effectiveCtx, this._outputTime, {allowCurve: this._playing && !standbyAtEof});
     }
     this._applyAudioMixAt(this._outputTime);
   }
@@ -2419,7 +2424,7 @@ export class SequencePlayer {
     if (Math.abs((Number(newActive.currentTime) || 0) - targetSourceSec) > 0.03) {
       safeSetCurrentTime(newActive, targetSourceSec);
     }
-    this._applyAudioSettings({applyTransitionGains: !deferSync});
+    this._applyAudioSettings({applyTransitionGains: !deferSync && !keepTrailing});
     if (seg.reverse) {
       newActive.pause?.();
       this._revAnchorPerfMs = performance.now();

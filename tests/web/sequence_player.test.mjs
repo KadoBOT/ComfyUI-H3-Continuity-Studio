@@ -3196,5 +3196,129 @@ test('SequencePlayer guards zero-tail-handle L-cut at EOF, resyncs playing stand
   }
 });
 
+test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade standby past 0.08s and suppresses EOF post-cut curves', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const {CutFakeAudioContext, curveCalls} = makeCutAudioContext({withCurve: true});
+  globalThis.AudioContext = CutFakeAudioContext;
+  useFakeClock(1000);
+
+  try {
+    // 1. Untrimmed incoming clip (trim_in: 0, sourceStartSec: 0) during pre-cut J-cut
+    //    must play forward past CUT_AUDIO_DRIFT_SEC (0.08s) without resetting standby.currentTime to 0.
+    const jState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 48, exact: true, cut: true},
+      ],
+      cut_transitions: [
+        // J-cut -12f (-0.5s), crossfade 8f -> pre-cut window starts at 1.3333s, cut at 2.0s
+        {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
+      ],
+    };
+    const status = {
+      ok: true,
+      boxes: [
+        makeStatusBox('a', 'a.mp4', {frames: 48}),
+        makeStatusBox('b', 'b.mp4', {frames: 48}),
+      ],
+    };
+    const jPlayer = new SequencePlayer(buildSequencePlaylist(jState, status, viewUrl));
+    jPlayer.play();
+    const jActive = jPlayer._activeSlot();
+    const jStandby = jPlayer._standbySlot();
+    jActive.readyState = 4;
+    jStandby.readyState = 4;
+
+    // Enter pre-cut J-cut window at t = 1.40s (raw = -0.60s -> starts standby at 0.0s)
+    jActive.currentTime = 1.40;
+    stepRaf(16);
+    assert.equal(jStandby.getAttribute('src'), '/view/b.mp4');
+    assert.equal(jStandby.paused, false);
+    assert.equal(jStandby.currentTime, 0);
+
+    // Advance playback smoothly past 0.08s (CUT_AUDIO_DRIFT_SEC) across multiple rAF ticks
+    for (const dt of [0.05, 0.12, 0.22, 0.35]) {
+      jActive.currentTime = 1.40 + dt;
+      jStandby.currentTime = dt;
+      stepRaf(16);
+      assert.ok(
+        Math.abs(jStandby.currentTime - dt) < 1e-6,
+        `Untrimmed J-cut standby must not reset to 0 at dt=${dt}s (got ${jStandby.currentTime})`,
+      );
+    }
+
+    // Visual cut at t = 2.0s swaps cleanly to Clip B at sourceStartSec = 0
+    jActive.currentTime = 2.0;
+    stepRaf(16);
+    assert.equal(jPlayer._activeSlot(), jStandby);
+    assert.equal(jStandby.currentTime, 0);
+    jPlayer.destroy();
+
+    // 2. Untrimmed pure crossfade (audio_offset: 0, audio_crossfade: 12 -> window [1.75s, 2.25s))
+    //    (a) Pre-cut half steps past 0.08s without stutter-resetting standby to 0.
+    //    (b) Crossing visual cut into zero-tail-handle post-cut half does NOT schedule any curve
+    //        on EOF standby during _swapToStandby or subsequent _applyAudioSettings calls.
+    const xfadeState = {
+      version: 1,
+      boxes: [
+        {id: 'a', frames: 48, exact: true},
+        {id: 'b', frames: 48, exact: true, cut: true},
+      ],
+      cut_transitions: [
+        {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 12},
+      ],
+    };
+    const xPlayer = new SequencePlayer(buildSequencePlaylist(xfadeState, status, viewUrl));
+    xPlayer.play();
+    const xActive = xPlayer._activeSlot();
+    const xStandby = xPlayer._standbySlot();
+    xActive.readyState = 4;
+    xStandby.readyState = 4;
+
+    // Enter pre-cut crossfade at t = 1.76s
+    xActive.currentTime = 1.76;
+    stepRaf(16);
+    assert.equal(xStandby.paused, false);
+    assert.equal(xStandby.currentTime, 0);
+
+    // Advance 0.14s (> 0.08s) inside pre-cut crossfade
+    xActive.currentTime = 1.90;
+    xStandby.currentTime = 0.14;
+    stepRaf(16);
+    assert.ok(
+      Math.abs(xStandby.currentTime - 0.14) < 1e-6,
+      `Untrimmed pure crossfade standby must not reset to 0 at 0.14s (got ${xStandby.currentTime})`,
+    );
+
+    // Cross visual cut at t = 2.0s into zero-tail-handle post-cut crossfade (Clip A is at EOF 2.0s)
+    const curvesBeforeCut = curveCalls.length;
+    xActive.currentTime = 2.0;
+    stepRaf(16);
+    assert.equal(xPlayer._activeSlot(), xStandby, 'Visual focus should swap to Clip B');
+    assert.equal(xActive.paused, true, 'EOF trailing standby must be paused');
+    assert.equal(xPlayer._videoNodes.get(xActive).gainNode.gain.value, 0, 'EOF trailing standby gain must be 0');
+    assert.equal(
+      curveCalls.length,
+      curvesBeforeCut,
+      '_swapToStandby must not schedule a transition curve on an EOF standby',
+    );
+
+    // Mutate volume & playbackRate inside post-cut EOF window (triggers _applyAudioSettings)
+    xPlayer.volume = 0.7;
+    xPlayer.playbackRate = 1.25;
+    assert.equal(
+      curveCalls.length,
+      curvesBeforeCut,
+      '_applyAudioSettings must not schedule a transition curve on an EOF standby',
+    );
+    assert.equal(xPlayer._videoNodes.get(xActive).gainNode.gain.value, 0, 'EOF trailing standby gain must stay 0');
+    xPlayer.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    restoreClock();
+  }
+});
+
 
 
