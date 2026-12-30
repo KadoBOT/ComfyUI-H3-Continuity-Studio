@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=8a7e41990d77';
-import { splitBox } from '../../web/h3c_shot_split.mjs?v=f80723053a1f';
-import { syncTargets, acceptedGuideFrames } from '../../web/h3c_shot_preview.mjs?v=8a7e41990d77';
+import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=1d4cfa6434ed';
+import { splitBox } from '../../web/h3c_shot_split.mjs?v=af1f3562dd18';
+import { syncTargets, acceptedGuideFrames } from '../../web/h3c_shot_preview.mjs?v=1d4cfa6434ed';
 import { CONTEXT, guideFile, shotGuideTimeline, savedGuideSplitTimeline, unstructuredGuideTimeline } from './shot_split_fixtures.mjs';
 
 test('Split before Shot N keeps a targeted Shot guide with its shot', () => {
