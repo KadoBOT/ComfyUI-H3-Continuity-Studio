@@ -5,6 +5,7 @@ plus check_lazy_status and slice_videos hardening."""
 import copy
 import datetime
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -1732,6 +1733,32 @@ class PatchRenderAndCarryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "align"):
             chunked_encode.encode_audio_chunked(strict_avae, short_wave, 32000, 22, align="center")
+
+        # 44.1 kHz -> 32 kHz resampling under align="end" must keep exact tick count and non-zero right seam.
+        strict_avae_44k = Strict32kAudioVAE()
+        n_44k = math.ceil(37 * 44100 / timing.AUDIO_TICKS_PER_SECOND) + 4410
+        wave_44k = torch.stack([
+            torch.full((n_44k,), 0.65, dtype=torch.float32),
+            torch.full((n_44k,), -0.35, dtype=torch.float32),
+        ], dim=0)
+        wave_44k[:, :2000] = -0.9  # leading samples outside the trailing window
+        z_44k = chunked_encode.encode_audio_chunked(strict_avae_44k, wave_44k, 44100, 22, align="end")
+        self.assertEqual(strict_avae_44k.input_shapes, [(1, 37 * 800, 2)])
+        self.assertEqual(tuple(z_44k.shape), (1, 32, 2, 37))
+        self.assertTrue(torch.allclose(z_44k[:, :, 0, -1], torch.full((1, 32), 0.65), atol=2e-2))
+        self.assertTrue(torch.allclose(z_44k[:, :, 1, -1], torch.full((1, 32), -0.35), atol=2e-2))
+
+        # Mono-to-stereo duplication under align="end" (both (1, N) and 1D (N,) waveforms, including short left-pad).
+        strict_avae_mono = Strict32kAudioVAE()
+        mono_short = torch.full((1, 20 * 800), 0.55, dtype=torch.float32)
+        z_mono_2d = chunked_encode.encode_audio_chunked(strict_avae_mono, mono_short, 32000, 22, align="end")
+        self.assertEqual(tuple(z_mono_2d.shape), (1, 32, 2, 37))
+        self.assertTrue(torch.allclose(z_mono_2d[..., :17], torch.zeros((1, 32, 2, 17)), atol=1e-5))
+        self.assertTrue(torch.allclose(z_mono_2d[:, :, 0, 17:], torch.full((1, 32, 20), 0.55), atol=1e-5))
+        self.assertTrue(torch.equal(z_mono_2d[:, :, 0, :], z_mono_2d[:, :, 1, :]))
+
+        z_mono_1d = chunked_encode.encode_audio_chunked(strict_avae_mono, mono_short.squeeze(0), 32000, 22, align="end")
+        self.assertTrue(torch.equal(z_mono_1d, z_mono_2d))
 
 
 if __name__ == "__main__":

@@ -656,8 +656,14 @@ def encode_audio_chunked(
         raise ValueError(f"H3 Timeline: halo_ticks must be an integer >= 0, got {halo_ticks!r}")
     if align not in ("start", "end"):
         raise ValueError(f"H3 Timeline: align must be 'start' or 'end', got {align!r}")
+    if isinstance(grid_frames, bool):
+        raise ValueError(f"H3 Timeline: grid_frames must be an integer >= 1, got {grid_frames!r}")
 
     expected_ticks = timing.ticks_for_frames(int(grid_frames))
+    if expected_ticks < 1:
+        raise ValueError(
+            f"H3 Timeline: grid_frames must produce at least 1 audio tick, got {grid_frames!r} ({expected_ticks} ticks)"
+        )
     if check_cancel is not None:
         check_cancel()
 
@@ -714,7 +720,7 @@ def encode_audio_chunked(
             drop_left = c0 - s0
             keep_ticks = c1 - c0
             core_z = z_chunk[..., drop_left : drop_left + keep_ticks]
-            if core_z.shape[-1] < keep_ticks:
+            if core_z.shape[-1] < keep_ticks and not (align == "end" and c1 == expected_ticks):
                 core_z = torch.nn.functional.pad(core_z, (0, keep_ticks - core_z.shape[-1]))
             parts.append(core_z.contiguous())
             del chunk_w, z_chunk
