@@ -1,8 +1,8 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8d7a5fe2e2f5';
-import * as videoLayers from './h3c_layers.mjs?v=8d7a5fe2e2f5';
-import * as tracks from './h3c_tracks.mjs?v=0ff9eca5fb74';
+import * as model from './h3c_timeline_model.mjs?v=ea8c52e7ec74';
+import * as videoLayers from './h3c_layers.mjs?v=ea8c52e7ec74';
+import * as tracks from './h3c_tracks.mjs?v=fc578df978ef';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -295,6 +295,7 @@ export function summarizeBulkSelection(state, indices) {
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
   const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
   const flfSummary = commonOrMixed(valid.map((idx) => Boolean(state.boxes[idx].flf_refmods)));
+  const disabledSummary = commonOrMixed(valid.map((idx) => model.clipDisabled(state.boxes[idx])));
   const loraSigSummary = commonOrMixed(loraEligible.map((idx) => loraSignature(state.boxes[idx].lora_overrides)));
   const commonLoras = !loraSigSummary.mixed && loraEligible.length
     ? normalizeLoras(state.boxes[loraEligible[0]].lora_overrides)
@@ -323,6 +324,7 @@ export function summarizeBulkSelection(state, indices) {
     seed_mode: seedModeSummary,
     memory: memorySummary,
     flf_refmods: flfSummary,
+    disabled: disabledSummary,
     lora_overrides: {
       mixed: loraSigSummary.mixed,
       value: commonLoras,
@@ -340,6 +342,10 @@ function finalizeMultiTrackIfNeeded(state, context) {
     return;
   }
   model.normalize(state, context);
+}
+
+export function applyBulkDisabled(state, indices, disabled) {
+  return model.setClipDisabled(state, indices, disabled);
 }
 
 export function applyBulkFrames(state, indices, rawFrames, context) {
@@ -1100,7 +1106,24 @@ export class BulkInspector {
     });
     const flfField = el('label', 'h3ct-bulk-field');
     flfField.append(this.flfInput, el('span', null, FLF_REFMODS_COPY.label));
-    contRow.append(memoryField, flfField);
+
+    this.enabledInput = el('input');
+    this.enabledInput.type = 'checkbox';
+    this.enabledInput.checked = true;
+    this.enabledInput.setAttribute('aria-label', 'Enable selected clips');
+    this.enabledInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      const wantDisabled = !this.enabledInput.checked;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkDisabled(this.editor.state, indices, wantDisabled).changed;
+      });
+    });
+    const enabledField = el('label', 'h3ct-bulk-field');
+    enabledField.title = 'Enable or disable all selected clips non-destructively (shortcut: D)';
+    enabledField.append(this.enabledInput, el('span', null, 'Clips enabled'));
+
+    contRow.append(memoryField, flfField, enabledField);
     contSec.append(contRow);
 
     // 5. Clip LoRAs
@@ -1392,6 +1415,11 @@ export class BulkInspector {
     this.flfInput.disabled = blocked;
     this.flfInput.indeterminate = summary.flf_refmods.mixed;
     this.flfInput.checked = !summary.flf_refmods.mixed && Boolean(summary.flf_refmods.value);
+
+    // Clip enabled / disabled
+    this.enabledInput.disabled = blocked;
+    this.enabledInput.indeterminate = summary.disabled.mixed;
+    this.enabledInput.checked = !summary.disabled.mixed && !summary.disabled.value;
 
     // Clip LoRAs
     const noLoraEligible = summary.loraEligible.length === 0;
