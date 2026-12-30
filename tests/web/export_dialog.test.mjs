@@ -2068,3 +2068,68 @@ test('Studio Export dialog manages focus across Cancel/primary button transition
 
   studio.closeExportDialog();
 });
+
+test('Studio Export dialog filters unrendered and V2-occluded inserting bridges in multi-track mode', () => {
+  const {studio, editor} = makeExportStudio({ok: true});
+  editor.state = {
+    version: 1,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'a1', track: 'v1', start: 0, frames: 30, imported: true},
+      {id: 'a2', track: 'v1', start: 30, frames: 30, imported: true},
+      {id: 'c1', track: 'v2', start: 60, frames: 20, imported: true},
+    ],
+    bridges: [
+      {before: 'a2', frames: 20, mode: 'insert'},
+    ],
+  };
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'clip.mp4'}}});
+
+  // 1) Unrendered multi-track insert bridge -> excluded, totalOutputFrames = 80 (not 100)
+  editor.bridgeStatusOf = () => ({box: 'a2', status: 'pending'});
+  editor.rangeIn = 0;
+  editor.rangeOut = 90;
+  let dialog = studio.openExportDialog();
+  let scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  let fullOpt = findAll(scopeSel, n => n.tagName === 'OPTION')[0];
+  let warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  let exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.match(fullOpt.textContent, /f0–f80, 80f/);
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /exceeds timeline length \(80 frames\)/i);
+  studio.closeExportDialog();
+
+  // 2) Rendered non-occluded insert bridge -> included, totalOutputFrames = 100
+  editor.bridgeStatusOf = () => ({box: 'a2', status: 'done', edge_stale: false, video: {file: {filename: 'br_a2.mp4'}}});
+  editor.rangeIn = 0;
+  editor.rangeOut = 90;
+  dialog = studio.openExportDialog();
+  scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  fullOpt = findAll(scopeSel, n => n.tagName === 'OPTION')[0];
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.match(fullOpt.textContent, /f0–f100, 100f/);
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+  studio.closeExportDialog();
+
+  // 3) Rendered V1 insert bridge occluded by V2 cutaway [15, 45) -> excluded, totalOutputFrames = 60
+  editor.state.boxes[2].start = 15;
+  editor.state.boxes[2].frames = 30;
+  editor.rangeIn = 0;
+  editor.rangeOut = 70;
+  dialog = studio.openExportDialog();
+  scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  fullOpt = findAll(scopeSel, n => n.tagName === 'OPTION')[0];
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.match(fullOpt.textContent, /f0–f60, 60f/);
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /exceeds timeline length \(60 frames\)/i);
+  studio.closeExportDialog();
+});

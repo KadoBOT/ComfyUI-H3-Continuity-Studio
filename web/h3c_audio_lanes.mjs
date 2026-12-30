@@ -1,16 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
-import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=a2b2b817f368';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=9b31f0a90053';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import * as model from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=d39781317087';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=19574ee62eab';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=466370b34413';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=fc4908210d7f';
+import {freeAudioSlot} from './h3c_voices.mjs?v=9fb53786aeb7';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=626b4f5203e5';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=4c05d0cc546f';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=70ad6381c63b';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=41399190c476';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -24,7 +24,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=844b5e85e8a9';
+} from './h3c_audio_mix_overlay.mjs?v=e4169b1d3019';
 
 export {gainDbToPercent, percentToGainDb};
 
