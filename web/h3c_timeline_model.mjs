@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=691a37ba4eac';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8620cfb2433e';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=691a37ba4eac';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8620cfb2433e';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3354,12 +3354,12 @@ function castAllowsPredecessorContinuity(state, index, renderIndex = null, track
   if (beforeIndex === null) return false;
   const schedule = box.schedule;
   if (!state.bible || !record(schedule)) return true;
-  if (schedule.place == null) return false;
+  const previous = state.boxes[beforeIndex].schedule;
+  if (schedule.place == null) return !record(previous) || previous.place == null;
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
       .map((entity) => [entity.id, entity]));
   const place = byId.get(schedule.place);
-  const previous = state.boxes[beforeIndex].schedule;
   return !!place && record(previous) && previous.place === place.id;
 }
 
@@ -3369,8 +3369,21 @@ function castSources(state, index, renderIndex = null, precomputedMentions = nul
   const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
   const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
   const budget = castWindowBudget(state, index, renderIndex, foundMentions);
+  if (budget <= 0) return [];
+  const beforeIndex = tracks.previousIndex(state, index, false, ti);
+  const allowPrev = castAllowsPredecessorContinuity(state, index, renderIndex, ti);
+  const beforeWindow = allowPrev && box.cut
+    ? {box: state.boxes[beforeIndex].id, frame: Math.max(0, state.boxes[beforeIndex].frames - 5), label: 'the moment before this cut'}
+    : null;
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return box.new_scene ? [] : sceneSources(state, index, renderIndex).slice(0, budget);
+  if (!state.bible || !record(schedule)) {
+    if (box.new_scene) return [];
+    const trimmed = sceneSources(state, index, renderIndex).slice(0, budget);
+    if (beforeWindow && !trimmed.some((item) => item.box === beforeWindow.box && item.frame === beforeWindow.frame)) {
+      return [...trimmed.slice(0, budget - 1), beforeWindow];
+    }
+    return trimmed;
+  }
   const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
@@ -3386,19 +3399,19 @@ function castSources(state, index, renderIndex = null, precomputedMentions = nul
   }
   if (!box.new_scene) {
     const place = schedule.place == null ? undefined : byId.get(schedule.place);
-    const beforeIndex = tracks.previousIndex(state, index, false, ti);
-    const atPlace = castAllowsPredecessorContinuity(state, index, renderIndex, ti);
+    const atPlace = !!place && allowPrev;
     if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex, ti));
-    if (atPlace && box.cut) {
-      const before = state.boxes[beforeIndex];
-      found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
-    }
+    if (beforeWindow) found.push(beforeWindow);
   }
   const result = [];
   for (const window of found) {
     if (window && !result.some((item) => item.box === window.box && item.frame === window.frame)) result.push(window);
   }
-  return result.slice(0, budget);
+  const trimmed = result.slice(0, budget);
+  if (beforeWindow && !trimmed.some((item) => item.box === beforeWindow.box && item.frame === beforeWindow.frame)) {
+    return [...trimmed.slice(0, budget - 1), beforeWindow];
+  }
+  return trimmed;
 }
 
 // The box's RefMods videos, as timeline.box_slots counts them.
@@ -4424,12 +4437,18 @@ export function describeBox(state, index, connected, context, renderIndex = null
     }
   }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
-  if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
-    const msg = `Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
-      + `clip ${index + 1} must start with a Cut.`;
-    problems.push(msg);
-    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
-    blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+  const prevAdj = tracks.previousIndex(state, index, true, ti ?? ((_, i) => visibleFrames(state, i)));
+  if (prevAdj !== null && state.boxes[prevAdj].layers?.length && !fresh) {
+    const prevBox = state.boxes[prevAdj];
+    const prevPlayed = playedFrames(prevBox.frames, prevBox.exact, isFresh(state, prevAdj, ti));
+    const prevClosing = (prevBox.switch?.cuts ?? []).reduce((cur, c) => (prevPlayed - 1 >= c.at ? c.to : cur), prevBox.id);
+    if (prevClosing !== prevBox.id) {
+      const msg = `Clip ${index + 1} continues from clip ${prevAdj + 1}. With several videos in clip ${prevAdj + 1}, `
+        + `clip ${index + 1} must start with a Cut.`;
+      problems.push(msg);
+      const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+      blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+    }
   }
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))

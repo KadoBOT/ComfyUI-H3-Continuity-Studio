@@ -251,7 +251,7 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertTrue(plan_new["active"])
         self.assertTrue(plan_new["new_scene"])
         self.assertEqual(len(plan_new["sources"]), 1)
-        self.assertEqual(plan_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_new["sources"][0]["box_id"], "b2")
         self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_new["sources"][0]["label"])
 
@@ -1250,6 +1250,7 @@ class VisionContinuityTest(unittest.TestCase):
         with story_vram._STATE_LOCK:
             story_vram._RESIDENT = None
             story_vram._ACTIVE_AI_CALLS = 0
+            story_vram._FAST_AI_HANDLES.clear()
             story_vram._AI_IDLE.set()
             story_vram._RELEASE_DONE = None
             story_vram.RELEASES.clear()

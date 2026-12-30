@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=691a37ba4eac';
+import * as model from './h3c_timeline_model.mjs?v=8620cfb2433e';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=2d7d20b3b20f';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=691a37ba4eac';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b845d4ca8e2f';
+} from './h3c_partial_video.mjs?v=dc9b0389e653';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8620cfb2433e';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=62e83c83e293';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=5e396251ddc7';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=4a625c23d043';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=278b9c376222';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=c84d8370725a';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,22 +23,23 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=9783361bc9f8';
+} from './h3c_audio_mix_overlay.mjs?v=3479f1afe9fd';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=e1865675113d';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c7d76f48b833';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=51cfc5978e05';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a64046b954a7';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=3679b55312a9';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d30373a1e99b';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=691a37ba4eac';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=a5a5a4340c25';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8620cfb2433e';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=dd37fa03b390';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=56b8752abfff';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=4c05d0cc546f';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   MEMORY_MODES,
@@ -48,15 +49,17 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=fbb71236353d';
+} from './h3c_visual_memory_diagrams.mjs?v=599eac1efa78';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=4b1f6a828e34';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=65ae27464acd';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=2e9018c9b77a';
-import { placeClip } from './h3c_track_editor.mjs?v=62b035fdc899';
+} from './h3c_timeline_interactions.mjs?v=c11e1eb805a3';
+import { placeClip } from './h3c_track_editor.mjs?v=39cfdf64e02b';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2024,12 +2027,21 @@ export class ExpandedTimeline {
       this.connSwitch.append(btn);
     }
     connGroup.append(this.connSwitch);
+    this.roughCutBtn = el('button', 'h3cet-btn');
+    this.roughCutBtn.type = 'button';
+    this.roughCutBtn.dataset.action = 'open-rough-cut-advisor';
+    this.roughCutBtn.title = 'Analyze shot pacing, frozen cut seams & dead air (Zero-GPU Rough-Cut Advisor)';
+    this.roughCutBtn.append(icon('scissors'), el('span', null, 'Rough-Cut'));
+    this.roughCutBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openRoughCutAdvisor();
+    });
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
     if (this.editor?.timelineIndex?.expandedBar) {
-      this.controlBar.append(connGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
+      this.controlBar.append(connGroup, this.roughCutBtn, this.editor.timelineIndex.expandedBar, this.ctxBar);
     } else {
-      this.controlBar.append(connGroup, this.ctxBar);
+      this.controlBar.append(connGroup, this.roughCutBtn, this.ctxBar);
     }
 
     this.legendBar = buildLegendBar();
@@ -3910,6 +3922,7 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
+    if (this.roughCutBtn) this.roughCutBtn.disabled = !(state?.boxes?.length > 0);
 
     if (!compact && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth) {
       this._compactOverflowWidth = this.controlBar.scrollWidth + COMPACT_OVERFLOW_HYSTERESIS;
@@ -3940,7 +3953,6 @@ export class ExpandedTimeline {
         .find((btn) => btn && !btn.hidden && !btn.disabled);
       nextFocus?.focus?.();
     }
-
     this.takeBanner.hidden = !bannerVisible;
     if (!bannerVisible && this.takeBanner.childNodes.length) this.takeBanner.replaceChildren();
   }
@@ -4332,11 +4344,17 @@ export class ExpandedTimeline {
     setText(this.videoRailSub, bridgeCount ? `${state.boxes.length} + ${bridgeCount}b` : `${state.boxes.length}`);
 
     // Structural signature intentionally EXCLUDES selIdx, layout.widths, and rememberedMap so clicking/zooming NEVER destroys DOM!
+    const continuityReports = evaluateTimelineContinuity(state, editor.status, {
+      stale: Boolean(editor.stale),
+      trackIndex: renderIndex.trackIndex,
+      isClipRendered: editor.isClipRendered ? (i) => editor.isClipRendered(i) : null,
+    });
     const vTracks = spans.trackMode ? (state.tracks ?? []).filter((t) => t.type === 'video') : [];
     const structKey = JSON.stringify([
       spans.trackMode,
       readOnly,
       vTracks.map((t) => [t.id, t.name]),
+      continuityReports.map((r) => r.signature),
       spans.items.map((it) => {
         if (it.kind === 'bridge') {
           const targetBox = state.boxes[it.boxIndex];
@@ -4486,6 +4504,12 @@ export class ExpandedTimeline {
       head.append(el('span', `h3cet-dot ${stName}`), numEl, durEl);
       if (spans.trackMode && box.track) head.append(el('span', 'h3cet-track-tag', box.track));
       head.append(memBadge);
+      const contPill = createContinuityBadge(continuityReports[idx], {
+        variant: 'expanded',
+        compact: w < 136,
+        onNavigate: () => openClipContinuityPanel(editor, idx, { expandedTimeline: this }),
+      });
+      if (contPill) head.append(contPill);
 
       const thumb = el('div', 'h3cet-clip-thumb');
       const played = editor.played ? editor.played(idx) : it.frames;
@@ -4890,6 +4914,7 @@ export class ExpandedTimeline {
               pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
               pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
               if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
+              decorateJoinPillContinuity(pill, continuityReports[it.index]);
               pill.addEventListener('click', (event) => {
                 event.stopPropagation();
                 this._toggleJoinPopover(it.index, pill);
@@ -4991,6 +5016,7 @@ export class ExpandedTimeline {
             pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
             pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
             if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
+            decorateJoinPillContinuity(pill, continuityReports[joinTargetIdx]);
             pill.addEventListener('click', (event) => {
               event.stopPropagation();
               this._toggleJoinPopover(joinTargetIdx, pill);
@@ -7635,6 +7661,11 @@ export class ExpandedTimeline {
       body.append(decide);
     }
 
+    const presenceEl = el('div', 'h3cp-mount');
+    presenceEl.dataset.presenceBar = box.id;
+    renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
+    body.append(presenceEl);
+
     // 2c. Prompt body: One box (borderless auto-growing 14px) OR Sections (Grouped dropdown + Advanced switch)
     if (this._composerSections) {
       this._buildSectionsBody(body, state, box, idx, layerId, video, summary, readOnly);
@@ -7780,6 +7811,11 @@ export class ExpandedTimeline {
       const count = editor.takeCount?.() ?? 1;
       setText(goBtn, this._generateButtonText(idx, layer, summary, st, count));
       goBtn.disabled = (editor.readOnly?.length ?? 0) > 0 || Boolean(editor.queuing) || editor.host?.hasVideo?.() === false;
+    }
+
+    const presenceEl = this._composerEl.querySelector?.(`[data-presence-bar="${box.id}"]`);
+    if (presenceEl) {
+      renderContinuityPresenceBar(presenceEl, editor, { boxIndex: idx, layerId, onMutated: () => this._renderComposer() });
     }
   }
 
@@ -11439,6 +11475,24 @@ export class ExpandedTimeline {
     return true;
   }
 
+  openRoughCutAdvisor() {
+    const editor = this.editor;
+    if (!editor || !(editor.state?.boxes?.length > 0)) return null;
+    this._closeRoughCutModal?.();
+    this._stopInlineVideo();
+    this._closeSubPopover();
+    const promise = openRoughCutAdvisorModal({
+      editor,
+      dispatcher: this.root,
+      opener: this.roughCutBtn,
+      onOpen: (closeFn) => { this._closeRoughCutModal = closeFn; },
+    });
+    promise.finally?.(() => {
+      this._closeRoughCutModal = null;
+    });
+    return promise;
+  }
+
   // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
@@ -11448,6 +11502,8 @@ export class ExpandedTimeline {
   }
 
   destroy() {
+    this._closeRoughCutModal?.();
+    this._closeRoughCutModal = null;
     this._endScrub?.();
     this._endDrag?.();
     this._endComposerDrag?.();
