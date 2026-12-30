@@ -1,7 +1,7 @@
 // Mention highlights for the H3 Timeline's text boxes: a layer behind a textarea repeats its text with each @image
 // and @audio mention marked, and a card shows which reference the mention under the pointer is. Plain DOM without
 // ComfyUI imports.
-import { mentionParts } from './h3c_timeline_model.mjs?v=bb9d39221fb4';
+import { mentionParts } from './h3c_timeline_model.mjs?v=b2a9fb80a7d5';
 
 const STYLE_ID = 'h3cm-style';
 const TEXT_NODE = 3;
