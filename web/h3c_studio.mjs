@@ -1,40 +1,43 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=b721a98cd093';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=b054f9741100';
+import {LibraryManager} from './h3c_library_manager.mjs?v=5528be7037a0';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=b603d98c3500';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=c0c97bd195d9';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=b225b72a9d3e';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a7e3073dc3d0';
-import { addPictures } from './h3c_pictures.mjs?v=c19389a32c0a';
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=def2dc21f9e4';
+import { addPictures } from './h3c_pictures.mjs?v=385d15668b21';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=466b5788cb16';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=dc0698a759e6';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
-import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=f0926b568723';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=fb7659c88cce';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=c471f21b824b';
+import {historyShortcut} from './h3c_history.mjs?v=4c05d0cc546f';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
+import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5c8359a7afe';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=5a84b7659b13';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=95169e7da3af';
+import {StageTransport} from './h3c_transport.mjs?v=2f31214847f9';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b58866ea4857';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=3f58a5d35775';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=6942f37f637b';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=78314c49c0f3';
+import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=25c0b6d12c33';
+import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=e413265f0b99';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=43834aca0078';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=ad756aaaea16';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -52,7 +55,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=b1fcb79dedc4';
+} from './h3c_shortcuts.mjs?v=170573f7fdcc';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -63,7 +66,8 @@ function findActiveNestedDialog(studio) {
     const el = layer.getContainer?.();
     if (!el || el.hidden || el === studio?.root) continue;
     if (String(el.tagName ?? '').toUpperCase() !== 'DIALOG') continue;
-    if (!el.open && el.getAttribute?.('open') == null) continue;
+    const isOpen = typeof el.open === 'boolean' ? el.open : el.getAttribute?.('open') != null;
+    if (!isOpen) continue;
     if (docBody && typeof docBody.contains === 'function' && !docBody.contains(el)) continue;
     if ('isConnected' in el && !el.isConnected) continue;
     return el;
@@ -657,6 +661,8 @@ const CSS = `
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
 .h3cx-project-actions { display:flex; flex-wrap:nowrap; flex-shrink:0; gap:3px; }
+.h3cx-studio .h3cx-shortcuts-trigger { min-width:28px; padding:3px 8px; font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--h3b-muted); flex-shrink:0; }
+.h3cx-studio .h3cx-shortcuts-trigger:hover:not(:disabled) { color:#eef3fb; }
 .h3c-dialog.h3cx-history[open] { width:min(520px,calc(100vw - 24px)); max-height:80dvh; }
 .h3cx-history-list { display:flex; flex-direction:column; gap:4px; margin:0; padding:0; list-style:none; }
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
@@ -743,6 +749,9 @@ const CSS = `
  .h3cx-bar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; }
  .h3cx-bar .h3cx-slot { display:none; }
  .h3cx-bar .h3cx-library-nav .h3ci-caption { display:none; }
+ .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:6px; margin-bottom:4px; }
+ .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
+ .h3cx-studio .h3cx-track-toolbar .h3cx-slot { flex-wrap:nowrap; }
 }
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
@@ -963,7 +972,7 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     }));
   setText(studio.progressEl, progressCopy);
   studio.progressEl.title = progressCopy || '';
-  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn));
+  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || watch.failure || status.warn));
   if (studio.connectionPill) {
     studio.connectionPill.hidden = !status.warn;
     setText(studio.connectionPill, status.label);
@@ -1136,6 +1145,7 @@ export class Studio {
 
   build() {
     const root = this.root = el('div', 'h3cx-studio');
+    root.dataset.shortcutMode = this.shortcutMode();
     root.tabIndex = -1;
     root.hidden = true;
     root.setAttribute('role', 'dialog');
@@ -1153,10 +1163,12 @@ export class Studio {
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen
+      const overlayOpts = event.key === 'Escape' ? { ignoreNodes: this._studioOwnedModalNodes() } : undefined;
+      if (root.hidden || this.shortcutsModal?.isOpen || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen
         || this.projectErrorDialog?.open
         || document.querySelector?.('dialog.h3cr-lightbox[open], dialog.h3cb-paste-dialog[open]')
         || findActiveNestedDialog(this)
+        || hasOpenOverlayModal(this, event, overlayOpts)
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
@@ -1233,7 +1245,7 @@ export class Studio {
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
-      if (!detail?.video) return;
+      if (!detail?.video || detail.openedModal) return;
       const cur = this.activePlayer();
       const curMedia = this._mediaOf(cur);
       const sameBox = curMedia && cur?.kind !== 'sequence'
@@ -1418,7 +1430,8 @@ export class Studio {
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
-    this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.openFocus('project'));
+    this.projectButton = button('Project settings', 'Shared prompt and graph settings', () => this.toggleProjectSettings());
+    this.projectButton.setAttribute('aria-pressed', 'false');
     this.undoButton = button('Undo', 'Undo the last Timeline edit (Ctrl/Cmd+Z outside text fields)', () => this.host?.undo());
     this.redoButton = button('Redo', 'Redo the last undone edit (Ctrl/Cmd+Shift+Z or Ctrl+Y outside text fields)', () => this.host?.redo());
     this.historyButton = button('History', 'Jump to an earlier or later Timeline state', () => this.openHistory());
@@ -1497,7 +1510,7 @@ export class Studio {
     this.paneToggles.setAttribute('aria-label', 'Panels');
     for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
-      this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
+      this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.toolsMenuWrap, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
@@ -1950,7 +1963,16 @@ export class Studio {
     this.stageMaskPreview.hidden = true;
     this.stageMaskPreview.setAttribute('aria-hidden', 'true');
     this._stageMaskImageCache = new Map();
+    this._stageMaskInFlight = new Map();
+    this._stageMaskPendingRequest = null;
+    this._stageMaskCacheEpoch = 0;
     this._stageMaskLoadTicket = 0;
+    this._stageMaskLastRenderKey = null;
+    this._stageMaskClipSpanCache = null;
+    this._stageMaskLayoutDirty = true;
+    this._stageMaskLayoutMode = null;
+    this._stageMaskLayoutRefEl = null;
+    this._stageMaskObservedRefEl = null;
     this._stageMaskMetadataVideos = new WeakSet();
     this.badge = el('span', 'h3cx-badge');
     this.stagePipButton = button('Pin PiP', 'Pin live preview as a floating window while you work elsewhere in Studio',
@@ -1979,6 +2001,17 @@ export class Studio {
       onClick: (detail) => this.createKeyframePatchFromRange(detail),
       isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
     });
+    this.auditionSeamButton = this.transport.registerAction({
+      id: 'audition-seam',
+      label: 'Seam loop',
+      icon: 'loop',
+      title: formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+      className: 'h3c-tr-audition-seam',
+      event: 'h3c-audition-seam',
+      onClick: () => auditionIncomingSeam(this),
+      isEnabled: () => canAuditionIncomingSeam(this),
+      getTitle: () => formatLabelWithShortcut('Audition incoming seam loop (±1.5s around cut without changing In/Out)', 'auditionSeam', this.shortcutMode()),
+    });
     this._grabFrameBusy = false;
     this._grabFrameToken = 0;
     this._grabFrameMenuBinding = null;
@@ -2006,18 +2039,26 @@ export class Studio {
       'h3c-tr-menu-item',
     );
     this.grabFrameMenu.append(this.grabFrameDownloadItem, this.grabFrameSaveItem);
-    this.grabFrameButton = this.transport.registerAction({
-      id: 'grab-frame',
-      label: 'Grab frame',
-      icon: 'camera',
-      title: 'Grab current frame as PNG or save to Slots',
-      className: 'h3c-tr-grab-frame',
-      menu: this.grabFrameMenu,
-      menuHost: this.root,
-      onClick: () => this.toggleGrabFrameMenu(),
-      isEnabled: () => this._canGrabFrame(),
-      getTitle: () => this._grabFrameTooltip(),
+    this.root.append(this.grabFrameMenu);
+    this.transport.frameCapture?.configure?.({
+      onGrabFrame: ({ mode } = {}) => this.grabCurrentFrame({ mode }),
+      onSlotSaved: (editor, slot) => {
+        this.syncCapabilities?.();
+        this._revealSavedSlotInSidebar(editor, slot);
+      },
+      canGrabFrame: () => this._canGrabFrame(),
+      getShortcutMode: () => this.shortcutMode(),
     });
+    this.grabFrameButton = this.transport.frameCaptureButton;
+    const captureEntry = this.transport.extraActions.get('frame-capture');
+    if (captureEntry) {
+      captureEntry.isEnabled = (snap) => Boolean(
+        snap.hasVideo
+        && !this._grabFrameBusy
+        && (!this.isTimelineExpanded?.() || this._canGrabFrame()),
+      );
+      captureEntry.getTitle = () => this._grabFrameTooltip();
+    }
     this._syncGrabFrameMenuItems();
     this.hint = el('p', 'h3cx-hint', CORE_HINT);
     this.pinNote = el('p', 'h3cx-hint h3cx-pin-note');
@@ -2383,6 +2424,7 @@ export class Studio {
       if (this.main) trackObserver.observe(this.main);
     }
     this._onStageMaskPreviewResize = () => {
+      this._stageMaskLayoutDirty = true;
       if (this.stageMaskPreview && !this.stageMaskPreview.hidden) {
         this._alignStageMaskPreview(this._stageMaskTargetVideo());
       }
@@ -2468,6 +2510,7 @@ export class Studio {
   }
 
   applyLayout() {
+    this._stageMaskLayoutDirty = true;
     const style = this.root.style;
     for (const [name, prop] of [['lib', '--h3cx-lib-w'], ['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
       if (this.layout[name] == null) style.removeProperty(prop);
@@ -2500,6 +2543,9 @@ export class Studio {
     if (!this.track || !this.root) return;
     const wasEffective = this.root.classList.contains('h3cx-timeline-hidden');
     const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
+    if (effective !== wasEffective) {
+      this._stageMaskLayoutDirty = true;
+    }
     if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu({ restoreFocus: false });
     }
@@ -2518,6 +2564,7 @@ export class Studio {
 
   setTimelineExpanded(on) {
     const next = Boolean(on);
+    this._stageMaskLayoutDirty = true;
     if (next) {
       this.closeStageOverlays({restoreFocus: false});
       this._hideStageMaskPreview?.();
@@ -2584,6 +2631,7 @@ export class Studio {
         this._hideStageMaskPreview?.();
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
+      if (effective !== wasEffective) this._stageMaskLayoutDirty = true;
       if (this.track.parentNode !== this.root) {
         this.root.insertBefore(this.track, this.mobileNav?.parentNode === this.root ? this.mobileNav : null);
       }
@@ -3610,24 +3658,33 @@ export class Studio {
     const host = this.host;
     if (!host || !this.nameEl) return;
     const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
-    setText(this.nameLabel ?? this.nameEl, host.title());
+    const titleText = typeof host.title === 'function' ? host.title() : String(host.title ?? '');
+    setText(this.nameLabel ?? this.nameEl, titleText);
     this.nameEl.disabled = attached;
     this.nameEl.classList.toggle('h3cx-name-plain', attached);
     if (this.nameChevron) this.nameChevron.hidden = attached;
     if (attached) {
       this.nameEl.removeAttribute('aria-haspopup');
+      this.nameEl.removeAttribute('aria-expanded');
       this.nameEl.title = host.sequenceName?.() ?? '';
     } else {
       this.nameEl.setAttribute('aria-haspopup', 'dialog');
+      this.nameEl.setAttribute('aria-expanded', String(Boolean(this.libraryManager?.isOpen)));
       this.nameEl.title = 'Open project library (Ctrl/Cmd+K)';
     }
   }
 
   openLibrary() {
     if (!this.host || this.host.project || this.host.editor?.host?.projectAttached === true) return;
+    if (this.libraryManager?.isOpen) {
+      this.libraryManager.close();
+      this.refreshProjectTrigger();
+      return;
+    }
     if (!this.libraryManager) {
       this.libraryManager = new LibraryManager({
         mount: this.root,
+        onOpenChange: () => this.refreshProjectTrigger(),
         request: (path, body) => this.host?.libraryRequest?.(path, body),
         currentId: () => {
           const host = this.host;
@@ -4134,11 +4191,29 @@ export class Studio {
         container.replaceChildren();
         if (!list.length) {
           container.append(el('p', 'h3cx-note', 'No checkpoints saved yet.'));
-          return;
         }
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
+          const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
+            try {
+              const [loaded, {openCheckpointDiffModal}] = await Promise.all([
+                host.projectStore.loadCheckpoint(cp.id),
+                import('./h3c_checkpoint_diff.mjs?v=b96438faeaec'),
+              ]);
+              if (!loaded) throw new Error('Checkpoint not found.');
+              openCheckpointDiffModal({
+                studio: this,
+                host,
+                snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+                snapshotTimeline: loaded.timeline || {},
+                snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+                checkpointId: cp.id,
+              });
+            } catch (err) {
+              if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
+            }
+          });
           const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
             return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
               try {
@@ -4158,12 +4233,37 @@ export class Studio {
               } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete checkpoint. Try again.'); }
             });
           });
+          compareBtn.disabled = projectLock.busy;
           restoreBtn.disabled = projectLock.busy;
           deleteBtn.disabled = projectLock.busy;
-          cpButtons.push(restoreBtn, deleteBtn);
-          row.append(restoreBtn, deleteBtn);
+          cpButtons.push(compareBtn, restoreBtn, deleteBtn);
+          row.append(compareBtn, restoreBtn, deleteBtn);
           container.append(row);
         }
+        const fileRow = el('div', 'h3ct-row');
+        fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
+          try {
+            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=b96438faeaec');
+            pickAndCompareSnapshotFile({
+              onLoaded: ({label, timeline, activeTakes}) => {
+                openCheckpointDiffModal({
+                  studio: this,
+                  host,
+                  snapshotLabel: label,
+                  snapshotTimeline: timeline,
+                  snapshotActiveTakes: activeTakes,
+                  checkpointId: null,
+                });
+              },
+              onError: (err) => {
+                if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+              },
+            });
+          } catch (err) {
+            if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+          }
+        }));
+        container.append(fileRow);
       };
       renderInto(this.checkpointList);
       if (this.storySavedList) renderInto(this.storySavedList);
@@ -4437,8 +4537,8 @@ export class Studio {
     const prev = this.shortcutMode();
     const next = normalizeShortcutMode(mode);
     this.shortcutPrefs = saveShortcutPrefs({ mode: next });
-    this._shortcutsModeRadio?.sync?.(next);
-    this._renderShortcutsDialogContent();
+    if (this.root?.dataset) this.root.dataset.shortcutMode = next;
+    this.shortcutsModal?.syncShortcutMode?.(next);
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
@@ -4454,155 +4554,38 @@ export class Studio {
   }
 
   _renderShortcutsDialogContent() {
-    const mode = this.shortcutMode();
-    if (this._shortcutsNote) {
-      setText(this._shortcutsNote, shortcutsDialogNote(mode));
-    }
-    const grid = this._shortcutsGrid;
-    if (!grid) return;
-    const appendKeySeq = (container, seq) => {
-      const combo = el('span', 'h3cx-shortcuts-combo');
-      seq.forEach((keyLabel, index) => {
-        if (index > 0) combo.append(el('span', 'h3cx-shortcuts-sep', '+'));
-        combo.append(el('kbd', null, keyLabel));
-      });
-      container.append(combo);
-    };
-    const sections = [];
-    for (const group of STUDIO_SHORTCUTS) {
-      const section = el('section', 'h3cx-shortcuts-section');
-      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
-      const list = el('dl', 'h3cx-shortcuts-list');
-      for (const item of group.items) {
-        const formatted = formatShortcutItemKeys(item, mode);
-        const row = el('div', formatted.disabled ? 'h3cx-shortcuts-row is-disabled' : 'h3cx-shortcuts-row');
-        const dt = el('dt', 'h3cx-shortcuts-keys');
-        if (formatted.disabled) {
-          dt.append(el('span', 'h3cx-shortcuts-off', 'Off'));
-        } else {
-          appendKeySeq(dt, formatted.keys);
-          if (formatted.altKeys?.length) {
-            dt.append(el('span', 'h3cx-shortcuts-or', '/'));
-            appendKeySeq(dt, formatted.altKeys);
-          }
-        }
-        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
-        row.append(dt, dd);
-        list.append(row);
-      }
-      section.append(list);
-      sections.push(section);
-    }
-    grid.replaceChildren(...sections);
+    this.shortcutsModal?.syncShortcutMode?.(this.shortcutMode());
   }
 
   buildShortcutsDialog() {
-    const dialog = this.shortcutsDialog = el('dialog', 'h3c-dialog h3cx-shortcuts');
-    dialog.setAttribute('data-h3c-surface', '');
-    dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
-    const head = el('div', 'h3cx-shortcuts-head');
-    const title = el('h2', 'h3c-dialog-title', 'Keyboard shortcuts');
-    title.id = 'h3cx-shortcuts-title';
-    const headActions = el('div', 'h3cx-shortcuts-head-actions');
-    const diagnosticsBtn = this.shortcutsDiagnosticsBtn = button(
-      'Download diagnostics',
-      'Download a redacted diagnostics bundle for troubleshooting',
-      () => this.downloadDiagnostics({ buttonEl: diagnosticsBtn }),
-      'h3cx-diagnostics-btn',
-    );
-    const closeBtn = this._shortcutsCloseBtn = el('button', 'h3c-dialog-close', '×');
-    closeBtn.type = 'button';
-    closeBtn.title = 'Close keyboard shortcuts';
-    closeBtn.setAttribute('aria-label', 'Close keyboard shortcuts');
-    closeBtn.addEventListener('click', () => this.closeShortcutsDialog());
-    headActions.append(diagnosticsBtn, closeBtn);
-    head.append(title, headActions);
-
-    const modeBar = el('div', 'h3cx-shortcuts-mode');
-    const modeLabel = el('span', 'h3cx-shortcuts-mode-label', 'Character shortcuts');
-    modeLabel.id = 'h3cx-shortcuts-mode-label';
-    const modeGroup = this._shortcutsModeGroup = el('div', 'h3cx-shortcuts-mode-group');
-    const modeButtons = [];
-    for (const option of SHORTCUT_MODE_OPTIONS) {
-      const modeBtn = button(option.label, option.description, () => this.setShortcutMode(option.id), 'h3cx-shortcuts-mode-btn');
-      modeBtn.dataset.shortcutMode = option.id;
-      modeGroup.append(modeBtn);
-      modeButtons.push({ key: option.id, radio: modeBtn });
+    const modal = this.shortcutsModal = new ShortcutsModal(this);
+    this.shortcutsDialog = modal.dialog;
+    this.shortcutsDiagnosticsBtn = modal.diagnosticsButton;
+    this.shortcutsDiagnosticsStatus = modal.diagnosticsStatus;
+    this._shortcutsModeGroup = modal.modeGroup;
+    this._shortcutsModeRadio = modal.modeRadio;
+    this._shortcutsNote = modal.noteEl;
+    this._shortcutsGrid = modal.gridEl;
+    this._shortcutsBody = modal.bodyEl;
+    this._shortcutsCloseBtn = modal.closeButton;
+    if (this.root && modal.dialog.parentNode !== this.root) {
+      this.root.append(modal.dialog);
     }
-    this._shortcutsModeRadio = wireRadioGroup({
-      container: modeGroup,
-      items: modeButtons,
-      activeKey: this.shortcutMode(),
-      onSelect: (nextMode) => this.setShortcutMode(nextMode),
-    });
-    modeGroup.setAttribute('aria-labelledby', modeLabel.id);
-    modeBar.append(modeLabel, modeGroup);
-
-    const diagStatus = this.shortcutsDiagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');
-    diagStatus.hidden = true;
-    diagStatus.setAttribute('role', 'status');
-    diagStatus.setAttribute('aria-live', 'polite');
-
-    const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
-    const header = el('div', 'h3c-dialog-head h3cx-shortcuts-header');
-    header.append(head, diagStatus, modeBar, note);
-    const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
-    this._renderShortcutsDialogContent();
-    const body = this._shortcutsBody = el('div', 'h3c-dialog-body h3cx-shortcuts-body');
-    body.tabIndex = 0;
-    body.setAttribute('tabindex', '0');
-    body.setAttribute('role', 'region');
-    body.setAttribute('aria-label', 'Keyboard shortcuts list');
-    body.append(grid);
-
-    dialog.append(header, body);
-    dialog.addEventListener?.('keydown', (event) => {
-      event.stopPropagation?.();
-      if (matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
-        event.preventDefault?.();
-        this.closeShortcutsDialog();
-      }
-    });
-    this.root.append(dialog);
   }
 
-  openShortcutsDialog() {
-    const dialog = this.shortcutsDialog;
-    if (!dialog || dialog.open) return;
+  openShortcutsDialog(options = {}) {
+    if (!this.shortcutsModal) this.buildShortcutsDialog();
     ensureThemeStyle();
     this._setShortcutsDiagnosticsStatus('');
-    this._shortcutsModeRadio?.sync?.(this.shortcutMode());
-    this._renderShortcutsDialogContent();
-    this._shortcutsController = openAccessibleModalDialog(dialog, {
-      mount: this.root,
-      initialFocus: this._shortcutsCloseBtn,
-      fallbackFocus: () => this.shortcutsButton ?? this.root,
-      onClose: () => {
-        this._shortcutsController = null;
-      },
-    });
-    this._shortcutsFocus = this._shortcutsController?.focusManager ?? null;
+    this.shortcutsModal.open(options);
   }
 
   closeShortcutsDialog({ restoreFocus = true } = {}) {
-    const controller = this._shortcutsController;
-    this._shortcutsController = null;
-    if (controller) {
-      controller.close({ restoreFocus });
-      return;
-    }
-    const dialog = this.shortcutsDialog;
-    if (!dialog) return;
-    const wasOpen = Boolean(dialog.open);
-    try { dialog.close?.(); } catch {}
-    dialog.open = false;
-    if (wasOpen || this._shortcutsFocus?.isActive?.()) {
-      this._shortcutsFocus?.deactivate?.({ restoreFocus });
-    }
+    this.shortcutsModal?.close?.({ restoreFocus });
   }
 
   toggleShortcutsDialog() {
-    if (this.shortcutsDialog?.open) this.closeShortcutsDialog();
+    if (this.shortcutsModal?.isOpen || this.shortcutsDialog?.open) this.closeShortcutsDialog();
     else this.openShortcutsDialog();
   }
 
@@ -4663,13 +4646,18 @@ export class Studio {
     if (focused) this.historyList.querySelector('[aria-current="step"]')?.focus();
   }
 
+  openShortcuts(options = {}) {
+    this.openShortcutsDialog(options);
+  }
+
   close() {
     if (this.root.hidden) return;
     const closingHost = this.host;
+    this.closeShortcutsDialog({ restoreFocus: false });
+    this.transport?.frameCapture?.close?.({ restoreFocus: false });
     this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
-    this.closeShortcutsDialog({ restoreFocus: false });
     this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });
@@ -4714,6 +4702,7 @@ export class Studio {
   }
 
   syncPaneVisibility() {
+    this._stageMaskLayoutDirty = true;
     const mobile = Boolean(this.mobileMedia?.matches);
     if (this.library) this.library.hidden = !this.referencesVisible && !mobile;
     if (this.inspector) this.inspector.hidden = !this.inspectorVisible && !mobile;
@@ -4826,7 +4815,13 @@ export class Studio {
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
     this._syncActivityVisibility();
     const actionParent = mobile ? this.mobileMore : this.bar;
-    if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
+    if (this.projectActions.parentNode !== actionParent) {
+      if (!mobile && this.paneToggles?.parentNode === this.bar) {
+        this.bar.insertBefore(this.projectActions, this.paneToggles);
+      } else {
+        actionParent.append(this.projectActions);
+      }
+    }
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
     if (this.referencesSlotsBtn) {
@@ -4853,6 +4848,15 @@ export class Studio {
     this.root.style.setProperty('--h3cx-viewport-top', `${viewport.offsetTop}px`);
     const field = document.activeElement;
     if (this.root.contains(field) && field.matches('input, textarea, select')) field.scrollIntoView({block:'nearest'});
+  }
+
+  toggleProjectSettings() {
+    if (this.focusPage === 'project') {
+      if (this.layout?.expanded && !this.mobileMedia?.matches) this.setTimelineExpanded(true);
+      else this.backToViewer();
+      return;
+    }
+    this.openFocus('project');
   }
 
   openFocus(page, {link = true, refreshCast = true, moveFocus = true, returnTo = null} = {}) {
@@ -4975,6 +4979,7 @@ export class Studio {
     this.syncCapabilities();
     this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
     if (this.storyQuickButton) this.storyQuickButton.setAttribute('aria-pressed', String(this.focusPage === 'story'));
+    if (this.projectButton) this.projectButton.setAttribute('aria-pressed', String(this.focusPage === 'project'));
     for (const name of FOCUS) this.pages[name].hidden = name !== this.focusPage;
     const target = this.inspectorTarget.kind;
     this.pages.box.hidden = target !== 'clip';
@@ -5127,6 +5132,7 @@ export class Studio {
       this.resumeAt = {time: 0, playing: true};
     }
     this.view = view;
+    this._stageMaskLayoutDirty = true;
     if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
     else if (this.focusPage || this.mobileMedia?.matches) this.backToViewer();
     this.refresh();
@@ -5567,6 +5573,7 @@ export class Studio {
           client.fail(formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.'), generation);
           return preflight;
         }
+        let queueOpts = {};
         if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
           const skipped = preflight.warnings.join(', ');
           const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
@@ -5582,8 +5589,9 @@ export class Studio {
             );
             return {...preflight, cancelled: true};
           }
+          queueOpts = {allow_ignored_edits: true};
         }
-        const queued = await this.host.queueContinuousExport?.({}, {generation});
+        const queued = await this.host.queueContinuousExport?.(queueOpts, {generation});
         if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
         if (queued?.ok === false && !queued.cancelled) {
           client.fail(formatUserError(queued.error, 'Could not queue Continuous Export.'), generation);
@@ -5613,6 +5621,7 @@ export class Studio {
         this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
+      let queueOpts = {};
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
         const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
@@ -5623,10 +5632,11 @@ export class Studio {
           this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
           return { ...preflight, cancelled: true };
         }
+        queueOpts = {allow_ignored_edits: true};
       }
       this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
-      const queued = await this.host.queueContinuousExport?.();
+      const queued = await this.host.queueContinuousExport?.(queueOpts);
       if (queued?.ok === false) {
         this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
@@ -5687,6 +5697,8 @@ export class Studio {
     const defaultInterchangeFormats = {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
+      otio: {id: 'otio', label: 'OpenTimelineIO (.otio)', extension: '.otio', mime_type: 'application/json', version: 'Timeline.1', available: true, route: 'nle_export'},
+      zip: {id: 'zip', label: 'Portable NLE Bundle (.zip)', extension: '.zip', mime_type: 'application/zip', version: 'All-in-One', available: true, route: 'nle_export'},
     };
     const defaultLoudnessPresets = {
       off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
@@ -5716,7 +5728,13 @@ export class Studio {
     const parsedCodecs = normalizeById(caps?.video_codecs);
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
-    const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const interchangeFormats = Object.keys(parsedInterchangeFormats).length
+      ? {
+        ...parsedInterchangeFormats,
+        ...(parsedInterchangeFormats.otio ? {} : {otio: defaultInterchangeFormats.otio}),
+        ...(parsedInterchangeFormats.zip ? {} : {zip: defaultInterchangeFormats.zip}),
+      }
+      : defaultInterchangeFormats;
     const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
     const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
     const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
@@ -5832,7 +5850,7 @@ export class Studio {
         ? currentStatus.bridges.find((entry) => entry && entry.box === id) ?? null
         : null;
     };
-    const isCurrentLegacyBridge = (br, entry) => Boolean(
+    const isCurrentBridge = (br, entry) => Boolean(
       br && br.bypass !== true && (br.mode ?? 'insert') !== 'replace'
       && entry?.status === 'done' && entry?.edge_stale !== true
       && (entry?.video?.file || entry?.video?.filename),
@@ -5845,17 +5863,19 @@ export class Studio {
       const currentStatus = statusOverride !== undefined ? statusOverride : editor?.status;
       const isTrackMode = tracks.enabled(editor.state);
       const rawBridges = Array.isArray(editor.state.bridges) ? editor.state.bridges : [];
-      const effectiveBridges = isTrackMode
-        ? rawBridges
-        : rawBridges.filter((br) => isCurrentLegacyBridge(br, resolveBridgeStatus(br?.before, currentStatus)));
-      const effectiveState = isTrackMode || effectiveBridges.length === rawBridges.length
-        ? editor.state
-        : {...editor.state, bridges: effectiveBridges};
-      const trackIndex = tracks.buildIndex(effectiveState, (_, i) => visibleFrames(effectiveState, i));
-      const outSpans = tracks.outputSpans(effectiveState, trackIndex);
+      const trackIndex = tracks.buildIndex(editor.state, (_, i) => visibleFrames(editor.state, i));
+      const effectiveBridges = rawBridges.filter((br) => {
+        if (!isCurrentBridge(br, resolveBridgeStatus(br?.before, currentStatus))) return false;
+        if (isTrackMode && (br.mode ?? 'insert') !== 'edit') {
+          return !tracks.isBridgeOccluded(editor.state, br.before, trackIndex);
+        }
+        return true;
+      });
+      const activeBridgeIds = effectiveBridges.map((br) => br.before);
+      const outSpans = tracks.outputSpans(editor.state, trackIndex, activeBridgeIds);
       const totalOutputFrames = outSpans.length
         ? outSpans[outSpans.length - 1].outputEnd
-        : Math.max(0, totalFrames(effectiveState, trackIndex));
+        : Math.max(0, totalFrames(editor.state, trackIndex));
       return {trackIndex, outSpans, totalOutputFrames, effectiveBridges};
     };
     const formatFullOptionLabel = (frames) => (
@@ -6191,6 +6211,12 @@ export class Studio {
     const includeStemsRow = el('label', 'h3cx-autosave-row');
     includeStemsRow.append(includeStemsCheckbox, el('span', null, 'Include lossless audio stems (FCPXML only — uses Audio Stems settings)'));
 
+    const includeNleMediaCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    includeNleMediaCheckbox.setAttribute('data-export-field', 'include_media');
+    const includeNleMediaRow = el('label', 'h3cx-autosave-row');
+    includeNleMediaRow.hidden = true;
+    includeNleMediaRow.append(includeNleMediaCheckbox, el('span', null, 'Bundle active rendered clip & soundtrack media files inside media/ (ZIP only)'));
+
     const interchangePanel = el('div', 'h3cx-export-panel');
     interchangePanel.dataset.exportPanel = 'interchange';
     const interchangeScopeNote = el('p', 'h3cx-export-scope-note');
@@ -6201,7 +6227,7 @@ export class Studio {
       makeField('Media path mode', mediaPathModeSelect),
       makeField('Start timecode (frames)', startTcFramesInput),
     );
-    interchangePanel.append(interchangeScopeNote, interchangeGrid, includeStemsRow);
+    interchangePanel.append(interchangeScopeNote, interchangeGrid, includeStemsRow, includeNleMediaRow);
 
     const subtitleFormatSelect = el('select');
     subtitleFormatSelect.setAttribute('data-export-field', 'subtitle_format');
@@ -6704,9 +6730,24 @@ export class Studio {
     subtitleSourceSelect.addEventListener('change', syncSubtitleState);
 
     const syncInterchangeState = () => {
-      const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
+      const fmt = interchangeFormatSelect.value;
+      const isBundleOrOtio = fmt === 'otio' || fmt === 'zip';
+      const stemsAllowed = fmt === 'fcpxml';
       includeStemsCheckbox.disabled = !stemsAllowed;
       includeStemsRow.classList.toggle('is-disabled', !stemsAllowed);
+      includeStemsRow.hidden = isBundleOrOtio;
+      includeNleMediaRow.hidden = fmt !== 'zip';
+      includeNleMediaCheckbox.disabled = fmt !== 'zip';
+      mediaPathModeSelect.disabled = isBundleOrOtio;
+      startTcFramesInput.disabled = isBundleOrOtio;
+      if (exportInterchangeBtn) {
+        const label = fmt === 'otio'
+          ? 'Export OpenTimelineIO (.otio)'
+          : fmt === 'zip'
+            ? 'Export Portable Bundle (.zip)'
+            : 'Export FCPXML / EDL';
+        setText(exportInterchangeBtn, label);
+      }
       updateBusyState();
     };
     interchangeFormatSelect.addEventListener('change', syncInterchangeState);
@@ -6927,6 +6968,52 @@ export class Studio {
       updateBusyState();
       try {
         const fmt = interchangeFormatSelect.value;
+        if (fmt === 'otio' || fmt === 'zip') {
+          const includeMedia = fmt === 'zip' && Boolean(includeNleMediaCheckbox.checked);
+          const payload = buildNleExportPayload(host, {format: fmt, includeMedia, download: true});
+          const fetcher = typeof host.exportNle === 'function'
+            ? (url, init) => host.exportNle(url, init)
+            : globalThis.fetch;
+          if (typeof fetcher !== 'function') {
+            throw new Error('NLE export is unavailable right now.');
+          }
+          const response = await fetcher(NLE_EXPORT_URL, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: stringifyJSON(payload),
+            signal: controller.signal,
+          });
+          if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
+          if (!response?.ok) {
+            let errMsg = `NLE export failed (HTTP ${response?.status ?? 'error'})`;
+            try {
+              const errJson = await response.json();
+              const detail = errJson?.error;
+              if (typeof detail === 'string' && detail) errMsg = detail;
+              else if (typeof detail?.message === 'string' && detail.message) errMsg = detail.message;
+            } catch { /* ignore non-JSON body */ }
+            setTabStatus('interchange', formatUserError(errMsg, 'Interchange export failed.'), {error: true});
+            return;
+          }
+          const blob = await response.blob();
+          if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
+          const directName = response.headers?.get?.('x-h3c-export-filename') || response.headers?.get?.('X-H3C-Export-Filename');
+          const disp = response.headers?.get?.('content-disposition') || response.headers?.get?.('Content-Disposition') || '';
+          const fallbackName = fmt === 'zip' ? 'timeline_nle_bundle.zip' : `timeline.${fmt}`;
+          const filename = (directName && String(directName).trim())
+            || /filename="([^"]+)"/i.exec(disp)?.[1]?.trim()
+            || fallbackName;
+          if (blob && typeof URL?.createObjectURL === 'function') {
+            const objectUrl = URL.createObjectURL(blob);
+            try {
+              this._downloadFileUrl(objectUrl, filename);
+            } finally {
+              setTimeout(() => URL.revokeObjectURL?.(objectUrl), 1000);
+            }
+          }
+          setTabStatus('interchange', `Downloaded ${filename}.`, {error: false, links: []});
+          return;
+        }
         const includeStems = Boolean(includeStemsCheckbox.checked && fmt === 'fcpxml');
         const payload = {
           format: fmt,
@@ -9039,6 +9126,14 @@ export class Studio {
 
   destroy() {
     this.close?.();
+    this._clearStageMaskImageCache?.();
+    this._stageMaskResizeObserver?.disconnect?.();
+    this._stageMaskResizeObserver = null;
+    this._stageMaskObservedRefEl = null;
+    if (this._onStageMaskPreviewResize && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', this._onStageMaskPreviewResize);
+    }
+    this._onStageMaskPreviewResize = null;
     this.workspaceTabs?.destroy?.();
     this.referencesTablist?.destroy?.();
     this.announcer?.destroy?.();
@@ -9101,13 +9196,24 @@ export class Studio {
 
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
+  _studioOwnedModalNodes() {
+    const et = this.host?.editor?.expandedTimeline;
+    const nodes = [
+      et?._composerEl,
+      et?._activePopover?.el,
+      et?._memConnectPop?.el,
+      this.host?.editor?.cast?.activePopover,
+    ].filter(Boolean);
+    return nodes.length ? new Set(nodes) : null;
+  }
+
   key(event) {
     const shortcutMode = typeof this.shortcutMode === 'function'
       ? this.shortcutMode()
       : normalizeShortcutMode(this.shortcutPrefs?.mode);
-    if (this.shortcutsDialog?.open) {
+    if (this.shortcutsDialog?.open || this.shortcutsModal?.isOpen) {
       event.stopPropagation();
-      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', shortcutMode)) {
+      if (event.key === 'Escape' || (event.target !== this.shortcutsModal?.searchInput && matchesCharacterShortcut(event, 'help', shortcutMode))) {
         event.preventDefault();
         this.closeShortcutsDialog();
       }
@@ -9166,7 +9272,19 @@ export class Studio {
     const onPlaybackScrubber = (targetIsScrubber || activeIsScrubber)
       && (!targetEditable || targetIsScrubber)
       && (!activeEditable || activeIsScrubber);
-    const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || this.host?.editor?.markerPopover || openPasteDialog || nestedDialogEl);
+    const inModal = Boolean(
+      this.shortcutsDialog?.open
+      || this.shortcutsModal?.isOpen
+      || this.historyDialog?.open
+      || this.projectErrorDialog?.open
+      || this.exportDialog?.open
+      || this.exportConfirmDialog?.open
+      || this.host?.editor?.stillBatch?.dialog?.open
+      || this.host?.editor?.markerPopover
+      || openPasteDialog
+      || nestedDialogEl
+      || hasOpenOverlayModal(this, event),
+    );
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
       const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
@@ -9187,7 +9305,14 @@ export class Studio {
       }
     }
     if (event.key === 'Escape') {
-      if (document.querySelector?.('dialog.h3cr-lightbox[open]')) return;
+      const inExternalModal = Boolean(
+        this.historyDialog?.open
+        || this.projectErrorDialog?.open
+        || this.host?.editor?.stillBatch?.dialog?.open
+        || hasOpenOverlayModal(this, event, { ignoreNodes: this._studioOwnedModalNodes() })
+        || document.querySelector?.('dialog.h3cr-lightbox[open]'),
+      );
+      if (inExternalModal) return;
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -9301,6 +9426,7 @@ export class Studio {
         this.toggleShortcutsDialog();
         return;
       }
+      if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (matchesAltShortcut(event, 'x', 'KeyX')) {
@@ -9356,6 +9482,22 @@ export class Studio {
           event.stopPropagation();
           this.grabCurrentFrame({ mode: 'download' });
           return;
+        }
+        if (matchesCharacterShortcut(event, 'matchFrame', shortcutMode)) {
+          if (this.runMatchFrame()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+        }
+        if (matchesCharacterShortcut(event, 'frameCapture', shortcutMode)) {
+          const btn = this.transport?.frameCaptureButton;
+          if (btn && !btn.disabled) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.transport?.frameCapture?.toggle?.(btn);
+            return;
+          }
         }
         if (matchesCharacterShortcut(event, 'jumpTimecode', shortcutMode)
           || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && event.key === '=')) {
@@ -10186,13 +10328,23 @@ export class Studio {
     }
   }
 
+  runMatchFrame() {
+    const editor = this.host?.editor;
+    if (!editor?.state?.boxes?.length) return false;
+    const { match } = resolveLivePlayheadMatch(editor, this.root, { fps: FPS });
+    if (!match || match.kind === 'gap') return false;
+    executeMatchFrame(editor, match, { eventTarget: this.transport?.root ?? this.root, fps: FPS });
+    return true;
+  }
+
   _grabFrameShortcutLabel() {
     return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
   }
 
   _syncGrabFrameMenuItems() {
+    const shortcut = this._grabFrameShortcutLabel();
+    const captureShortcut = formatShortcutHint('frameCapture', this.shortcutMode?.() ?? 'single');
     if (this.grabFrameDownloadItem) {
-      const shortcut = this._grabFrameShortcutLabel();
       this.grabFrameDownloadItem.title = shortcut
         ? `Download the current frame as a PNG file (${shortcut})`
         : 'Download the current frame as a PNG file';
@@ -10203,6 +10355,20 @@ export class Studio {
       this.grabFrameSaveItem.title = isReadOnly
         ? 'Saving to Slots is disabled on read-only timelines'
         : 'Save the current frame to Slots (@image17+)';
+    }
+    if (this.grabFrameButton) {
+      const canGrab = Boolean(this._canGrabFrame?.()) && !this._grabFrameBusy;
+      this.grabFrameButton.disabled = !canGrab;
+      if (!canGrab) {
+        this.grabFrameButton.title = this._grabFrameBusy
+          ? 'Capturing current frame…'
+          : 'Capture frame unavailable — render or load a video frame at the playhead';
+      } else {
+        const hints = [captureShortcut, shortcut ? `${shortcut} to download PNG` : ''].filter(Boolean).join(' · ');
+        this.grabFrameButton.title = hints
+          ? `Capture frame, Match Frame, or save to Slots (${hints})`
+          : 'Capture frame, Match Frame, or save to Slots';
+      }
     }
   }
 
@@ -10278,6 +10444,7 @@ export class Studio {
   }
 
   closeGrabFrameMenu({ restoreFocus = false } = {}) {
+    this.transport?.frameCapture?.close?.({ restoreFocus });
     if (this._onGrabFrameMenuOutside) {
       document.removeEventListener?.('pointerdown', this._onGrabFrameMenuOutside, true);
       this._onGrabFrameMenuOutside = null;
@@ -10763,8 +10930,9 @@ export class Studio {
       shortcutMode: this.shortcutMode(),
     });
     this._syncGrabFrameMenuItems();
-    if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
-      this.closeGrabFrameMenu();
+    if (this.grabFrameButton?.disabled) {
+      if (this.grabFrameMenu && !this.grabFrameMenu.hidden) this.closeGrabFrameMenu();
+      if (this.transport?.frameCapture?.isOpen) this.transport.frameCapture.close({ restoreFocus: false });
     }
     if (!playing) {
       this.transport.updateAudioLevel?.(null);
@@ -12023,6 +12191,7 @@ export class Studio {
     const keptExisting = (keepSequence && this.screen.firstElementChild === prevPlayer.root)
       || (keepCompare && this.screen.firstElementChild === prevCompare.root);
     if (!keptExisting) {
+      this._stageMaskLayoutDirty = true;
       for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
         video._h3cReverseStepper?.stop?.();
         video.pause();
@@ -12091,6 +12260,18 @@ export class Studio {
 
   _clearStageMaskImageCache() {
     this._stageMaskImageCache?.clear?.();
+    this._stageMaskInFlight?.clear?.();
+    this._stageMaskPendingRequest = null;
+    this._stageMaskLastRenderKey = null;
+    this._stageMaskClipSpanCache = null;
+    this._stageMaskLayoutDirty = true;
+    this._stageMaskLayoutMode = null;
+    this._stageMaskLayoutRefEl = null;
+    if (this._stageMaskObservedRefEl && this._stageMaskObservedRefEl !== this.stage) {
+      this._stageMaskResizeObserver?.unobserve?.(this._stageMaskObservedRefEl);
+    }
+    this._stageMaskObservedRefEl = null;
+    this._stageMaskCacheEpoch = (this._stageMaskCacheEpoch || 0) + 1;
     this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
   }
 
@@ -12162,16 +12343,47 @@ export class Studio {
     canvas.style.height = '';
   }
 
+  _observeStageMaskRefEl(refEl) {
+    const obs = this._stageMaskResizeObserver;
+    const prev = this._stageMaskObservedRefEl ?? null;
+    const next = refEl && refEl !== this.stage ? refEl : null;
+    if (prev === next) return;
+    if (obs && prev) obs.unobserve?.(prev);
+    if (obs && next) obs.observe?.(next);
+    this._stageMaskObservedRefEl = next;
+  }
+
   _alignStageMaskPreview(stageVideo = null) {
     const canvas = this.stageMaskPreview;
     if (!canvas?.style) return;
     if (!this._isSequenceMounted?.()) {
+      this._observeStageMaskRefEl(null);
+      if (
+        !this._stageMaskLayoutDirty
+        && this._stageMaskLayoutMode === 'cleared'
+        && this._stageMaskLayoutRefEl === null
+      ) {
+        return;
+      }
       this._clearStageMaskPreviewRect();
+      this._stageMaskLayoutMode = 'cleared';
+      this._stageMaskLayoutRefEl = null;
+      this._stageMaskLayoutDirty = false;
       return;
     }
     const refEl = this.sequencePlayer?._stage
       ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
-      ?? stageVideo;
+      ?? stageVideo
+      ?? null;
+    this._observeStageMaskRefEl(refEl);
+    if (
+      this._stageMaskResizeObserver
+      && !this._stageMaskLayoutDirty
+      && this._stageMaskLayoutMode === 'sequence'
+      && this._stageMaskLayoutRefEl === refEl
+    ) {
+      return;
+    }
     const stageRect = this.stage?.getBoundingClientRect?.();
     const refRect = refEl?.getBoundingClientRect?.();
     if (
@@ -12187,18 +12399,85 @@ export class Studio {
       canvas.style.bottom = 'auto';
       canvas.style.width = `${refRect.width}px`;
       canvas.style.height = `${refRect.height}px`;
+      this._stageMaskLayoutMode = 'sequence';
+      this._stageMaskLayoutRefEl = refEl;
+      this._stageMaskLayoutDirty = false;
     } else {
       this._clearStageMaskPreviewRect();
+      this._stageMaskLayoutMode = 'cleared';
+      this._stageMaskLayoutRefEl = null;
+      this._stageMaskLayoutDirty = true;
     }
   }
 
   _hideStageMaskPreview() {
     this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
+    this._stageMaskPendingRequest = null;
+    this._stageMaskLastRenderKey = null;
     const canvas = this.stageMaskPreview;
-    if (!canvas) return;
+    if (!canvas || canvas.hidden) return;
     canvas.hidden = true;
     const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
     ctx2d?.clearRect?.(0, 0, canvas.width || 0, canvas.height || 0);
+  }
+
+  _stageMaskRenderKey(fileKey, resolved, dims) {
+    const rkf = resolved?.keyframes?.[0] ?? null;
+    const tx = Number.isFinite(Number(rkf?.tx)) ? Number(rkf.tx) : 0;
+    const ty = Number.isFinite(Number(rkf?.ty)) ? Number(rkf.ty) : 0;
+    const sx = Number.isFinite(Number(rkf?.sx)) && Number(rkf.sx) > 0 ? Number(rkf.sx) : 1;
+    const sy = Number.isFinite(Number(rkf?.sy)) && Number(rkf.sy) > 0 ? Number(rkf.sy) : 1;
+    const rotDeg = Number.isFinite(Number(rkf?.rot_deg)) ? Number(rkf.rot_deg) : 0;
+    const invert = resolved?.invert ? 1 : 0;
+    return `${fileKey ?? ''}|${dims?.width ?? 0}x${dims?.height ?? 0}|${invert}|${tx},${ty},${sx},${sy},${rotDeg}`;
+  }
+
+  _resolveStageMaskClipSpan(editor, boxId) {
+    const state = editor?.state ?? null;
+    const boxes = state?.boxes ?? [];
+    const hasRevision = typeof editor?.editRevision === 'number';
+    const stateVersion = hasRevision ? editor.editRevision : null;
+    const cached = this._stageMaskClipSpanCache;
+    if (
+      hasRevision
+      && cached
+      && cached.editor === editor
+      && cached.state === state
+      && cached.stateVersion === stateVersion
+      && cached.boxId === boxId
+    ) {
+      return cached;
+    }
+    const boxIndex = boxes.findIndex((b) => b.id === boxId);
+    if (boxIndex < 0) {
+      const miss = {
+        editor,
+        state,
+        stateVersion,
+        boxId,
+        boxIndex: -1,
+        box: null,
+        clipStart: 0,
+        visible: 0,
+      };
+      this._stageMaskClipSpanCache = hasRevision ? miss : null;
+      return miss;
+    }
+    const box = boxes[boxIndex];
+    const clipStart = tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
+    const visible = visibleFrames(state, boxIndex);
+    const entry = {
+      editor,
+      state,
+      stateVersion,
+      boxId,
+      boxIndex,
+      box,
+      clipStart,
+      visible,
+    };
+    this._stageMaskClipSpanCache = hasRevision ? entry : null;
+    return entry;
   }
 
   _stageMaskPreviewDims(stageVideo) {
@@ -12217,10 +12496,23 @@ export class Studio {
     return {width: 640, height: 360};
   }
 
-  _drawStageMaskPreview(img, resolved, dims, stageVideo = null) {
+  _drawStageMaskPreview(img, resolved, dims, stageVideo = null, fileKey = null) {
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
     this._alignStageMaskPreview(stageVideo);
+    const resolvedFile = resolved?.file;
+    const keyFile = fileKey ?? (resolvedFile?.filename
+      ? `${resolvedFile.type ?? 'output'}:${resolvedFile.subfolder ?? ''}:${resolvedFile.filename}`
+      : (img?.src ?? ''));
+    const renderKey = this._stageMaskRenderKey(keyFile, resolved, dims);
+    if (
+      !canvas.hidden
+      && this._stageMaskLastRenderKey === renderKey
+      && canvas.width === dims.width
+      && canvas.height === dims.height
+    ) {
+      return;
+    }
     if (canvas.width !== dims.width) canvas.width = dims.width;
     if (canvas.height !== dims.height) canvas.height = dims.height;
     const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -12234,6 +12526,7 @@ export class Studio {
       });
     }
     canvas.hidden = false;
+    this._stageMaskLastRenderKey = renderKey;
   }
 
   syncStageMaskPreview() {
@@ -12245,13 +12538,12 @@ export class Studio {
     }
     const editor = this.host.editor;
     const {boxId, patchId} = this.inspectorTarget;
-    const boxes = editor.state?.boxes ?? [];
-    const boxIndex = boxes.findIndex((b) => b.id === boxId);
-    if (boxIndex < 0) {
+    const span = this._resolveStageMaskClipSpan(editor, boxId);
+    if (span.boxIndex < 0 || !span.box) {
       this._hideStageMaskPreview();
       return;
     }
-    const box = boxes[boxIndex];
+    const box = span.box;
     const patch = (box.patches ?? []).find((p) => p.id === patchId) ?? null;
     if (
       !patch
@@ -12291,8 +12583,7 @@ export class Studio {
         : Math.max(0, Math.round((Number(stageVideo.currentTime) || 0) * FPS));
     } else {
       const globalFrame = this.currentPlayheadFrame();
-      const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => visibleFrames(editor.state, i));
-      const visible = visibleFrames(editor.state, boxIndex);
+      const {clipStart, visible} = span;
       if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
         this._hideStageMaskPreview();
         return;
@@ -12312,12 +12603,24 @@ export class Studio {
     }
     const dims = this._stageMaskPreviewDims(stageVideo);
     const fileKey = `${file.type ?? 'output'}:${file.subfolder ?? ''}:${file.filename}`;
-    const ticket = ++this._stageMaskLoadTicket;
     const cached = this._stageMaskImageCache?.get(fileKey);
     if (cached) {
+      if (this._stageMaskPendingRequest) {
+        this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
+        this._stageMaskPendingRequest = null;
+      }
       this._stageMaskImageCache.delete(fileKey);
       this._stageMaskImageCache.set(fileKey, cached);
-      this._drawStageMaskPreview(cached, resolved, dims, stageVideo);
+      this._drawStageMaskPreview(cached, resolved, dims, stageVideo, fileKey);
+      return;
+    }
+    if (!this._stageMaskInFlight) this._stageMaskInFlight = new Map();
+    if (this._stageMaskInFlight.has(fileKey)) {
+      const prevPending = this._stageMaskPendingRequest;
+      const ticket = prevPending && prevPending.fileKey === fileKey
+        ? prevPending.ticket
+        : ++this._stageMaskLoadTicket;
+      this._stageMaskPendingRequest = {fileKey, ticket, boxId, resolved};
       return;
     }
     const url = editor.host?.viewUrl?.(file)
@@ -12327,10 +12630,20 @@ export class Studio {
       this._hideStageMaskPreview();
       return;
     }
+    const cacheEpoch = this._stageMaskCacheEpoch || 0;
+    const ticket = ++this._stageMaskLoadTicket;
+    this._stageMaskPendingRequest = {fileKey, ticket, boxId, resolved};
     const img = new globalThis.Image();
     img.crossOrigin = 'anonymous';
+    this._stageMaskInFlight.set(fileKey, img);
     img.onload = () => {
-      if (ticket !== this._stageMaskLoadTicket) return;
+      if (this._stageMaskInFlight?.get(fileKey) === img) {
+        this._stageMaskInFlight.delete(fileKey);
+      }
+      if (cacheEpoch !== (this._stageMaskCacheEpoch || 0)) return;
+      const pending = this._stageMaskPendingRequest;
+      if (!pending || pending.fileKey !== fileKey || pending.ticket !== this._stageMaskLoadTicket) return;
+      this._stageMaskPendingRequest = null;
       this._setStageMaskCache(fileKey, img);
       if (!this._canShowStageMaskPreview()) {
         this._hideStageMaskPreview();
@@ -12346,18 +12659,30 @@ export class Studio {
       if (
         liveView === 'compare' || liveView === 'bridge' || liveView === 'candidate'
         || (liveView === 'chosen' && (this.chosen?.bridge || this.chosen?.patch))
-        || ((liveView === 'take' || liveView === 'chosen') && liveVideo.dataset?.box !== boxId)
+        || ((liveView === 'take' || liveView === 'chosen') && liveVideo.dataset?.box !== pending.boxId)
       ) {
         this._hideStageMaskPreview();
         return;
       }
-      this._drawStageMaskPreview(img, resolved, this._stageMaskPreviewDims(liveVideo), liveVideo);
+      this._drawStageMaskPreview(img, pending.resolved, this._stageMaskPreviewDims(liveVideo), liveVideo, fileKey);
     };
-    img.onerror = () => {
-      if (ticket !== this._stageMaskLoadTicket) return;
+    const onFail = () => {
+      if (this._stageMaskInFlight?.get(fileKey) === img) {
+        this._stageMaskInFlight.delete(fileKey);
+      }
+      if (cacheEpoch !== (this._stageMaskCacheEpoch || 0)) return;
+      const pending = this._stageMaskPendingRequest;
+      if (!pending || pending.fileKey !== fileKey || pending.ticket !== this._stageMaskLoadTicket) return;
+      this._stageMaskPendingRequest = null;
       this._hideStageMaskPreview();
     };
-    img.src = url;
+    img.onerror = onFail;
+    img.onabort = onFail;
+    try {
+      img.src = url;
+    } catch {
+      onFail();
+    }
   }
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside

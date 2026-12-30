@@ -263,10 +263,14 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             "ps-pf11-bf16base",
             "ps-s1-base",
             "ps-s1-noguide",
+            "noguide",
         )
         dataset_src = (REPO_ROOT / "tools" / "training" / "dataset.py").read_text(encoding="utf-8")
         for token in forbidden:
             self.assertNotIn(token, dataset_src, f"Hardcoded sequence {token!r} found in tools/training/dataset.py")
+        evaluate_src = (REPO_ROOT / "tools" / "training" / "evaluate.py").read_text(encoding="utf-8")
+        for token in forbidden:
+            self.assertNotIn(token, evaluate_src, f"Hardcoded sequence {token!r} found in tools/training/evaluate.py")
         self.assertFalse(hasattr(train_ds, "DEFAULT_SEQUENCES"))
         self.assertFalse(hasattr(train_ds, "DEFAULT_HELD_OUT_SEQUENCES"))
 
@@ -940,7 +944,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(ds_dedup["continuation_pairs"][0]["prev_sample_id"], "seg_0001_primary")
 
             # 3) Whitespace-padded created/carried_from resolves cleanly, context_frames==0 does not load
-            #    unused lineage_parent, and Pass 2 rejects self-reference by value across distinct records.
+            #    unused lineage_parent, Pass 1 skips duplicate created primaries, and Pass 2 rejects self-reference.
             edge_dir = root / "edge_bundle"
             _write_bundle(
                 edge_dir,
@@ -970,17 +974,17 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                         "carried_from": "2026-12-05T00:02:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/zero_ctx_child.safetensors"},
                     },
-                    # Distinct primary records sharing the same created value -> Pass 2 rejects self-ref by value
+                    # Self-referencing primary + duplicate created primary -> Pass 1 skips duplicate, Pass 2 rejects self-ref
                     {
-                        "sample_id": "self_a", "sequence": "edge_seq", "index": 5, "frames": 56,
-                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
-                        "files": {"latent": "samples/self_a.safetensors"},
-                    },
-                    {
-                        "sample_id": "self_b", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "sample_id": "self_b", "sequence": "edge_seq", "index": 5, "frames": 56,
                         "context_frames": 22, "created": "2026-12-05T00:04:00Z",
                         "carried_from": "2026-12-05T00:04:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/self_b.safetensors"},
+                    },
+                    {
+                        "sample_id": "self_a", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_a.safetensors"},
                     },
                 ],
                 {
@@ -1688,6 +1692,275 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(raw_bundle["meta"]["held_out_test_sequences"], ["raw_seq_0"])
             self.assertEqual(raw_bundle["meta"]["train_sequences"], ["raw_seq_1", "raw_seq_2"])
 
+    def test_capped_archived_primary_parent_promoted_in_pass2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            t_grand = "2026-09-10T09:59:00Z"
+            t_parent = "2026-09-10T10:00:00Z"
+            t_active_1 = "2026-09-10T10:01:00Z"
+            t_active_2 = "2026-09-10T10:02:00Z"
+
+            def _write_case(case_dir: Path, records: list[dict]) -> None:
+                (case_dir / "samples").mkdir(parents=True)
+                for rec in records:
+                    sid = rec["sample_id"]
+                    save_file(
+                        {"video": torch.randn(1, 24, 17, 16, 24)},
+                        str(case_dir / f"samples/{sid}.safetensors"),
+                    )
+                (case_dir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (case_dir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": "p_cap", "title": "Capped", "sequence": "seq_cap", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            # 1) 3-clip bundle: 2 active clips + 1 archived primary take parent sorted past max_per_sequence=2
+            repro_dir = tmp_path / "repro_3clip"
+            _write_case(
+                repro_dir,
+                [
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_parent,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            bundle = train_ds.build_dataset_bundle(repro_dir, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+            # 2) Promoted capped parent with its own carried_from does not become a continuation child
+            #    and does not load transitive grandparents.
+            transitive_dir = tmp_path / "transitive_4clip"
+            _write_case(
+                transitive_dir,
+                [
+                    {
+                        "sample_id": "take_grandparent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_grand,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_grandparent.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_parent,
+                        "carried_from": t_grand,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            t_bundle = train_ds.build_dataset_bundle(transitive_dir, max_per_sequence=2)
+            self.assertEqual(t_bundle["meta"]["num_clips"], 2)
+            self.assertEqual(t_bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(t_bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(t_bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(t_bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(t_bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+    def test_pass1_skips_duplicate_created_timestamps_without_consuming_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            corpus_root = tmp_path / "overlapping_bundles"
+            t0 = "2026-09-11T10:00:00Z"
+            t1 = "2026-09-11T10:01:00Z"
+            t2 = "2026-09-11T10:02:00Z"
+
+            def _write_bundle(bdir: Path, records: list[dict], latents: dict[str, dict]) -> None:
+                (bdir / "samples").mkdir(parents=True)
+                for fname, tensors in latents.items():
+                    save_file(tensors, str(bdir / "samples" / fname))
+                (bdir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": bdir.name, "title": bdir.name, "sequence": "dup_seq", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            v_lat = {"video": torch.randn(1, 24, 17, 16, 24)}
+            # Bundle A has an audio-only broken record for t1 (index 0) and a valid primary for t1 (index 1) + archived parent t0.
+            _write_bundle(
+                corpus_root / "bundle_a",
+                [
+                    {
+                        "sample_id": "active_0000_no_video",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/no_video.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001_a",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/active_0001_a.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "dup_seq",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t0,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                ],
+                {
+                    "no_video.safetensors": {"audio": torch.zeros(1, 4)},
+                    "active_0001_a.safetensors": v_lat,
+                    "take_0000_parent.safetensors": v_lat,
+                },
+            )
+            # Bundle B repeats t1 (with surrounding whitespace) and adds active_0002_cont carrying from t0.
+            _write_bundle(
+                corpus_root / "bundle_b",
+                [
+                    {
+                        "sample_id": "active_0001_b_dup",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": f"{t1}  ",
+                        "files": {"latent": "samples/active_0001_b_dup.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t2,
+                        "carried_from": t0,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+                {
+                    "active_0001_b_dup.safetensors": v_lat,
+                    "active_0002_cont.safetensors": v_lat,
+                },
+            )
+
+            bundle = train_ds.build_dataset_bundle(corpus_root, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001_a", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_comfyui_lora_key_formatting_and_validation(self) -> None:
@@ -2050,7 +2323,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 "sha256": artifact_sha,
                 "invariants_passed": True,
                 "passed": True,
-                "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+                "manifest_metrics": {
+                    "val_rf_velocity_mse_before": 7.50,
+                    "val_rf_velocity_mse_after": 7.04,
+                },
             }
 
             bad_reports = [
@@ -2277,7 +2553,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(
                 cal_entry["compatible_nodes"],
-                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline"],
+                ["H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline", "H3C_LearnedContinuity"],
             )
 
             lora_entry = train_pkg.package_artifact(
@@ -2291,7 +2567,7 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             )
             self.assertEqual(
                 lora_entry["compatible_nodes"],
-                ["H3C_ContinuationModel", "H3C_ClipLoraRouter"],
+                ["H3C_ContinuationModel", "H3C_ClipLoraRouter", "H3C_LearnedContinuity"],
             )
 
             # Verify drift detection across compatible_nodes, kind, storage, comfyui_loader, and base_checkpoints
@@ -2351,7 +2627,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             "sha256": artifact_sha,
             "invariants_passed": True,
             "passed": True,
-            "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+            "manifest_metrics": {
+                "val_rf_velocity_mse_before": 7.50,
+                "val_rf_velocity_mse_after": 7.04,
+            },
         }
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -2384,7 +2663,9 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             bad_envelope_cases = [
                 ("train_metrics_none_wrong_recipe", {"recipe": "wrong", "metrics": None}),
                 ("train_metrics_none_right_recipe", {"recipe": recipe.name, "metrics": None}),
-                ("train_wrong_recipe", {"recipe": "wrong", "metrics": {"val_loss": 0.1}}),
+                ("train_wrong_recipe", {"recipe": "wrong", "sha256": artifact_sha, "metrics": {"val_loss": 0.1}}),
+                ("train_missing_sha256", {"recipe": recipe.name, "metrics": {"val_loss": 0.1}}),
+                ("train_wrong_sha256", {"recipe": recipe.name, "sha256": "0" * 64, "metrics": {"val_loss": 0.1}}),
                 (
                     "hybrid_passed_and_metrics",
                     {
@@ -2427,10 +2708,17 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 root=REPO_ROOT,
                 require_metrics=True,
             )
-            self.assertEqual(entry_ok["metrics"], {"val_rf_velocity_mse_after": 7.04})
+            self.assertEqual(
+                entry_ok["metrics"],
+                {"val_rf_velocity_mse_before": 7.50, "val_rf_velocity_mse_after": 7.04},
+            )
 
             # Valid train.py results JSON passes
-            train_results = {"recipe": recipe.name, "metrics": {"val_rf_velocity_mse_after": 6.8}}
+            train_results = {
+                "recipe": recipe.name,
+                "sha256": artifact_sha,
+                "metrics": {"val_rf_velocity_mse_before": 7.2, "val_rf_velocity_mse_after": 6.8},
+            }
             entry_train = train_pkg.package_artifact(
                 recipe,
                 artifact,
@@ -2439,7 +2727,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 root=REPO_ROOT,
                 require_metrics=True,
             )
-            self.assertEqual(entry_train["metrics"], {"val_rf_velocity_mse_after": 6.8})
+            self.assertEqual(
+                entry_train["metrics"],
+                {"val_rf_velocity_mse_before": 7.2, "val_rf_velocity_mse_after": 6.8},
+            )
 
     def test_verify_and_package_path_traversal_case_manifest_and_external_dir(self) -> None:
         base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -2649,6 +2940,214 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 lc.load_seam_transition_adapter(use_cache=False, verify_hash=True)
             with self.assertRaises(ValueError):
                 lc.load_seam_continuity_lora_tensors(use_cache=False, verify_hash=True)
+
+    def test_default_bundled_loaders_verify_hash_cache_and_allow_custom_paths(self) -> None:
+        import hashlib
+        import shutil
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(MANIFEST_PATH, w_dir / "manifest.json")
+            bundled_files = {
+                "vae_calibrator": (lc.VAE_CALIBRATOR_FILENAME, lc.load_vae_roundtrip_calibrator),
+                "seam_adapter": (lc.SEAM_ADAPTER_FILENAME, lc.load_seam_transition_adapter),
+                "dit_lora": (lc.SEAM_LORA_FILENAME, lc.load_seam_continuity_lora_tensors),
+            }
+            for fname, _ in bundled_files.values():
+                shutil.copy2(WEIGHTS_DIR / fname, w_dir / fname)
+
+            manifest_data = json.loads((w_dir / "manifest.json").read_text(encoding="utf-8"))
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # 1. Default bundled loads (path=None, verify_hash omitted) verify and hit 5-tuple SHA-256 cache
+                real_sha256 = hashlib.sha256
+                with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_hash:
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    first_hash_count = spy_hash.call_count
+                    self.assertEqual(first_hash_count, 3)
+
+                    # Repeated loads of unchanged weights must hit the 5-tuple SHA-256 cache (no disk re-hash)
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    self.assertEqual(spy_hash.call_count, first_hash_count)
+
+                # 2. Explicit custom path outside manifest.json loads normally unless verify_hash=True
+                custom_cal = Path(tmp) / "custom_calibrator_checkpoint.safetensors"
+                shutil.copy2(WEIGHTS_DIR / lc.VAE_CALIBRATOR_FILENAME, custom_cal)
+                proj, cal = lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False)
+                self.assertIsNotNone(proj)
+                self.assertIsNotNone(cal)
+                with self.assertRaises(ValueError):
+                    lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False, verify_hash=True)
+
+                # 3. Corrupted bundled weight (same-size atomic replace preserving st_mtime_ns) fails fast by default
+                for fname, loader in bundled_files.values():
+                    fp = w_dir / fname
+                    orig_bytes = fp.read_bytes()
+                    orig_st = os.stat(fp)
+                    corrupted = bytearray(orig_bytes)
+                    corrupted[-1] ^= 0xFF
+                    tmp_fp = w_dir / f"{fname}.tmp"
+                    tmp_fp.write_bytes(bytes(corrupted))
+                    self.assertEqual(os.path.getsize(tmp_fp), orig_st.st_size)
+                    os.utime(tmp_fp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+                    os.replace(tmp_fp, fp)
+
+                    expected_sha = manifest_data["artifacts"][fname]["sha256"]
+                    actual_sha = hashlib.sha256(bytes(corrupted)).hexdigest()
+                    with self.assertRaises(ValueError) as ctx:
+                        loader(use_cache=True)
+                    msg = str(ctx.exception)
+                    self.assertIn(expected_sha, msg)
+                    self.assertIn(actual_sha, msg)
+
+    def test_manifest_version_bump_syncs_loaders_resolution_and_run_record(self) -> None:
+        import shutil
+        from h3_continuity import continuity_resolution, run_record, weights_manifest
+        from h3_continuity import learned_continuity as lc
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            manifest_data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            v1_to_v2 = {
+                lc.VAE_CALIBRATOR_FILENAME: "h3_vae_roundtrip_calibrator_v2.safetensors",
+                lc.SEAM_ADAPTER_FILENAME: "h3_seam_transition_adapter_v2.safetensors",
+                lc.SEAM_LORA_FILENAME: "h3_seam_continuity_lora_v2.safetensors",
+            }
+            new_artifacts: dict[str, Any] = {}
+            for old_name, entry in manifest_data["artifacts"].items():
+                if old_name in v1_to_v2:
+                    new_name = v1_to_v2[old_name]
+                    shutil.copy2(WEIGHTS_DIR / old_name, w_dir / new_name)
+                    updated = dict(entry)
+                    updated["filename"] = new_name
+                    updated["version"] = "v2"
+                    new_artifacts[new_name] = updated
+                else:
+                    new_artifacts[old_name] = entry
+            manifest_data["artifacts"] = new_artifacts
+            (w_dir / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # All 3 runtime loaders resolve and verify the v2 files
+                lc.load_vae_roundtrip_calibrator(use_cache=False)
+                lc.load_seam_transition_adapter(use_cache=False)
+                lc.load_seam_continuity_lora_tensors(use_cache=False)
+
+                # continuity_resolution resolves the exact same v2 filenames and paths
+                bw_lora = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuationModel",
+                    {"seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    continues=True,
+                )
+                bw_adapter = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuityProtection",
+                    {"enabled": True, "seam_adapter_strength": 0.4},
+                    continues=True,
+                )
+                bw_cal = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContextAVDecode",
+                    {"vae_calibrator_strength": 0.7},
+                    continues=False,
+                )
+                self.assertEqual(bw_lora[0].name, v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_lora[0].path, w_dir / v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_adapter[0].name, v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_adapter[0].path, w_dir / v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_cal[0].name, v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+                self.assertEqual(bw_cal[0].path, w_dir / v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+
+                # run_record.generation records the exact same v2 filenames and fingerprints
+                prompt = {
+                    "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "cont": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["m", 0], "seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    },
+                    "prot": {
+                        "class_type": "H3C_ContinuityProtection",
+                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.4},
+                    },
+                    "dec": {
+                        "class_type": "H3C_ContextAVDecode",
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.7},
+                    },
+                }
+                fingerprinted_paths: list[Path] = []
+
+                def _fake_fp(path: Path) -> str:
+                    fingerprinted_paths.append(Path(path))
+                    return f"fp:{Path(path).name}"
+
+                with mock.patch.object(run_record, "_weight_fingerprint_for_path", side_effect=_fake_fp):
+                    gen = run_record.generation(prompt, "dec", continues=True, protection_active=True)
+                self.assertEqual(gen["loras"][0]["name"], v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(
+                    [item["name"] for item in gen["bundled_weights"]],
+                    [v1_to_v2[lc.SEAM_ADAPTER_FILENAME], v1_to_v2[lc.VAE_CALIBRATOR_FILENAME]],
+                )
+                for new_name in v1_to_v2.values():
+                    self.assertIn(new_name, gen["fingerprints"])
+                    self.assertIn(w_dir / new_name, fingerprinted_paths)
+
+    def test_should_verify_weight_hash_and_manifest_filename_edge_cases(self) -> None:
+        import hashlib
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            weight_path = w_dir / "aliased_weight.safetensors"
+            payload = b"aliased-bundled-bytes"
+            weight_path.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+
+            # 1. Manifest key differs from entry["filename"] and storage is omitted/empty
+            alt_manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "logical_key": {
+                        "filename": "aliased_weight.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "",
+                        "sha256": digest,
+                    }
+                },
+            }
+            (w_dir / "custom_manifest.json").write_text(json.dumps(alt_manifest), encoding="utf-8")
+
+            with (
+                mock.patch.object(lc, "WEIGHTS_DIR", w_dir),
+                mock.patch.object(lc, "MANIFEST_FILENAME", "custom_manifest.json"),
+            ):
+                loaded = lc.load_weights_manifest()
+                self.assertIn("logical_key", loaded["artifacts"])
+                self.assertTrue(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
+                lc._verify_weight_sha256(weight_path, entry=None)
+
+                # 2. Corrupt manifest JSON returns False from _should_verify_weight_hash instead of raising ValueError
+                (w_dir / "custom_manifest.json").write_text("{not-valid-json", encoding="utf-8")
+                weights_manifest.clear_caches()
+                self.assertFalse(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
 
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
@@ -3666,6 +4165,9 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
             out_dir = Path(tmp) / "cli_out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "adapter.safetensors").write_bytes(b"mock-adapter")
+            (out_dir / "lora.safetensors").write_bytes(b"mock-lora")
             with mock.patch.object(
                 train_mod,
                 "train_seam_adapter",
@@ -3741,7 +4243,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "seam_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal.assert_called_once_with(path=custom_cal)
+                spy_cal.assert_called_once_with(path=custom_cal, use_cache=False)
 
             # 3) Verify train_dit_lora calls load_vae_roundtrip_calibrator(path=custom_cal)
             class _TinyAttn(torch.nn.Module):
@@ -3814,7 +4316,196 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "dit_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal_dit.assert_called_once_with(path=custom_cal)
+                spy_cal_dit.assert_called_once_with(path=custom_cal, use_cache=False)
+
+    def test_training_loops_use_isolated_frozen_projector_without_mutating_cpu_cache(self) -> None:
+        from h3_continuity import learned_continuity as lc
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # Pre-populate the shared CPU calibrator singleton cache.
+        cached_proj, cached_cal = lc.load_vae_roundtrip_calibrator()
+        self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[1], cached_cal)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 1) Direct helper check: moving isolated projector to a non-CPU device ('meta')
+        #    must leave _CACHED_CALIBRATOR_PAIR strictly on CPU and freeze all parameters.
+        meta_proj = train_mod._load_frozen_projector(None, torch.device("meta"))
+        self.assertIsNot(meta_proj, cached_proj)
+        self.assertFalse(meta_proj.training)
+        meta_params = list(meta_proj.parameters())
+        self.assertGreater(len(meta_params), 0)
+        for p in meta_params:
+            self.assertEqual(p.device, torch.device("meta"))
+            self.assertFalse(p.requires_grad)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 2) Verify train_seam_adapter(calibrator_path=None) uses an isolated frozen projector,
+        #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
+            base_seam = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            fast_seam = train_cfg.TrainingRecipe(
+                schema_version=base_seam.schema_version,
+                name=base_seam.name,
+                description=base_seam.description,
+                kind=base_seam.kind,
+                artifact=dict(base_seam.artifact),
+                base_checkpoints=dict(base_seam.base_checkpoints),
+                dataset=dict(base_seam.dataset),
+                runtime=dict(base_seam.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={"steps": 2, "batch_size": 1},
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan_seam = train_cfg.resolve_runtime_plan(fast_seam, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_seam_projectors: list[torch.nn.Module] = []
+            orig_helper = train_mod._load_frozen_projector
+
+            def _capture_seam_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_seam_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_seam_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                train_mod.train_seam_adapter(
+                    fast_seam,
+                    plan_seam,
+                    ds_path,
+                    Path(tmp) / "seam_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_seam_projectors), 1)
+            seam_proj = captured_seam_projectors[0]
+            self.assertIsNot(seam_proj, cached_proj)
+            self.assertFalse(seam_proj.training)
+            seam_proj_params = list(seam_proj.parameters())
+            self.assertGreater(len(seam_proj_params), 0)
+            for p in seam_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 3) Verify train_dit_lora(calibrator_path=None) uses an isolated frozen projector,
+            #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+            class _TinyAttn(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.qkv_proj = torch.nn.Linear(24, 24)
+                    self.out_proj = torch.nn.Linear(24, 24)
+
+            class _TinyBlock(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.attn = _TinyAttn()
+
+            class _TinyDiT(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.blocks = torch.nn.ModuleList([_TinyBlock()])
+                    self.grad_from_block = 0
+                    self.use_checkpointing = False
+
+                def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                    x = z_noisy.permute(0, 2, 3, 4, 1)
+                    x = self.blocks[0].attn.out_proj(self.blocks[0].attn.qkv_proj(x))
+                    return x.permute(0, 4, 1, 2, 3)
+
+            dit_recipe = train_cfg.TrainingRecipe(
+                schema_version=1,
+                name="tiny_lora_proj_freeze",
+                description="tiny test lora for projector freeze",
+                kind="dit_lora",
+                artifact={"filename": "tiny_lora_proj_freeze.safetensors", "storage": "external"},
+                base_checkpoints={"dit": "org/repo:dit.safetensors", "vae": "org/repo:vae.safetensors"},
+                dataset={},
+                runtime={"precision": "fp32"},
+                model={
+                    "lora_rank": 2,
+                    "lora_alpha": 2.0,
+                    "target_blocks": [0],
+                    "target_projections": ["qkv_proj", "out_proj"],
+                },
+                training={"steps": 2, "steps_16gb": 2, "ctx_tokens": [7], "photometric_loss_weight": 0.5},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 1, "max_eval_windows_16gb": 1},
+            )
+            plan_dit = train_cfg.resolve_runtime_plan(dit_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            ds_dit = Path(tmp) / "ds_dit.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "tr", "split": "train", "video": torch.randn(1, 24, 12, 12, 12)},
+                        {"seq": "te", "split": "test", "video": torch.randn(1, 24, 12, 12, 12)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_dit),
+            )
+            captured_dit_projectors: list[torch.nn.Module] = []
+
+            def _capture_dit_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_dit_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_dit_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/dit.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    return_value=_TinyDiT(),
+                ),
+            ):
+                train_mod.train_dit_lora(
+                    dit_recipe,
+                    plan_dit,
+                    ds_dit,
+                    Path(tmp) / "dit_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_dit_projectors), 1)
+            dit_proj = captured_dit_projectors[0]
+            self.assertIsNot(dit_proj, cached_proj)
+            self.assertFalse(dit_proj.training)
+            dit_proj_params = list(dit_proj.parameters())
+            self.assertGreater(len(dit_proj_params), 0)
+            for p in dit_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 4) Verify autograd still flows through frozen projector.project_srgb01 into upstream inputs
+            #    while projector parameters keep grad=None.
+            z_in = torch.randn(1, 24, 4, 4, 4, requires_grad=True)
+            rgb_out = dit_proj.project_srgb01(z_in, abs_offset=0, linear_only=True)
+            rgb_out.sum().backward()
+            self.assertIsNotNone(z_in.grad)
+            self.assertGreater(float(z_in.grad.abs().sum().item()), 0.0)
+            for p in dit_proj.parameters():
+                self.assertIsNone(p.grad)
 
     def test_evaluate_cli_cpu_default_and_optional_dataset_mode(self) -> None:
         from tools.training import h3_standalone_models
@@ -4896,8 +5587,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(gpu16_dit.eval_calls, 2)
 
     def test_evaluate_artifact_on_dataset_delegates_and_cli_forwards_runtime_overrides(self) -> None:
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
         fake_dataset_report = {
+            "recipe": "seam_continuity_lora",
             "kind": "dit_lora",
+            "sha256": train_pkg.sha256_file(artifact_path),
             "dataset": "/tmp/ds.pt",
             "summary": {
                 "val_rf_velocity_mse_before": 0.42,
@@ -4924,8 +5618,15 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             dit_checkpoint="/tmp/dit.safetensors",
         )
 
-        # Verify package.extract_metrics_payload & package_artifact unwrap evaluate_artifact_on_dataset reports cleanly
-        unwrapped = train_pkg.extract_metrics_payload(out)
+        # Verify package.extract_metrics_payload rejects non-finite standalone reports and unwraps finite ones cleanly
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            train_pkg.extract_metrics_payload(out)
+
+        finite_out = {
+            **out,
+            "summary": {k: v for k, v in out["summary"].items() if k != "bad_nan"},
+        }
+        unwrapped = train_pkg.extract_metrics_payload(finite_out)
         self.assertEqual(
             unwrapped,
             {
@@ -4941,7 +5642,7 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
                 manifest_path=tmp_dir / "manifest.json",
                 weights_dir=tmp_dir / "weights",
-                metrics=out,
+                metrics=finite_out,
                 require_metrics=True,
             )
             self.assertEqual(entry["metrics"], unwrapped)
@@ -5543,11 +6244,199 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 },
                 str(fallback_pt),
             )
-            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            fb_latents, fb_pairs, fb_summary = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
             self.assertEqual(len(fb_latents), 1)
             self.assertEqual(len(fb_pairs), 1)
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
+            self.assertIs(fb_summary["used_train_clips_fallback"], False)
+            self.assertIs(fb_summary["used_train_pairs_fallback"], True)
+
+    def test_evaluate_seam_adapter_excludes_noguide_train_pairs_and_tracks_pair_fallback(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(123)
+        test_latents = [torch.randn(1, 24, 15, 4, 4)]
+        test_pair = {
+            "seq": "heldout_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        noguide_train_pair = {
+            "seq": "seq_noguide_train",
+            "split": "train",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+
+        # 1) When held-out test pairs exist, train pairs containing "noguide" must NOT be evaluated.
+        details_heldout: dict = {}
+        vae_heldout = _MockVideoVAE()
+        metrics_heldout = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_heldout,
+            test_latents,
+            [test_pair, noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_heldout,
+        )
+        self.assertEqual(details_heldout["real_pairs_evaluated"], 1)
+        self.assertIs(details_heldout["used_train_pair_fallback"], False)
+        # 1 clip * 3 decodes + 1 real pair * 2 decodes = 5 decode_01 calls
+        self.assertEqual(vae_heldout.decode_calls, 5)
+        self.assertIsNotNone(metrics_heldout["real_pairs_seam_pop_ratio_after"])
+
+        # 2) When only non-test pairs exist, fallback evaluates them and records used_train_pair_fallback=True.
+        details_fallback: dict = {}
+        vae_fallback = _MockVideoVAE()
+        metrics_fallback = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_fallback,
+            test_latents,
+            [noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_fallback,
+        )
+        self.assertEqual(details_fallback["real_pairs_evaluated"], 1)
+        self.assertIs(details_fallback["used_train_pair_fallback"], True)
+        self.assertIsNotNone(metrics_fallback["real_pairs_seam_pop_ratio_after"])
+
+        # 3) When cont_pairs is empty, real-pair metrics stay None and used_train_pair_fallback stays False.
+        details_empty: dict = {}
+        metrics_empty = train_eval.evaluate_seam_adapter(
+            adapter,
+            _MockVideoVAE(),
+            test_latents,
+            [],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_empty,
+        )
+        self.assertEqual(details_empty["real_pairs_evaluated"], 0)
+        self.assertIs(details_empty["used_train_pair_fallback"], False)
+        for real_key in (
+            "real_pairs_seam_pop_ratio_before",
+            "real_pairs_seam_pop_ratio_after",
+            "real_pairs_luma_step_u8_before",
+            "real_pairs_luma_step_u8_after",
+        ):
+            self.assertIsNone(metrics_empty[real_key])
+
+    def test_calibrator_and_seam_dataset_evaluators_report_used_train_split_fallback(self) -> None:
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        cpu_plan_cal = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        cpu_plan_seam = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+
+        torch.manual_seed(77)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Held-out bundle: both test_clips and lineage-verified test_pairs exist -> False for both
+            heldout_pt = tmp_dir / "heldout.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(heldout_pt),
+            )
+            cal_heldout = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, heldout_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_heldout = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, heldout_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_heldout["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_heldout["evaluation_config"]["used_train_split_fallback"], False)
+
+            # 2) Train-only fallback bundle: no test_clips or test_pairs -> True for both
+            train_only_pt = tmp_dir / "train_only.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(train_only_pt),
+            )
+            cal_train_only = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, train_only_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_train_only = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, train_only_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_train_only["evaluation_config"]["used_train_split_fallback"], True)
+            self.assertIs(seam_train_only["evaluation_config"]["used_train_split_fallback"], True)
+
+            # 3) Partial fallback bundle: test_clips exist, but test_pairs has no lineage-verified entries
+            #    while train_pairs does -> False for calibrator (clips only), True for seam adapter.
+            pair_fallback_pt = tmp_dir / "pair_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(pair_fallback_pt),
+            )
+            cal_pair_fb = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, pair_fallback_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_pair_fb = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, pair_fallback_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_pair_fb["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_pair_fb["evaluation_config"]["used_train_split_fallback"], True)
 
     def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
         from safetensors import safe_open
@@ -6186,6 +7075,9 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertTrue(best_ckpt.is_file())
             self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
             res_best = json.loads((out_best / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(mock_pkg_best.call_args.kwargs["metrics"], res_best)
+            self.assertEqual(res_best["recipe"], "seam_continuity_lora")
+            self.assertEqual(res_best["sha256"], train_pkg.sha256_file(exported_path))
             self.assertEqual(res_best["selected_best_step"], 2)
             self.assertEqual(res_best["checkpoints"]["exported_source"], "best")
             self.assertTrue(res_best["regression_gate"]["passed"])
@@ -6289,17 +7181,25 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 (prune_dir / f"step_{s:04d}.state.pt").write_bytes(b"s")
             (prune_dir / "step_0099.safetensors").write_bytes(b"orphan")
             (prune_dir / "best.safetensors").write_bytes(b"best")
+            (prune_dir / "best_step_0008.safetensors").write_bytes(b"best8")
+            (prune_dir / "best_step_0016.safetensors").write_bytes(b"best16")
+            (prune_dir / "best_step_0099.safetensors").write_bytes(b"future_best")
 
-            kept = train_mod._prune_step_checkpoints(prune_dir, keep_recent=2, current_step=16)
+            kept = train_mod._prune_step_checkpoints(
+                prune_dir, keep_recent=2, current_step=16, committed_best_step=16
+            )
             self.assertEqual(kept, [8, 16])
             self.assertFalse((prune_dir / "step_0048.safetensors").exists())
             self.assertFalse((prune_dir / "step_0064.state.pt").exists())
             self.assertFalse((prune_dir / "step_0099.safetensors").exists())
+            self.assertFalse((prune_dir / "best_step_0008.safetensors").exists())
+            self.assertFalse((prune_dir / "best_step_0099.safetensors").exists())
             self.assertTrue((prune_dir / "step_0008.safetensors").is_file())
             self.assertTrue((prune_dir / "step_0016.state.pt").is_file())
             self.assertTrue((prune_dir / "best.safetensors").is_file())
+            self.assertTrue((prune_dir / "best_step_0016.safetensors").is_file())
 
-            # 2) Fresh re-run in an existing output_dir clears stale step_0048/0064/best.safetensors/latest.json
+            # 2) Fresh re-run in an existing output_dir clears stale step_0048/0064/best.safetensors/best_step_*/latest.json
             ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
             recipe = self._make_fast_dit_recipe(steps=2, checkpoint_every=1, eval_every=2)
             plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
@@ -6313,6 +7213,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 (ckpt_dir / f"step_{s:04d}.state.pt").write_bytes(b"stale_s")
             (ckpt_dir / "step_0099.safetensors").write_bytes(b"orphan")
             (ckpt_dir / "best.safetensors").write_bytes(b"stale_best")
+            (ckpt_dir / "best_step_0048.safetensors").write_bytes(b"stale_best_step")
             (ckpt_dir / "latest.json").write_text('{"step": 64}\n', encoding="utf-8")
 
             orig_check = train_mod._check_dit_lora_regression
@@ -6346,6 +7247,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertIsNone(summary["best_step"])
             self.assertIsNone(summary["best_checkpoint"])
             self.assertFalse((ckpt_dir / "best.safetensors").exists())
+            self.assertFalse((ckpt_dir / "best_step_0048.safetensors").exists())
             self.assertFalse((ckpt_dir / "step_0048.safetensors").exists())
             self.assertFalse((ckpt_dir / "step_0064.safetensors").exists())
             latest_meta = json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))
@@ -6594,9 +7496,13 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Cannot resume checkpoint at step 2"):
                     train_mod.train_dit_lora(recipe_1, plan, ds_path, dir_a, resume="latest")
 
-            # 4) Mismatched best.safetensors metadata clears restored best_step and removes stale file
+            # 4) Mismatched best checkpoint metadata clears restored best_step and removes stale file
             dir_c = tmp_dir / "dir_c"
+            src_best_step = dir_a / "checkpoints" / "best_step_0002.safetensors"
             save_file({"dummy": torch.zeros(1)}, str(src_best), metadata={"recipe": "wrong_recipe", "best_step": "2"})
+            save_file(
+                {"dummy": torch.zeros(1)}, str(src_best_step), metadata={"recipe": "wrong_recipe", "best_step": "2"}
+            )
             with (
                 contextlib.redirect_stderr(io.StringIO()),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
@@ -6621,7 +7527,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertEqual(metrics_c["_checkpoint_summary"]["exported_source"], "final")
             self.assertFalse((dir_c / "checkpoints" / "best.safetensors").exists())
 
-            # 5) Changed eval geometry on resume discards prior best_step/best_metrics
+            # 5) Changed eval geometry on resume discards prior best_step/best_metrics and clears eval_history
             dir_d = tmp_dir / "dir_d"
             recipe_geom = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
             recipe_geom.evaluation["eval_sigmas"] = [0.25, 0.75]
@@ -6646,6 +7552,309 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 )
             self.assertIsNone(metrics_d["_checkpoint_summary"]["best_step"])
             self.assertEqual(metrics_d["_checkpoint_summary"]["exported_source"], "final")
+            self.assertEqual(
+                [e["step"] for e in metrics_d["_checkpoint_summary"]["eval_history"]],
+                [4],
+            )
+
+    def test_preemption_between_new_best_and_checkpoint_recovers_committed_best_and_prunes_obsolete(self) -> None:
+        import contextlib
+        import io
+        from safetensors import safe_open
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=1)
+            plan = train_cfg.resolve_runtime_plan(recipe_4, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_4.model["target_blocks"]]
+            orig_check = train_mod._check_dit_lora_regression
+
+            # 1) Step 2 commits best_step=2; step 3 writes a new better best_step_0003 and overwrites best.safetensors,
+            #    then preempts before step 4 checkpoint.
+            out_preempt = tmp_dir / "preempt_out"
+            eval_calls = {"n": 0}
+            orig_atomic_copy = train_mod._atomic_copy_file
+
+            def _scripted_preempt_check(b, a):
+                eval_calls["n"] += 1
+                if eval_calls["n"] == 1:
+                    # Step 1: regress (no best yet)
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = float(b[k]) + 0.5
+                elif eval_calls["n"] == 2:
+                    # Step 2: improve (commits best_step=2 at step 2 checkpoint)
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = max(0.0, float(b[k]) - 0.1)
+                elif eval_calls["n"] == 3:
+                    # Step 3: improve further -> writes best_step_0003 and overwrites best.safetensors
+                    for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                        a[k] = max(0.0, float(b[k]) - 0.2)
+                return orig_check(b, a)
+
+            def _crash_after_step3_best_copy(src: Path, dst: Path) -> None:
+                orig_atomic_copy(src, dst)
+                if src.name == "best_step_0003.safetensors" and dst.name == "best.safetensors":
+                    raise RuntimeError("simulated preemption after step 3 best snapshot")
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_scripted_preempt_check),
+                mock.patch.object(train_mod, "_atomic_copy_file", side_effect=_crash_after_step3_best_copy),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated preemption after step 3"):
+                    train_mod.train_dit_lora(
+                        recipe_4, plan, ds_path, out_preempt, checkpoint_every=2, eval_every=1
+                    )
+
+            ckpt_dir = out_preempt / "checkpoints"
+            best2_path = ckpt_dir / "best_step_0002.safetensors"
+            best3_path = ckpt_dir / "best_step_0003.safetensors"
+            best_path = ckpt_dir / "best.safetensors"
+            self.assertTrue(best2_path.is_file())
+            self.assertTrue(best3_path.is_file())
+            self.assertTrue(best_path.is_file())
+            with safe_open(str(best_path), framework="pt", device="cpu") as fh:
+                self.assertEqual((fh.metadata() or {}).get("best_step"), "3")
+            step2_best_bytes = best2_path.read_bytes()
+
+            # Resume from latest (step 2) while steps 3..4 regress -> recovers step 2 best and removes uncommitted step 3
+            def _regress_all(b, a):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = float(b[k]) + 0.5
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                res_out, res_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, out_preempt, checkpoint_every=2, eval_every=1, resume="latest"
+                )
+
+            self.assertEqual(res_metrics["_checkpoint_summary"]["best_step"], 2)
+            self.assertEqual(res_metrics["_checkpoint_summary"]["exported_source"], "best")
+            self.assertTrue(best2_path.is_file())
+            self.assertFalse(best3_path.exists())
+            self.assertEqual(best_path.read_bytes(), step2_best_bytes)
+            self.assertEqual(res_out.read_bytes(), step2_best_bytes)
+
+            # 2) Committing a newer best at step 4 prunes obsolete best_step_0002.safetensors
+            out_prune = tmp_dir / "prune_best_out"
+            prune_eval_calls = {"n": 0}
+
+            def _improve_each_eval(b, a):
+                prune_eval_calls["n"] += 1
+                delta = 0.05 * prune_eval_calls["n"]
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = max(0.0, float(b[k]) - delta)
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_improve_each_eval),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, prune_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, out_prune, checkpoint_every=2, eval_every=2
+                )
+
+            self.assertEqual(prune_metrics["_checkpoint_summary"]["best_step"], 4)
+            self.assertFalse((out_prune / "checkpoints" / "best_step_0002.safetensors").exists())
+            self.assertTrue((out_prune / "checkpoints" / "best_step_0004.safetensors").is_file())
+
+            # 3) Legacy checkpoint directory (only best.safetensors, no best_step_0002.safetensors) remains resumable
+            legacy_dir = tmp_dir / "legacy_out"
+            shutil.copytree(out_preempt / "checkpoints", legacy_dir / "checkpoints")
+            (legacy_dir / "checkpoints" / "best_step_0002.safetensors").unlink()
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                legacy_out, legacy_metrics = train_mod.train_dit_lora(
+                    recipe_4,
+                    plan,
+                    ds_path,
+                    legacy_dir,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume=str(legacy_dir / "checkpoints" / "step_0002.state.pt"),
+                )
+            self.assertEqual(legacy_metrics["_checkpoint_summary"]["best_step"], 2)
+            self.assertEqual(legacy_metrics["_checkpoint_summary"]["exported_source"], "best")
+            self.assertEqual(legacy_out.read_bytes(), step2_best_bytes)
+
+            # 4) Resuming with ckpt_best_step=None cleans up future uncommitted best_step_*.safetensors without failing
+            none_best_dir = tmp_dir / "none_best_out"
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, none_best_dir, checkpoint_every=2, eval_every=2)
+            future_uncommitted = none_best_dir / "checkpoints" / "best_step_0003.safetensors"
+            future_uncommitted.write_bytes(b"uncommitted_future_best")
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, none_best_metrics = train_mod.train_dit_lora(
+                    recipe_4, plan, ds_path, none_best_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertIsNone(none_best_metrics["_checkpoint_summary"]["best_step"])
+            self.assertFalse(future_uncommitted.exists())
+
+    def test_resume_eval_geometry_change_clears_incompatible_eval_history(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            out_dir = tmp_dir / "geom_out"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m1 = train_mod.train_dit_lora(recipe_2, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
+            self.assertEqual([e["step"] for e in m1["_checkpoint_summary"]["eval_history"]], [2])
+
+            recipe_4_new_geom = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_4_new_geom.evaluation["eval_sigmas"] = [0.25, 0.75]
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, m2 = train_mod.train_dit_lora(
+                    recipe_4_new_geom, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                )
+            self.assertEqual([e["step"] for e in m2["_checkpoint_summary"]["eval_history"]], [4])
+
+    def test_checkpoint_load_and_resume_reject_lora_alpha_mismatch(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            recipe = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+            target_projs = [str(p) for p in recipe.model["target_projections"]]
+            rank = int(recipe.model["lora_rank"])
+            alpha = float(recipe.model.get("lora_alpha", rank))
+
+            # 1) Direct _load_dit_lora_checkpoint rejects mismatched lora_alpha
+            weights_path = tmp_dir / "step_0002.safetensors"
+            state_path = tmp_dir / "step_0002.state.pt"
+            modules = {
+                (b, p): (torch.randn(rank, 24), torch.randn(24, rank), alpha)
+                for b in target_blocks
+                for p in target_projs
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules, dtype="float32"), str(weights_path))
+            torch.save(
+                {
+                    "format": "h3_dit_lora_checkpoint_v1",
+                    "recipe_name": recipe.name,
+                    "target_blocks": target_blocks,
+                    "target_projections": target_projs,
+                    "lora_rank": rank,
+                    "lora_alpha": alpha * 2.0,
+                },
+                str(state_path),
+            )
+            with self.assertRaisesRegex(ValueError, "lora_alpha mismatch"):
+                train_mod._load_dit_lora_checkpoint(
+                    weights_path,
+                    state_path,
+                    recipe=recipe,
+                    target_blocks=target_blocks,
+                    target_projs=target_projs,
+                    rank=rank,
+                    alpha=alpha,
+                )
+
+            # 2) End-to-end resume rejects a checkpoint saved with a different lora_alpha
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            out_dir = tmp_dir / "alpha_out"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2)
+
+            recipe_diff_alpha = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_diff_alpha.model["lora_alpha"] = alpha * 2.0
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "lora_alpha mismatch"):
+                    train_mod.train_dit_lora(
+                        recipe_diff_alpha, plan, ds_path, out_dir, checkpoint_every=2, eval_every=2, resume="latest"
+                    )
 
     def test_empty_validation_split_fails_gate_with_explicit_reason(self) -> None:
         import contextlib
@@ -6758,17 +7967,51 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                     expected_recipe="seam_continuity_lora",
                 )
 
-        # Passed, overridden, unchecked, and legacy (no regression_gate key) payloads succeed
-        for ok_payload in (
+        # Passed (improved), overridden (regressed), unchecked (non-LoRA), and legacy (improved, no regression_gate key) succeed
+        improved_metrics = {"val_rf_velocity_mse_before": 0.5, "val_rf_velocity_mse_after": 0.4}
+        non_lora_metrics = {"val_loss": 0.2}
+        for ok_payload, expected in (
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": improved_metrics,
+                    "regression_gate": {"checked": True, "passed": True, "overridden": False, "reasons": []},
+                },
+                improved_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": base_metrics,
+                    "regression_gate": {"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
+                },
+                base_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": non_lora_metrics,
+                    "regression_gate": {"checked": False, "passed": True, "overridden": False, "reasons": []},
+                },
+                non_lora_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": improved_metrics,
+                },
+                improved_metrics,
+            ),
+        ):
+            extracted = train_pkg.extract_metrics_payload(ok_payload, expected_recipe="seam_continuity_lora")
+            self.assertEqual(extracted, expected)
+
+        # Forged passed/unchecked or legacy train results with regressed metrics fail closed on recomputation
+        for regressed_bypass in (
             {
                 "recipe": "seam_continuity_lora",
                 "metrics": base_metrics,
                 "regression_gate": {"checked": True, "passed": True, "overridden": False, "reasons": []},
-            },
-            {
-                "recipe": "seam_continuity_lora",
-                "metrics": base_metrics,
-                "regression_gate": {"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
             },
             {
                 "recipe": "seam_continuity_lora",
@@ -6780,8 +8023,8 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 "metrics": base_metrics,
             },
         ):
-            extracted = train_pkg.extract_metrics_payload(ok_payload, expected_recipe="seam_continuity_lora")
-            self.assertEqual(extracted, base_metrics)
+            with self.assertRaisesRegex(ValueError, "regression gate"):
+                train_pkg.extract_metrics_payload(regressed_bypass, expected_recipe="seam_continuity_lora")
 
         # Two-step `package --metrics-json <recipe>_results.json` fails closed on failed regression_gate
         import contextlib
@@ -6812,6 +8055,2066 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("failed regression gate", pkg_stderr.getvalue())
             self.assertFalse(manifest_path.exists())
+
+    def test_extract_metrics_payload_fail_closed_provenance_and_gate_probes(self) -> None:
+        """Reproduce and assert rejection of all three packaging provenance/gate bypass probes."""
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+
+        # Probe 1: Direct dataset summary omitting recipe/sha256 or mismatched recipe/kind/sha256
+        mismatched_seam_summary = {
+            "kind": "seam_adapter",
+            "dataset": "/tmp/ds.pt",
+            "summary": {"real_pair_boundary_delta_e76_after": 1.2},
+        }
+        with self.assertRaisesRegex(ValueError, "kind mismatch"):
+            train_pkg.extract_metrics_payload(
+                mismatched_seam_summary,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        bad_dataset_summaries = [
+            (
+                "missing_recipe_and_sha256",
+                {"kind": "dit_lora", "dataset": "/tmp/ds.pt", "summary": {"val_rf_velocity_mse_after": 0.3}},
+                "missing 'recipe'",
+            ),
+            (
+                "missing_sha256",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "missing 'sha256'",
+            ),
+            (
+                "missing_recipe",
+                {
+                    "kind": "dit_lora",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "missing 'recipe'",
+            ),
+            (
+                "mismatched_recipe",
+                {
+                    "recipe": "seam_transition_adapter",
+                    "kind": "dit_lora",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "recipe mismatch",
+            ),
+            (
+                "mismatched_kind",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "seam_adapter",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "kind mismatch",
+            ),
+            (
+                "mismatched_sha256",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "dit_lora",
+                    "sha256": "0" * 64,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "sha256 mismatch",
+            ),
+        ]
+        for label, payload, pattern in bad_dataset_summaries:
+            with self.subTest(probe="dataset_summary", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        valid_dataset_summary = {
+            "recipe": lora_recipe.name,
+            "kind": lora_recipe.kind,
+            "sha256": lora_sha.upper(),
+            "dataset": "/tmp/ds.pt",
+            "summary": {"val_rf_velocity_mse_before": 0.40, "val_rf_velocity_mse_after": 0.31},
+        }
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                valid_dataset_summary,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"val_rf_velocity_mse_before": 0.40, "val_rf_velocity_mse_after": 0.31},
+        )
+        # Non-finite values in dataset summary are rejected even when provenance matches (#591)
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            train_pkg.extract_metrics_payload(
+                {
+                    **valid_dataset_summary,
+                    "summary": {
+                        "val_rf_velocity_mse_before": 0.40,
+                        "val_rf_velocity_mse_after": 0.31,
+                        "bad_nan": float("nan"),
+                    },
+                },
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        # Probe 2: train.py results JSON missing sha256 or mismatched sha256
+        valid_train_metrics = {"val_rf_velocity_mse_before": 0.45, "val_rf_velocity_mse_after": 0.35}
+        train_missing_sha = {
+            "recipe": lora_recipe.name,
+            "metrics": dict(valid_train_metrics),
+        }
+        with self.assertRaisesRegex(ValueError, "missing 'sha256'"):
+            train_pkg.extract_metrics_payload(
+                train_missing_sha,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        train_wrong_sha = {
+            "recipe": lora_recipe.name,
+            "sha256": "f" * 64,
+            "metrics": dict(valid_train_metrics),
+        }
+        with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+            train_pkg.extract_metrics_payload(
+                train_wrong_sha,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        # Probe 3: regression_gate fails closed when checked is missing/non-bool or passed != True without checked+overridden
+        for label, bad_gate, pattern in (
+            ("missing_checked_passed_false", {"passed": False}, "'regression_gate.checked' must be a boolean"),
+            ("checked_false_passed_false", {"checked": False, "passed": False, "overridden": False}, "failed regression gate"),
+            ("checked_false_passed_none", {"checked": False, "passed": None, "overridden": False}, "failed regression gate"),
+            ("checked_false_overridden_true", {"checked": False, "passed": False, "overridden": True}, "failed regression gate"),
+            ("empty_gate_dict", {}, "'regression_gate.checked' must be a boolean"),
+            ("checked_missing_overridden_string", {"passed": False, "overridden": "true"}, "'regression_gate.checked' must be a boolean"),
+        ):
+            with self.subTest(probe="regression_gate", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": lora_recipe.name,
+                            "sha256": lora_sha,
+                            "metrics": dict(valid_train_metrics),
+                            "regression_gate": bad_gate,
+                        },
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # Explicitly overridden gate with checked=True is allowed when metrics are finite and provenance matches
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "metrics": {"val_rf_velocity_mse_before": 0.35, "val_rf_velocity_mse_after": 0.50},
+                    "regression_gate": {"checked": True, "passed": False, "overridden": True},
+                },
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"val_rf_velocity_mse_before": 0.35, "val_rf_velocity_mse_after": 0.50},
+        )
+
+        # Flat metrics dict without provenance/report keys remains supported
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {"custom_metric": 1.25},
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"custom_metric": 1.25},
+        )
+
+        # Verify package_artifact rejects all three probes end-to-end
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            for label, probe_payload in (
+                ("probe1_mismatched_dataset_summary", mismatched_seam_summary),
+                ("probe2_train_missing_sha256", train_missing_sha),
+                (
+                    "probe3_failed_gate_without_checked",
+                    {
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "metrics": dict(valid_train_metrics),
+                        "regression_gate": {"checked": False, "passed": False},
+                    },
+                ),
+            ):
+                with self.subTest(probe="package_artifact", case=label):
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            lora_recipe,
+                            lora_artifact,
+                            manifest_path=m_path,
+                            weights_dir=tmp_dir / "weights",
+                            metrics=probe_payload,
+                            root=REPO_ROOT,
+                            require_metrics=True,
+                        )
+            self.assertFalse(m_path.exists())
+
+    def test_extract_metrics_payload_blocks_flat_dict_smuggling_and_enforces_expected_kind(self) -> None:
+        """Close flat-dict smuggling bypasses, enforce expected_kind on reports/nested dataset_evaluation, and reject NaN in save_manifest."""
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+        valid_metrics = {"val_rf_velocity_mse_before": 0.45, "val_rf_velocity_mse_after": 0.31}
+
+        # 1. Train results smuggling: missing 'recipe' (with or without 'sha256' or failing regression_gate)
+        for label, payload, pattern in (
+            (
+                "train_missing_recipe_only",
+                {"sha256": lora_sha, "metrics": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "train_missing_recipe_and_sha256",
+                {"metrics": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "train_missing_recipe_with_failing_gate",
+                {
+                    "metrics": dict(valid_metrics),
+                    "regression_gate": {"checked": True, "passed": False, "overridden": False},
+                },
+                "failed regression gate",
+            ),
+            (
+                "train_missing_recipe_with_non_finite_metrics",
+                {"metrics": {**valid_metrics, "bad": float("nan")}},
+                "non-finite",
+            ),
+            (
+                "train_mismatched_kind_when_present",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "kind": "seam_adapter",
+                    "metrics": dict(valid_metrics),
+                },
+                "Training results kind mismatch",
+            ),
+        ):
+            with self.subTest(category="train_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 2. Direct dataset summary smuggling: omitted 'dataset', omitted 'kind', non-dict/missing 'summary'
+        for label, payload, pattern in (
+            (
+                "dataset_summary_missing_dataset_and_provenance",
+                {"kind": "seam_adapter", "summary": dict(valid_metrics)},
+                "kind mismatch",
+            ),
+            (
+                "dataset_summary_missing_dataset_missing_recipe",
+                {"kind": lora_recipe.kind, "summary": dict(valid_metrics)},
+                "missing 'recipe'",
+            ),
+            (
+                "dataset_summary_missing_kind",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": dict(valid_metrics),
+                },
+                "missing 'kind'",
+            ),
+            (
+                "dataset_summary_none",
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "kind": lora_recipe.kind,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": None,
+                },
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_summary_non_dict",
+                {"kind": lora_recipe.kind, "summary": "not_a_dict"},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_evaluation_config",
+                {"evaluation_config": {"used_train_split_fallback": True}},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_dataset_key",
+                {"dataset": "/tmp/ds.pt", "custom_metric": 1.0},
+                "must contain a JSON object 'summary'",
+            ),
+            (
+                "dataset_only_kind_key",
+                {"kind": "seam_adapter", "custom_metric": 1.0},
+                "must contain a JSON object 'summary'",
+            ),
+        ):
+            with self.subTest(category="dataset_summary_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 3. Flat-metrics fallback: reject stray envelope/gate keys and non-finite floats
+        for label, payload, pattern in (
+            (
+                "flat_stray_regression_gate",
+                {"custom_metric": 1.0, "regression_gate": {"checked": True, "passed": False}},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_stray_recipe",
+                {"custom_metric": 1.0, "recipe": lora_recipe.name},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_stray_sha256",
+                {"custom_metric": 1.0, "sha256": lora_sha},
+                "Unexpected provenance/envelope key",
+            ),
+            (
+                "flat_nan",
+                {"custom_metric": float("nan")},
+                "non-finite",
+            ),
+            (
+                "flat_inf",
+                {"custom_metric": float("inf")},
+                "non-finite",
+            ),
+            (
+                "flat_nested_neg_inf",
+                {"nested": [1.0, float("-inf")]},
+                "non-finite",
+            ),
+        ):
+            with self.subTest(category="flat_metrics_smuggling", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 4. expected_kind on evaluation reports and nested dataset_evaluation provenance + regression_gate
+        base_eval_report = {
+            "recipe": lora_recipe.name,
+            "kind": lora_recipe.kind,
+            "sha256": lora_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "manifest_metrics": dict(valid_metrics),
+        }
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "recipe": lora_recipe.name,
+                        "kind": lora_recipe.kind,
+                        "sha256": lora_sha.upper(),
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            valid_metrics,
+        )
+
+        for label, eval_payload, pattern in (
+            (
+                "eval_report_mismatched_kind",
+                {**base_eval_report, "kind": "seam_adapter"},
+                "Evaluation report kind mismatch",
+            ),
+            (
+                "eval_report_non_string_kind",
+                {**base_eval_report, "kind": 123},
+                "Evaluation report kind mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_kind",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": "seam_adapter",
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation kind mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_recipe",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": "seam_transition_adapter",
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation recipe mismatch",
+            ),
+            (
+                "nested_ds_eval_mismatched_sha256",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": lora_recipe.name,
+                        "sha256": "0" * 64,
+                        "summary": dict(valid_metrics),
+                    },
+                },
+                "dataset_evaluation sha256 mismatch",
+            ),
+            (
+                "nested_ds_eval_failed_regression_gate",
+                {
+                    **base_eval_report,
+                    "dataset_evaluation": {
+                        "kind": lora_recipe.kind,
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "summary": dict(valid_metrics),
+                        "regression_gate": {"checked": True, "passed": False, "overridden": False},
+                    },
+                },
+                "failed regression gate",
+            ),
+        ):
+            with self.subTest(category="eval_expected_kind_and_nested_ds", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        eval_payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # 5. End-to-end package_artifact and save_manifest(allow_nan=False) checks
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            for label, bad_payload in (
+                ("smuggled_train_no_recipe", {"metrics": dict(valid_metrics)}),
+                ("smuggled_summary_no_dataset", {"kind": "seam_adapter", "summary": dict(valid_metrics)}),
+                ("smuggled_flat_nan", {"custom_metric": float("nan")}),
+                ("eval_wrong_kind", {**base_eval_report, "kind": "seam_adapter"}),
+            ):
+                with self.subTest(category="package_artifact_e2e", case=label):
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            lora_recipe,
+                            lora_artifact,
+                            manifest_path=m_path,
+                            weights_dir=tmp_dir / "weights",
+                            metrics=bad_payload,
+                            root=REPO_ROOT,
+                            require_metrics=True,
+                        )
+            self.assertFalse(m_path.exists())
+
+            with self.assertRaises(ValueError):
+                train_pkg.save_manifest(
+                    {"manifest_version": 1, "bundled_budget_bytes": 1024, "artifacts": {"bad": float("nan")}},
+                    manifest_path=m_path,
+                )
+            self.assertFalse(m_path.exists())
+
+    def test_dataset_evaluators_emit_recipe_and_sha256_provenance(self) -> None:
+        """All three direct dataset evaluators emit matching recipe + sha256 accepted by extract_metrics_payload."""
+        # 1. evaluate_dit_lora_dataset
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+        lora_plan = train_cfg.resolve_runtime_plan(lora_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        target_blocks = [int(b) for b in lora_recipe.model["target_blocks"]]
+        fake_lora_eval_before = {
+            "val_rf_velocity_mse": 0.35,
+            "val_post_seam_x0_mse": 0.20,
+            "val_cross_seam_velocity_l1": 0.14,
+        }
+        fake_lora_eval_after = {
+            "val_rf_velocity_mse": 0.25,
+            "val_post_seam_x0_mse": 0.15,
+            "val_cross_seam_velocity_l1": 0.10,
+        }
+        dummy_dit = SimpleNamespace(
+            blocks={
+                b: SimpleNamespace(
+                    attn=SimpleNamespace(
+                        **{p: torch.nn.Linear(8, 8, bias=False) for p in lora_recipe.model["target_projections"]}
+                    )
+                )
+                for b in target_blocks
+            }
+        )
+        fake_eval_item = (torch.zeros(1, 16, 17, 2, 2), torch.zeros(1, 16, 17, 2, 2), 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ds_path = Path(tmp) / "fake_ds.pt"
+            fake_ds_path.write_bytes(b"placeholder")
+            with (
+                mock.patch.object(train_mod, "_load_dataset_splits", return_value=([], [], [], [], {})),
+                mock.patch.object(train_eval, "prepare_dit_eval_items", return_value=[fake_eval_item]),
+                mock.patch.object(
+                    train_eval,
+                    "evaluate_dit_lora_windows",
+                    side_effect=[fake_lora_eval_before, fake_lora_eval_after],
+                ),
+            ):
+                lora_out = train_eval.evaluate_dit_lora_dataset(
+                    lora_recipe,
+                    lora_artifact,
+                    fake_ds_path,
+                    plan=lora_plan,
+                    dit=dummy_dit,
+                )
+        self.assertEqual(lora_out["recipe"], lora_recipe.name)
+        self.assertEqual(lora_out["kind"], "dit_lora")
+        self.assertEqual(lora_out["sha256"], lora_sha)
+        extracted_lora = train_pkg.extract_metrics_payload(
+            lora_out,
+            expected_recipe=lora_recipe.name,
+            expected_sha256=lora_sha,
+            expected_kind=lora_recipe.kind,
+        )
+        self.assertEqual(extracted_lora["val_rf_velocity_mse_after"], 0.25)
+
+        # 2. evaluate_vae_calibrator_dataset
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        cal_sha = train_pkg.sha256_file(cal_artifact)
+        cal_plan = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with (
+            mock.patch.object(train_eval, "_load_eval_splits", return_value=([torch.zeros(1, 16, 17, 2, 2)], [], {})),
+            mock.patch.object(train_eval, "evaluate_vae_calibrator", return_value={"hop1_delta_e76_after": 0.42}),
+        ):
+            cal_out = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe,
+                cal_artifact,
+                "/tmp/fake_ds.pt",
+                plan=cal_plan,
+                vae=object(),
+            )
+        self.assertEqual(cal_out["recipe"], cal_recipe.name)
+        self.assertEqual(cal_out["kind"], "vae_calibrator")
+        self.assertEqual(cal_out["sha256"], cal_sha)
+        extracted_cal = train_pkg.extract_metrics_payload(
+            cal_out,
+            expected_recipe=cal_recipe.name,
+            expected_sha256=cal_sha,
+            expected_kind=cal_recipe.kind,
+        )
+        self.assertEqual(extracted_cal, {"hop1_delta_e76_after": 0.42})
+
+        # 3. evaluate_seam_adapter_dataset
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        seam_sha = train_pkg.sha256_file(seam_artifact)
+        seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with (
+            mock.patch.object(train_eval, "_load_eval_splits", return_value=([torch.zeros(1, 16, 17, 2, 2)], [], {})),
+            mock.patch.object(train_eval, "evaluate_seam_adapter", return_value={"seam_delta_e76_after": 0.55}),
+        ):
+            seam_out = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe,
+                seam_artifact,
+                "/tmp/fake_ds.pt",
+                plan=seam_plan,
+                vae=object(),
+            )
+        self.assertEqual(seam_out["recipe"], seam_recipe.name)
+        self.assertEqual(seam_out["kind"], "seam_adapter")
+        self.assertEqual(seam_out["sha256"], seam_sha)
+        extracted_seam = train_pkg.extract_metrics_payload(
+            seam_out,
+            expected_recipe=seam_recipe.name,
+            expected_sha256=seam_sha,
+            expected_kind=seam_recipe.kind,
+        )
+        self.assertEqual(extracted_seam, {"seam_delta_e76_after": 0.55})
+
+    def test_shared_regression_gate_module_parity_across_train_evaluate_package(self) -> None:
+        from tools.training import gates as gates_mod
+
+        self.assertIs(train_mod.DIT_LORA_REGRESSION_METRICS, gates_mod.DIT_LORA_REGRESSION_METRICS)
+        self.assertIs(train_mod._check_dit_lora_regression, gates_mod._check_dit_lora_regression)
+        self.assertIs(train_mod.evaluate_regression_gate, gates_mod.evaluate_regression_gate)
+
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        cases = [
+            (
+                "improved",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                },
+                False,
+                True,
+            ),
+            (
+                "regressed",
+                {
+                    "val_post_seam_x0_mse_before": 0.10,
+                    "val_post_seam_x0_mse_after": 5.00,
+                    "val_cross_seam_velocity_l1_before": 0.20,
+                    "val_cross_seam_velocity_l1_after": 0.15,
+                    "val_rf_velocity_mse_before": 0.30,
+                    "val_rf_velocity_mse_after": 0.25,
+                },
+                False,
+                False,
+            ),
+            (
+                "zero_improvement",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.40,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.25,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.50,
+                },
+                False,
+                False,
+            ),
+            (
+                "non_finite_extra",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                    "val_euler_x0_mse_after": float("nan"),
+                },
+                False,
+                False,
+            ),
+            (
+                "train_split_fallback",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                },
+                True,
+                False,
+            ),
+        ]
+
+        for label, summary, fallback, expected_passed in cases:
+            with self.subTest(case=label):
+                train_gate = train_mod.evaluate_regression_gate(
+                    summary,
+                    used_train_split_fallback=fallback,
+                )
+                fake_ds_report = {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/fake_ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "windows_evaluated": 2,
+                    "summary": dict(summary),
+                }
+                with mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=fake_ds_report):
+                    eval_report = train_eval.evaluate_artifact(
+                        recipe_path,
+                        artifact_path,
+                        dataset_path="/tmp/fake_ds.pt",
+                    )
+                self.assertEqual(train_gate["passed"], expected_passed)
+                self.assertEqual(eval_report["regression_gate"], train_gate)
+                self.assertEqual(eval_report["passed"], expected_passed)
+
+    def test_evaluate_artifact_enforces_regression_gate_and_allow_regression(self) -> None:
+        import contextlib
+
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        improved_summary = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed_summary = {
+            **improved_summary,
+            "val_post_seam_x0_mse_before": 0.10,
+            "val_post_seam_x0_mse_after": 5.00,
+        }
+        non_finite_summary = {
+            **improved_summary,
+            "val_euler_x0_mse_after": float("nan"),
+            "val_euler_hf_grad_ratio_after": float("inf"),
+        }
+
+        def _make_ds_report(summary: dict[str, object], *, fallback: bool = False) -> dict[str, object]:
+            return {
+                "kind": "dit_lora",
+                "dataset": "/tmp/ds.pt",
+                "evaluation_config": {"used_train_split_fallback": fallback},
+                "windows_evaluated": 2,
+                "summary": dict(summary),
+            }
+
+        # 1. Passing held-out evaluation -> exit 0, passed=True
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(improved_summary)),
+        ):
+            rc_ok = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_ok, 0)
+
+        # 2. Regressed metrics -> exit 1, passed=False
+        buf_reg = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_reg),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(regressed_summary)),
+        ):
+            rc_reg = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_reg, 1)
+        rep_reg = json.loads(buf_reg.getvalue())
+        self.assertFalse(rep_reg["passed"])
+        self.assertFalse(rep_reg["regression_gate"]["passed"])
+        self.assertFalse(rep_reg["regression_gate"]["overridden"])
+        self.assertTrue(any("regressed" in r for r in rep_reg["regression_gate"]["reasons"]))
+
+        # 3. Non-finite summary values -> exit 1, passed=False, manifest_metrics strictly finite RFC 8259
+        with mock.patch.object(
+            train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(non_finite_summary)
+        ):
+            rep_nan = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+        self.assertFalse(rep_nan["passed"])
+        self.assertFalse(rep_nan["regression_gate"]["passed"])
+        self.assertTrue(any("non-finite" in r for r in rep_nan["regression_gate"]["reasons"]))
+        self.assertNotIn("val_euler_x0_mse_after", rep_nan["manifest_metrics"])
+        self.assertNotIn("val_euler_hf_grad_ratio_after", rep_nan["manifest_metrics"])
+        json.dumps(rep_nan["manifest_metrics"], allow_nan=False)
+
+        # 4. Train-split fallback -> exit 1, passed=False, clear fallback reason
+        buf_fb = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_fb),
+            mock.patch.object(
+                train_eval,
+                "evaluate_artifact_dataset",
+                return_value=_make_ds_report(improved_summary, fallback=True),
+            ),
+        ):
+            rc_fb = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_fb, 1)
+        rep_fb = json.loads(buf_fb.getvalue())
+        self.assertFalse(rep_fb["passed"])
+        self.assertFalse(rep_fb["regression_gate"]["passed"])
+        self.assertTrue(any("training split" in r for r in rep_fb["regression_gate"]["reasons"]))
+
+        # 5. --allow-regression CLI override allows regressed & fallback evaluations to pass with exit 0
+        for label, ds_rep in (
+            ("regressed_override", _make_ds_report(regressed_summary)),
+            ("fallback_override", _make_ds_report(improved_summary, fallback=True)),
+        ):
+            with self.subTest(case=label):
+                buf_ov = io.StringIO()
+                with (
+                    contextlib.redirect_stdout(buf_ov),
+                    mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=ds_rep),
+                ):
+                    rc_ov = train_eval.main(
+                        [
+                            "--config",
+                            str(recipe_path),
+                            "--artifact",
+                            str(artifact_path),
+                            "--dataset",
+                            "/tmp/ds.pt",
+                            "--allow-regression",
+                        ]
+                    )
+                self.assertEqual(rc_ov, 0)
+                rep_ov = json.loads(buf_ov.getvalue())
+                self.assertTrue(rep_ov["passed"])
+                self.assertFalse(rep_ov["regression_gate"]["passed"])
+                self.assertTrue(rep_ov["regression_gate"]["allow_regression"])
+                self.assertTrue(rep_ov["regression_gate"]["overridden"])
+
+        # 6. recipe.evaluation.allow_regression=True also enables override without CLI flag
+        raw_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+        raw_cfg.setdefault("evaluation", {})["allow_regression"] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            override_cfg_path = Path(tmp) / "allow_reg.yaml"
+            override_cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            with mock.patch.object(
+                train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(regressed_summary)
+            ):
+                rep_cfg_ov = train_eval.evaluate_artifact(
+                    override_cfg_path,
+                    artifact_path,
+                    dataset_path="/tmp/ds.pt",
+                )
+            self.assertTrue(rep_cfg_ov["passed"])
+            self.assertFalse(rep_cfg_ov["regression_gate"]["passed"])
+            self.assertTrue(rep_cfg_ov["regression_gate"]["overridden"])
+
+    def test_package_extract_metrics_payload_enforces_eval_report_dataset_and_regression_gate(self) -> None:
+        import contextlib
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        improved_summary = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed_summary = {
+            "val_post_seam_x0_mse_before": 0.10,
+            "val_post_seam_x0_mse_after": 5.00,
+            "val_cross_seam_velocity_l1_before": 0.20,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.30,
+            "val_rf_velocity_mse_after": 0.30,
+        }
+
+        def _eval_report(
+            *,
+            summary: dict[str, object],
+            fallback: bool = False,
+            manifest_metrics: dict[str, object] | None = None,
+            regression_gate: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            rep: dict[str, object] = {
+                "recipe": recipe.name,
+                "kind": recipe.kind,
+                "sha256": artifact_sha,
+                "invariants_passed": True,
+                "passed": True,
+                "dataset_evaluation": {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "windows_evaluated": 2,
+                    "summary": dict(summary),
+                },
+                "manifest_metrics": dict(
+                    manifest_metrics
+                    if manifest_metrics is not None
+                    else {k: v for k, v in summary.items() if isinstance(v, (int, float)) and math.isfinite(v)}
+                ),
+            }
+            if regression_gate is not None:
+                rep["regression_gate"] = regression_gate
+            return rep
+
+        # 1. Exact commit f9425294 probe: 50x regression + train-split fallback + stripped NaN/Inf + passed=True
+        probe_report = _eval_report(
+            summary={**regressed_summary, "val_euler_x0_mse_after": float("nan"), "val_extra_inf": float("inf")},
+            fallback=True,
+        )
+        with self.assertRaisesRegex(ValueError, "non-finite|regression gate"):
+            train_pkg.extract_metrics_payload(
+                probe_report,
+                expected_recipe=recipe.name,
+                expected_sha256=artifact_sha,
+            )
+
+        # 2. Individual fail-closed cases on evaluation reports
+        bad_cases = [
+            ("regressed_no_gate", _eval_report(summary=regressed_summary), "regression gate"),
+            (
+                "regressed_forged_passed_gate",
+                _eval_report(
+                    summary=regressed_summary,
+                    regression_gate={"checked": True, "passed": True, "overridden": False, "reasons": []},
+                ),
+                "regression gate",
+            ),
+            (
+                "failed_gate_not_overridden",
+                _eval_report(
+                    summary=improved_summary,
+                    regression_gate={"checked": True, "passed": False, "overridden": False, "reasons": ["failed"]},
+                ),
+                "failed regression gate",
+            ),
+            (
+                "fallback_without_override",
+                _eval_report(summary=improved_summary, fallback=True),
+                "training split",
+            ),
+            (
+                "non_finite_without_override",
+                _eval_report(summary={**improved_summary, "val_euler_x0_mse_after": float("nan")}),
+                "non-finite",
+            ),
+            (
+                "non_finite_even_with_override",
+                _eval_report(
+                    summary={**improved_summary, "val_euler_x0_mse_after": float("inf")},
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["non-finite"]},
+                ),
+                "non-finite",
+            ),
+            (
+                "malformed_regression_gate",
+                {**_eval_report(summary=improved_summary), "regression_gate": "passed"},
+                "regression_gate.*JSON object",
+            ),
+            (
+                "malformed_dataset_evaluation",
+                {**_eval_report(summary=improved_summary), "dataset_evaluation": "ok"},
+                "dataset_evaluation.*JSON object",
+            ),
+        ]
+        for label, bad_payload, pattern in bad_cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        bad_payload,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+        # 3. Passing report and explicitly overridden finite regressed/fallback reports succeed
+        for label, ok_payload in (
+            (
+                "improved_passed",
+                _eval_report(
+                    summary=improved_summary,
+                    regression_gate={"checked": True, "passed": True, "overridden": False, "reasons": []},
+                ),
+            ),
+            (
+                "regressed_overridden",
+                _eval_report(
+                    summary=regressed_summary,
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
+                ),
+            ),
+            (
+                "fallback_overridden",
+                _eval_report(
+                    summary=improved_summary,
+                    fallback=True,
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["fallback"]},
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                extracted = train_pkg.extract_metrics_payload(
+                    ok_payload,
+                    expected_recipe=recipe.name,
+                    expected_sha256=artifact_sha,
+                )
+                self.assertEqual(extracted, ok_payload["manifest_metrics"])
+
+        # 4. End-to-end package CLI rejects regressed fallback evaluation report without touching manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            manifest_path = tmp_dir / "manifest.json"
+            report_json = tmp_dir / "eval_probe.json"
+            report_json.write_text(
+                json.dumps(_eval_report(summary=regressed_summary, fallback=True)),
+                encoding="utf-8",
+            )
+            pkg_stderr = io.StringIO()
+            with contextlib.redirect_stderr(pkg_stderr):
+                rc = train_pkg.main(
+                    [
+                        "--config",
+                        str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                        "--artifact",
+                        str(artifact),
+                        "--metrics-json",
+                        str(report_json),
+                        "--manifest",
+                        str(manifest_path),
+                    ]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("regression gate", pkg_stderr.getvalue())
+            self.assertFalse(manifest_path.exists())
+
+    def test_regression_gate_non_finite_non_overridable_and_edge_cases(self) -> None:
+        import contextlib
+        from decimal import Decimal
+        from tools.training import gates as gates_mod
+
+        improved = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+
+        # 1. Recursive find_non_finite_metrics covers nested dicts/lists/tuples, Decimal, complex
+        nested_payload = {
+            "ok_int": 1,
+            "ok_bool": True,
+            "ok_dec": Decimal("0.25"),
+            "ok_complex": complex(1.0, 2.0),
+            "nested": {
+                "list_val": [0.1, float("nan")],
+                "tuple_val": (Decimal("Infinity"),),
+                "complex_nan": complex(1.0, float("nan")),
+                "dec_nan": Decimal("NaN"),
+            },
+        }
+        self.assertEqual(
+            gates_mod.find_non_finite_metrics(nested_payload),
+            [
+                "nested.complex_nan",
+                "nested.dec_nan",
+                "nested.list_val[1]",
+                "nested.tuple_val[0]",
+            ],
+        )
+
+        # 2. Non-finite metrics are NOT overridable via allow_regression (extra, tracked, nested, tracked None)
+        for label, payload in (
+            ("extra_nan", {**improved, "val_euler_x0_mse_after": float("nan")}),
+            ("tracked_inf", {**improved, "val_rf_velocity_mse_after": float("inf")}),
+            ("tracked_none_nonzero_val", {**improved, "val_eval_windows": 2, "val_rf_velocity_mse_after": None}),
+            ("nested_nan", {**improved, "per_hop": {"hop_1": [float("nan")]}}),
+            ("zero_val_plus_nan", {"val_eval_windows": 0, "train_loss": float("nan")}),
+        ):
+            with self.subTest(non_overridable=label):
+                gate = gates_mod.evaluate_regression_gate(
+                    payload,
+                    allow_regression=True,
+                    packaging_requested=True,
+                )
+                self.assertTrue(gate["checked"])
+                self.assertFalse(gate["passed"])
+                self.assertFalse(gate["overridden"])
+                self.assertTrue(gate["blocked_packaging"])
+
+        # Empty validation split without actual NaN/Inf remains overridable
+        empty_val_gate = gates_mod.evaluate_regression_gate(
+            {"val_eval_windows": 0, "val_rf_velocity_mse_before": None, "val_rf_velocity_mse_after": None},
+            allow_regression=True,
+            packaging_requested=True,
+        )
+        self.assertTrue(empty_val_gate["checked"])
+        self.assertFalse(empty_val_gate["passed"])
+        self.assertTrue(empty_val_gate["overridden"])
+        self.assertFalse(empty_val_gate["blocked_packaging"])
+
+        # val_eval_windows == 0 does not return early before checking fallback
+        empty_plus_fb = gates_mod.evaluate_regression_gate(
+            {"val_eval_windows": 0},
+            used_train_split_fallback=True,
+        )
+        self.assertTrue(any("no held-out validation windows" in r for r in empty_plus_fb["reasons"]))
+        self.assertTrue(any("training split" in r for r in empty_plus_fb["reasons"]))
+
+        # 3. bool coercion, non-numeric strings, bad val_eval_windows, and partial pairs fail closed cleanly
+        for label, bad_metrics, pattern in (
+            (
+                "bool_pair",
+                {"val_post_seam_x0_mse_before": True, "val_post_seam_x0_mse_after": False},
+                "non-finite",
+            ),
+            (
+                "string_metric",
+                {"val_post_seam_x0_mse_before": "not-a-number", "val_post_seam_x0_mse_after": 0.1},
+                "non-finite",
+            ),
+            ("val_windows_nan", {"val_eval_windows": float("nan")}, "non-finite"),
+            ("val_windows_inf", {"val_eval_windows": float("inf")}, "non-finite"),
+            ("val_windows_str", {"val_eval_windows": "zero"}, "invalid"),
+            ("val_windows_bool", {"val_eval_windows": False}, "invalid"),
+            ("val_windows_float", {"val_eval_windows": 1.5}, "invalid"),
+            ("partial_pair_after_only", {"val_post_seam_x0_mse_after": 0.1}, "incomplete pair"),
+            ("partial_pair_before_only", {"val_rf_velocity_mse_before": 0.5}, "incomplete pair"),
+        ):
+            with self.subTest(edge_case=label):
+                gate = gates_mod.evaluate_regression_gate(bad_metrics, allow_regression=True, packaging_requested=True)
+                self.assertTrue(gate["checked"])
+                self.assertFalse(gate["passed"])
+                self.assertTrue(any(pattern in r for r in gate["reasons"]), f"Expected {pattern!r} in {gate['reasons']}")
+
+        # 4. evaluate.py CLI --allow-regression cannot override NaN/Inf AND emits strict RFC 8259 JSON
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        nan_ds_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "windows_evaluated": 2,
+            "summary": {**improved, "val_euler_x0_mse_after": float("nan"), "nested": {"x": float("inf")}},
+        }
+        buf_nan = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_nan),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=nan_ds_report),
+        ):
+            rc_nan = train_eval.main(
+                [
+                    "--config",
+                    str(recipe_path),
+                    "--artifact",
+                    str(artifact_path),
+                    "--dataset",
+                    "/tmp/ds.pt",
+                    "--allow-regression",
+                ]
+            )
+        self.assertEqual(rc_nan, 1)
+
+        def _reject_constants(tok: str) -> None:
+            raise ValueError(f"Non-standard JSON constant emitted: {tok}")
+
+        parsed_nan = json.loads(buf_nan.getvalue(), parse_constant=_reject_constants)
+        self.assertFalse(parsed_nan["passed"])
+        self.assertFalse(parsed_nan["regression_gate"]["passed"])
+        self.assertFalse(parsed_nan["regression_gate"]["overridden"])
+
+        # 5. --no-allow-regression overrides recipe.evaluation.allow_regression=True
+        regressed_ds_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "windows_evaluated": 2,
+            "summary": {**improved, "val_post_seam_x0_mse_before": 0.1, "val_post_seam_x0_mse_after": 5.0},
+        }
+        raw_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+        raw_cfg.setdefault("evaluation", {})["allow_regression"] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            override_cfg_path = Path(tmp) / "allow_reg_true.yaml"
+            override_cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            buf_no = io.StringIO()
+            with (
+                contextlib.redirect_stdout(buf_no),
+                mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=regressed_ds_report),
+            ):
+                rc_no = train_eval.main(
+                    [
+                        "--config",
+                        str(override_cfg_path),
+                        "--artifact",
+                        str(artifact_path),
+                        "--dataset",
+                        "/tmp/ds.pt",
+                        "--no-allow-regression",
+                    ]
+                )
+            self.assertEqual(rc_no, 1)
+            rep_no = json.loads(buf_no.getvalue())
+            self.assertFalse(rep_no["passed"])
+            self.assertFalse(rep_no["regression_gate"]["allow_regression"])
+            self.assertFalse(rep_no["regression_gate"]["overridden"])
+
+        # 6. train.py --package --allow-regression refuses packaging when metrics are NaN
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            raw_train_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+            raw_train_cfg["training"]["steps"] = 1
+            raw_train_cfg["training"]["steps_16gb"] = 1
+            raw_train_cfg["training"]["checkpoint_every"] = 1
+            raw_train_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 1,
+            }
+            cfg_path = tmp_dir / "nan_override.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_train_cfg), encoding="utf-8")
+            out_dir = tmp_dir / "out_nan_override"
+            fake_artifact = out_dir / "fake.safetensors"
+
+            def _fake_train_dit(*_a, **_kw):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                fake_artifact.write_bytes(b"fake")
+                return fake_artifact, {**improved, "val_post_seam_x0_mse_after": float("nan")}
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "train_dit_lora", side_effect=_fake_train_dit),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+            ):
+                rc_train = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--package",
+                        "--allow-regression",
+                    ]
+                )
+            self.assertNotEqual(rc_train, 0)
+            mock_pkg.assert_not_called()
+            train_res = json.loads((out_dir / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertFalse(train_res["regression_gate"]["passed"])
+            self.assertFalse(train_res["regression_gate"]["overridden"])
+            self.assertTrue(train_res["regression_gate"]["blocked_packaging"])
+
+    def test_package_extract_metrics_payload_closes_standalone_gate_and_manifest_bypasses(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        improved = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed = {**improved, "val_post_seam_x0_mse_before": 0.10, "val_post_seam_x0_mse_after": 5.00}
+
+        # 1. Standalone evaluate_artifact_dataset payloads enforce non-finite, fallback, and regression gate
+        for label, standalone_payload, pattern in (
+            (
+                "standalone_nan",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {**improved, "val_euler_x0_mse_after": float("nan")},
+                },
+                "non-finite",
+            ),
+            (
+                "standalone_nested_inf",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {**improved, "nested": {"k": [float("inf")]}},
+                },
+                "non-finite",
+            ),
+            (
+                "standalone_fallback",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": True},
+                    "summary": dict(improved),
+                },
+                "training split",
+            ),
+            (
+                "standalone_regressed",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": dict(regressed),
+                },
+                "regression gate",
+            ),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(standalone_payload)
+
+        ok_standalone = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "summary": dict(improved),
+        }
+        self.assertEqual(train_pkg.extract_metrics_payload(ok_standalone), improved)
+
+        # 2. Strict regression_gate.checked bool validation and fail-closed on passed!=True when checked=False
+        for label, bad_gate in (
+            ("checked_false_passed_false", {"checked": False, "passed": False, "overridden": False}),
+            ("checked_false_passed_false_overridden_true", {"checked": False, "passed": False, "overridden": True}),
+            ("missing_checked", {"passed": False}),
+            ("non_bool_checked", {"checked": "yes", "passed": True}),
+        ):
+            with self.subTest(eval_gate=label):
+                eval_rep = {
+                    "recipe": recipe.name,
+                    "sha256": artifact_sha,
+                    "invariants_passed": True,
+                    "passed": True,
+                    "regression_gate": bad_gate,
+                    "manifest_metrics": dict(improved),
+                }
+                with self.assertRaisesRegex(ValueError, "regression_gate|regression gate"):
+                    train_pkg.extract_metrics_payload(
+                        eval_rep,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+            with self.subTest(train_gate=label):
+                train_rep = {
+                    "recipe": recipe.name,
+                    "metrics": dict(improved),
+                    "regression_gate": bad_gate,
+                }
+                with self.assertRaisesRegex(ValueError, "regression_gate|regression gate"):
+                    train_pkg.extract_metrics_payload(train_rep, expected_recipe=recipe.name)
+
+        # checked=False + overridden=True must NOT grant override permission for regressed metrics
+        forged_override_eval = {
+            "recipe": recipe.name,
+            "sha256": artifact_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "regression_gate": {"checked": False, "passed": True, "overridden": True},
+            "manifest_metrics": dict(regressed),
+        }
+        with self.assertRaisesRegex(ValueError, "regression gate"):
+            train_pkg.extract_metrics_payload(
+                forged_override_eval,
+                expected_recipe=recipe.name,
+                expected_sha256=artifact_sha,
+            )
+
+        # 3. manifest_metrics without dataset_evaluation enforces non-finite and regression gate
+        for label, bad_mm, pattern in (
+            ("manifest_metrics_nan", {**improved, "extra": float("nan")}, "non-finite"),
+            ("manifest_metrics_nested_nan", {**improved, "nested": {"x": float("inf")}}, "non-finite"),
+            ("manifest_metrics_regressed", dict(regressed), "regression gate"),
+        ):
+            with self.subTest(case=label):
+                rep = {
+                    "recipe": recipe.name,
+                    "sha256": artifact_sha,
+                    "invariants_passed": True,
+                    "passed": True,
+                    "manifest_metrics": bad_mm,
+                }
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        rep,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+        # 4. is_train_results enforces non-finite on metrics
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            train_pkg.extract_metrics_payload(
+                {
+                    "recipe": recipe.name,
+                    "metrics": {**improved, "nested": [float("nan")]},
+                    "regression_gate": {"checked": True, "passed": False, "overridden": True},
+                },
+                expected_recipe=recipe.name,
+            )
+
+    def test_vae_calibrator_and_seam_adapter_fallback_and_non_finite_gates(self) -> None:
+        cases = [
+            (
+                "vae_calibrator",
+                CONFIGS_DIR / "vae_roundtrip_calibrator.yaml",
+                WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                {"mean_raw_l1": 0.12, "mean_cal_l1": 0.08, "eval_hops": 2},
+            ),
+            (
+                "seam_adapter",
+                CONFIGS_DIR / "seam_transition_adapter.yaml",
+                WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                {"mean_seam_l1_before": 0.25, "mean_seam_l1_after": 0.18, "eval_pairs": 4},
+            ),
+        ]
+
+        for kind, recipe_path, artifact_path, good_summary in cases:
+            recipe = train_cfg.load_recipe(recipe_path)
+            artifact_sha = train_pkg.sha256_file(artifact_path)
+
+            def _make_ds(summary: dict[str, object], *, fallback: bool = False) -> dict[str, object]:
+                return {
+                    "kind": kind,
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "summary": dict(summary),
+                }
+
+            with self.subTest(kind=kind, stage="evaluate_ok"):
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(good_summary, fallback=False)
+                ):
+                    rep_ok = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+                self.assertTrue(rep_ok["passed"])
+                self.assertTrue(rep_ok["regression_gate"]["passed"])
+
+            with self.subTest(kind=kind, stage="evaluate_fallback"):
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(good_summary, fallback=True)
+                ):
+                    rep_fb = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+                self.assertFalse(rep_fb["passed"])
+                self.assertFalse(rep_fb["regression_gate"]["passed"])
+                self.assertTrue(any("training split" in r for r in rep_fb["regression_gate"]["reasons"]))
+
+            with self.subTest(kind=kind, stage="evaluate_non_finite_non_overridable"):
+                nan_summary = {**good_summary, "extra_nan": float("nan")}
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(nan_summary, fallback=False)
+                ):
+                    rep_nan = train_eval.evaluate_artifact(
+                        recipe_path,
+                        artifact_path,
+                        dataset_path="/tmp/ds.pt",
+                        allow_regression=True,
+                    )
+                self.assertFalse(rep_nan["passed"])
+                self.assertFalse(rep_nan["regression_gate"]["passed"])
+                self.assertFalse(rep_nan["regression_gate"]["overridden"])
+                self.assertTrue(any("non-finite" in r for r in rep_nan["regression_gate"]["reasons"]))
+
+            with self.subTest(kind=kind, stage="package_eval_report_and_standalone"):
+                # Full eval report with fallback=True -> rejected
+                with self.assertRaisesRegex(ValueError, "training split"):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "dataset_evaluation": _make_ds(good_summary, fallback=True),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+                # Full eval report with non-finite -> rejected even with overridden=True
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "regression_gate": {"checked": True, "passed": False, "overridden": True},
+                            "dataset_evaluation": _make_ds({**good_summary, "bad": float("inf")}, fallback=False),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+                # Standalone dataset evaluation payload with fallback=True -> rejected
+                with self.assertRaisesRegex(ValueError, "training split"):
+                    train_pkg.extract_metrics_payload(_make_ds(good_summary, fallback=True))
+
+                # Standalone dataset evaluation payload with NaN -> rejected
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    train_pkg.extract_metrics_payload(_make_ds({**good_summary, "bad": float("nan")}, fallback=False))
+
+                # Valid held-out standalone & eval report succeed
+                self.assertEqual(
+                    train_pkg.extract_metrics_payload(_make_ds(good_summary, fallback=False)),
+                    good_summary,
+                )
+                self.assertEqual(
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "dataset_evaluation": _make_ds(good_summary, fallback=False),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    ),
+                    good_summary,
+                )
+
+
+class SafetensorsDirectSlicingTests(unittest.TestCase):
+    @staticmethod
+    def _assert_non_negative_slice_item(item) -> None:
+        parts = item if isinstance(item, tuple) else (item,)
+        for part in parts:
+            if isinstance(part, int):
+                if part < 0:
+                    raise AssertionError(f"Negative int index {part} passed to PySafeSlice: {item!r}")
+            elif isinstance(part, slice):
+                for bound in (part.start, part.stop, part.step):
+                    if bound is not None and bound < 0:
+                        raise AssertionError(f"Negative slice bound {bound} passed to PySafeSlice: {item!r}")
+
+    def test_h3c_bundle_and_raw_sequence_use_get_slice_never_get_tensor_and_match_baseline(self) -> None:
+        from collections import Counter
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        get_slice_calls: list[tuple[str, str]] = []
+        get_tensor_calls: list[tuple[str, str]] = []
+        slice_reads: list[tuple[str, str]] = []
+        assert_non_neg = self._assert_non_negative_slice_item
+
+        class _SpySlice:
+            def __init__(self, inner, path: str, key: str) -> None:
+                self._inner = inner
+                self._path = path
+                self._key = key
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                assert_non_neg(item)
+                slice_reads.append((self._path, self._key))
+                return self._inner[item]
+
+        class _SpySafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._filename = str(filename)
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                get_slice_calls.append((self._filename, key))
+                return _SpySlice(self._handle.get_slice(key), self._filename, key)
+
+            def get_tensor(self, key: str):
+                get_tensor_calls.append((self._filename, key))
+                return self._handle.get_tensor(key)
+
+        real_build_pair = train_ds._build_continuation_pair
+        seen_pair_sample_keys: list[set[str]] = []
+
+        def _spy_build_pair(**kwargs):
+            seen_pair_sample_keys.append(set(kwargs["prev_sample"].keys()))
+            seen_pair_sample_keys.append(set(kwargs["curr_sample"].keys()))
+            return real_build_pair(**kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) H3C bundle covering used lineage_parent (batch>1, fp32), unused lineage_parent
+            #    (Pass 1 metadata only, rejected in Pass 2 by spatial mismatch -> 0 slice_reads),
+            #    win_end <= t_keep (fp16), win_end > t_keep (bf16), and missing "video" key.
+            bundle_dir = tmp_path / "h3c_bundle"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True)
+
+            torch.manual_seed(1234)
+            t_parent = torch.randn(2, 24, 27, 32, 48, dtype=torch.float32)
+            t_unused_parent = torch.randn(1, 24, 27, 32, 32, dtype=torch.float16)
+            t_curr1 = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
+            t_curr2 = torch.randn(1, 24, 32, 32, 48, dtype=torch.bfloat16)
+            t_curr_mismatch = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
+
+            p_parent = samples_dir / "0000_parent.safetensors"
+            p_unused_parent = samples_dir / "0000b_unused_parent.safetensors"
+            p_curr1 = samples_dir / "0001_seg_0001.safetensors"
+            p_curr2 = samples_dir / "0002_seg_0002.safetensors"
+            p_curr_mismatch = samples_dir / "0002b_seg_mismatch.safetensors"
+            p_missing = samples_dir / "0003_no_video.safetensors"
+
+            save_file({"video": t_parent}, str(p_parent))
+            save_file({"video": t_unused_parent}, str(p_unused_parent))
+            save_file({"video": t_curr1}, str(p_curr1))
+            save_file({"video": t_curr2}, str(p_curr2))
+            save_file({"video": t_curr_mismatch}, str(p_curr_mismatch))
+            save_file({"other": torch.zeros(1, 4)}, str(p_missing))
+
+            manifest_records = [
+                {
+                    "sample_id": "0000_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000",
+                    "created": "2026-08-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0000b_unused_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000b",
+                    "created": "2026-08-01T10:00:30Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000b_unused_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0001_seg_0001",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "created": "2026-08-01T10:01:00Z",
+                    "carried_from": "2026-08-01T10:00:00Z",
+                    "context_frames": 22,  # ctx_tok=7, win_end=17 <= t_keep(17)
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0001_seg_0001.safetensors"},
+                },
+                {
+                    "sample_id": "0002_seg_0002",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "created": "2026-08-01T10:02:00Z",
+                    "carried_from": "2026-08-01T10:01:00Z",
+                    "context_frames": 40,  # ctx_tok=13, win_end=22 > t_keep(17)
+                    "frames": 107,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002_seg_0002.safetensors"},
+                },
+                {
+                    "sample_id": "0002b_seg_mismatch",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 3,
+                    "stem": "seg_0002b",
+                    "created": "2026-08-01T10:02:30Z",
+                    "carried_from": "2026-08-01T10:00:30Z",  # spatial mismatch with 0000b_unused_parent
+                    "context_frames": 22,
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002b_seg_mismatch.safetensors"},
+                },
+                {
+                    "sample_id": "0003_no_video",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 4,
+                    "stem": "seg_0003",
+                    "created": "2026-08-01T10:03:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "rating": 5,
+                    "files": {"latent": "samples/0003_no_video.safetensors"},
+                },
+            ]
+            (bundle_dir / "manifest.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in manifest_records) + "\n",
+                encoding="utf-8",
+            )
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "p_slice", "title": "slice_seq", "sequence": "slice_seq", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 2) Raw sequence directory covering batch>1 fp32 + fp16 continuation pair + missing "video"
+            raw_root = tmp_path / "raw_sequences"
+            raw_seq = raw_root / "raw_seq_01"
+            raw_seq.mkdir(parents=True)
+            p_raw1 = raw_seq / "seg_0001.safetensors"
+            p_raw2 = raw_seq / "seg_0002.safetensors"
+            p_raw3 = raw_seq / "seg_0003.safetensors"
+            save_file({"video": t_parent}, str(p_raw1))
+            save_file({"video": t_curr1}, str(p_raw2))
+            save_file({"other": torch.zeros(1, 2)}, str(p_raw3))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_0001", "frames": 90, "context_frames": 0},
+                            {"index": 2, "stem": "seg_0002", "frames": 90, "context_frames": 22},
+                            {"index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(safetensors, "safe_open", side_effect=_SpySafeOpen),
+                mock.patch.object(train_ds, "_build_continuation_pair", side_effect=_spy_build_pair),
+            ):
+                h3c_bundle = train_ds.build_dataset_bundle(
+                    bundle_dir, crop_h=16, crop_w=24, max_tokens=17
+                )
+                h3c_slice_counts = Counter(path for path, _ in get_slice_calls)
+                h3c_read_counts = Counter(path for path, _ in slice_reads)
+                get_slice_calls.clear()
+                slice_reads.clear()
+
+                raw_bundle = train_ds.build_dataset_bundle(
+                    raw_root, crop_h=16, crop_w=24, max_tokens=17
+                )
+                raw_read_counts = Counter(path for path, _ in slice_reads)
+
+                h3c_splits = train_mod._load_dataset_splits(bundle_dir)
+                raw_splits = train_mod._load_dataset_splits(raw_root)
+
+            # Must use get_slice("video") and NEVER get_tensor
+            self.assertGreater(len(get_slice_calls), 0)
+            self.assertTrue(all(key == "video" for _, key in get_slice_calls))
+            self.assertEqual(get_tensor_calls, [], f"get_tensor must never be called, got {get_tensor_calls}")
+
+            # Enforce per-file slice_reads counts:
+            # - unused lineage_parent: 1 metadata get_slice, 0 slice_reads
+            # - used lineage_parent: 0 reads in Pass 1 + 1 prev_tail read in Pass 2 = 1
+            # - curr1 (win_end <= t_keep): 1 crop read + 0 curr_window (reused v_crop) + 1 prev_tail for curr2 = 2
+            # - curr2 (win_end > t_keep): 1 crop read + 1 disk fallback curr_window read = 2
+            # - curr_mismatch: 1 crop read + 0 pair reads = 1
+            # - missing "video": 0 reads
+            self.assertEqual(h3c_slice_counts[str(p_unused_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_unused_parent.resolve())], 0)
+            self.assertEqual(h3c_read_counts[str(p_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_curr1.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr2.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr_mismatch.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_missing.resolve())], 0)
+
+            # Raw sequence per-file slice_reads counts:
+            # - seg_0001: 1 crop + 1 prev_tail = 2
+            # - seg_0002 (win_end <= t_keep): 1 crop + 0 curr_window (reused v_crop) = 1
+            # - seg_0003 (missing "video"): 0
+            self.assertEqual(raw_read_counts[str(p_raw1)], 2)
+            self.assertEqual(raw_read_counts[str(p_raw2)], 1)
+            self.assertEqual(raw_read_counts[str(p_raw3)], 0)
+
+            # Must never retain "video_full" in seq_samples
+            self.assertGreater(len(seen_pair_sample_keys), 0)
+            for keys in seen_pair_sample_keys:
+                self.assertNotIn("video_full", keys)
+
+            # Verify bit-exact equivalence against full-tensor reference slicing
+            ref_parent = t_parent[:1].to(torch.float16).contiguous()
+            ref_curr1 = t_curr1[:1].to(torch.float16).contiguous()
+            ref_curr2 = t_curr2[:1].to(torch.float16).contiguous()
+            y0, x0, ch, cw = 8, 12, 16, 24
+
+            self.assertEqual(len(h3c_bundle["clips"]), 3)
+            self.assertEqual(h3c_bundle["clips"][0]["full_shape"], (1, 24, 27, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][1]["full_shape"], (1, 24, 32, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][0]["video"].dtype, torch.float16)
+            self.assertTrue(h3c_bundle["clips"][0]["video"].is_contiguous())
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][0]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][1]["video"],
+                    ref_curr2[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            self.assertEqual(len(h3c_bundle["continuation_pairs"]), 2)
+            pair1, pair2 = h3c_bundle["continuation_pairs"]
+            # Pair 1: parent -> curr1 (ctx_tok=7, win_end=17 <= t_keep=17)
+            self.assertEqual(pair1["prev_tail"].dtype, torch.float16)
+            self.assertEqual(pair1["curr_window"].dtype, torch.float16)
+            self.assertTrue(pair1["prev_tail"].is_contiguous())
+            self.assertTrue(pair1["curr_window"].is_contiguous())
+            self.assertNotEqual(
+                pair1["curr_window"].data_ptr(),
+                h3c_bundle["clips"][0]["video"].data_ptr(),
+                "curr_window must be cloned so it does not alias clip['video']",
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            # Pair 2: curr1 -> curr2 (ctx_tok=13, win_end=22 > t_keep=17 -> disk slice)
+            ctx_tok2 = train_ds.tokens_for_frames(40)
+            self.assertEqual(pair2["ctx_tok"], ctx_tok2)
+            self.assertEqual(pair2["curr_window"].shape, (1, 24, 22, 16, 24))
+            self.assertTrue(
+                torch.equal(
+                    pair2["prev_tail"],
+                    ref_curr1[:, :, -(ctx_tok2 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair2["curr_window"],
+                    ref_curr2[:, :, :22, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify raw sequences match baseline bit-for-bit
+            self.assertEqual(len(raw_bundle["clips"]), 2)
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][0]["video"],
+                    ref_parent[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][1]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertEqual(len(raw_bundle["continuation_pairs"]), 1)
+            raw_pair = raw_bundle["continuation_pairs"][0]
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify _load_dataset_splits preserves float32 clips and pairs
+            self.assertEqual(len(h3c_splits[0]) + len(h3c_splits[1]), 3)
+            self.assertEqual(h3c_splits[0][0]["video"].dtype, torch.float32)
+            self.assertEqual(len(raw_splits[0]) + len(raw_splits[1]), 2)
+            self.assertEqual(raw_splits[0][0]["video"].dtype, torch.float32)
+
+    def test_detached_storage_malformed_shapes_and_negative_slice_normalization(self) -> None:
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        assert_non_neg = self._assert_non_negative_slice_item
+
+        class _NonNegSlice:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                assert_non_neg(item)
+                return self._inner[item]
+
+        class _NonNegSafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                return _NonNegSlice(self._handle.get_slice(key))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Uncropped batch=2 fp16 tensor must return detached storage (exact nbytes, not 2x)
+            #    and allow overwriting/truncating the safetensors file while tensors remain alive.
+            torch.manual_seed(42)
+            t_b2 = torch.randn(2, 24, 17, 16, 24, dtype=torch.float16)
+            p_b2 = tmp_path / "batch2_fp16.safetensors"
+            save_file({"video": t_b2}, str(p_b2))
+
+            with mock.patch.object(safetensors, "safe_open", side_effect=_NonNegSafeOpen):
+                loaded = train_ds._read_video_latent_crop(p_b2, crop_h=16, crop_w=24, max_tokens=17)
+                self.assertIsNotNone(loaded)
+                v_crop, full_shape, *_ = loaded
+                self.assertEqual(full_shape, (1, 24, 17, 16, 24))
+                self.assertEqual(v_crop.dtype, torch.float16)
+                self.assertTrue(v_crop.is_contiguous())
+                self.assertEqual(
+                    v_crop.untyped_storage().nbytes(),
+                    v_crop.nbytes,
+                    "Uncropped batch=2 fp16 slice must be copied into exact-sized detached storage",
+                )
+
+                win_pos = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(0, 17), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_pos)
+                self.assertEqual(win_pos.untyped_storage().nbytes(), win_pos.nbytes)
+
+                # Direct negative t_slice must be normalized before indexing PySafeSlice
+                win_neg = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(-12, None), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_neg)
+                self.assertEqual(win_neg.untyped_storage().nbytes(), win_neg.nbytes)
+
+            expected_crop = t_b2[:1].clone()
+            expected_tail = t_b2[:1, :, -12:].clone()
+            # Overwrite and truncate the backing file while v_crop/win_pos/win_neg are live
+            p_b2.write_bytes(b"\x00" * 64)
+            p_b2.write_bytes(b"")
+            self.assertTrue(torch.equal(v_crop, expected_crop))
+            self.assertTrue(torch.equal(win_pos, expected_crop))
+            self.assertTrue(torch.equal(win_neg, expected_tail))
+
+            # 2) Malformed shapes: non-5D (4D, 6D), batch==0, and empty spatial crop (lh==1 -> ch==0)
+            p_4d = tmp_path / "bad_4d.safetensors"
+            p_6d = tmp_path / "bad_6d.safetensors"
+            p_b0 = tmp_path / "bad_b0.safetensors"
+            p_empty_crop = tmp_path / "bad_empty_crop.safetensors"
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(p_4d))
+            save_file({"video": torch.zeros(1, 24, 17, 16, 24, 1, dtype=torch.float16)}, str(p_6d))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(p_b0))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(p_empty_crop))
+
+            for bad_path in (p_4d, p_6d, p_b0, p_empty_crop):
+                self.assertIsNone(
+                    train_ds._read_video_latent_crop(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_crop for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_metadata(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_metadata for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_window(
+                        bad_path, t_slice=slice(0, 10), crop_box=(0, 0, 16, 24)
+                    ),
+                    f"Expected None from _read_video_latent_window for {bad_path.name}",
+                )
+
+            # End-to-end raw sequence skipping malformed files while loading valid clip
+            raw_root = tmp_path / "malformed_raw"
+            raw_seq = raw_root / "seq_bad"
+            raw_seq.mkdir(parents=True)
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(raw_seq / "seg_1.safetensors"))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(raw_seq / "seg_2.safetensors"))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(raw_seq / "seg_3.safetensors"))
+            save_file({"video": t_b2}, str(raw_seq / "seg_4.safetensors"))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_1", "frames": 56, "context_frames": 0},
+                            {"index": 2, "stem": "seg_2", "frames": 56, "context_frames": 0},
+                            {"index": 3, "stem": "seg_3", "frames": 56, "context_frames": 0},
+                            {"index": 4, "stem": "seg_4", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bundle = train_ds.build_dataset_bundle(raw_root, crop_h=16, crop_w=24, max_tokens=17)
+            self.assertEqual(len(bundle["clips"]), 1)
+            self.assertEqual(bundle["clips"][0]["stem"], "seg_4")
+            self.assertEqual(bundle["clips"][0]["full_shape"], (1, 24, 17, 16, 24))
+            self.assertEqual(
+                bundle["clips"][0]["video"].untyped_storage().nbytes(),
+                bundle["clips"][0]["video"].nbytes,
+            )
 
 
 if __name__ == "__main__":

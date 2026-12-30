@@ -695,6 +695,38 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertGreater(proxy_vae.proxy_calls, 1)
         self.assertEqual(tuple(z_proxy.shape), expected_shape)
 
+        # 4. CalibratedVAEWrapper encodes chunks with raw VAE and calibrates assembled latent ONCE
+        from h3_continuity import learned_continuity
+
+        cal_model = learned_continuity.H3LatentRoundtripCalibrator(hidden_channels=16)
+        with torch.no_grad():
+            cal_model.phase_bias.fill_(0.05)
+        raw_for_cal = _FiniteRFCausalVideoVAE(history_tokens=4)
+        cal_wrapper = learned_continuity.CalibratedVAEWrapper(raw_for_cal, cal_model, strength=0.8, abs_offset=0)
+        cal_calls = []
+        orig_calibrate = cal_wrapper.calibrate
+
+        def spy_calibrate(z, **kw):
+            cal_calls.append(tuple(z.shape))
+            return orig_calibrate(z, **kw)
+
+        cal_wrapper.calibrate = spy_calibrate
+        z_cal, _ = chunked_encode.encode_video_file(
+            mp4,
+            start_frame=0,
+            frame_count=120,
+            grid_frames=grid_frames,
+            width=64,
+            height=48,
+            vae=cal_wrapper,
+            max_chunk_frames=56,
+        )
+        self.assertGreater(len(raw_for_cal.encode_calls), 1)
+        self.assertEqual(cal_calls, [expected_shape])
+        with torch.no_grad():
+            expected_cal = cal_model(z_chunked, abs_offset=0, strength=0.8)
+        self.assertLess(float((z_cal - expected_cal).abs().max()), 1e-5)
+
     def test_audio_chunked_encode_single_and_multi_chunk_exact_shape_and_accuracy(self):
         # 209 frames -> ticks_for_frames(209) = round(209 * 40 / 24) = 348 ticks (> 256 DEFAULT_CORE_TICKS)
         grid_frames = 209
@@ -724,6 +756,92 @@ class ChunkedEncodeTests(unittest.TestCase):
             audio_vae_ref, torch.zeros((0, 1000), dtype=torch.float32), 32000, 39
         )
         self.assertEqual(tuple(z_empty_ch.shape), (1, 32, 2, timing.ticks_for_frames(39)))
+
+    def test_audio_chunked_encode_multi_chunk_align_end_and_grid_frames_validation(self):
+        # Reject bool and grid_frames yielding expected_ticks < 1 (avoids Python -0: slice bugs under align="end").
+        audio_vae = _FiniteRFAudioVAE(half_rf=7)
+        dummy_wave = torch.ones((2, 1600), dtype=torch.float32)
+        for bad_frames in (False, True, 0, -5):
+            for align in ("start", "end"):
+                with self.assertRaises(ValueError):
+                    chunked_encode.encode_audio_chunked(
+                        audio_vae, dummy_wave, 32000, bad_frames, align=align
+                    )
+
+        # Multi-chunk align="end" with exact-hop VAE: matches single-chunk reference on trailing ticks.
+        grid_frames = 209
+        expected_ticks = timing.ticks_for_frames(grid_frames)  # 348 ticks
+        hop = 800
+        # Build waveform longer than expected_ticks * hop with distinct prefix vs tail so tail-slice is verified.
+        extra_ticks = 30
+        t = torch.arange((expected_ticks + extra_ticks) * hop, dtype=torch.float32) / 32000.0
+        wave_long = torch.stack(
+            [0.4 * torch.sin(2.0 * math.pi * 220.0 * t), 0.3 * torch.cos(2.0 * math.pi * 330.0 * t)],
+            dim=0,
+        )
+        wave_long[:, : extra_ticks * hop] = -9.0  # poison leading region that align="end" must discard
+
+        vae_ref = _FiniteRFAudioVAE(half_rf=31)
+        z_ref_end = chunked_encode.encode_audio_chunked(
+            vae_ref, wave_long, 32000, grid_frames, core_ticks=512, halo_ticks=40, align="end"
+        )
+        self.assertEqual(len(vae_ref.encode_calls), 1)
+        self.assertEqual(tuple(z_ref_end.shape), (1, 32, 2, expected_ticks))
+
+        vae_multi = _FiniteRFAudioVAE(half_rf=31)
+        z_multi_end = chunked_encode.encode_audio_chunked(
+            vae_multi, wave_long, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="end"
+        )
+        self.assertGreaterEqual(len(vae_multi.encode_calls), 3)
+        self.assertEqual(tuple(z_multi_end.shape), (1, 32, 2, expected_ticks))
+        self.assertLess(float((z_multi_end - z_ref_end).abs().max()), 1e-5)
+
+        # Multi-chunk align="end" with a 1-tick-short final-chunk VAE (e.g. border-truncating strided convs):
+        # final chunk must NOT be right-padded with zeros at audio_latent[..., -1]; instead the assembled
+        # latent is left-padded by 1 tick so real audio stays flush at the right seam.
+        class _ShortBorderAudioVAE:
+            audio_sample_rate = 32000
+            upscale_ratio = 800
+
+            def __init__(self):
+                self.encode_calls: list[tuple[int, int, int]] = []
+
+            def encode(self, wave_blc: torch.Tensor) -> torch.Tensor:
+                self.encode_calls.append(tuple(int(x) for x in wave_blc.shape))
+                b, samples, ch = wave_blc.shape
+                ticks = max(1, samples // self.upscale_ratio)
+                # Drop 1 tick at the right border (simulates border-truncating strided convs).
+                out_ticks = max(1, ticks - 1)
+                trimmed = wave_blc[:, : out_ticks * self.upscale_ratio, :].reshape(
+                    b, out_ticks, self.upscale_ratio, ch
+                )
+                per_tick = trimmed.mean(dim=2).permute(0, 2, 1)  # [B, C, out_ticks]
+                return per_tick.unsqueeze(1).expand(b, 32, ch, out_ticks).contiguous()
+
+        wave_const = torch.stack([
+            torch.full((expected_ticks * hop,), 0.75, dtype=torch.float32),
+            torch.full((expected_ticks * hop,), -0.50, dtype=torch.float32),
+        ], dim=0)
+        short_vae_end = _ShortBorderAudioVAE()
+        z_short_end = chunked_encode.encode_audio_chunked(
+            short_vae_end, wave_const, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="end"
+        )
+        self.assertGreaterEqual(len(short_vae_end.encode_calls), 3)
+        self.assertEqual(tuple(z_short_end.shape), (1, 32, 2, expected_ticks))
+        # Leftmost tick receives the 1-tick left-pad; rightmost tick at the seam carries real audio (no zero drop).
+        self.assertTrue(torch.allclose(z_short_end[..., 0], torch.zeros((1, 32, 2)), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_end[:, :, 0, 1:], torch.full((1, 32, expected_ticks - 1), 0.75), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_end[:, :, 1, 1:], torch.full((1, 32, expected_ticks - 1), -0.50), atol=1e-5))
+
+        # Contrast with align="start": final tick is right-padded with zeros while tick 0 stays real audio.
+        short_vae_start = _ShortBorderAudioVAE()
+        z_short_start = chunked_encode.encode_audio_chunked(
+            short_vae_start, wave_const, 32000, grid_frames, core_ticks=128, halo_ticks=40, align="start"
+        )
+        self.assertEqual(tuple(z_short_start.shape), (1, 32, 2, expected_ticks))
+        self.assertTrue(torch.allclose(z_short_start[:, :, 0, :-1], torch.full((1, 32, expected_ticks - 1), 0.75), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_start[:, :, 1, :-1], torch.full((1, 32, expected_ticks - 1), -0.50), atol=1e-5))
+        self.assertTrue(torch.allclose(z_short_start[..., -1], torch.zeros((1, 32, 2)), atol=1e-5))
 
     def test_cancellation_aborts_pyav_decode_and_between_video_and_audio_chunks(self):
         mp4 = os.path.join(self.root, "cancel_90f.mp4")

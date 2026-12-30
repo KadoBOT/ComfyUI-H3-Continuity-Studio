@@ -16,6 +16,7 @@ artifact:
     - H3C_ContextAVDecode
     - H3C_ExportContinuousLatent
     - H3C_Timeline
+    - H3C_LearnedContinuity
 
 base_checkpoints:
   vae: Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors
