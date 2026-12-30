@@ -435,6 +435,31 @@ export class StillBatchClient {
     return this.batch?.state === 'paused';
   }
 
+  clearOutcome() {
+    if (this.lastOutcome === null) return;
+    this.lastOutcome = null;
+    this.onChange();
+  }
+
+  reset() {
+    const hadState = Boolean(this.batch || this.lastOutcome !== null || this._settledPromptIds.size);
+    if (this.batch) {
+      const batch = this.batch;
+      const promptId = batch.currentPromptId;
+      batch.stop = true;
+      if (promptId) {
+        this._requestInterrupt(batch, promptId);
+      }
+      const wake = this._wake;
+      this._wake = null;
+      this.batch = null;
+      wake?.();
+    }
+    this._settledPromptIds.clear();
+    this.lastOutcome = null;
+    if (hadState) this.onChange();
+  }
+
   stopAfterCurrent() {
     if (!this.batch) return;
     if (this.batch.state === 'paused') {
@@ -836,6 +861,9 @@ export class StillBatchClient {
         return this._pause(batch, item, 'failed', err?.message ?? String(err));
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
+        if (batch.stop && receipt?.prompt_id && !TERMINAL_STATES.has(receipt.state)) {
+          this._requestInterrupt(batch, receipt.prompt_id);
+        }
         outcomeState = 'stopped';
         break;
       }

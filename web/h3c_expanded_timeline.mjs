@@ -2,6 +2,12 @@
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
 import * as model from './h3c_timeline_model.mjs?v=783714641219';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import {
+  applyVideoPitchPreserve,
+  clampPlaybackRate,
+  createReverseVideoStepper,
+  sourceSecondsToTimelineFrame,
+} from './h3c_partial_video.mjs?v=fa3a4a140e2e';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=783714641219';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=62de135a0e43';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
@@ -1134,8 +1140,9 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
-const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_WIDTH = 1320;
 const COMPACT_BAR_TAKES_WIDTH = 1400;
+const COMPACT_OVERFLOW_HYSTERESIS = 16;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
@@ -1986,6 +1993,8 @@ export class ExpandedTimeline {
     this._lastVpHeight = 0;
     this._lastSpanCount = 0;
     this._lastCompactBar = false;
+    this._compactOverflowWidth = 0;
+    this._compactOverflowKey = '';
     this._ctxMoreMenuItems = null;
     this.onAutoZoomCheck = null;
 
@@ -2513,8 +2522,16 @@ export class ExpandedTimeline {
     if (w > 0) this._lastVpWidth = w;
     const h = this.root.clientHeight || this.viewportEl.clientHeight || 0;
     if (h > 0) this._lastVpHeight = h;
-    if (this.editor?.state && this._isCompactControlBar() !== this._lastCompactBar) {
-      this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
+    if (this.editor?.state) {
+      const activeBox = this._activeBox();
+      const selIdx = this._activeClipIndex();
+      const hasSel = Boolean(activeBox && selIdx != null);
+      if (
+        this._isCompactControlBar() !== this._lastCompactBar
+        || (!this._lastCompactBar && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth)
+      ) {
+        this._renderControlBar(this.editor.state, selIdx, activeBox);
+      }
     }
     if (this._spans) {
       this.render({ zoomOnly: true });
@@ -3653,8 +3670,13 @@ export class ExpandedTimeline {
 
   _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
     const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
-    const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
-    return w > 0 && w < threshold;
+    if (w > 0 && this._compactOverflowWidth > 0 && w > this._compactOverflowWidth) {
+      this._compactOverflowWidth = 0;
+      this._compactOverflowKey = '';
+    }
+    const baseThreshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
+    const threshold = Math.max(baseThreshold, this._compactOverflowWidth || 0);
+    return w > 0 && w <= threshold;
   }
 
   _secondaryBarSpecs() {
@@ -3787,7 +3809,25 @@ export class ExpandedTimeline {
     const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
     const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
     const hasTakes = takes.length > 1;
-    const compact = this._isCompactControlBar(hasTakes);
+    let selIndices = [];
+    let multiCount = 0;
+    let tagText = '';
+    if (hasSel) {
+      const selIds = editor.selectedIds ?? new Set();
+      selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
+      multiCount = selIndices.length > 1 ? selIndices.length : 0;
+      tagText = multiCount
+        ? `${multiCount} clips`
+        : layer
+          ? `Clip ${selIdx + 1} · ${videosOf(state, selIdx).find((v) => v.id === layer.id)?.label ?? layer.id}`
+          : `Clip ${selIdx + 1}`;
+    }
+    const overflowKey = hasSel ? `${tagText}|${multiCount}|${hasTakes ? takes.length : 0}` : '';
+    if (!hasSel || (this._compactOverflowKey && this._compactOverflowKey !== overflowKey)) {
+      this._compactOverflowWidth = 0;
+      this._compactOverflowKey = '';
+    }
+    let compact = this._isCompactControlBar(hasTakes);
     this._lastCompactBar = compact;
     this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
@@ -3816,14 +3856,6 @@ export class ExpandedTimeline {
     this._ctxTakeGroup.hidden = true;
 
     if (hasSel) {
-      const selIds = editor.selectedIds ?? new Set();
-      const selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
-      const multiCount = selIndices.length > 1 ? selIndices.length : 0;
-      const tagText = multiCount
-        ? `${multiCount} clips`
-        : layer
-          ? `Clip ${selIdx + 1} · ${videosOf(state, selIdx).find((v) => v.id === layer.id)?.label ?? layer.id}`
-          : `Clip ${selIdx + 1}`;
       setText(this._ctxClipTag, tagText);
       const minIdx = multiCount ? Math.min(...selIndices) : selIdx;
       const maxIdx = multiCount ? Math.max(...selIndices) : selIdx;
@@ -3864,6 +3896,16 @@ export class ExpandedTimeline {
 
     this._ctxAddClipBtn.disabled = readOnly;
 
+    if (!compact && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth) {
+      this._compactOverflowWidth = this.controlBar.scrollWidth + COMPACT_OVERFLOW_HYSTERESIS;
+      this._compactOverflowKey = overflowKey;
+      compact = true;
+      this._lastCompactBar = true;
+      this.controlBar.classList.toggle('is-compact', true);
+      for (const node of secondaryInlineBtns) node.hidden = true;
+      this._ctxMoreBtn.hidden = false;
+    }
+
     if (this._activePopover?.key === 'ctx-more') {
       if (!hasSel || !compact) {
         this._closeSubPopover({ restoreFocus: false });
@@ -3876,6 +3918,8 @@ export class ExpandedTimeline {
       const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
         .find((btn) => btn && !btn.hidden && !btn.disabled);
       nextFocus?.focus?.();
+    } else if (focusOnMoreBtn && !this._ctxMoreBtn.hidden && typeof document !== 'undefined' && document.activeElement !== this._ctxMoreBtn) {
+      this._ctxMoreBtn.focus?.();
     } else if (focusOnSecondaryInline && activeEl.hidden) {
       const nextFocus = [this._ctxMoreBtn, this._ctxEditBtn, this._ctxAddClipBtn]
         .find((btn) => btn && !btn.hidden && !btn.disabled);
@@ -3919,12 +3963,16 @@ export class ExpandedTimeline {
       if (img && takeThumbUrl) img.setAttribute('src', takeThumbUrl);
     }
     if (this._playingBoxId === box.id && this._inlineVideoEl) {
-      const activeTakeFile = idx === 0 ? this.editor?.statusOf?.(box)?.video?.file : takes[idx]?.video;
-      if (activeTakeFile && typeof this.editor?.host?.viewUrl === 'function') {
-        this._inlineVideoEl.src = this.editor.host.viewUrl(activeTakeFile);
-        this._inlineVideoEl.play?.()?.catch?.(() => {});
-      } else {
-        this._stopInlineVideo();
+      const spanItem = this._spans?.boxSpans?.[box.id] ?? null;
+      const entry = this._videoNodes.get(box.id);
+      const activeLayerId = this._playingLayerId ?? null;
+      const st = this.editor?.statusOf?.(box);
+      const activeTakeFile = idx === 0
+        ? (st?.stack?.file ?? st?.video?.file)
+        : takes[idx]?.video;
+      this._stopInlineVideo();
+      if (activeTakeFile && spanItem && entry && typeof this.editor?.host?.viewUrl === 'function') {
+        this._playClip(spanItem, entry.card, entry.thumb, activeLayerId);
       }
     }
     this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
@@ -4229,7 +4277,7 @@ export class ExpandedTimeline {
     replaceChanged(this.rulerMarkerLayer, markerNodes, (node) => node.dataset?.rk ?? '');
 
     // 3. Pooled Ruler Ticks — 0 childList adds/removes on zoom after initial high-water mark!
-    const totalSec = Math.ceil(spans.totalFrames / model.FPS);
+    const totalSec = Math.floor(spans.totalFrames / model.FPS);
     const pxPerSec = spans.totalFrames > 0 ? layout.contentW / (spans.totalFrames / model.FPS) : 40;
     const step = pxPerSec >= 75 ? 1 : pxPerSec >= 34 ? 2 : pxPerSec >= 18 ? 4 : 8;
     let used = 0;
@@ -4434,11 +4482,12 @@ export class ExpandedTimeline {
         thumb.append(el('span', 'h3cet-thumb-empty', `Clip ${idx + 1}`));
       }
 
+      const hasClipVideo = this._hasClipPlayableFile(status);
       const hoverPlay = el('div', 'h3cet-hover-play');
       const playBtn = el('button', 'h3cet-hover-play-btn');
       playBtn.type = 'button';
       playBtn.setAttribute('aria-label', `Play Clip ${idx + 1}`);
-      playBtn.title = status?.video?.file ? `Play Clip ${idx + 1} inline` : `Select & seek Clip ${idx + 1}`;
+      playBtn.title = hasClipVideo ? `Play Clip ${idx + 1} inline` : `Select & seek Clip ${idx + 1}`;
       playBtn.append(icon('play'));
       playBtn.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -4446,7 +4495,7 @@ export class ExpandedTimeline {
       });
       hoverPlay.append(playBtn);
 
-      if (status?.video?.file) {
+      if (hasClipVideo) {
         const bigBtn = el('button', 'h3cet-hover-play-btn');
         bigBtn.type = 'button';
         bigBtn.setAttribute('aria-label', `Watch Clip ${idx + 1} in Viewer`);
@@ -10822,9 +10871,11 @@ export class ExpandedTimeline {
 
   _applyVideoPlaybackRate(vid, rate = this._effectivePlaybackRate()) {
     if (!vid) return;
+    const clipSpeed = Number.isFinite(vid._h3cClipSpeed) && vid._h3cClipSpeed > 0 ? vid._h3cClipSpeed : 1;
+    const effective = clampPlaybackRate(rate * clipSpeed);
     try {
-      vid.defaultPlaybackRate = rate;
-      vid.playbackRate = rate;
+      vid.defaultPlaybackRate = effective;
+      vid.playbackRate = effective;
     } catch { /* ignore */ }
   }
 
@@ -10842,14 +10893,41 @@ export class ExpandedTimeline {
     return wasPlaying;
   }
 
+  _hasClipPlayableFile(status) {
+    return Boolean(status?.stack?.file || status?.video?.file);
+  }
+
   setPlaybackRate(rate) {
     const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
       ? 1
       : Math.min(4, Math.max(0.25, Number(rate)));
     this.playbackRate = next;
+    this._inlineShuttleRate = null;
     this._applyVideoPlaybackRate(this._inlineVideoEl, next);
+    if (this._inlineReverseStepper?.isRunning?.()) this._inlineReverseStepper.reanchor();
     this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
     return next;
+  }
+
+  shuttleForwardInline(rate = 1) {
+    const vid = this.startInlinePlayback();
+    if (!vid) return null;
+    const targetRate = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this._applyVideoPlaybackRate(vid, targetRate);
+    if (this._inlineVideoEl === vid && this._inlineReverseStepper) {
+      this._inlineShuttleRate = targetRate;
+      if (this._inlineReverseStepper.isRunning()) {
+        this._inlineReverseStepper.reanchor();
+      } else {
+        this._inlineReverseStepper.start();
+      }
+    } else {
+      this._inlineShuttleRate = null;
+      vid.play?.()?.catch?.(() => {});
+    }
+    return vid;
   }
 
   isInlinePlaying() {
@@ -10861,7 +10939,7 @@ export class ExpandedTimeline {
   hasAnyPlayableClip() {
     const editor = this.editor;
     const boxes = editor?.state?.boxes ?? [];
-    if (boxes.some((b) => Boolean(editor?.statusOf?.(b)?.video?.file)
+    if (boxes.some((b) => this._hasClipPlayableFile(editor?.statusOf?.(b))
       || (b.layers ?? []).some((l) => Boolean(editor?.videoStatusOf?.(b, l.id)?.video?.file)))) {
       return true;
     }
@@ -10876,6 +10954,11 @@ export class ExpandedTimeline {
 
   _stopInlineVideo() {
     const wasPlaying = Boolean(this._playingBoxId || this._playingKey || this._inlineVideoEl);
+    this._inlineShuttleRate = null;
+    if (this._inlineReverseStepper) {
+      this._inlineReverseStepper.stop();
+      this._inlineReverseStepper = null;
+    }
     if (this._inlineVideoEl) {
       try { this._inlineVideoEl.pause?.(); } catch { /* ignore */ }
       this._inlineVideoEl.remove?.();
@@ -10943,7 +11026,7 @@ export class ExpandedTimeline {
       return true;
     }
     const st = this.editor.statusOf?.(box);
-    if (!st?.video?.file) return false;
+    if (!this._hasClipPlayableFile(st)) return false;
     this._playClip(spanItem, entry.card, entry.thumb);
     return true;
   }
@@ -10965,7 +11048,7 @@ export class ExpandedTimeline {
     }
     const ph = Number.isFinite(this._playheadFrame) ? this._playheadFrame : 0;
     const hit = this._spans.items.find((it) => it.kind === 'clip' && ph >= it.baseStartFrame && ph < it.baseEndFrame)
-      ?? this._spans.items.find((it) => it.kind === 'clip' && Boolean(this.editor?.statusOf?.(it.box)?.video?.file))
+      ?? this._spans.items.find((it) => it.kind === 'clip' && this._hasClipPlayableFile(this.editor?.statusOf?.(it.box)))
       ?? this._spans.items.find((it) => it.kind === 'bridge' && Boolean(this.editor?.bridgeStatusOf?.(it.beforeBoxId)?.video?.file));
     if (!hit) return false;
     if (hit.kind === 'bridge') {
@@ -10978,7 +11061,7 @@ export class ExpandedTimeline {
     const entry = this._videoNodes.get(hit.id);
     if (!entry) return false;
     const st = this.editor?.statusOf?.(hit.box);
-    if (!st?.video?.file) return false;
+    if (!this._hasClipPlayableFile(st)) return false;
     this._playClip(hit, entry.card, entry.thumb);
     return true;
   }
@@ -11017,7 +11100,7 @@ export class ExpandedTimeline {
           this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
           return this._inlineVideoEl;
         }
-        if (this.editor?.statusOf?.(box)?.video?.file) {
+        if (this._hasClipPlayableFile(this.editor?.statusOf?.(box))) {
           this._playClip(spanItem, entry.card, entry.thumb);
           return this._inlineVideoEl;
         }
@@ -11100,7 +11183,9 @@ export class ExpandedTimeline {
     const previewFile = !layerId && this._previewTake?.boxId === box.id
       ? previewTakes[this._previewTake.index]?.video ?? null
       : null;
-    const videoFile = previewFile ?? status?.video?.file;
+    const stackedFile = (!layerId && !previewFile) ? (status?.stack?.file ?? null) : null;
+    const isStacked = Boolean(stackedFile);
+    const videoFile = previewFile ?? stackedFile ?? status?.video?.file;
     const entry = this._videoNodes.get(box.id);
     const card = cardEl ?? entry?.card;
     const thumb = thumbEl ?? entry?.thumb;
@@ -11116,48 +11201,94 @@ export class ExpandedTimeline {
       const renderedTotal = model.renderedFrames(editor.state, spanItem.index);
       const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
       const trimOut = Number.isInteger(box.trim_out) && box.trim_out < renderedTotal ? box.trim_out : renderedTotal;
-      const trimInSec = trimIn / model.FPS;
-      const trimOutSec = trimOut / model.FPS;
-      const isTrimmed = trimIn > 0 || trimOut < renderedTotal;
+      const clipSpd = isStacked ? 1 : model.clipSpeed(box);
+      const isReversed = isStacked ? false : model.clipReverse(box);
+      const pitchPreserve = (isStacked || box.freeze) ? true : model.clipAudioPitchPreserve(box);
+      const visibleCount = Math.max(1, model.visibleFrames(editor.state, spanItem.index));
+      const trimInSec = isStacked ? 0 : trimIn / model.FPS;
+      const trimOutSec = isStacked ? visibleCount / model.FPS : trimOut / model.FPS;
+      const isTrimmed = !isStacked && (trimIn > 0 || trimOut < renderedTotal);
 
       const vid = el('video');
       vid.src = editor.host.viewUrl(videoFile);
-      vid.autoplay = true;
-      vid.loop = !isTrimmed;
+      vid.autoplay = !isReversed;
+      vid.loop = !isTrimmed && !isReversed;
       vid.playsInline = true;
       vid.preload = 'auto';
+      vid._h3cClipSpeed = clipSpd;
+      if (isStacked) vid.dataset.stacked = '1';
       this._applyVideoPlaybackRate(vid);
+      applyVideoPitchPreserve(vid, pitchPreserve);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
-      if (trimInSec > 0) {
-        const seekStart = () => { try { vid.currentTime = trimInSec; } catch { /* ignore */ } };
-        if ((vid.readyState ?? 0) >= 1) seekStart();
-        else vid.addEventListener('loadedmetadata', seekStart, { once: true });
-      }
-      vid.addEventListener('timeupdate', () => {
-        if (this._inlineVideoEl !== vid) return;
-        const cur = Number(vid.currentTime) || 0;
-        if (isTrimmed && cur >= trimOutSec - 0.01) {
-          try { vid.currentTime = trimInSec; } catch { /* ignore */ }
-          vid.play?.()?.catch?.(() => {});
-          editor.setPlayhead?.(spanItem.baseStartFrame);
-          return;
-        }
-        const relFrames = Math.max(0, Math.round((cur - trimInSec) * model.FPS));
-        const nextFrame = Math.min(spanItem.baseEndFrame, spanItem.baseStartFrame + relFrames);
-        if (nextFrame !== this._playheadFrame) editor.setPlayhead?.(nextFrame);
-      });
-      if (isTrimmed) {
-        vid.addEventListener('ended', () => {
-          if (this._inlineVideoEl !== vid) return;
-          try { vid.currentTime = trimInSec; } catch { /* ignore */ }
-          vid.play?.()?.catch?.(() => {});
+
+      const syncInlinePlayhead = (curSec) => {
+        const mapped = sourceSecondsToTimelineFrame(curSec, {
+          startFrame: spanItem.baseStartFrame,
+          visibleCount,
+          trimIn,
+          trimOut,
+          speed: clipSpd,
+          reverse: isReversed,
+          stacked: isStacked,
+          fps: model.FPS,
         });
+        const nextFrame = Math.min(spanItem.baseEndFrame, Math.round(mapped));
+        if (nextFrame !== this._playheadFrame) editor.setPlayhead?.(nextFrame);
+      };
+
+      if (isReversed) {
+        const startReverse = () => {
+          if (this._inlineVideoEl !== vid) return;
+          this._inlineReverseStepper?.start?.(trimOutSec);
+        };
+        this._inlineReverseStepper = createReverseVideoStepper(vid, {
+          startSec: trimInSec,
+          endSec: trimOutSec,
+          getRate: () => {
+            const transport = Number.isFinite(this._inlineShuttleRate) && this._inlineShuttleRate > 0
+              ? this._inlineShuttleRate
+              : this._effectivePlaybackRate();
+            return clampPlaybackRate(transport * clipSpd);
+          },
+          fps: model.FPS,
+          loop: true,
+          isActive: () => this._inlineVideoEl === vid && vid.isConnected !== false,
+          onFrame: (curSec) => syncInlinePlayhead(curSec),
+        });
+        thumb.append(vid);
+        this._inlineVideoEl = vid;
+        if ((vid.readyState ?? 0) >= 1 || vid.readyState === undefined) startReverse();
+        else vid.addEventListener('loadedmetadata', startReverse, { once: true });
+      } else {
+        if (trimInSec > 0) {
+          const seekStart = () => { try { vid.currentTime = trimInSec; } catch { /* ignore */ } };
+          if ((vid.readyState ?? 0) >= 1) seekStart();
+          else vid.addEventListener('loadedmetadata', seekStart, { once: true });
+        }
+        vid.addEventListener('timeupdate', () => {
+          if (this._inlineVideoEl !== vid) return;
+          const cur = Number(vid.currentTime) || 0;
+          if (isTrimmed && cur >= trimOutSec - 0.01) {
+            try { vid.currentTime = trimInSec; } catch { /* ignore */ }
+            vid.play?.()?.catch?.(() => {});
+            editor.setPlayhead?.(spanItem.baseStartFrame);
+            return;
+          }
+          syncInlinePlayhead(cur);
+        });
+        if (isTrimmed) {
+          vid.addEventListener('ended', () => {
+            if (this._inlineVideoEl !== vid) return;
+            try { vid.currentTime = trimInSec; } catch { /* ignore */ }
+            vid.play?.()?.catch?.(() => {});
+          });
+        }
+        thumb.append(vid);
+        vid.play?.()?.catch?.(() => {});
+        this._inlineVideoEl = vid;
       }
-      thumb.append(vid);
-      vid.play?.()?.catch?.(() => {});
-      this._inlineVideoEl = vid;
       this._playingBoxId = box.id;
       this._playingKey = box.id;
       this._playingLayerId = layerId ?? null;

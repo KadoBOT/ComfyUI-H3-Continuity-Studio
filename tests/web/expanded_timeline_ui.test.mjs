@@ -3223,7 +3223,39 @@ test('Speed chip popover, clickable retime badge, and non-destructive retimed du
   }
 });
 
+test('Expanded timeline ruler stops whole-second ticks at Math.floor(totalFrames / FPS) for non-integer durations (265 frames -> 11s)', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.state.boxes = [
+    { id: 'c1', frames: 90, exact: true, prompt: 'First shot.', seed: 1, cut: false },
+    { id: 'c2', frames: 90, exact: true, prompt: 'Second shot.', seed: 2, cut: true },
+    { id: 'c3', frames: 85, exact: true, prompt: 'Third shot.', seed: 3, cut: true },
+  ];
+  editor.state.bridges = [];
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
 
+  const et = editor.expandedTimeline;
+  // Wide zoom so step === 1 (every whole second gets a major label)
+  et.viewportEl.clientWidth = 1280;
+  editor.zoom = 4;
+  et.render();
+
+  assert.equal(et._spans.totalFrames, 265);
+  const visibleLabels = et._tickPool
+    .filter((rec) => !rec.tick.hidden && !rec.lbl.hidden)
+    .map((rec) => rec.lbl.textContent);
+  assert.deepEqual(
+    visibleLabels,
+    ['0s', '1s', '2s', '3s', '4s', '5s', '6s', '7s', '8s', '9s', '10s', '11s'],
+    '265 frames at 24 fps (11.04s) should render whole-second labels through 11s with no clamped 12s tick',
+  );
+  editor.destroy();
+});
 
 
 
