@@ -152,9 +152,9 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
 
 
 def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None,
-                       loop_trim=False, cut_transitions=(), delivery_key=None):
+                       loop_trim=False, mastering=None, cut_transitions=(), delivery_key=None):
     """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
-    are the ones it was built from, else None."""
+    are the ones it was built from (and its `mastering` matches when requested), else None."""
     if blend_seams is None:
         blend_seams = (key == "full_video")
     record = manifest.get(key)
@@ -163,6 +163,10 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
                                                             blend_seams=blend_seams, loop_trim=loop_trim,
                                                             cut_transitions=cut_transitions, delivery_key=delivery_key)
             and os.path.isfile(os.path.join(folder, record["file"]))):
+        if mastering is not None:
+            from . import sequence_mastering
+            if not sequence_mastering.options_match(record.get("mastering"), mastering):
+                return None
         return record
     return None
 
