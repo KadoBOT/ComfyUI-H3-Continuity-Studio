@@ -5,11 +5,11 @@ import {MentionLayer} from './h3c_mentions.mjs?v=5560ddf9838f';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ae8bb02c3a82';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=b9f5b45199b1';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a3acdf79935d';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=2ea3cf769469';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=34054069b598';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=9bb37e6ad628';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 

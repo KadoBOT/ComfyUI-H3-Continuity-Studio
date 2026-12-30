@@ -821,3 +821,144 @@ export function bindSelectableGroup({
   if (selectButton) setAttr(selectButton, 'aria-pressed', String(initialPressed));
   return { sync };
 }
+
+function findAncestorLabel(node) {
+  let current = node?.parentNode ?? null;
+  while (current) {
+    if (String(current.tagName ?? '').toUpperCase() === 'LABEL') return current;
+    current = current.parentNode ?? null;
+  }
+  return null;
+}
+
+function isDescendantOf(node, ancestor) {
+  if (!node || !ancestor) return false;
+  let current = node.parentNode ?? null;
+  while (current) {
+    if (current === ancestor) return true;
+    current = current.parentNode ?? null;
+  }
+  return false;
+}
+
+const CONTROL_LABEL_SKIP_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
+
+function extractLabelText(node, skipNode = null) {
+  if (!node || node === skipNode) return '';
+  if (node.nodeType === 3) return String(node.data ?? node.nodeValue ?? node.textContent ?? '');
+  if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return '';
+  const tag = String(node.tagName ?? '').toUpperCase();
+  if (CONTROL_LABEL_SKIP_TAGS.has(tag)) return '';
+  const children = node.childNodes ?? [];
+  if (!children.length) {
+    return typeof node.textContent === 'string' ? node.textContent : '';
+  }
+  return Array.from(children, (child) => extractLabelText(child, skipNode)).join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function mergeTokenListAttr(el, attrName, prevOwned, nextIds) {
+  const existing = String(el.getAttribute?.(attrName) ?? '').trim().split(/\s+/).filter(Boolean);
+  const prevSet = new Set(prevOwned);
+  const preserved = existing.filter((id) => !prevSet.has(id));
+  const merged = [...preserved];
+  const nextOwned = [];
+  for (const id of nextIds) {
+    if (!id) continue;
+    if (!merged.includes(id)) {
+      merged.push(id);
+      nextOwned.push(id);
+    } else if (!preserved.includes(id) && !nextOwned.includes(id)) {
+      nextOwned.push(id);
+    }
+  }
+  if (merged.length) setAttr(el, attrName, merged.join(' '));
+  else removeAttr(el, attrName);
+  return nextOwned;
+}
+
+function resolveDescribedByIds(describedBy, idPrefix) {
+  const items = Array.isArray(describedBy) ? describedBy : [describedBy];
+  const ids = [];
+  for (const item of items) {
+    if (item == null) continue;
+    if (typeof item === 'string') {
+      for (const part of item.trim().split(/\s+/)) {
+        if (part && !ids.includes(part)) ids.push(part);
+      }
+    } else if (typeof item === 'object') {
+      if (!item.id) item.id = `${safeIdPart(idPrefix)}-desc-${++nextUid}`;
+      const id = String(item.id).trim();
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Associate a form control with a visible `<label>` (or non-`<label>` text element via `aria-labelledby`)
+ * without overriding its accessible name (WCAG 2.2 SC 2.5.3 Label in Name, Techniques H44 & G211).
+ *
+ * Only strips `aria-label` when the associated label exposes non-empty text (excluding nested form/button
+ * subtrees) so empty wrappers never leave controls unnamed (WCAG 4.1.2). Links unwrapped `<label>` pairs
+ * via `id`/`for`, merges owned `aria-describedby`/`aria-labelledby` tokens with pre-existing IDs, and
+ * attaches optional supplemental context via `aria-description` without mutating wrapper DOM.
+ */
+export function bindLabeledControl({
+  label = undefined,
+  control = null,
+  description = undefined,
+  describedBy = undefined,
+  idPrefix = 'h3c-field',
+} = {}) {
+  if (!control) {
+    return { sync: () => {} };
+  }
+
+  let currentLabel = label;
+  let ownedDescribedBy = [];
+  let ownedLabelledBy = [];
+
+  const sync = (next = {}) => {
+    const opts = next ?? {};
+    if (opts.label !== undefined) {
+      currentLabel = opts.label;
+    }
+    const targetLabel = currentLabel === undefined ? findAncestorLabel(control) : currentLabel;
+    const isNativeLabel = Boolean(targetLabel) && String(targetLabel.tagName ?? '').toUpperCase() === 'LABEL';
+    const hasLabelText = Boolean(targetLabel) && Boolean(extractLabelText(targetLabel, control).trim());
+
+    if (isNativeLabel && hasLabelText) {
+      if (ownedLabelledBy.length) {
+        ownedLabelledBy = mergeTokenListAttr(control, 'aria-labelledby', ownedLabelledBy, []);
+      }
+      removeAttr(control, 'aria-label');
+      if (!isDescendantOf(control, targetLabel)) {
+        if (!control.id) control.id = `${safeIdPart(idPrefix)}-${++nextUid}`;
+        if (targetLabel.htmlFor !== control.id) targetLabel.htmlFor = control.id;
+        setAttr(targetLabel, 'for', control.id);
+      }
+    } else if (targetLabel && !isNativeLabel && hasLabelText) {
+      if (!targetLabel.id) targetLabel.id = `${safeIdPart(idPrefix)}-label-${++nextUid}`;
+      const labelId = String(targetLabel.id).trim();
+      ownedLabelledBy = mergeTokenListAttr(control, 'aria-labelledby', ownedLabelledBy, labelId ? [labelId] : []);
+      if (labelId) removeAttr(control, 'aria-label');
+    } else if (ownedLabelledBy.length) {
+      ownedLabelledBy = mergeTokenListAttr(control, 'aria-labelledby', ownedLabelledBy, []);
+    }
+
+    if (opts.description !== undefined) {
+      const desc = opts.description == null ? '' : String(opts.description).trim();
+      if (desc) setAttr(control, 'aria-description', desc);
+      else removeAttr(control, 'aria-description');
+    }
+
+    if (opts.describedBy !== undefined) {
+      const ids = resolveDescribedByIds(opts.describedBy, idPrefix);
+      ownedDescribedBy = mergeTokenListAttr(control, 'aria-describedby', ownedDescribedBy, ids);
+    }
+  };
+
+  sync({ label, description, describedBy });
+  return { sync };
+}
+
