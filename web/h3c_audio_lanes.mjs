@@ -1,16 +1,16 @@
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
-import * as model from './h3c_timeline_model.mjs?v=1d4cfa6434ed';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=abb95da800a2';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=2afbaec2ce4f';
+import * as model from './h3c_timeline_model.mjs?v=f4175cbe21b6';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=ec2854e898d9';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=06a9793ddb81';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=a61b3f5d14cd';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=6471ad4fd350';
+import {freeAudioSlot} from './h3c_voices.mjs?v=616afcf4331d';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=b29a944b4556';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=2c73cfd25a79';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=e4a531f516c0';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -24,7 +24,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=36c161fad966';
+} from './h3c_audio_mix_overlay.mjs?v=8cf929a96f69';
 
 export {gainDbToPercent, percentToGainDb};
 

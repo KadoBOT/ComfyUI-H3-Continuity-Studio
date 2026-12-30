@@ -3,9 +3,9 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=1d4cfa6434ed';
+import * as model from './h3c_timeline_model.mjs?v=f4175cbe21b6';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=f90b543c544d';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=843f8768d012';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
@@ -2388,17 +2388,26 @@ export class PatchInspector {
       strict: false,
     });
     const hasChange = normalized.some((b) => b.intent === 'change');
+    const wasLocked = Boolean(live.patch.lock_to_boxes);
     const updates = {visual_boxes: normalized.length ? normalized : null};
-    if (live.patch.lock_to_boxes) {
+    if (wasLocked && !hasChange) {
+      updates.lock_to_boxes = false;
+      updates.spatial_mask = null;
+    }
+    const updated = this._updateSpecific(boxId, patchId, updates);
+    if (!updated) {
+      if (this._boxesOverlayOpen && this.target?.boxId === boxId && this.target?.patchId === patchId) {
+        this.studio?._stageAnnotations?.setBoxes?.(live.patch.visual_boxes ?? []);
+      }
+      return;
+    }
+    if (wasLocked) {
       if (hasChange) {
         this._boxMaskDirtyKeys.add(reqKey);
       } else {
         this._boxMaskDirtyKeys.delete(reqKey);
-        updates.lock_to_boxes = false;
-        updates.spatial_mask = null;
       }
     }
-    this._updateSpecific(boxId, patchId, updates);
   }
 
   _handleVisualBoxesClosed(boxId, patchId) {

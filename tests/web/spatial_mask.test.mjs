@@ -3255,7 +3255,29 @@ test('PatchInspector preserves UI state and avoids false confirmation when clear
   assert.equal(inspector.note?.problem, true, 'removing last Change box surfaces overlap conflict error');
   assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true);
 
-  // 5. Once overlapping p2 is bypassed, setLockToBoxes(false) and clearVisualBoxes succeed normally.
+  // 5. Stage Visual Boxes overlay edits (_handleVisualBoxesChanged: Clear all / switch last Change to Keep)
+  // reject on conflict, preserve _boxMaskDirtyKeys, and roll back StageAnnotationsOverlay via setBoxes.
+  inspector.note = null;
+  inspector._handleVisualBoxesChanged('b1', 'p1', []);
+  assert.equal(clip.patches[0].visual_boxes.length, 1, '_handleVisualBoxesChanged([]) leaves visual_boxes intact on conflict');
+  assert.equal(clip.patches[0].lock_to_boxes, true, '_handleVisualBoxesChanged([]) leaves lock_to_boxes intact on conflict');
+  assert.ok(clip.patches[0].spatial_mask != null, '_handleVisualBoxesChanged([]) leaves spatial_mask intact on conflict');
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true, '_handleVisualBoxesChanged([]) preserves _boxMaskDirtyKeys on conflict');
+  assert.equal(inspector.note?.problem, true, '_handleVisualBoxesChanged([]) surfaces overlap conflict error');
+  assert.equal(setBoxesCalls.length, 1, '_handleVisualBoxesChanged([]) resyncs Stage overlay via setBoxes on conflict');
+  assert.deepEqual(setBoxesCalls[0], clip.patches[0].visual_boxes, 'Stage overlay resynced to live visual_boxes');
+
+  inspector.note = null;
+  inspector._handleVisualBoxesChanged('b1', 'p1', [{ ...structuredClone(changeBox), intent: 'keep' }]);
+  assert.equal(clip.patches[0].visual_boxes[0].intent, 'change', 'switching last Change box to Keep rolls back on conflict');
+  assert.equal(clip.patches[0].lock_to_boxes, true);
+  assert.ok(clip.patches[0].spatial_mask != null);
+  assert.equal(inspector._boxMaskDirtyKeys.has(reqKey), true, 'switching last Change box to Keep preserves _boxMaskDirtyKeys on conflict');
+  assert.equal(inspector.note?.problem, true);
+  assert.equal(setBoxesCalls.length, 2, 'switching last Change box to Keep resyncs Stage overlay via setBoxes on conflict');
+  assert.deepEqual(setBoxesCalls[1], clip.patches[0].visual_boxes);
+
+  // 6. Once overlapping p2 is bypassed, setLockToBoxes(false) and clearVisualBoxes succeed normally.
   clip.patches[1].bypass = true;
   inspector.note = null;
   await inspector.setLockToBoxes(false);
@@ -3266,8 +3288,8 @@ test('PatchInspector preserves UI state and avoids false confirmation when clear
 
   inspector.clearVisualBoxes();
   assert.equal(clip.patches[0].visual_boxes, null);
-  assert.equal(setBoxesCalls.length, 1);
-  assert.deepEqual(setBoxesCalls[0], []);
+  assert.equal(setBoxesCalls.length, 3);
+  assert.deepEqual(setBoxesCalls[2], []);
 });
 
 
