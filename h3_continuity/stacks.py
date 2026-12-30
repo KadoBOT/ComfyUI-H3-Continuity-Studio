@@ -1025,6 +1025,95 @@ def restacker(timeline, count, partial=False):
 _NON_MONOTONIC_CACHE_MAX_BYTES = 256 * 1024 * 1024
 
 
+def _estimate_frame_bytes(size, fmt) -> int:
+    """Return exact decoded ndarray byte size for a `(width, height)` frame in pixel format `fmt`."""
+    pixels = max(1, int(size[0]) * int(size[1]))
+    name = (str(fmt) if fmt is not None else "").lower()
+    if name in ("yuv420p", "yuvj420p", "nv12", "nv21"):
+        return max(1, pixels * 3 // 2)
+    if name in ("yuv420p10le", "yuv420p10be", "yuv420p12le", "yuv420p12be", "yuv420p16le", "yuv420p16be"):
+        return max(1, pixels * 3)
+    if name in ("rgb24", "bgr24", "yuv444p", "yuvj444p"):
+        return max(1, pixels * 3)
+    if name in ("rgba", "bgra", "argb", "abgr", "yuva420p"):
+        return max(1, pixels * 4)
+    if name in ("yuv422p", "yuvj422p", "yuyv422", "uyvy422", "gray16le", "gray16be"):
+        return max(1, pixels * 2)
+    if name in ("gray", "gray8"):
+        return pixels
+    return max(1, pixels * 3)
+
+
+def _build_video_pts_index(container):
+    """Build a presentation-order PTS index `(video_stream, sorted_pts, pts_to_index)` without decoding.
+
+    Returns `None` if the container cannot be indexed cleanly (missing/duplicate/discarded/corrupt PTS or demux error).
+    """
+    av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+    index_errors = (av_error, OSError, ValueError, RuntimeError) if isinstance(av_error, type) else (OSError, ValueError, RuntimeError)
+    try:
+        video_streams = getattr(getattr(container, "streams", None), "video", None)
+        if not video_streams:
+            return None
+        video_stream = video_streams[0]
+        pts_list = []
+        for packet in container.demux(video_stream):
+            if packet.dts is None and packet.pts is None:
+                continue
+            if packet.pts is None:
+                return None
+            if getattr(packet, "is_discard", False) or getattr(packet, "is_corrupt", False):
+                return None
+            pts_list.append(int(packet.pts))
+    except index_errors:
+        return None
+    if not pts_list:
+        return None
+    sorted_pts = sorted(pts_list)
+    pts_to_index = {}
+    for idx, pts in enumerate(sorted_pts):
+        if pts in pts_to_index:
+            return None
+        pts_to_index[pts] = idx
+    return video_stream, sorted_pts, pts_to_index
+
+
+def _decode_batch_sequential(path, batch, batch_needed, size, fmt, *, container=None):
+    """Decode a single non-monotonic batch sequentially from frame 0, preserving out-of-range tail clamping."""
+    max_pick = max(batch_needed)
+    cached = {}
+    last_arr = None
+    last_frame = None
+
+    def _scan(active_container):
+        nonlocal last_arr, last_frame
+        for number, frame in enumerate(active_container.decode(video=0)):
+            if number > max_pick:
+                break
+            if number in batch_needed:
+                arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+                cached[number] = arr
+                last_arr = arr
+                last_frame = None
+            else:
+                last_frame = frame
+        if last_frame is not None:
+            last_arr = last_frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
+            last_frame = None
+
+    if container is not None:
+        _scan(container)
+    else:
+        with av.open(path) as seq_container:
+            _scan(seq_container)
+
+    if last_arr is None:
+        raise ValueError(f"{os.path.basename(path)} has no frames")
+    for pick in batch:
+        yield cached.get(pick, last_arr)
+    cached.clear()
+
+
 def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_BYTES):
     """The frames of the video at `path` at source numbers `picks` (repeats and arbitrary order allowed), at `size`.
     A pick past the end gets the last frame."""
@@ -1032,8 +1121,9 @@ def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_
         return
     monotonic = all(picks[i] <= picks[i + 1] for i in range(len(picks) - 1))
     if not monotonic:
-        est_frame_bytes = max(1, int(size[0]) * int(size[1]) * 3)
+        est_frame_bytes = _estimate_frame_bytes(size, fmt)
         max_cached_frames = max(1, int(max_cache_bytes) // est_frame_bytes)
+        batches = []
         pos = 0
         total_picks = len(picks)
         while pos < total_picks:
@@ -1046,29 +1136,78 @@ def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_
                 batch.append(p)
                 batch_needed.add(p)
                 pos += 1
-            max_pick = max(batch_needed)
-            cached = {}
-            last_arr = None
-            last_frame = None
-            with av.open(path) as container:
-                for number, frame in enumerate(container.decode(video=0)):
-                    if number > max_pick:
-                        break
-                    if number in batch_needed:
-                        arr = frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-                        cached[number] = arr
-                        last_arr = arr
-                        last_frame = None
-                    else:
-                        last_frame = frame
-                if last_frame is not None:
-                    last_arr = last_frame.reformat(width=size[0], height=size[1], format=fmt).to_ndarray()
-                    last_frame = None
-            if last_arr is None:
-                raise ValueError(f"{os.path.basename(path)} has no frames")
-            for pick in batch:
-                yield cached.get(pick, last_arr)
-            cached.clear()
+            batches.append((batch, batch_needed))
+
+        av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
+        seek_errors = (av_error, OSError, ValueError, RuntimeError) if isinstance(av_error, type) else (OSError, ValueError, RuntimeError)
+        batch_idx = 0
+        with av.open(path) as container:
+            can_index = (
+                hasattr(container, "demux")
+                and hasattr(container, "seek")
+                and bool(getattr(getattr(container, "streams", None), "video", None))
+            )
+            if not can_index:
+                batch, batch_needed = batches[0]
+                yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt, container=container)
+                batch_idx = 1
+            else:
+                index = _build_video_pts_index(container)
+                if index is not None:
+                    video_stream, sorted_pts, pts_to_index = index
+                    total_frames = len(sorted_pts)
+                    while batch_idx < len(batches):
+                        batch, batch_needed = batches[batch_idx]
+                        if any(p < 0 for p in batch_needed):
+                            break
+                        effective_needed = {min(p, total_frames - 1) for p in batch_needed}
+                        min_needed = min(effective_needed)
+                        max_needed = max(effective_needed)
+                        cached = {}
+                        seek_ok = True
+                        try:
+                            container.seek(
+                                sorted_pts[min_needed],
+                                backward=True,
+                                any_frame=False,
+                                stream=video_stream,
+                            )
+                            prev_pts = None
+                            for frame in container.decode(video_stream):
+                                if frame.pts is None:
+                                    seek_ok = False
+                                    break
+                                frame_pts = int(frame.pts)
+                                if prev_pts is not None and frame_pts <= prev_pts:
+                                    seek_ok = False
+                                    break
+                                prev_pts = frame_pts
+                                number = pts_to_index.get(frame_pts)
+                                if number is None:
+                                    seek_ok = False
+                                    break
+                                if number > max_needed:
+                                    break
+                                if number in effective_needed:
+                                    cached[number] = frame.reformat(
+                                        width=size[0], height=size[1], format=fmt
+                                    ).to_ndarray()
+                                    if len(cached) == len(effective_needed):
+                                        break
+                        except seek_errors:
+                            seek_ok = False
+                        if not seek_ok or len(cached) != len(effective_needed):
+                            cached.clear()
+                            break
+                        for pick in batch:
+                            yield cached[min(pick, total_frames - 1)]
+                        cached.clear()
+                        batch_idx += 1
+
+        while batch_idx < len(batches):
+            batch, batch_needed = batches[batch_idx]
+            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+            batch_idx += 1
         return
     position, last = 0, None
     with av.open(path) as container:

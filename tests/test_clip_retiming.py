@@ -88,6 +88,10 @@ def _try_import_real_modules() -> bool:
 
 
 _HAS_REAL_MODULES = _try_import_real_modules()
+_HAS_AV_AND_NUMPY = (
+    importlib.util.find_spec("av") is not None
+    and importlib.util.find_spec("numpy") is not None
+)
 _HAS_STACKS_RUNTIME = (
     _REAL_STACKS is not None
     and _REAL_STORE is not None
@@ -643,10 +647,14 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
                 "_box_reverse",
                 "_is_retimed",
                 "_needs_compositing",
+                "_estimate_frame_bytes",
+                "_build_video_pts_index",
+                "_decode_batch_sequential",
                 "_frames",
             ),
             {
                 "av": fake_av,
+                "os": os,
                 "rules": timeline,
                 "_NON_MONOTONIC_CACHE_MAX_BYTES": 256 * 1024 * 1024,
             },
@@ -995,6 +1003,231 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
         sb_src = (ROOT / "h3_continuity/studio_batches.py").read_text(encoding="utf-8")
         self.assertIn('"audio_pitch_preserve"', sb_src)
         self.assertIn("rules.retimed_frames(trimmed, speed)", sb_src)
+
+    def test_estimate_frame_bytes_format_budgets(self):
+        ns = _exec_defs(
+            "h3_continuity/stacks.py",
+            ("_estimate_frame_bytes",),
+            {},
+        )
+        est = ns["_estimate_frame_bytes"]
+        cache_budget = 256 * 1024 * 1024
+
+        # Exact byte sizes for yuv420p (8-bit 4:2:0), yuv420p10le (10-bit 4:2:0), and rgb24
+        self.assertEqual(est((1920, 1080), "yuv420p"), 1920 * 1080 * 3 // 2)
+        self.assertEqual(est((1920, 1080), "yuv420p10le"), 1920 * 1080 * 3)
+        self.assertEqual(est((1920, 1080), "rgb24"), 1920 * 1080 * 3)
+        self.assertEqual(est((3840, 2160), "yuv420p"), 3840 * 2160 * 3 // 2)
+        self.assertEqual(est((3840, 2160), "yuv420p10le"), 3840 * 2160 * 3)
+
+        # 8-bit yuv420p doubles batch capacity vs 3 bytes/pixel at 1080p and 4K
+        cap_1080_8bit = cache_budget // est((1920, 1080), "yuv420p")
+        cap_1080_10bit = cache_budget // est((1920, 1080), "yuv420p10le")
+        cap_4k_8bit = cache_budget // est((3840, 2160), "yuv420p")
+        cap_4k_10bit = cache_budget // est((3840, 2160), "yuv420p10le")
+        self.assertGreaterEqual(cap_1080_8bit, cap_1080_10bit * 2)
+        self.assertGreaterEqual(cap_4k_8bit, cap_4k_10bit * 2)
+
+    def test_frames_seek_fallback_on_malformed_pts_and_seek_failure(self):
+        class _FakeArray:
+            def __init__(self, idx):
+                self.idx = idx
+
+        class _FakeFrame:
+            def __init__(self, idx, pts):
+                self.idx = idx
+                self.pts = pts
+
+            def reformat(self, **_kw):
+                return self
+
+            def to_ndarray(self):
+                return _FakeArray(self.idx)
+
+        class _FakePacket:
+            def __init__(self, pts, dts=0, is_discard=False, is_corrupt=False):
+                self.pts = pts
+                self.dts = dts
+                self.is_discard = is_discard
+                self.is_corrupt = is_corrupt
+
+        class _MalformedContainer:
+            def __init__(self, mode, n_frames=6):
+                self._mode = mode
+                self._n_frames = n_frames
+                self.streams = types.SimpleNamespace(video=[object()])
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def demux(self, _stream):
+                if self._mode == "missing_pts":
+                    yield _FakePacket(0, 0)
+                    yield _FakePacket(None, 1)
+                elif self._mode == "duplicate_pts":
+                    yield _FakePacket(0, 0)
+                    yield _FakePacket(0, 1)
+                else:
+                    for i in range(self._n_frames):
+                        yield _FakePacket(i * 100, i * 100)
+                yield _FakePacket(None, None)
+
+            def seek(self, *_a, **_kw):
+                if self._mode == "seek_error":
+                    raise OSError("seek failed")
+
+            def decode(self, video=0):
+                if self._mode == "non_monotonic_decode" and video != 0:
+                    # Emit non-monotonic PTS when called with video_stream (seek path)
+                    for idx, pts in [(0, 200), (1, 100)]:
+                        yield _FakeFrame(idx, pts)
+                    return
+                for i in range(self._n_frames):
+                    yield _FakeFrame(i, i * 100)
+
+        picks = [9, 5, 4, 3, 2, 1, 0]
+        expected = [5, 5, 4, 3, 2, 1, 0]
+        frame_bytes = 64 * 64 * 3 // 2
+
+        for mode in ("missing_pts", "duplicate_pts", "seek_error", "non_monotonic_decode"):
+            fake_av = types.SimpleNamespace(open=lambda _p, m=mode: _MalformedContainer(m))
+            ns = _exec_defs(
+                "h3_continuity/stacks.py",
+                ("_estimate_frame_bytes", "_build_video_pts_index", "_decode_batch_sequential", "_frames"),
+                {"av": fake_av, "os": os, "_NON_MONOTONIC_CACHE_MAX_BYTES": 256 * 1024 * 1024},
+            )
+            got = list(ns["_frames"]("/tmp/malformed.mp4", picks, (64, 64), "yuv420p", max_cache_bytes=frame_bytes * 2))
+            self.assertEqual([g.idx for g in got], expected, f"fallback failed for mode={mode}")
+
+
+@unittest.skipUnless(_HAS_AV_AND_NUMPY, "requires PyAV and NumPy")
+class FramesKeyframeSeekRegressionTest(unittest.TestCase):
+    @staticmethod
+    def _encode_clip(path, num_frames, width, height, codec="libx264", options=None, start_pts_offset=0):
+        import av
+        import numpy as np
+
+        with av.open(path, mode="w") as container:
+            stream = container.add_stream(codec, rate=24)
+            stream.width = width
+            stream.height = height
+            stream.pix_fmt = "yuv420p"
+            if options:
+                stream.options = options
+            for i in range(num_frames):
+                img = np.zeros((height, width, 3), dtype=np.uint8)
+                img[:, :, 0] = (i * 5) % 256
+                img[:, :, 1] = (i * 11) % 256
+                img[:, :, 2] = (i * 17) % 256
+                frame = av.VideoFrame.from_ndarray(img, format="rgb24")
+                for pkt in stream.encode(frame):
+                    if start_pts_offset:
+                        if pkt.pts is not None:
+                            pkt.pts += start_pts_offset
+                        if pkt.dts is not None:
+                            pkt.dts += start_pts_offset
+                    container.mux(pkt)
+            for pkt in stream.encode(None):
+                if start_pts_offset:
+                    if pkt.pts is not None:
+                        pkt.pts += start_pts_offset
+                    if pkt.dts is not None:
+                        pkt.dts += start_pts_offset
+                container.mux(pkt)
+
+    def test_reversed_multi_gop_mp4_seeks_under_2x_decoded_frames_and_matches_sequential(self):
+        import av
+        import numpy as np
+
+        stats = {"opens": 0, "seeks": 0, "decoded": 0}
+        real_open = av.open
+
+        class _InstrumentedContainer:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                stats["opens"] += 1
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._inner.__exit__(*args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def seek(self, *args, **kwargs):
+                stats["seeks"] += 1
+                return self._inner.seek(*args, **kwargs)
+
+            def decode(self, *args, **kwargs):
+                for frame in self._inner.decode(*args, **kwargs):
+                    stats["decoded"] += 1
+                    yield frame
+
+        instrumented_av = types.SimpleNamespace(
+            open=lambda *a, **kw: _InstrumentedContainer(real_open(*a, **kw)),
+            error=av.error,
+        )
+        ns = _exec_defs(
+            "h3_continuity/stacks.py",
+            ("_estimate_frame_bytes", "_build_video_pts_index", "_decode_batch_sequential", "_frames"),
+            {"av": instrumented_av, "os": os, "_NON_MONOTONIC_CACHE_MAX_BYTES": 256 * 1024 * 1024},
+        )
+        frames_fn = ns["_frames"]
+        est_bytes = ns["_estimate_frame_bytes"]
+
+        width, height = 128, 96
+        num_frames = 120
+        frame_bytes = est_bytes((width, height), "yuv420p")
+        self.assertEqual(frame_bytes, width * height * 3 // 2)
+
+        variants = [
+            ("h264_bframes_gop24", "libx264", {"g": "24", "bf": "3", "preset": "ultrafast"}, 0),
+            ("h264_nonzero_start", "libx264", {"g": "24", "bf": "3", "preset": "ultrafast"}, 40000),
+            ("h264_intra", "libx264", {"g": "1", "preset": "ultrafast"}, 0),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for label, codec, opts, pts_offset in variants:
+                mp4_path = os.path.join(tmpdir, f"{label}.mp4")
+                self._encode_clip(mp4_path, num_frames, width, height, codec=codec, options=opts, start_pts_offset=pts_offset)
+
+                # Reference sequential decode from frame 0
+                with av.open(mp4_path) as ref_c:
+                    ref_frames = [
+                        f.reformat(width=width, height=height, format="yuv420p").to_ndarray()
+                        for f in ref_c.decode(video=0)
+                    ]
+                self.assertEqual(len(ref_frames), num_frames)
+
+                # Strict reversed pass with tight 20-frame cache budget (6 batches)
+                picks_rev = list(reversed(range(num_frames)))
+                stats["opens"] = stats["seeks"] = stats["decoded"] = 0
+                got_rev = list(frames_fn(mp4_path, picks_rev, (width, height), "yuv420p", max_cache_bytes=frame_bytes * 20))
+                self.assertEqual(len(got_rev), num_frames)
+                self.assertEqual(stats["opens"], 1, f"{label} should open container once")
+                self.assertGreaterEqual(stats["seeks"], 6, f"{label} should seek per batch")
+                self.assertLess(
+                    stats["decoded"],
+                    num_frames * 2,
+                    f"{label} decoded {stats['decoded']} frames (>= 2x {num_frames}), regression to full rescan",
+                )
+                for pick, arr in zip(picks_rev, got_rev):
+                    np.testing.assert_array_equal(arr, ref_frames[pick])
+
+                # Picks past EOF + repeated picks + non-monotonic order
+                picks_mixed = [num_frames + 10, num_frames, num_frames - 1, 50, 50, 0, 75, 0]
+                stats["opens"] = stats["seeks"] = stats["decoded"] = 0
+                got_mixed = list(frames_fn(mp4_path, picks_mixed, (width, height), "yuv420p", max_cache_bytes=frame_bytes * 3))
+                self.assertEqual(stats["opens"], 1)
+                self.assertEqual(len(got_mixed), len(picks_mixed))
+                for pick, arr in zip(picks_mixed, got_mixed):
+                    np.testing.assert_array_equal(arr, ref_frames[min(pick, num_frames - 1)])
 
 
 @unittest.skipUnless(_HAS_STACKS_RUNTIME, "requires ComfyUI Python runtime (torch, numpy, av, h3_continuity.stacks)")
