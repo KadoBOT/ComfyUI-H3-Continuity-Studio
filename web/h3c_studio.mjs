@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a21f960584ad';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=70a7d81fc47a';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import { addPictures } from './h3c_pictures.mjs?v=2d0a89b98fc8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=63a367caf033';
+import { addPictures } from './h3c_pictures.mjs?v=4a229a509376';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=f50e4bede1a4';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d4c24422a95b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=befa2a457054';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,21 +27,24 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=46632b515213';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7aa23189b6c2';
+import {StageTransport} from './h3c_transport.mjs?v=93dfba1e25f7';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=4a9fd310295b';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=76f4c8ae83d3';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=59459205499f';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9f2da2dc70fe';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
+  formatLabelWithShortcut,
+  formatShortcutHint,
   formatShortcutItemKeys,
   isEditableTarget,
   isPlaybackScrubber,
   loadShortcutPrefs,
+  matchesAltShortcut,
   matchesCharacterShortcut,
   normalizeShortcutMode,
   saveShortcutPrefs,
@@ -49,7 +52,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=99a18be98e47';
+} from './h3c_shortcuts.mjs?v=0d882402d846';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1155,7 +1158,7 @@ export class Studio {
     // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
@@ -1212,8 +1215,14 @@ export class Studio {
       this.setView('bridge', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-take', (event) => {
-      this.chosen = event.detail ?? null;
-      this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
+      const detail = event.detail ?? null;
+      if (detail?.inUse && !detail.patch && !detail.bridge) {
+        this.chosen = null;
+        this.setView('take', {autoplay: detail.autoplay !== false});
+        return;
+      }
+      this.chosen = detail;
+      this.setView('chosen', {autoplay: detail?.autoplay !== false});
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
@@ -1938,7 +1947,7 @@ export class Studio {
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
     stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
-    this.transport = new StageTransport({ fps: FPS });
+    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode() });
     this.transport.registerAction({
       id: 'audio-patch',
       label: 'Audio',
@@ -2285,11 +2294,12 @@ export class Studio {
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
     this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
     this.markerButton.type = 'button';
-    this.markerButton.title = 'Add marker (M)';
+    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutMode());
+    this.markerButton.title = markerLabel;
     bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
     });
-    decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
+    decorateIcon(this.markerButton, 'marker', markerLabel);
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
     this.sizeMatchBanner.setAttribute('role', 'status');
@@ -4266,6 +4276,10 @@ export class Studio {
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
+    if (this.markerButton) {
+      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
+    }
+    this.transport?.setShortcutMode?.(next);
     this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
@@ -9103,7 +9117,7 @@ export class Studio {
       }
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-        if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
+        if (matchesAltShortcut(event, 'x', 'KeyX')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
@@ -9163,8 +9177,7 @@ export class Studio {
           }
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
-        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
+        if (matchesAltShortcut(event, 'm', 'KeyM')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
@@ -9830,11 +9843,7 @@ export class Studio {
   }
 
   _grabFrameShortcutLabel() {
-    const mode = this.shortcutMode?.() ?? 'single';
-    const item = STUDIO_SHORTCUTS.flatMap((group) => group.items).find((entry) => entry.action === 'grabFrame')
-      ?? { keys: ['Shift', 'G'], characterKey: true, action: 'grabFrame' };
-    const formatted = formatShortcutItemKeys(item, mode);
-    return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+    return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
   }
 
   _syncGrabFrameMenuItems() {
@@ -10362,6 +10371,7 @@ export class Studio {
       hasVideo,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
+      shortcutMode: this.shortcutMode(),
     });
     this._syncGrabFrameMenuItems();
     if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
@@ -10543,8 +10553,9 @@ export class Studio {
       if (pList?.patch !== chosen.patch || !pList.found || pList.found.ok === false || pList.found.busy) return true;
       const section = pList.found.patch;
       if (pList.found.ok !== true && !Array.isArray(section?.takes)) return true;
-      return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-        && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
+      const matches = (video) => video?.filename === chosen.video.filename
+        && video?.subfolder === chosen.video.subfolder && video?.type === chosen.video.type;
+      return matches(section?.in_use?.video) || (section?.takes ?? []).some(take => matches(take.video));
     }
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
