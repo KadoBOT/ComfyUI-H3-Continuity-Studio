@@ -202,3 +202,72 @@ test('createReverseVideoStepper steps backward at effective rate, loops, and sto
     performance.now = realPerfNow;
   }
 });
+
+test('timelineOffsetToSourceFrame clamps forward when trimOut === trimIn and reanchor preserves 0 and seeking target', () => {
+  assert.equal(
+    timelineOffsetToSourceFrame(5, { trimIn: 10, trimOut: 10, speed: 2, reverse: false, stacked: false }),
+    10,
+  );
+
+  const realRaf = globalThis.requestAnimationFrame;
+  const realCancel = globalThis.cancelAnimationFrame;
+  const realPerfNow = performance.now.bind(performance);
+  let now = 5000;
+  let seq = 0;
+  const queue = new Map();
+  globalThis.requestAnimationFrame = (cb) => { const id = ++seq; queue.set(id, cb); return id; };
+  globalThis.cancelAnimationFrame = (id) => { queue.delete(id); };
+  performance.now = () => now;
+  const step = (ms) => {
+    now += ms;
+    const batch = [...queue.entries()];
+    queue.clear();
+    for (const [, cb] of batch) cb(now);
+  };
+
+  try {
+    // 1. reanchor() at currentTime === 0 stays at 0 (does not treat 0 as falsy and jump to hi)
+    const video0 = { currentTime: 0, seeking: false, paused: true, pause() { this.paused = true; } };
+    const frames0 = [];
+    const stepper0 = createReverseVideoStepper(video0, {
+      startSec: 0,
+      endSec: 2.0,
+      getRate: () => 1,
+      fps: 24,
+      loop: false,
+      onFrame: (sec) => frames0.push(sec),
+    });
+    stepper0.start(1.0);
+    video0.currentTime = 0;
+    stepper0.reanchor();
+    step(100);
+    assert.equal(video0.currentTime, 0);
+    assert.equal(stepper0.isRunning(), false);
+
+    // 2. reanchor() while video.seeking === true prefers lastTargetSec over stale currentTime
+    const videoSeek = { currentTime: 2.0, seeking: false, paused: true, pause() { this.paused = true; } };
+    let rate = 1;
+    const stepperSeek = createReverseVideoStepper(videoSeek, {
+      startSec: 0,
+      endSec: 2.0,
+      getRate: () => rate,
+      fps: 24,
+      loop: false,
+    });
+    stepperSeek.start(2.0);
+    step(500); // lastTargetSec -> 1.5
+    assert.ok(Math.abs(videoSeek.currentTime - 1.5) < 1e-6);
+    videoSeek.seeking = true;
+    videoSeek.currentTime = 2.0; // stale currentTime during seek
+    rate = 2;
+    stepperSeek.reanchor();
+    videoSeek.seeking = false;
+    step(250); // 0.25s at 2x = 0.5s backward from 1.5 -> 1.0 (not 1.5 from stale 2.0!)
+    assert.ok(Math.abs(videoSeek.currentTime - 1.0) < 1e-6);
+    stepperSeek.stop();
+  } finally {
+    globalThis.requestAnimationFrame = realRaf;
+    globalThis.cancelAnimationFrame = realCancel;
+    performance.now = realPerfNow;
+  }
+});

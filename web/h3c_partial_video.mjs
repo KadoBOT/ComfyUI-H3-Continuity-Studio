@@ -190,7 +190,7 @@ export function timelineOffsetToSourceFrame(
     return offset;
   }
   const tIn = Number.isFinite(trimIn) && trimIn > 0 ? Math.trunc(trimIn) : 0;
-  const hasTrimOut = Number.isFinite(trimOut) && trimOut > tIn;
+  const hasTrimOut = Number.isFinite(trimOut) && trimOut >= tIn;
   const tOut = hasTrimOut ? Math.trunc(trimOut) : null;
   const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
   const scaled = spd === 1 ? offset : Math.floor(offset * spd + 0.5);
@@ -303,6 +303,7 @@ export function createReverseVideoStepper(
   let running = false;
   let anchorPerfMs = 0;
   let anchorSourceSec = 0;
+  let lastTargetSec = null;
 
   const bounds = () => {
     const lo = Math.max(0, Number(cfg.startSec) || 0);
@@ -314,6 +315,7 @@ export function createReverseVideoStepper(
 
   const stop = () => {
     running = false;
+    lastTargetSec = null;
     if (rafHandle != null) {
       _cancelRaf(rafHandle);
       rafHandle = null;
@@ -355,11 +357,13 @@ export function createReverseVideoStepper(
       const shouldLoop = typeof cfg.loop === 'function' ? Boolean(cfg.loop()) : Boolean(cfg.loop);
       if (shouldLoop) {
         anchorSourceSec = hi;
+        lastTargetSec = hi;
         anchorPerfMs = now;
         setTime(hi);
         cfg.onFrame?.(hi);
         schedule();
       } else {
+        lastTargetSec = lo;
         setTime(lo);
         cfg.onFrame?.(lo);
         stop();
@@ -367,6 +371,7 @@ export function createReverseVideoStepper(
       }
       return;
     }
+    lastTargetSec = target;
     if (!video.seeking && Math.abs((Number(video.currentTime) || 0) - target) >= 0.5 / rateFps) {
       setTime(target);
     }
@@ -376,8 +381,17 @@ export function createReverseVideoStepper(
 
   const reanchor = (nextSourceSec = null) => {
     const { lo, hi } = bounds();
-    const cur = Number.isFinite(nextSourceSec) ? nextSourceSec : (Number(video?.currentTime) || hi);
+    let cur;
+    if (Number.isFinite(nextSourceSec)) {
+      cur = nextSourceSec;
+    } else if (video?.seeking && Number.isFinite(lastTargetSec)) {
+      cur = lastTargetSec;
+    } else {
+      const rawCur = video?.currentTime == null ? NaN : Number(video.currentTime);
+      cur = Number.isFinite(rawCur) ? rawCur : hi;
+    }
     anchorSourceSec = Math.max(lo, Math.min(hi, cur));
+    lastTargetSec = anchorSourceSec;
     anchorPerfMs = performance.now();
   };
 
@@ -389,6 +403,7 @@ export function createReverseVideoStepper(
     const cur = Number.isFinite(initialTime) ? initialTime : (Number(video.currentTime) || 0);
     const startAt = (cur <= lo + 0.01 || cur > hi + 0.01) ? hi : cur;
     anchorSourceSec = startAt;
+    lastTargetSec = startAt;
     anchorPerfMs = performance.now();
     if (Math.abs((Number(video.currentTime) || 0) - startAt) >= 0.001) {
       setTime(startAt);

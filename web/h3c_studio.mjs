@@ -15,8 +15,8 @@ import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, 
 import { addPictures } from './h3c_pictures.mjs?v=2d0a89b98fc8';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=1b6ba8f56b7d';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ed39eba6f0f3';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=01830fec631b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=f77e29414364';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1218,7 +1218,7 @@ export class Studio {
         ? (this._compareReturnView ?? 'chosen')
         : (this.view === 'chosen' ? 'chosen' : detail.bridge ? 'bridge' : 'take');
       if (sameBox && curMedia) {
-        this.resumeAt = {time: curMedia.currentTime || 0, playing: !curMedia.paused};
+        this.resumeAt = {time: curMedia.currentTime || 0, playing: this._isMediaPlaying(curMedia)};
       } else {
         this.resumeAt = {time: 0, playing: Boolean(detail.autoplay)};
       }
@@ -2532,12 +2532,14 @@ export class Studio {
         this._clearRegionPlayback?.();
         const active = this.activePlayer?.();
         const media = this._mediaOf?.(active) ?? null;
+        media?._h3cReverseStepper?.stop?.();
         if (media && !media.paused) media.pause?.();
         if (media) {
           const baseRate = this._effectivePlaybackRate();
+          const mediaRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
           try {
-            if (active.kind === 'video') media.defaultPlaybackRate = baseRate;
-            media.playbackRate = baseRate;
+            if (active?.kind === 'video') media.defaultPlaybackRate = mediaRate;
+            media.playbackRate = mediaRate;
           } catch { /* ignore */ }
         }
         this.shuttleSpeed = 0;
@@ -9009,7 +9011,8 @@ export class Studio {
   _videoRetimeFor(video) {
     const view = video?.dataset?.view;
     const stacked = video?.dataset?.stacked === '1';
-    if (!video || !['take', 'chosen'].includes(view)) {
+    if (!video || !['take', 'chosen'].includes(view)
+      || (view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch))) {
       return { box: null, trimIn: 0, trimOut: null, speed: 1, reverse: false, pitchPreserve: true, trimmed: stacked };
     }
     const editor = this.host?.editor;
@@ -9025,6 +9028,21 @@ export class Studio {
     return clampPlaybackRate(transportRate * speed);
   }
 
+  _isMediaPlaying(media) {
+    return Boolean(media && (!media.paused || media._h3cReverseStepper?.isRunning?.()));
+  }
+
+  _startReverseStepper(video, initialTime = null) {
+    const stepper = video?._h3cReverseStepper;
+    if (!stepper) return;
+    const wasPlaying = !video.paused;
+    if (wasPlaying) video._h3cIgnoreReversePause = (video._h3cIgnoreReversePause ?? 0) + 1;
+    stepper.start(initialTime);
+    if (wasPlaying && !video.paused && (video._h3cIgnoreReversePause ?? 0) > 0) {
+      video._h3cIgnoreReversePause -= 1;
+    }
+  }
+
   setPlaybackRate(rate) {
     const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
       ? 1
@@ -9036,7 +9054,7 @@ export class Studio {
     const et = this.host?.editor?.expandedTimeline;
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && et?.isInlinePlaying?.());
     if ((this.shuttleSpeed ?? 0) > 1) {
-      this.shuttleSpeed = (inlinePlaying || (media && !media.paused)) ? 1 : 0;
+      this.shuttleSpeed = (inlinePlaying || this._isMediaPlaying(media)) ? 1 : 0;
     }
     if (media) {
       try {
@@ -9131,7 +9149,7 @@ export class Studio {
       if (editor?.loopRange && editor.activeRange?.()) {
         this.playActiveRangeLoop();
       } else if (active.kind === 'video' && media._h3cReverseStepper) {
-        media._h3cReverseStepper.start();
+        this._startReverseStepper(media);
       } else {
         media.play?.()?.catch?.(() => {});
       }
@@ -9164,8 +9182,21 @@ export class Studio {
       media.pause();
       media.playbackRate = active.kind === 'video' ? this._videoPlaybackRate(media) : this._effectivePlaybackRate();
       this.shuttleSpeed = 0;
-      const maxTime = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
-      const nextTime = Math.max(0, Math.min(maxTime, (Number(media.currentTime) || 0) + deltaFrames / FPS));
+      const durMax = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
+      let nextTime;
+      if (active.kind === 'video') {
+        const retime = this._videoRetimeFor(media);
+        if (retime.box && !retime.trimmed) {
+          const minTime = retime.trimIn / FPS;
+          const maxTime = Number.isFinite(retime.trimOut) ? Math.min(durMax, retime.trimOut / FPS) : durMax;
+          const stepSec = (retime.reverse ? -1 : 1) * retime.speed * deltaFrames / FPS;
+          nextTime = Math.max(minTime, Math.min(maxTime, (Number(media.currentTime) || 0) + stepSec));
+        } else {
+          nextTime = Math.max(0, Math.min(durMax, (Number(media.currentTime) || 0) + deltaFrames / FPS));
+        }
+      } else {
+        nextTime = Math.max(0, Math.min(durMax, (Number(media.currentTime) || 0) + deltaFrames / FPS));
+      }
       if (active.kind === 'sequence' || active.kind === 'compare') media.seek(nextTime);
       else media.currentTime = nextTime;
       this.syncPlayhead(media);
@@ -9190,8 +9221,10 @@ export class Studio {
         const active = this.activePlayer();
         const media = this._mediaOf(active);
         if (media) {
+          media._h3cReverseStepper?.stop?.();
           media.pause?.();
-          try { media.playbackRate = baseRate; } catch { /* ignore */ }
+          const mediaRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
+          try { media.playbackRate = mediaRate; } catch { /* ignore */ }
         }
         et?.setPlaybackRate?.(baseRate);
         this.shuttleSpeed = 0;
@@ -9200,20 +9233,25 @@ export class Studio {
       }
       if (dir > 0) {
         this._stopReverseShuttle();
-        const inlineVid = et?.startInlinePlayback?.() ?? null;
+        const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
+        const hasShuttleHelper = typeof et?.shuttleForwardInline === 'function';
+        const inlineVid = hasShuttleHelper
+          ? (et.shuttleForwardInline(next) ?? null)
+          : (et?.startInlinePlayback?.() ?? null);
         if (!inlineVid) {
           this.shuttleSpeed = 0;
           this.syncTransport?.();
           return;
         }
-        const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
         this.shuttleSpeed = next;
-        const inlineRate = clampPlaybackRate(next * (Number.isFinite(inlineVid._h3cClipSpeed) ? inlineVid._h3cClipSpeed : 1));
-        try {
-          inlineVid.defaultPlaybackRate = inlineRate;
-          inlineVid.playbackRate = inlineRate;
-        } catch { /* ignore */ }
-        inlineVid.play?.()?.catch?.(() => {});
+        if (!hasShuttleHelper) {
+          const inlineRate = clampPlaybackRate(next * (Number.isFinite(inlineVid._h3cClipSpeed) ? inlineVid._h3cClipSpeed : 1));
+          try {
+            inlineVid.defaultPlaybackRate = inlineRate;
+            inlineVid.playbackRate = inlineRate;
+          } catch { /* ignore */ }
+          inlineVid.play?.()?.catch?.(() => {});
+        }
         this.syncTransport?.();
         return;
       }
@@ -9282,7 +9320,7 @@ export class Studio {
       media.playbackRate = active?.kind === 'video' ? this._videoPlaybackRate(media, next) : next;
       if (active?.kind === 'video' && media._h3cReverseStepper) {
         if (media._h3cReverseStepper.isRunning()) media._h3cReverseStepper.reanchor();
-        else media._h3cReverseStepper.start();
+        else this._startReverseStepper(media);
       } else {
         media.play?.()?.catch?.(() => {});
       }
@@ -9318,8 +9356,9 @@ export class Studio {
         this.syncTransport?.();
       }
     };
+    media._h3cReverseStepper?.stop?.();
     media.pause();
-    media.playbackRate = baseRate;
+    media.playbackRate = active?.kind === 'video' ? this._videoPlaybackRate(media, baseRate) : baseRate;
     stepReverse();
     if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
       this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
@@ -10127,7 +10166,7 @@ export class Studio {
         this._stopReverseShuttle();
       }
     }
-    const playing = inlinePlaying || Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
+    const playing = inlinePlaying || this._isMediaPlaying(media) || (this.shuttleSpeed ?? 0) < 0;
     const hasInlinePlayable = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.hasAnyPlayableClip?.());
     const hasVideo = Boolean(media)
       || hasInlinePlayable
@@ -10405,6 +10444,55 @@ export class Studio {
     }
     const video = active?.kind === 'video' ? active.video : null;
     if (!video) return;
+    const reverseStepper = video._h3cReverseStepper ?? null;
+    if (reverseStepper) {
+      let cleaned = false;
+      const restoreStepperConfig = () => {
+        if (video._h3cReverseStepper !== reverseStepper) return;
+        const r = this._videoRetimeFor(video);
+        reverseStepper.updateConfig({
+          startSec: r.trimIn / FPS,
+          endSec: Number.isFinite(r.trimOut) ? r.trimOut / FPS : null,
+          loop: () => Boolean(video.loop),
+          onEnded: () => {
+            this.shuttleSpeed = 0;
+            this.syncTransport?.();
+          },
+        });
+      };
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        video.removeEventListener('loadedmetadata', begin);
+        reverseStepper.stop();
+        restoreStepperConfig();
+        if (this._clearRegionPlayback === cleanup) {
+          this._clearRegionPlayback = null;
+          this._activeRangeLoopKey = null;
+        }
+        if (this.screen.firstElementChild === video) this.syncVideoLoop(video);
+        this.syncTransport?.();
+      };
+      const begin = () => {
+        if (cleaned) return;
+        video.loop = false;
+        reverseStepper.updateConfig({
+          startSec: start,
+          endSec: end,
+          loop: Boolean(loop),
+          onEnded: () => {
+            this.shuttleSpeed = 0;
+            cleanup();
+          },
+        });
+        this._startReverseStepper(video, end);
+        this.syncTransport?.();
+      };
+      this._clearRegionPlayback = cleanup;
+      if ((video.readyState ?? 0) >= 1 || video.readyState === undefined) begin();
+      else video.addEventListener('loadedmetadata', begin, {once: true});
+      return;
+    }
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
@@ -11233,7 +11321,7 @@ export class Studio {
   switchTake() {
     const active = this.activePlayer();
     const media = this._mediaOf(active);
-    this.resumeAt = media ? {time: media.currentTime || 0, playing: !media.paused} : null;
+    this.resumeAt = media ? {time: media.currentTime || 0, playing: this._isMediaPlaying(media)} : null;
     if (this.view === 'compare') {
       const back = this._compareReturnView === 'chosen' ? 'chosen'
         : this.chosen?.bridge ? 'bridge' : 'take';
@@ -11964,8 +12052,13 @@ export class Studio {
         target.currentTime = duration != null ? Math.min(rawTime, duration) : rawTime;
         this.syncPlayhead(target);
         if (targetResume.playing) {
-          target.autoplay = true;
-          target.play?.()?.catch?.(() => {});
+          if (target._h3cReverseStepper) {
+            this._startReverseStepper(target, target.currentTime);
+            this.syncTransport?.();
+          } else {
+            target.autoplay = true;
+            target.play?.()?.catch?.(() => {});
+          }
         }
       };
       if ((target.readyState ?? 0) >= 1 || target.readyState === undefined) {
@@ -11993,7 +12086,9 @@ export class Studio {
           },
           fps: FPS,
           loop: () => Boolean(target.loop),
-          isActive: () => this.screen.firstElementChild === target && target.isConnected !== false,
+          isActive: () => this.screen.firstElementChild === target
+            && target.isConnected !== false
+            && !this.isTimelineExpanded?.(),
           onFrame: () => this.syncPlayhead(target),
           onEnded: () => {
             this.shuttleSpeed = 0;
@@ -12013,8 +12108,14 @@ export class Studio {
         Object.assign(current.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
         this.syncPlayhead(current);
       }
+      const hadReverseStepper = Boolean(current._h3cReverseStepper);
+      const wasPlayingForward = !current.paused && !hadReverseStepper;
       applyVideoRetime(current);
       this.syncVideoLoop(current);
+      if (!resume && wasPlayingForward && current._h3cReverseStepper) {
+        this._startReverseStepper(current, current.currentTime);
+        this.syncTransport?.();
+      }
       applyResume(current, resume);
       return;
     }
@@ -12031,9 +12132,13 @@ export class Studio {
     const syncReady = () => this.syncTransport?.();
     for (const type of ['loadeddata', 'canplay', 'emptied']) video.addEventListener(type, syncReady);
     video.addEventListener('pause', () => {
-      if (!video._h3cStartingReverse) video._h3cReverseStepper?.stop?.();
+      if ((video._h3cIgnoreReversePause ?? 0) > 0) {
+        video._h3cIgnoreReversePause -= 1;
+        return;
+      }
+      video._h3cReverseStepper?.stop?.();
       const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
-      if (!video._h3cStartingReverse && (this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+      if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
       if (wasShuttle) video.playbackRate = this._videoPlaybackRate(video);
       this.syncTransport?.();
     });
@@ -12047,12 +12152,7 @@ export class Studio {
     video.addEventListener('ratechange', () => this.syncTransport?.());
     video.addEventListener('play', () => {
       if (video._h3cReverseStepper) {
-        video._h3cStartingReverse = true;
-        try {
-          video._h3cReverseStepper.start();
-        } finally {
-          video._h3cStartingReverse = false;
-        }
+        this._startReverseStepper(video);
         this.syncTransport?.();
         return;
       }

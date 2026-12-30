@@ -7,7 +7,7 @@ import {
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=1b6ba8f56b7d';
+} from './h3c_partial_video.mjs?v=01830fec631b';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1595411cd3d7';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=52747198b1fb';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
@@ -3890,12 +3890,16 @@ export class ExpandedTimeline {
       if (img && takeThumbUrl) img.setAttribute('src', takeThumbUrl);
     }
     if (this._playingBoxId === box.id && this._inlineVideoEl) {
-      const activeTakeFile = idx === 0 ? this.editor?.statusOf?.(box)?.video?.file : takes[idx]?.video;
-      if (activeTakeFile && typeof this.editor?.host?.viewUrl === 'function') {
-        this._inlineVideoEl.src = this.editor.host.viewUrl(activeTakeFile);
-        this._inlineVideoEl.play?.()?.catch?.(() => {});
-      } else {
-        this._stopInlineVideo();
+      const spanItem = this._spans?.boxSpans?.[box.id] ?? null;
+      const entry = this._videoNodes.get(box.id);
+      const activeLayerId = this._playingLayerId ?? null;
+      const st = this.editor?.statusOf?.(box);
+      const activeTakeFile = idx === 0
+        ? (st?.stack?.file ?? st?.video?.file)
+        : takes[idx]?.video;
+      this._stopInlineVideo();
+      if (activeTakeFile && spanItem && entry && typeof this.editor?.host?.viewUrl === 'function') {
+        this._playClip(spanItem, entry.card, entry.thumb, activeLayerId);
       }
     }
     this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
@@ -4405,11 +4409,12 @@ export class ExpandedTimeline {
         thumb.append(el('span', 'h3cet-thumb-empty', `Clip ${idx + 1}`));
       }
 
+      const hasClipVideo = this._hasClipPlayableFile(status);
       const hoverPlay = el('div', 'h3cet-hover-play');
       const playBtn = el('button', 'h3cet-hover-play-btn');
       playBtn.type = 'button';
       playBtn.setAttribute('aria-label', `Play Clip ${idx + 1}`);
-      playBtn.title = status?.video?.file ? `Play Clip ${idx + 1} inline` : `Select & seek Clip ${idx + 1}`;
+      playBtn.title = hasClipVideo ? `Play Clip ${idx + 1} inline` : `Select & seek Clip ${idx + 1}`;
       playBtn.append(icon('play'));
       playBtn.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -4417,7 +4422,7 @@ export class ExpandedTimeline {
       });
       hoverPlay.append(playBtn);
 
-      if (status?.video?.file) {
+      if (hasClipVideo) {
         const bigBtn = el('button', 'h3cet-hover-play-btn');
         bigBtn.type = 'button';
         bigBtn.setAttribute('aria-label', `Watch Clip ${idx + 1} in Viewer`);
@@ -10473,15 +10478,41 @@ export class ExpandedTimeline {
     return wasPlaying;
   }
 
+  _hasClipPlayableFile(status) {
+    return Boolean(status?.stack?.file || status?.video?.file);
+  }
+
   setPlaybackRate(rate) {
     const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
       ? 1
       : Math.min(4, Math.max(0.25, Number(rate)));
     this.playbackRate = next;
+    this._inlineShuttleRate = null;
     this._applyVideoPlaybackRate(this._inlineVideoEl, next);
     if (this._inlineReverseStepper?.isRunning?.()) this._inlineReverseStepper.reanchor();
     this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
     return next;
+  }
+
+  shuttleForwardInline(rate = 1) {
+    const vid = this.startInlinePlayback();
+    if (!vid) return null;
+    const targetRate = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this._applyVideoPlaybackRate(vid, targetRate);
+    if (this._inlineVideoEl === vid && this._inlineReverseStepper) {
+      this._inlineShuttleRate = targetRate;
+      if (this._inlineReverseStepper.isRunning()) {
+        this._inlineReverseStepper.reanchor();
+      } else {
+        this._inlineReverseStepper.start();
+      }
+    } else {
+      this._inlineShuttleRate = null;
+      vid.play?.()?.catch?.(() => {});
+    }
+    return vid;
   }
 
   isInlinePlaying() {
@@ -10493,7 +10524,7 @@ export class ExpandedTimeline {
   hasAnyPlayableClip() {
     const editor = this.editor;
     const boxes = editor?.state?.boxes ?? [];
-    if (boxes.some((b) => Boolean(editor?.statusOf?.(b)?.stack?.file || editor?.statusOf?.(b)?.video?.file)
+    if (boxes.some((b) => this._hasClipPlayableFile(editor?.statusOf?.(b))
       || (b.layers ?? []).some((l) => Boolean(editor?.videoStatusOf?.(b, l.id)?.video?.file)))) {
       return true;
     }
@@ -10508,6 +10539,7 @@ export class ExpandedTimeline {
 
   _stopInlineVideo() {
     const wasPlaying = Boolean(this._playingBoxId || this._playingKey || this._inlineVideoEl);
+    this._inlineShuttleRate = null;
     if (this._inlineReverseStepper) {
       this._inlineReverseStepper.stop();
       this._inlineReverseStepper = null;
@@ -10579,7 +10611,7 @@ export class ExpandedTimeline {
       return true;
     }
     const st = this.editor.statusOf?.(box);
-    if (!st?.video?.file) return false;
+    if (!this._hasClipPlayableFile(st)) return false;
     this._playClip(spanItem, entry.card, entry.thumb);
     return true;
   }
@@ -10601,7 +10633,7 @@ export class ExpandedTimeline {
     }
     const ph = Number.isFinite(this._playheadFrame) ? this._playheadFrame : 0;
     const hit = this._spans.items.find((it) => it.kind === 'clip' && ph >= it.baseStartFrame && ph < it.baseEndFrame)
-      ?? this._spans.items.find((it) => it.kind === 'clip' && Boolean(this.editor?.statusOf?.(it.box)?.video?.file))
+      ?? this._spans.items.find((it) => it.kind === 'clip' && this._hasClipPlayableFile(this.editor?.statusOf?.(it.box)))
       ?? this._spans.items.find((it) => it.kind === 'bridge' && Boolean(this.editor?.bridgeStatusOf?.(it.beforeBoxId)?.video?.file));
     if (!hit) return false;
     if (hit.kind === 'bridge') {
@@ -10614,7 +10646,7 @@ export class ExpandedTimeline {
     const entry = this._videoNodes.get(hit.id);
     if (!entry) return false;
     const st = this.editor?.statusOf?.(hit.box);
-    if (!st?.video?.file) return false;
+    if (!this._hasClipPlayableFile(st)) return false;
     this._playClip(hit, entry.card, entry.thumb);
     return true;
   }
@@ -10653,7 +10685,7 @@ export class ExpandedTimeline {
           this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
           return this._inlineVideoEl;
         }
-        if (this.editor?.statusOf?.(box)?.video?.file) {
+        if (this._hasClipPlayableFile(this.editor?.statusOf?.(box))) {
           this._playClip(spanItem, entry.card, entry.thumb);
           return this._inlineVideoEl;
         }
@@ -10799,10 +10831,15 @@ export class ExpandedTimeline {
         this._inlineReverseStepper = createReverseVideoStepper(vid, {
           startSec: trimInSec,
           endSec: trimOutSec,
-          getRate: () => clampPlaybackRate(this._effectivePlaybackRate() * clipSpd),
+          getRate: () => {
+            const transport = Number.isFinite(this._inlineShuttleRate) && this._inlineShuttleRate > 0
+              ? this._inlineShuttleRate
+              : this._effectivePlaybackRate();
+            return clampPlaybackRate(transport * clipSpd);
+          },
           fps: model.FPS,
           loop: true,
-          isActive: () => this._inlineVideoEl === vid,
+          isActive: () => this._inlineVideoEl === vid && vid.isConnected !== false,
           onFrame: (curSec) => syncInlinePlayhead(curSec),
         });
         thumb.append(vid);

@@ -1,7 +1,7 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
 import {FPS, visibleFrames, isLoopTrimActive, clipAudioPitchPreserve} from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=1b6ba8f56b7d';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=01830fec631b';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -1833,6 +1833,7 @@ export class SequencePlayer {
     standby.pause?.();
     standby.muted = true;
     standby.preload = 'auto';
+    applyVideoPitchPreserve(standby, nextSeg.audioPitchPreserve !== false);
     this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
     if (standby.getAttribute('src') === nextSeg.url) {
       safeSetCurrentTime(standby, nextInitialSource);
