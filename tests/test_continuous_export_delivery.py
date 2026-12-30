@@ -1,0 +1,721 @@
+"""Offline PyAV end-to-end and unit tests for continuous export delivery parity and retiming preflight.
+
+Runs standalone without a ComfyUI checkout (stubs ComfyUI's `folder_paths`, `comfy`, and `comfy_api`
+modules when absent) while exercising real PyTorch, NumPy, PyAV, Pillow, and safetensors code paths.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import math
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+
+def _deps_available() -> bool:
+    for mod in ("av", "numpy", "torch", "PIL", "safetensors"):
+        try:
+            __import__(mod)
+        except Exception:
+            return False
+    return True
+
+
+def _install_comfy_stubs() -> None:
+    """Install minimal ComfyUI module stubs if running outside a full ComfyUI checkout."""
+    if "folder_paths" not in sys.modules:
+        fp = types.ModuleType("folder_paths")
+        _out = tempfile.mkdtemp(prefix="h3c_test_out_")
+        fp.get_output_directory = lambda: _out
+        fp.get_input_directory = lambda: _out
+        fp.get_temp_directory = lambda: _out
+        fp.get_folder_paths = lambda name: [_out]
+        sys.modules["folder_paths"] = fp
+
+    if "comfy" not in sys.modules:
+        comfy = types.ModuleType("comfy")
+        comfy.__path__ = []
+        mm = types.ModuleType("comfy.model_management")
+        mm.get_torch_device = lambda: "cpu"
+        mm.soft_empty_cache = lambda: None
+        mm.throw_exception_if_processing_interrupted = lambda: None
+        mm.processing_interrupted = lambda: False
+        comfy.model_management = mm
+        utils = types.ModuleType("comfy.utils")
+        utils.ProgressBar = lambda total: types.SimpleNamespace(update=lambda n=1: None)
+        comfy.utils = utils
+        nt = types.ModuleType("comfy.nested_tensor")
+
+        class _NestedTensor:
+            def __init__(self, tensors):
+                self.tensors = list(tensors)
+
+            def unbind(self):
+                return list(self.tensors)
+
+        nt.NestedTensor = _NestedTensor
+        comfy.nested_tensor = nt
+        sys.modules["comfy"] = comfy
+        sys.modules["comfy.model_management"] = mm
+        sys.modules["comfy.utils"] = utils
+        sys.modules["comfy.nested_tensor"] = nt
+
+    if "server" not in sys.modules:
+        srv = types.ModuleType("server")
+        srv.PromptServer = types.SimpleNamespace(instance=None)
+        sys.modules["server"] = srv
+
+    if "comfy_extras" not in sys.modules:
+        ce_ext = types.ModuleType("comfy_extras")
+        ce_ext.__path__ = []
+        na = types.ModuleType("comfy_extras.nodes_audio")
+        na.load = lambda path: (None, 32000)
+        ce_ext.nodes_audio = na
+        sys.modules["comfy_extras"] = ce_ext
+        sys.modules["comfy_extras.nodes_audio"] = na
+
+    if "comfy_api" not in sys.modules:
+        comfy_api = types.ModuleType("comfy_api")
+        latest = types.ModuleType("comfy_api.latest")
+        io_mod = types.ModuleType("comfy_api.latest.io")
+        ui_mod = types.ModuleType("comfy_api.latest.ui")
+
+        class _Input:
+            def __init__(self, id, **kwargs):
+                self.id = id
+                for k, v in kwargs.items():
+                    setattr(self, k, v)
+
+        class _InputFactory:
+            def __init__(self, kind):
+                self.kind = kind
+
+            def Input(self, id, **kwargs):
+                return _Input(id, kind=self.kind, **kwargs)
+
+            def Output(self, **kwargs):
+                return types.SimpleNamespace(kind=self.kind, **kwargs)
+
+        class _Schema:
+            def __init__(self, **kwargs):
+                for k, v in kwargs.items():
+                    setattr(self, k, v)
+
+        class _ComfyNode:
+            pass
+
+        class _NodeOutput:
+            def __init__(self, *args, ui=None):
+                self.result = args
+                self.ui = ui
+
+        for name in ("String", "Int", "Float", "Boolean", "Combo", "Vae", "Image", "Audio", "Latent", "Clip", "Conditioning"):
+            setattr(io_mod, name, _InputFactory(name))
+        io_mod.Custom = lambda name: _InputFactory(name)
+        io_mod.Schema = _Schema
+        io_mod.ComfyNode = _ComfyNode
+        io_mod.NodeOutput = _NodeOutput
+        ui_mod.PreviewText = lambda text: {"text": [text]}
+
+        vtypes = types.ModuleType("comfy_api.latest._input_impl.video_types")
+        vtypes.set_video_color_properties = lambda frame, space: None
+        vtypes.video_stream_color_space = lambda stream: "sRGB"
+        input_impl = types.ModuleType("comfy_api.latest._input_impl")
+        input_impl.video_types = vtypes
+
+        latest.io = io_mod
+        latest.ui = ui_mod
+        latest._input_impl = input_impl
+        comfy_api.latest = latest
+        sys.modules["comfy_api"] = comfy_api
+        sys.modules["comfy_api.latest"] = latest
+        sys.modules["comfy_api.latest.io"] = io_mod
+        sys.modules["comfy_api.latest.ui"] = ui_mod
+        sys.modules["comfy_api.latest._input_impl"] = input_impl
+        sys.modules["comfy_api.latest._input_impl.video_types"] = vtypes
+
+    if "comfy_execution" not in sys.modules:
+        ce = types.ModuleType("comfy_execution")
+        gu = types.ModuleType("comfy_execution.graph_utils")
+
+        class _ExecutionBlocker:
+            def __init__(self, value):
+                self.value = value
+
+        gu.ExecutionBlocker = _ExecutionBlocker
+        gu.is_link = lambda v: isinstance(v, list) and len(v) == 2
+        ce.graph_utils = gu
+        sys.modules["comfy_execution"] = ce
+        sys.modules["comfy_execution.graph_utils"] = gu
+
+
+def _file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+@unittest.skipUnless(_deps_available(), "av, numpy, torch, PIL, and safetensors required")
+class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _install_comfy_stubs()
+        cls.av = importlib.import_module("av")
+        cls.np = importlib.import_module("numpy")
+        cls.torch = importlib.import_module("torch")
+        cls.continuous_decode = importlib.import_module("h3_continuity.continuous_decode")
+        cls.delivery = importlib.import_module("h3_continuity.delivery")
+        cls.nodes = importlib.import_module("h3_continuity.nodes")
+        cls.routes = importlib.import_module("h3_continuity.routes")
+        cls.store = importlib.import_module("h3_continuity.store")
+        cls.subtitles = importlib.import_module("h3_continuity.subtitles")
+        cls.timing = importlib.import_module("h3_continuity.timing")
+
+    def _make_mock_video_vae(self, width: int = 128, height: int = 64):
+        torch = self.torch
+        timing = self.timing
+
+        class _SimpleVideoVAE:
+            def decode(self, z):
+                n_frames = timing.frames_for_tokens(int(z.shape[2]))
+                # Dark slate background [0.12, 0.14, 0.18] so white burned-in captions are unmistakably bright
+                base = torch.tensor([0.12, 0.14, 0.18], dtype=torch.float32).view(1, 1, 1, 3)
+                frames = base.expand(n_frames, height, width, 3).clone()
+                return frames
+
+        return _SimpleVideoVAE()
+
+    def _make_mock_audio_vae(self, sample_rate: int = 32000, amplitude: float = 0.08):
+        torch = self.torch
+        hop = sample_rate // 40  # 800 samples per 40 Hz tick
+
+        class _SineAudioVAE:
+            def __init__(self):
+                self.sample_rate = sample_rate
+                self.hop_length = hop
+
+            def decode(self, z):
+                n_ticks = int(z.shape[-1])
+                n_samples = n_ticks * hop
+                t = torch.arange(n_samples, dtype=torch.float32) / float(sample_rate)
+                left = amplitude * torch.sin(2.0 * math.pi * 440.0 * t)
+                right = amplitude * torch.sin(2.0 * math.pi * 554.37 * t)
+                return torch.stack([left, right], dim=0).unsqueeze(0)
+
+        return _SineAudioVAE()
+
+    def _create_two_scene_sequence(self, folder: str, *, width: int = 128, height: int = 64):
+        """Create a 2-scene sequence (seg 1: 39 frames, seg 2: 39 frames cut -> 78 total frames)."""
+        torch = self.torch
+        timing = self.timing
+        store = self.store
+        os.makedirs(folder, exist_ok=True)
+        entries = []
+        for idx, box_id in ((1, "box_1"), (2, "box_2")):
+            n_frames = 39  # 17*2 + 5
+            t_tokens = timing.tokens_for_frames(n_frames)
+            t_ticks = timing.ticks_for_frames(n_frames)
+            v_lat = torch.zeros((1, 24, t_tokens, height // 16, width // 16), dtype=torch.float32)
+            a_lat = torch.zeros((1, 32, 2, t_ticks), dtype=torch.float32)
+            entry = {
+                "index": idx,
+                "stem": f"seg_{idx:04d}",
+                "frames": n_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": width,
+                "latent_height": height,
+                "audio_sample_rate": 32000,
+                "created": f"2026-12-29T10:00:0{idx}",
+                "timeline": {"box": box_id},
+            }
+            store.save_segment(folder, entry, v_lat, a_lat, None)
+            entries.append(entry)
+        store.write_manifest(folder, {"segments": entries})
+        return entries
+
+    # ------------------------------------------------------------------
+    # Requirement 1 & 2: Retiming preflight warnings & fail-closed export
+    # ------------------------------------------------------------------
+
+    def test_preflight_and_export_retiming_speed_and_reverse_guards(self):
+        cd = self.continuous_decode
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "retime_seq")
+            self._create_two_scene_sequence(folder)
+            vae = self._make_mock_video_vae()
+            audio_vae = self._make_mock_audio_vae()
+
+            # 1. Baseline 1.0x forward timeline -> zero warnings
+            tl_normal = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "scene one"},
+                    {"id": "box_2", "frames": 39, "prompt": "scene two", "cut": True},
+                ],
+            }
+            pf_normal = cd.preflight_continuous_export(folder, "retime_seq", timeline=tl_normal)
+            self.assertTrue(pf_normal["eligible"])
+            self.assertFalse(pf_normal["has_warnings"])
+            self.assertEqual(pf_normal["warnings"], [])
+
+            # 2. Timeline with speed != 1.0 on box_1
+            tl_speed = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "scene one", "speed": 0.5},
+                    {"id": "box_2", "frames": 39, "prompt": "scene two", "cut": True},
+                ],
+            }
+            pf_speed = cd.preflight_continuous_export(folder, "retime_seq", timeline=tl_speed)
+            self.assertTrue(pf_speed["eligible"])
+            self.assertTrue(pf_speed["has_warnings"])
+            self.assertIn("speed", pf_speed["warnings"])
+            self.assertNotIn("reverse", pf_speed["warnings"])
+            self.assertTrue(any("speed" in n and "1.0x" in n for n in pf_speed["notes"]))
+
+            # Segment range excluding box_1 (only seg 2) has no speed warning
+            pf_seg2_only = cd.preflight_continuous_export(
+                folder, "retime_seq", first_segment=2, last_segment=2, timeline=tl_speed
+            )
+            self.assertFalse(pf_seg2_only["has_warnings"])
+            self.assertNotIn("speed", pf_seg2_only["warnings"])
+
+            # 3. Timeline with reverse == True on box_2
+            tl_rev = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "scene one"},
+                    {"id": "box_2", "frames": 39, "prompt": "scene two", "cut": True, "reverse": True},
+                ],
+            }
+            pf_rev = cd.preflight_continuous_export(folder, "retime_seq", timeline=tl_rev)
+            self.assertTrue(pf_rev["eligible"])
+            self.assertTrue(pf_rev["has_warnings"])
+            self.assertIn("reverse", pf_rev["warnings"])
+            self.assertTrue(any("reverse" in n for n in pf_rev["notes"]))
+
+            # 4. export_continuous_latent fails closed on retimed timeline when allow_ignored_edits=False
+            with self.assertRaisesRegex(ValueError, "retiming edits.*speed"):
+                cd.export_continuous_latent(
+                    folder, "retime_seq", vae, audio_vae=audio_vae, timeline=tl_speed
+                )
+            with self.assertRaisesRegex(ValueError, "retiming edits.*reverse"):
+                cd.export_continuous_latent(
+                    folder, "retime_seq", vae, audio_vae=audio_vae, timeline=tl_rev, allow_ignored_edits=False
+                )
+
+            # 5. Explicitly passing allow_ignored_edits=True succeeds and records transparency note
+            out_path, info = cd.export_continuous_latent(
+                folder,
+                "retime_seq",
+                vae,
+                audio_vae=audio_vae,
+                timeline=tl_speed,
+                allow_ignored_edits=True,
+                output_suffix="_confirmed",
+            )
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertIn("speed", info)
+
+    # ------------------------------------------------------------------
+    # Requirement 3 & 4: Node schema, validate_inputs, fingerprint_inputs
+    # ------------------------------------------------------------------
+
+    def test_node_schema_validation_and_fingerprint_include_all_delivery_fields(self):
+        H3C_ExportContinuousLatent = self.continuous_decode.H3C_ExportContinuousLatent
+        schema = H3C_ExportContinuousLatent.define_schema()
+        input_ids = [inp.id for inp in schema.inputs]
+        required_delivery_inputs = (
+            "profile",
+            "video_bitrate",
+            "audio_bitrate",
+            "loudness_preset",
+            "loudness_target_lufs",
+            "audio_routing",
+            "generated_gain_db",
+            "soundtrack_gain_db",
+            "audio_clip_protection",
+            "export_stems",
+            "stem_format",
+            "export_subtitles",
+            "subtitle_format",
+            "subtitle_source",
+            "subtitle_include_speakers",
+            "burn_in_captions",
+            "in_frame",
+            "out_frame",
+        )
+        for field in required_delivery_inputs:
+            self.assertIn(field, input_ids, f"Missing schema input {field!r}")
+
+        # Valid combinations pass validate_inputs
+        self.assertIs(
+            H3C_ExportContinuousLatent.validate_inputs(
+                name="demo",
+                crf=16,
+                codec="auto",
+                audio_normalize="raw",
+                profile="prores_422_hq_mov",
+                loudness_preset="streaming_14",
+                export_stems=True,
+                stem_format="wav",
+                export_subtitles=True,
+                subtitle_format="both",
+                subtitle_source="both",
+                burn_in_captions=True,
+                in_frame=0,
+                out_frame=48,
+            ),
+            True,
+        )
+
+        # Invalid combinations are rejected via delivery.resolve_delivery_spec
+        err_container = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", codec="ProRes 422 HQ", container="mp4"
+        )
+        self.assertIsInstance(err_container, str)
+        self.assertIn("not supported", err_container)
+
+        err_custom_lufs = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", loudness_preset="custom", loudness_target_lufs=0.0
+        )
+        self.assertIsInstance(err_custom_lufs, str)
+        self.assertIn("loudness_target_lufs", err_custom_lufs)
+
+        err_range_order = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", in_frame=30, out_frame=10
+        )
+        self.assertIsInstance(err_range_order, str)
+        self.assertIn("out_frame", err_range_order)
+
+        err_single_bound = H3C_ExportContinuousLatent.validate_inputs(
+            name="demo", in_frame=10, out_frame=-1
+        )
+        self.assertIsInstance(err_single_bound, str)
+        self.assertIn("together", err_single_bound)
+
+        # fingerprint_inputs includes resolved delivery key
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = os.path.join(tmp, "h3_sequences")
+            folder = os.path.join(seq_root, "fp_seq")
+            self._create_two_scene_sequence(folder)
+            with mock.patch.object(self.continuous_decode, "sequences_root", return_value=seq_root):
+                fp_default_1 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq")
+                fp_default_2 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq")
+                self.assertEqual(fp_default_1, fp_default_2)
+
+                fp_loud = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", loudness_preset="streaming_14")
+                self.assertNotEqual(fp_default_1, fp_loud)
+
+                fp_range = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", in_frame=10, out_frame=40)
+                self.assertNotEqual(fp_default_1, fp_range)
+                self.assertNotEqual(fp_loud, fp_range)
+
+                fp_bad = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", in_frame=40, out_frame=10)
+                self.assertTrue(math.isnan(fp_bad))
+
+    # ------------------------------------------------------------------
+    # Requirement 3: routes._continuous_export_preflight_sync forwarding
+    # ------------------------------------------------------------------
+
+    def test_routes_preflight_forwards_full_delivery_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = os.path.join(tmp, "h3_sequences")
+            folder = os.path.join(seq_root, "rt_seq")
+            self._create_two_scene_sequence(folder)
+            with mock.patch.object(self.nodes, "sequences_root", return_value=seq_root):
+                res = self.routes._continuous_export_preflight_sync({
+                    "name": "rt_seq",
+                    "profile": "h264_mp4",
+                    "loudness_preset": "streaming_14",
+                    "export_stems": True,
+                    "stem_format": "wav",
+                    "export_subtitles": True,
+                    "subtitle_format": "srt",
+                    "burn_in_captions": True,
+                    "in_frame": 10,
+                    "out_frame": 50,
+                })
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["eligible"])
+                self.assertEqual(res["total_frames"], 40)
+                self.assertEqual(res["in_frame"], 10)
+                self.assertEqual(res["out_frame"], 50)
+                self.assertEqual(res["delivery"]["loudness_preset"], "streaming_14")
+                self.assertTrue(res["delivery"]["export_stems"])
+                self.assertTrue(res["delivery"]["burn_in_captions"])
+
+                # Out-of-bounds in_frame returns eligible=False
+                res_oob = self.routes._continuous_export_preflight_sync({
+                    "name": "rt_seq",
+                    "in_frame": 200,
+                    "out_frame": 220,
+                })
+                self.assertTrue(res_oob["ok"])
+                self.assertFalse(res_oob["eligible"])
+                self.assertIn("beyond sequence length", res_oob["reason"])
+
+    # ------------------------------------------------------------------
+    # Requirement 5, 6, 7: End-to-end multi-scene PyAV mastered export
+    # ------------------------------------------------------------------
+
+    def test_end_to_end_multi_scene_mastered_continuous_export(self):
+        """Full offline PyAV test: loudness_preset='streaming_14', export_stems=True,
+        export_subtitles=True, burn_in_captions=True, and [in_frame, out_frame) slice."""
+        av = self.av
+        np = self.np
+        cd = self.continuous_decode
+        delivery = self.delivery
+        timing = self.timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "master_seq")
+            self._create_two_scene_sequence(folder, width=160, height=96)
+
+            # Create a dummy {name}_full.mp4 and hash all saved files to prove zero mutation
+            full_mp4 = os.path.join(folder, "master_seq_full.mp4")
+            with open(full_mp4, "wb") as f:
+                f.write(b"sentinel-full-video-bytes")
+            manifest_path = os.path.join(folder, "manifest.json")
+            safetensors_files = sorted(
+                os.path.join(folder, fn)
+                for fn in os.listdir(folder)
+                if fn.endswith(".safetensors")
+            )
+            self.assertGreaterEqual(len(safetensors_files), 2)
+            before_hashes = {
+                p: _file_sha256(p) for p in [full_mp4, manifest_path, *safetensors_files]
+            }
+
+            # Timeline spans 2 scenes = 78 frames (0..39 = scene 1, 39..78 = scene 2).
+            # Export slice [12, 60) -> 48 frames (2.0 s), crossing scene boundary at frame 39!
+            # Timed text caption active during [1.0s, 2.0s) in original timeline ->
+            # in output [12, 60) (starting at 0.5s), caption is active during [0.5s, 1.5s) (output frames 12..36),
+            # and INACTIVE at frame 0 (0.0s) and frame 45 (1.875s)!
+            tl = {
+                "version": 1,
+                "boxes": [
+                    {"id": "box_1", "frames": 39, "prompt": "harbor dusk"},
+                    {"id": "box_2", "frames": 39, "prompt": "lighthouse beam", "cut": True},
+                ],
+                "timed_text": {
+                    "version": 1,
+                    "source_name": "master.srt",
+                    "source_sha256": "0" * 64,
+                    "direction": "ltr",
+                    "enabled": True,
+                    "sync_audio": False,
+                    "audio_slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.25,
+                    "cues": [
+                        {
+                            "id": "cue_1",
+                            "start": 1.0,
+                            "end": 2.0,
+                            "text": "HELLO CONTINUOUS MASTER",
+                        }
+                    ],
+                },
+            }
+
+            vae = self._make_mock_video_vae(width=160, height=96)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+            artifacts = {}
+
+            out_path, info = cd.export_continuous_latent(
+                folder,
+                "master_seq",
+                vae,
+                audio_vae=audio_vae,
+                profile="h264_mp4",
+                loudness_preset="streaming_14",
+                export_stems=True,
+                stem_format="wav",
+                export_subtitles=True,
+                subtitle_format="srt",
+                subtitle_source="both",
+                burn_in_captions=True,
+                in_frame=12,
+                out_frame=60,
+                timeline=tl,
+                output_suffix="_mastered",
+                artifacts=artifacts,
+            )
+
+            # 1. Output video exists and has exact frame count (60 - 12 = 48 frames)
+            self.assertTrue(os.path.isfile(out_path))
+            decoded_frames = []
+            audio_chunks = []
+            audio_sr = None
+            with av.open(out_path) as container:
+                vstream = container.streams.video[0]
+                astream = container.streams.audio[0]
+                audio_sr = astream.rate
+                for frame in container.decode(video=0):
+                    decoded_frames.append(frame.to_ndarray(format="rgb24"))
+            with av.open(out_path) as container:
+                for aframe in container.decode(audio=0):
+                    arr = aframe.to_ndarray()
+                    if arr.ndim == 1:
+                        arr = arr[np.newaxis, :]
+                    if arr.shape[0] != aframe.layout.nb_channels and arr.shape[1] == aframe.layout.nb_channels:
+                        arr = arr.T
+                    audio_chunks.append(arr.astype(np.float32))
+
+            self.assertEqual(len(decoded_frames), 48)
+            self.assertEqual(artifacts["output_frames"], 48)
+            self.assertEqual(artifacts["in_frame"], 12)
+            self.assertEqual(artifacts["out_frame"], 60)
+
+            # 2. A/V duration alignment within 1 video frame (1/24 s = 41.7 ms)
+            video_dur = len(decoded_frames) / float(timing.FPS)
+            full_audio = np.concatenate(audio_chunks, axis=1)
+            audio_dur = full_audio.shape[1] / float(audio_sr)
+            self.assertLessEqual(
+                abs(audio_dur - video_dur),
+                1.0 / float(timing.FPS) + 0.02,
+                f"A/V drift too large: video={video_dur:.4f}s, audio={audio_dur:.4f}s",
+            )
+
+            # 3. Loudness compliance: streaming_14 target is -14.0 LUFS
+            self.assertIsNotNone(artifacts["loudness"])
+            self.assertTrue(artifacts["loudness"]["applied"])
+            self.assertAlmostEqual(artifacts["loudness"]["output_lufs"], -14.0, delta=0.6)
+            measured_lufs = delivery.measure_integrated_lufs(full_audio, audio_sr)
+            self.assertIsNotNone(measured_lufs)
+            self.assertAlmostEqual(measured_lufs, -14.0, delta=1.0)
+
+            # 4. Caption burn-in: frame 24 (t=1.0s, active) has bright caption pixels,
+            #    while frame 0 (t=0.0s, inactive) and frame 45 (t=1.875s, inactive) stay dark
+            self.assertLess(float(decoded_frames[0].max()), 80.0)
+            self.assertGreater(float(decoded_frames[24].max()), 180.0)
+            self.assertLess(float(decoded_frames[45].max()), 80.0)
+
+            # 5. Generated sidecar files: stems (.wav) and subtitles (.srt)
+            self.assertGreaterEqual(len(artifacts["stems"]), 2)
+            stem_roles = {s["role"] for s in artifacts["stems"]}
+            self.assertIn("generated", stem_roles)
+            self.assertIn("mix", stem_roles)
+            for s in artifacts["stems"]:
+                self.assertTrue(os.path.isfile(s["path"]), f"Missing stem file {s['path']}")
+                self.assertEqual(s["format"], "wav")
+
+            self.assertEqual(len(artifacts["subtitles"]), 1)
+            sub = artifacts["subtitles"][0]
+            self.assertTrue(os.path.isfile(sub["path"]))
+            srt_text = Path(sub["path"]).read_text(encoding="utf-8")
+            self.assertIn("HELLO CONTINUOUS MASTER", srt_text)
+            # Shifted to 00:00:00,500 --> 00:00:01,500
+            self.assertIn("00:00:00,500 --> 00:00:01,500", srt_text)
+
+            # 6. Info string summarizes delivery artifacts
+            self.assertIn("range=[12, 60)", info)
+            self.assertIn("LUFS", info)
+            self.assertIn("captions=burned-in", info)
+            self.assertIn("stems=", info)
+            self.assertIn("subtitles=", info)
+
+            # 7. Zero mutation of saved segment latents, manifest.json, or {name}_full.mp4
+            for path, old_hash in before_hashes.items():
+                self.assertEqual(_file_sha256(path), old_hash, f"Unexpected mutation of {path}")
+
+    def test_node_execute_defaults_and_timeline_render_continuous_export_payload(self):
+        """H3C_ExportContinuousLatent.execute preserves defaults and H3C_Timeline
+        render_continuous_export forwards delivery options and populates UI artifacts."""
+        cd = self.continuous_decode
+        from h3_continuity import timeline_node
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = os.path.join(tmp, "h3_sequences")
+            folder = os.path.join(seq_root, "ui_seq")
+            self._create_two_scene_sequence(folder, width=128, height=64)
+            vae = self._make_mock_video_vae(width=128, height=64)
+            audio_vae = self._make_mock_audio_vae(sample_rate=32000, amplitude=0.06)
+
+            with (
+                mock.patch.object(timeline_node.continuity, "sequences_root", return_value=seq_root),
+                mock.patch("folder_paths.get_output_directory", return_value=tmp),
+            ):
+                # 1. Node execute with all defaults / sentinel values
+                res = cd.H3C_ExportContinuousLatent.execute(
+                    name="ui_seq",
+                    vae=vae,
+                    crf=16,
+                    codec="H.264",
+                    audio_normalize="raw",
+                    audio_vae=audio_vae,
+                )
+                video_path, info = res.result
+                self.assertTrue(os.path.isfile(video_path))
+                self.assertIn("78 frames", info)
+
+                # 2. H3C_Timeline render_continuous_export forwards delivery params and populates stems/subtitles/loudness
+                tl_json = json.dumps({
+                    "version": 1,
+                    "boxes": [
+                        {"id": "box_1", "frames": 39, "prompt": "harbor"},
+                        {"id": "box_2", "frames": 39, "prompt": "lighthouse", "cut": True},
+                    ],
+                    "timed_text": {
+                        "version": 1,
+                        "source_name": "ui.vtt",
+                        "source_sha256": "1" * 64,
+                        "direction": "ltr",
+                        "enabled": True,
+                        "sync_audio": False,
+                        "audio_slot": "audio1",
+                        "start": 0.0,
+                        "source_start": 0.0,
+                        "duration": 3.25,
+                        "cues": [
+                            {"id": "u1", "start": 0.25, "end": 1.25, "text": "Timeline UI Subtitle"}
+                        ],
+                    },
+                    "render_continuous_export": {
+                        "profile": "h264_mp4",
+                        "loudness_preset": "streaming_14",
+                        "export_stems": True,
+                        "stem_format": "wav",
+                        "export_subtitles": True,
+                        "subtitle_format": "vtt",
+                        "subtitle_source": "timed_text",
+                        "in_frame": 0,
+                        "out_frame": 48,
+                        "output_suffix": "_tl_master",
+                    },
+                })
+                out = timeline_node.H3C_Timeline.execute(
+                    name="ui_seq",
+                    timeline=tl_json,
+                    vae=vae,
+                    audio_vae=audio_vae,
+                )
+                ui_payload = out.ui["h3c_continuous_export"][0]
+                self.assertTrue(ui_payload["ok"])
+                self.assertIn("stems", ui_payload)
+                self.assertGreaterEqual(len(ui_payload["stems"]), 2)
+                self.assertIn("subtitles", ui_payload)
+                self.assertEqual(len(ui_payload["subtitles"]), 1)
+                self.assertEqual(ui_payload["subtitles"][0]["format"], "vtt")
+                self.assertIn("loudness", ui_payload)
+                self.assertTrue(ui_payload["loudness"]["applied"])
+
+
+if __name__ == "__main__":
+    unittest.main()

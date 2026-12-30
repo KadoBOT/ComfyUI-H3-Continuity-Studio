@@ -750,6 +750,21 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         video_bitrate=body.get("video_bitrate"),
         audio_format=body.get("audio_format"),
         audio_bitrate=body.get("audio_bitrate"),
+        audio_routing=body.get("audio_routing"),
+        generated_gain_db=body.get("generated_gain_db"),
+        soundtrack_gain_db=body.get("soundtrack_gain_db"),
+        audio_clip_protection=body.get("audio_clip_protection"),
+        loudness_preset=body.get("loudness_preset"),
+        loudness_target_lufs=body.get("loudness_target_lufs"),
+        export_stems=body.get("export_stems"),
+        stem_format=body.get("stem_format"),
+        export_subtitles=body.get("export_subtitles"),
+        subtitle_format=body.get("subtitle_format"),
+        subtitle_source=body.get("subtitle_source"),
+        subtitle_include_speakers=body.get("subtitle_include_speakers"),
+        burn_in_captions=body.get("burn_in_captions"),
+        in_frame=body.get("in_frame"),
+        out_frame=body.get("out_frame"),
     )
 
 
