@@ -990,6 +990,514 @@ def serialize_subtitles(
     return serialize_srt(cues, include_speakers=include_speakers)
 
 
+# ---------------------------------------------------------------------------
+# Pure-Python SRT and WebVTT parsers
+# ---------------------------------------------------------------------------
+
+_IMPORT_FORMAT_ALIASES: dict[str, str] = {
+    "srt": "srt",
+    "subrip": "srt",
+    "vtt": "vtt",
+    "webvtt": "vtt",
+    "json": "json",
+    "whisper": "json",
+}
+
+MAX_SUBTITLE_BYTES = 10 * 1024 * 1024
+MAX_SUBTITLE_CUES = 10000
+
+_TS_RE = re.compile(
+    r"^(?P<neg>-)?(?:(?P<h>[0-9]+):)?(?P<m>[0-9]{1,2}):(?P<s>[0-9]{1,2})(?P<sep>[,.])(?P<ms>[0-9]{1,3})$"
+)
+_SRT_INDEX_RE = re.compile(r"^[0-9]+$")
+_VTT_VOICE_OPEN_RE = re.compile(r"<v(?:\.[^.<>\s]+)*[ \t]+([^\s<>\n][^<>\n]*)>", re.IGNORECASE)
+_VTT_INLINE_TAG_RE = re.compile(
+    r"</?(?:v|c|i|b|u|ruby|rt|lang|font)(?:\.[^.<>\s]*)*(?:\s[^<>]*)?>|<[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?\.[0-9]{1,3}>",
+    re.IGNORECASE,
+)
+_SRT_INLINE_TAG_RE = re.compile(r"</?(?:i|b|u|font)(?:\s[^<>]*)?>", re.IGNORECASE)
+_SPEAKER_PREFIX_RE = re.compile(r"^([^\W\d_](?:[^\W_]|[ .'\-]){0,39}):\s+(.+)$", re.DOTALL)
+_VTT_ENTITIES = (
+    ("&nbsp;", "\u00a0"),
+    ("&lrm;", "\u200e"),
+    ("&rlm;", "\u200f"),
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&amp;", "&"),
+)
+
+
+def _strip_bom_and_normalize(text: str) -> str:
+    if not isinstance(text, str):
+        raise ValueError("H3 Subtitles: subtitle content must be UTF-8 text.")
+    if len(text.encode("utf-8")) > MAX_SUBTITLE_BYTES:
+        raise ValueError(
+            f"H3 Subtitles: subtitle content exceeds maximum size of {MAX_SUBTITLE_BYTES // (1024 * 1024)} MiB."
+        )
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _unescape_vtt_entities(text: str) -> str:
+    out = text
+    for entity, replacement in _VTT_ENTITIES:
+        if entity in out:
+            out = out.replace(entity, replacement)
+    return out
+
+
+def _parse_timestamp_ms(token: str, *, line_no: int, allow_comma: bool = True) -> int:
+    raw = token.strip()
+    match = _TS_RE.match(raw)
+    if not match:
+        raise ValueError(f"H3 Subtitles: line {line_no}: invalid timestamp {raw!r}.")
+    if match.group("neg"):
+        raise ValueError(f"H3 Subtitles: line {line_no}: negative timestamp {raw!r} is not allowed.")
+    if not allow_comma and match.group("sep") == ",":
+        raise ValueError(f"H3 Subtitles: line {line_no}: WebVTT timestamp must use '.' not ',' ({raw!r}).")
+    hours = int(match.group("h")) if match.group("h") is not None else 0
+    minutes = int(match.group("m"))
+    seconds = int(match.group("s"))
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError(f"H3 Subtitles: line {line_no}: timestamp minutes/seconds out of range ({raw!r}).")
+    ms_str = match.group("ms").ljust(3, "0")
+    millis = int(ms_str)
+    return ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis
+
+
+def _parse_timing_line(
+    timing_line: str,
+    *,
+    line_no: int,
+    vtt: bool = False,
+) -> tuple[int, int]:
+    if "-->" not in timing_line:
+        raise ValueError(f"H3 Subtitles: line {line_no}: expected '-->' cue timing line.")
+    left, right = timing_line.split("-->", 1)
+    start_tok = left.strip()
+    right_parts = right.strip().split()
+    if not start_tok or not right_parts:
+        raise ValueError(f"H3 Subtitles: line {line_no}: incomplete cue timing line {timing_line!r}.")
+    end_tok = right_parts[0]
+    start_ms = _parse_timestamp_ms(start_tok, line_no=line_no, allow_comma=not vtt)
+    end_ms = _parse_timestamp_ms(end_tok, line_no=line_no, allow_comma=not vtt)
+    if end_ms <= start_ms:
+        raise ValueError(
+            f"H3 Subtitles: line {line_no}: cue end ({end_tok}) must be after start ({start_tok})."
+        )
+    return start_ms, end_ms
+
+
+def _clean_cue_body(
+    lines: list[str],
+    *,
+    line_no: int,
+    cue_index: int,
+    vtt: bool = False,
+    extract_speakers: bool = True,
+) -> tuple[str, str]:
+    raw_text = "\n".join(line.strip() for line in lines if line.strip()).strip()
+    speaker = ""
+    if vtt:
+        if extract_speakers:
+            voice_match = _VTT_VOICE_OPEN_RE.search(raw_text)
+            if voice_match:
+                speaker = _unescape_vtt_entities(voice_match.group(1)).strip()
+        cleaned = _VTT_INLINE_TAG_RE.sub("", raw_text)
+        cleaned = _unescape_vtt_entities(cleaned)
+    else:
+        cleaned = _SRT_INLINE_TAG_RE.sub("", raw_text)
+
+    cleaned = "\n".join(part.strip() for part in cleaned.split("\n") if part.strip()).strip()
+    if not cleaned:
+        raise ValueError(f"H3 Subtitles: line {line_no}: cue {cue_index} has empty text.")
+
+    token = timed_text.CONTROL.search(cleaned)
+    if token:
+        raise ValueError(
+            f"H3 Subtitles: line {line_no}: cue {cue_index} contains unsupported H3 control token {token.group(0)!r}."
+        )
+    if speaker:
+        speaker_token = timed_text.CONTROL.search(speaker)
+        if speaker_token:
+            raise ValueError(
+                f"H3 Subtitles: line {line_no}: cue {cue_index} speaker contains unsupported H3 control token {speaker_token.group(0)!r}."
+            )
+
+    if extract_speakers and not speaker:
+        prefix_match = _SPEAKER_PREFIX_RE.match(cleaned)
+        if prefix_match and "://" not in cleaned[: prefix_match.end(1) + 3]:
+            candidate_speaker = prefix_match.group(1).strip()
+            remainder = prefix_match.group(2).strip()
+            if candidate_speaker and remainder:
+                speaker = candidate_speaker
+                cleaned = remainder
+
+    if not cleaned:
+        raise ValueError(f"H3 Subtitles: line {line_no}: cue {cue_index} has empty text.")
+    return cleaned, speaker
+
+
+def _split_blocks_with_lines(normalized: str) -> list[tuple[int, list[str]]]:
+    blocks: list[tuple[int, list[str]]] = []
+    current: list[str] = []
+    block_start = 1
+    for idx, line in enumerate(normalized.split("\n"), 1):
+        if line.strip() == "":
+            if current:
+                blocks.append((block_start, current))
+                current = []
+        else:
+            if not current:
+                block_start = idx
+            current.append(line)
+    if current:
+        blocks.append((block_start, current))
+    return blocks
+
+
+def detect_subtitle_format(text: str, *, filename: str | None = None) -> str:
+    """Detect subtitle format ('vtt', 'srt', or 'json') from content and optional filename."""
+    normalized = _strip_bom_and_normalize(text)
+    stripped = normalized.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return "json"
+    if stripped.startswith("WEBVTT") and (len(stripped) == 6 or stripped[6] in (" ", "\t", "\n")):
+        return "vtt"
+    if filename:
+        ext = os.path.splitext(str(filename).strip().lower())[1]
+        if ext == ".vtt":
+            return "vtt"
+        if ext == ".srt":
+            return "srt"
+        if ext == ".json":
+            return "json"
+    return "srt"
+
+
+def parse_srt(text: str, *, extract_speakers: bool = True) -> list[dict[str, Any]]:
+    """Parse UTF-8 SubRip (.srt) text into validated cue dicts."""
+    normalized = _strip_bom_and_normalize(text)
+    blocks = _split_blocks_with_lines(normalized)
+    if not blocks:
+        raise ValueError("H3 Subtitles: SRT content contains no subtitle cues.")
+    cues: list[dict[str, Any]] = []
+    for start_line, lines in blocks:
+        timing_idx = 0
+        if "-->" not in lines[0]:
+            if len(lines) >= 2 and "-->" in lines[1]:
+                # Optional numeric SRT sequence index on first line
+                if not _SRT_INDEX_RE.fullmatch(lines[0].strip()):
+                    raise ValueError(
+                        f"H3 Subtitles: line {start_line}: invalid SRT cue index {lines[0].strip()!r}."
+                    )
+                timing_idx = 1
+            else:
+                raise ValueError(
+                    f"H3 Subtitles: line {start_line}: expected SRT cue timing line ('-->')."
+                )
+        if len(cues) >= MAX_SUBTITLE_CUES:
+            raise ValueError(f"H3 Subtitles: subtitle content exceeds maximum of {MAX_SUBTITLE_CUES} cues.")
+        timing_line_no = start_line + timing_idx
+        start_ms, end_ms = _parse_timing_line(lines[timing_idx], line_no=timing_line_no, vtt=False)
+        body_lines = lines[timing_idx + 1 :]
+        if not body_lines:
+            raise ValueError(
+                f"H3 Subtitles: line {timing_line_no}: cue {len(cues) + 1} has empty text."
+            )
+        clean_text, speaker = _clean_cue_body(
+            body_lines,
+            line_no=timing_line_no + 1,
+            cue_index=len(cues) + 1,
+            vtt=False,
+            extract_speakers=extract_speakers,
+        )
+        cues.append({
+            "id": f"cue{len(cues) + 1}",
+            "start": start_ms / 1000.0,
+            "end": end_ms / 1000.0,
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "text": clean_text,
+            "speaker": speaker,
+        })
+    if not cues:
+        raise ValueError("H3 Subtitles: SRT content contains no subtitle cues.")
+    return cues
+
+
+def parse_vtt(text: str, *, extract_speakers: bool = True) -> list[dict[str, Any]]:
+    """Parse UTF-8 WebVTT (.vtt) text into validated cue dicts."""
+    normalized = _strip_bom_and_normalize(text)
+    blocks = _split_blocks_with_lines(normalized)
+    if not blocks:
+        raise ValueError("H3 Subtitles: WebVTT content is empty (missing WEBVTT header).")
+    header_line_no, header_lines = blocks[0]
+    first_header = header_lines[0].strip()
+    if not (first_header == "WEBVTT" or first_header.startswith(("WEBVTT ", "WEBVTT\t"))):
+        raise ValueError(f"H3 Subtitles: line {header_line_no}: WebVTT file must begin with 'WEBVTT' header.")
+
+    cues: list[dict[str, Any]] = []
+    for start_line, lines in blocks[1:]:
+        head = lines[0].strip()
+        if (
+            head == "NOTE"
+            or head.startswith(("NOTE ", "NOTE\t"))
+            or head == "STYLE"
+            or head.startswith(("STYLE ", "STYLE\t"))
+            or head == "REGION"
+            or head.startswith(("REGION ", "REGION\t"))
+        ):
+            continue
+        timing_idx = 0
+        if "-->" not in lines[0]:
+            if len(lines) >= 2 and "-->" in lines[1]:
+                timing_idx = 1
+            else:
+                raise ValueError(
+                    f"H3 Subtitles: line {start_line}: expected WebVTT cue timing line ('-->')."
+                )
+        timing_line_no = start_line + timing_idx
+        if len(cues) >= MAX_SUBTITLE_CUES:
+            raise ValueError(f"H3 Subtitles: subtitle content exceeds maximum of {MAX_SUBTITLE_CUES} cues.")
+        start_ms, end_ms = _parse_timing_line(lines[timing_idx], line_no=timing_line_no, vtt=True)
+        body_lines = lines[timing_idx + 1 :]
+        if not body_lines:
+            raise ValueError(
+                f"H3 Subtitles: line {timing_line_no}: cue {len(cues) + 1} has empty text."
+            )
+        clean_text, speaker = _clean_cue_body(
+            body_lines,
+            line_no=timing_line_no + 1,
+            cue_index=len(cues) + 1,
+            vtt=True,
+            extract_speakers=extract_speakers,
+        )
+        cues.append({
+            "id": f"cue{len(cues) + 1}",
+            "start": start_ms / 1000.0,
+            "end": end_ms / 1000.0,
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "text": clean_text,
+            "speaker": speaker,
+        })
+    if not cues:
+        raise ValueError("H3 Subtitles: WebVTT content contains no subtitle cues.")
+    return cues
+
+
+def parse_subtitles(
+    text: str,
+    *,
+    fmt: str | None = None,
+    filename: str | None = None,
+    extract_speakers: bool = True,
+) -> list[dict[str, Any]]:
+    """Parse UTF-8 SRT or WebVTT text (with optional format auto-detection) into cue dicts."""
+    if fmt is None or str(fmt).strip().lower() in ("", "auto"):
+        resolved = detect_subtitle_format(text, filename=filename)
+    else:
+        key = str(fmt).strip().lower()
+        if key not in _IMPORT_FORMAT_ALIASES:
+            raise ValueError(f"H3 Subtitles: unknown subtitle format {fmt!r}; choose srt or vtt.")
+        resolved = _IMPORT_FORMAT_ALIASES[key]
+    if resolved == "vtt":
+        return parse_vtt(text, extract_speakers=extract_speakers)
+    if resolved == "srt":
+        return parse_srt(text, extract_speakers=extract_speakers)
+    raise ValueError(f"H3 Subtitles: unsupported subtitle format {resolved!r}; choose srt or vtt.")
+
+
+def import_subtitles_request(body: Any, *, check_cancelled: Any = None) -> dict[str, Any]:
+    """Parse and validate UTF-8 SRT, WebVTT, or Whisper JSON subtitles into timed_text or dialogue cues."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the subtitle import request must be a JSON object"}
+    try:
+        import copy as _copy
+        import hashlib as _hashlib
+        import json as _json
+        import math as _math
+        from . import dialogue as _dialogue
+
+        if check_cancelled is not None:
+            check_cancelled()
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("H3 Subtitles: 'content' must be a non-empty UTF-8 subtitle string.")
+        content_bytes = content.encode("utf-8")
+        if len(content_bytes) > MAX_SUBTITLE_BYTES:
+            raise ValueError(
+                f"H3 Subtitles: subtitle content exceeds maximum size of {MAX_SUBTITLE_BYTES // (1024 * 1024)} MiB."
+            )
+        fmt_raw = body.get("format", "auto")
+        fmt_norm = str(fmt_raw or "auto").strip().lower()
+        if fmt_norm not in ("auto", "srt", "subrip", "vtt", "webvtt", "json", "whisper"):
+            raise ValueError(f"H3 Subtitles: unknown subtitle format {fmt_raw!r}; choose auto, srt, vtt, or json.")
+        target_type = str(body.get("target_type") or "timed_text").strip().lower()
+        if target_type not in ("timed_text", "dialogue"):
+            raise ValueError(
+                f"H3 Subtitles: unknown target_type {target_type!r}; choose timed_text or dialogue."
+            )
+        audio_slot = str(body.get("audio_slot") or "audio1").strip()
+        if re.fullmatch(r"audio[1-9][0-9]*", audio_slot) is None:
+            raise ValueError(
+                f"H3 Subtitles: audio_slot must be a canonical audio slot such as audio1 or audio4, got {audio_slot!r}."
+            )
+        raw_filename = body.get("filename")
+        detected_fmt = (
+            timed_text.detect_format(content, filename=raw_filename)
+            if fmt_norm == "auto"
+            else ("json" if fmt_norm in ("json", "whisper") else "vtt" if fmt_norm in ("vtt", "webvtt") else "srt")
+        )
+        default_ext = ".json" if detected_fmt == "json" else f".{detected_fmt}"
+        source_name = str(raw_filename).strip() if isinstance(raw_filename, str) and raw_filename.strip() else f"subtitles{default_ext}"
+        source_sha256 = _hashlib.sha256(content_bytes).hexdigest()
+
+        if target_type == "timed_text":
+            attachment = timed_text.import_subtitles(content, source_name, source_sha256, fmt=detected_fmt)
+            attachment["audio_slot"] = audio_slot
+            attachment = timed_text.validate(attachment)
+            return {
+                "ok": True,
+                "format": detected_fmt,
+                "target_type": "timed_text",
+                "source_name": source_name,
+                "source_sha256": source_sha256,
+                "audio_slot": audio_slot,
+                "cue_count": len(attachment.get("cues", [])),
+                "timed_text": attachment,
+            }
+
+        # target_type == "dialogue"
+        rec_file = body.get("recording_file")
+        if rec_file is None and body.get("timeline") is not None:
+            tl_raw = body["timeline"]
+            tl_obj = _json.loads(tl_raw) if isinstance(tl_raw, str) else tl_raw
+            if isinstance(tl_obj, dict):
+                for clip in tl_obj.get("audio_clips") or ():
+                    if isinstance(clip, dict) and clip.get("slot") == audio_slot and isinstance(clip.get("file"), dict):
+                        rec_file = _copy.deepcopy(clip["file"])
+                        break
+        if not isinstance(rec_file, dict) or not isinstance(rec_file.get("filename"), str) or not rec_file["filename"].strip():
+            raise ValueError(
+                f"H3 Subtitles: dialogue import requires recording_file or a timeline audio clip on {audio_slot!r}."
+            )
+        recording = {
+            "slot": audio_slot,
+            "file": {
+                "type": str(rec_file.get("type") or "input"),
+                "subfolder": str(rec_file.get("subfolder") or ""),
+                "filename": rec_file["filename"],
+            },
+        }
+        raw_existing_ids = body.get("existing_ids")
+        if raw_existing_ids is not None and not isinstance(raw_existing_ids, (list, tuple)):
+            raise ValueError("H3 Subtitles: 'existing_ids' must be a list of cue ID strings.")
+        used_ids = {
+            str(item) for item in (raw_existing_ids or ())
+            if isinstance(item, str) and item
+        }
+        next_idx = 0
+
+        def _next_id() -> str:
+            nonlocal next_idx
+            while True:
+                next_idx += 1
+                candidate = f"c{next_idx}"
+                if candidate not in used_ids:
+                    used_ids.add(candidate)
+                    return candidate
+
+        if detected_fmt == "json":
+            data = _json.loads(content.lstrip("\ufeff"))
+            if isinstance(data, list):
+                raw_segments = data
+            elif isinstance(data, dict) and isinstance(data.get("segments"), list):
+                raw_segments = data["segments"]
+            elif isinstance(data, dict) and isinstance(data.get("chunks"), list):
+                raw_segments = data["chunks"]
+            else:
+                raise ValueError(
+                    "H3 Subtitles: JSON dialogue transcript needs segments, chunks, or a timing array."
+                )
+            if len(raw_segments) > MAX_SUBTITLE_CUES:
+                raise ValueError(
+                    f"H3 Subtitles: subtitle content exceeds maximum of {MAX_SUBTITLE_CUES} cues."
+                )
+            parsed_items = []
+            for idx, seg in enumerate(raw_segments, 1):
+                if not isinstance(seg, dict):
+                    raise ValueError(f"H3 Subtitles: transcript segment {idx} must be an object.")
+                s_val, e_val = seg.get("start"), seg.get("end")
+                if "timestamp" in seg:
+                    ts = seg["timestamp"]
+                    if not isinstance(ts, (list, tuple)) or len(ts) != 2:
+                        raise ValueError(f"H3 Subtitles: transcript segment {idx} timestamp must have start and end.")
+                    s_val, e_val = ts
+                text_val = str(seg.get("text") if seg.get("text") is not None else seg.get("value") or "").strip()
+                speaker_val = seg.get("speaker") if isinstance(seg.get("speaker"), str) else ""
+                if not text_val:
+                    raise ValueError(f"H3 Subtitles: transcript segment {idx} has empty text.")
+                token = timed_text.CONTROL.search(text_val)
+                if token:
+                    raise ValueError(
+                        f"H3 Subtitles: transcript segment {idx} contains unsupported H3 control token {token.group(0)!r}."
+                    )
+                if speaker_val:
+                    sp_token = timed_text.CONTROL.search(speaker_val)
+                    if sp_token:
+                        raise ValueError(
+                            f"H3 Subtitles: transcript segment {idx} speaker contains unsupported H3 control token {sp_token.group(0)!r}."
+                        )
+                if (
+                    isinstance(s_val, bool)
+                    or isinstance(e_val, bool)
+                    or not isinstance(s_val, (int, float))
+                    or not isinstance(e_val, (int, float))
+                    or not _math.isfinite(s_val)
+                    or not _math.isfinite(e_val)
+                    or s_val < 0
+                    or e_val <= s_val
+                ):
+                    raise ValueError(f"H3 Subtitles: transcript segment {idx} has invalid timing ({s_val!r} -> {e_val!r}).")
+                parsed_items.append({"start": float(s_val), "end": float(e_val), "text": text_val, "speaker": speaker_val})
+        else:
+            parsed_items = parse_subtitles(
+                content, fmt=detected_fmt, filename=source_name, extract_speakers=True
+            )
+
+        if not parsed_items:
+            raise ValueError("H3 Subtitles: subtitle content contains no dialogue cues.")
+        cues = [
+            {
+                "id": _next_id(),
+                "recording": _copy.deepcopy(recording),
+                "start": item["start"],
+                "end": item["end"],
+                "text": item["text"],
+                "speaker": item.get("speaker", ""),
+                "portrayal": "unknown",
+                "origin": "transcript",
+            }
+            for item in parsed_items
+        ]
+        validated = _dialogue.validate({"version": _dialogue.VERSION, "cues": cues, "observed": []})
+        return {
+            "ok": True,
+            "format": detected_fmt,
+            "target_type": "dialogue",
+            "source_name": source_name,
+            "source_sha256": source_sha256,
+            "audio_slot": audio_slot,
+            "cue_count": len(validated["cues"]),
+            "cues": validated["cues"],
+        }
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
 def _atomic_write_utf8(path: str, content: str) -> int:
     parent = os.path.dirname(path)
     if parent:

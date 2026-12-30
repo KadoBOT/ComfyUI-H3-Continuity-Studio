@@ -1,6 +1,6 @@
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import * as model from './h3c_timeline_model.mjs?v=7ffe1d935f76';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=24bd964a32de';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=cc9a8829d875';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -137,13 +137,13 @@ export class AudioLanes {
       try { localStorage.setItem(SNAP_KEY, this.snapInput.checked ? '1' : '0'); } catch { /* storage may be unavailable */ }
     });
     this.snapField.append(this.snapInput);
-    this.textUpload = node('input'); this.textUpload.type = 'file'; this.textUpload.accept = '.json,application/json'; this.textUpload.hidden = true;
+    this.textUpload = node('input'); this.textUpload.type = 'file'; this.textUpload.accept = '.json,.srt,.vtt,application/json,text/vtt,application/x-subrip,text/plain'; this.textUpload.hidden = true;
     this.textUpload.addEventListener('change', () => {
       const file = this.textUpload.files?.[0]; this.textUpload.value = '';
       if (file) this.importText(file);
     });
     this.textButton = button('+ Text', () => this.textUpload.click());
-    this.textButton.title = 'Import timed text from Whisper JSON';
+    this.textButton.title = 'Import timed text from SRT, WebVTT, or Whisper JSON';
     this.textMessage = node('span', 'h3ct-hint'); this.textMessage.setAttribute('role', 'status');
     this.header.append(node('span', 'h3ct-label', 'Audio'), this.addButton, this.connectedSelect, this.upload,
       this.message);
@@ -167,7 +167,7 @@ export class AudioLanes {
       const file = event.dataTransfer?.files?.[0];
       if (file) {
         event.preventDefault(); event.stopPropagation();
-        if (this.textLane.contains(event.target) && /\.json$/i.test(file.name)) this.importText(file);
+        if (this.textLane.contains(event.target) && isSubtitleFile(file)) this.importText(file);
         else this.addFile(file);
       }
     });
@@ -322,10 +322,16 @@ export class AudioLanes {
     const originalState=this.editor.state,targetTrack=this.selectedTextTrack;
     this.textButton.disabled = true; this.textMessage.textContent = 'Reading text…';
     try {
+      if (typeof file?.size === 'number' && file.size > MAX_SUBTITLE_BYTES) {
+        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+      }
       const bytes = await file.arrayBuffer();
+      if (bytes.byteLength > MAX_SUBTITLE_BYTES) {
+        throw new Error(`H3 Subtitles: subtitle file exceeds maximum size of ${MAX_SUBTITLE_BYTES / (1024 * 1024)} MiB.`);
+      }
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
-      const value = importWhisper(JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes)), file.name, hash);
+      const value = importSubtitles(new TextDecoder('utf-8', {fatal:true}).decode(bytes), file.name, hash);
       await this.editor.host.uploadWhisper?.(file, hash);
       if(originalState!==this.editor.state||targetTrack!==this.selectedTextTrack)throw Error('The project or text lane changed; import the file again.');
       this.text = value;
@@ -345,7 +351,7 @@ export class AudioLanes {
     const typing = sameState && this.textSettings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if ((!sameState || this.textKey !== signature) && !typing) {
       this.textKey = signature; this.textState = state; this.textValue = value;
-      this.textSettings.replaceChildren(node('summary', null, 'Timed text · Whisper JSON'), button('Remove text', () => {
+      this.textSettings.replaceChildren(node('summary', null, 'Timed text · SRT / WebVTT / Whisper JSON'), button('Remove text', () => {
         this.text = null; this.textMessage.textContent = ''; this.commitUndoStep(); this.editor.inspectClip();
       }));
       if (value) {
