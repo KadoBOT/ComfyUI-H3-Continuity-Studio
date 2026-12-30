@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (77 tools)
+## Tool catalog (80 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -110,6 +110,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `GET /h3c/projects/{id}/export`
 - **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
 
+#### `h3_project_export_archive`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `project_id`, `destination` (workspace-contained `.h3c-archive.zip` path), `include_archived_takes` (default `false`)
+- **Routes**: `GET /h3c/projects/{id}/export-archive`
+- **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`, optionally including `takes/` when `include_archived_takes=true`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.
+
 #### `h3_export_dataset`
 - **Safety**: `DESTRUCTIVE`
 - **Parameters**: `project_id?` (single project), `project_ids?` (list of project IDs for multi-project corpus), `folder?` (Library folder name for multi-project corpus; supply exactly one of `project_id`, `project_ids`, or `folder`), `output_dir?` (relative or contained path under host `output/h3_datasets`), `min_rating` (`0`–`5`, default `0`), `required_tags?` (list of strings), `excluded_tags?` (list of strings), `active_only` (default `false`), `continuation_only` (default `false`), `include_lineage_parents` (default `true`; automatically pulls missing immediate `carried_from` parents as context-only `sample_role: "lineage_parent"` records without video/overlap sidecars), `include_kinds?` (list of `box` | `bridge` | `layer` | `patch`; default `["box", "layer"]`), `include_partial_patches` (default `false`), `include_video` (default `true`), `include_overlap` (default `true`), `link_mode` (`hardlink` | `copy`, default `hardlink`), `overwrite` (default `false`), `dry_run` (default `false`; preview counts, lineage pair counts, splits, and skip reasons without writing files), `test_fraction` (`0.0`–`0.5`, default `0.25`, used for corpus exports), `split_seed` (int, default `42`, used for corpus exports)
@@ -121,6 +127,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `archive_json`, `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
 - **Routes**: `POST /h3c/projects/import`
 - **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project (placed in `folder` when given, otherwise the archive's `folder` or `"General"`) and returns its new native target.
+
+#### `h3_project_import_archive`
+- **Safety**: `WRITE`
+- **Parameters**: `archive_path` (workspace-contained `.h3c-archive.zip` path), `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
+- **Routes**: `POST /h3c/projects/import-archive`
+- **Behavior**: Streams a `.h3c-archive.zip` upload via multipart form data, validates archive entries against path traversal and symlinks, restores sequence files and external assets with rewritten paths into a non-colliding sequence folder, saves the new independent native project (rolling back all files and SQLite rows on failure), and returns `{project, summary, target}`.
 
 #### `h3_project_manage`
 - **Safety**: `DESTRUCTIVE`
@@ -230,6 +242,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `target` (native or managed), `expected_revision`, `format` (`srt` | `vtt`, default `srt`), `source` (`dialogue` | `timed_text` | `both`, default `both`), `include_speakers` (default `false`), `in_frame?` (int >= 0), `out_frame?` (int > `in_frame`)
 - **Routes**: `POST /h3c/timeline/export/subtitles`, `POST /h3c/api/v1/projects/{project_id}/export`
 - **Behavior**: Exports sequence-aligned UTF-8 SubRip (`.srt`) or WebVTT (`.vtt`) sidecar subtitle files from bound dialogue cues (`dialogue`) and/or enabled timed text (`timed_text`) without re-encoding video. Supports optional speaker prefixes (`include_speakers=true`) and optional `[in_frame, out_frame)` clipping that shifts surviving timestamps to zero relative to `in_frame / 24`. On managed targets, snapshots verified `.srt`/`.vtt` artifacts via `/h3c/api/v1/projects/{project_id}/export` (`kind: "subtitles"`).
+
+#### `h3_import_subtitles`
+- **Safety**: `WRITE`
+- **Parameters**: `target` (native or managed), `expected_revision`, `content?` (UTF-8 subtitle text), `path?` (local UTF-8 `.srt`, `.vtt`, or `.json` file path; provide either `content` or `path`), `filename?`, `format` (`auto` | `srt` | `vtt` | `json`, default `auto`), `target_type` (`timed_text` | `dialogue`, default `timed_text`), `audio_slot` (default `audio1`), `recording_file?` (required for `dialogue` when not resolved from a native timeline audio clip on `audio_slot`), `existing_ids?` (list of existing dialogue cue IDs), `upload_asset` (bool, default `false`; on managed targets with `path`, also uploads the original subtitle bytes via `POST /h3c/api/v1/assets` with `kind: "whisper"`)
+- **Routes**: `POST /h3c/timeline/import/subtitles`, `POST /h3c/api/v1/assets`
+- **Behavior**: Parses and validates UTF-8 SubRip (`.srt`), WebVTT (`.vtt`), or Whisper JSON subtitle files into either a schema v1 `timed_text` attachment (`target_type="timed_text"`) or validated `dialogue` cues (`target_type="dialogue"`). Supports UTF-8 BOM, CRLF/LF endings, `HH:MM:SS,mmm` and `MM:SS.mmm` timestamps, multi-line cues, WebVTT headers/`NOTE`/`STYLE`/`REGION` blocks/cue settings, inline tag stripping (`<v Speaker>`, `<i>`, etc.), speaker prefix extraction (`Speaker: text` or `<v Speaker>text`) for dialogue cues, and strict rejection of reversed/negative timestamps, empty cues, or H3 control tokens (`<d>`, `<|...|>`, `<scenetrans>`, `<cutoff>`).
 
 #### `h3_export_stems`
 - **Safety**: `WRITE`, `IDEM`
