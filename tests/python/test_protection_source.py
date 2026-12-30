@@ -978,6 +978,253 @@ class ProtectionSourceTest(unittest.TestCase):
                          ('ready', 'cut_memory', False, 'nat1'))
         self.assertNotIn('freeze_source_frame', inf3)
 
+    def test_reversed_full_root_swaps_anchors_and_respects_freeze_precedence(self):
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_root = entry(1, 'a')
+        store.save_segment(self.folder, e_root, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_root, 2: entry(2, 'b'), 3: entry(3, 'c')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        doc_fwd = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Cut', seed=3, cut=True, memory='scene'),
+        ])
+        doc_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Cut', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+        doc_frozen_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, reverse=True,
+                 freeze=dict(source_take='take1', source_frame=10, frames=24)),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+
+        info_fwd = self.info(doc_fwd, 1, entries)
+        self.assertIs(info_fwd['reverse'], False)
+        front_f, back_f, desc_f = protection.load_anchors(self.segment(info_fwd))
+        self.assertTrue(torch.equal(front_f, v_tok[:, :, 0:1]))
+        self.assertTrue(torch.equal(back_f, v_tok[:, :, 25:26]))
+        self.assertNotIn('reverse', desc_f)
+
+        # Legacy protection_source without 'reverse' key produces identical descriptor & digest.
+        legacy_info = dict(info_fwd)
+        legacy_info.pop('reverse')
+        _, _, desc_legacy = protection.load_anchors(self.segment(legacy_info))
+        self.assertEqual(desc_legacy, desc_f)
+
+        # Reversed full root swaps front (slot 25) and back (slot 0) and records reverse=True.
+        info_rev = self.info(doc_rev, 1, entries)
+        self.assertIs(info_rev['reverse'], True)
+        front_r, back_r, desc_r = protection.load_anchors(self.segment(info_rev))
+        self.assertTrue(torch.equal(front_r, v_tok[:, :, 25:26]))
+        self.assertTrue(torch.equal(back_r, v_tok[:, :, 0:1]))
+        self.assertIs(desc_r.get('reverse'), True)
+        self.assertNotEqual(desc_r['source_digest'], desc_f['source_digest'])
+
+        # Cut memory (capstone suppressed) on reversed root still uses slot 25 as front and None as back.
+        info_rev_cut = self.info(doc_rev, 2, entries)
+        self.assertIs(info_rev_cut['reverse'], True)
+        front_rc, back_rc, desc_rc = protection.load_anchors(self.segment(info_rev_cut))
+        self.assertTrue(torch.equal(front_rc, v_tok[:, :, 25:26]))
+        self.assertIsNone(back_rc)
+        self.assertIs(desc_rc.get('reverse'), True)
+
+        # Frozen clip with reverse=True still reports reverse=False via stacks._box_reverse.
+        info_frz = self.info(doc_frozen_rev, 1, entries)
+        self.assertIs(info_frz['reverse'], False)
+
+    def test_reversed_trimmed_root_swaps_anchors_and_handles_short_spans_without_capstone(self):
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_fresh = dict(index=1, stem='seg_0001', created='fresh1', frames=90, context_frames=0, played=90,
+                       latent_width=64, latent_height=64, timeline=dict(box='a', layout='l1'))
+        store.save_segment(self.folder, e_fresh, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_fresh, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        # Trimmed [10, 70) with reverse=True swaps slot 5 (frame 17) and slot 20 (frame 68).
+        doc_trim_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, trim_in=10, trim_out=70, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        info_tr = self.info(doc_trim_rev, 1, entries)
+        self.assertIs(info_tr['reverse'], True)
+        front_tr, back_tr, desc_tr = protection.load_anchors(self.segment(info_tr))
+        self.assertTrue(torch.equal(front_tr, v_tok[:, :, 20:21]))
+        self.assertTrue(torch.equal(back_tr, v_tok[:, :, 5:6]))
+        self.assertIs(desc_tr.get('reverse'), True)
+        self.assertEqual((desc_tr['trim_in'], desc_tr['trim_end']), (10, 70))
+
+        # Same-shot fallback on trimmed reversed root [10, 70) -> visible span [5, 21), exit seam is [5, 17).
+        anc_tr, off_tr = protection.load_anchor_clip(self.segment(info_tr), desc_tr)
+        self.assertEqual(off_tr, 5)
+        self.assertEqual(anc_tr.shape[2], protection.TAIL_ANCHOR_TOKENS)
+        self.assertTrue(torch.equal(anc_tr, v_tok[:, :, 5:5 + protection.TAIL_ANCHOR_TOKENS]))
+
+        # Short reversed span [2, 16) has no 17k capstone: suppresses back and picks last in-span token (slot 4).
+        doc_short_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, trim_in=2, trim_out=16, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_sr, back_sr, desc_sr = protection.load_anchors(self.segment(self.info(doc_short_rev, 1, entries)))
+        self.assertIsNone(back_sr)
+        self.assertTrue(desc_sr['capstone_suppressed'])
+        self.assertIs(desc_sr.get('reverse'), True)
+        self.assertTrue(torch.equal(front_sr, v_tok[:, :, 4:5]))
+
+        # Ultra-narrow reversed span [2, 4) inside single 4-frame token 1: falls back to overlapping token 1.
+        doc_narrow_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, trim_in=2, trim_out=4, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_nr, back_nr, desc_nr = protection.load_anchors(self.segment(self.info(doc_narrow_rev, 1, entries)))
+        self.assertIsNone(back_nr)
+        self.assertTrue(desc_nr['capstone_suppressed'])
+        self.assertTrue(torch.equal(front_nr, v_tok[:, :, 1:2]))
+
+        # Short reversed span [39, 49) with src_ctx=39: tokens starting in [39, 49) are 12, 13, 14 -> picks slot 14.
+        e_ctx = dict(index=1, stem='seg_0001', created='ctx1', frames=90, context_frames=39, played=51,
+                     latent_width=64, latent_height=64, timeline=dict(box='a', layout='l1'))
+        store.save_segment(self.folder, e_ctx, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries_ctx = {1: e_ctx, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries_ctx.values())))
+        doc_ctx_rev = parsed([
+            dict(id='a', frames=51, prompt='Root with ctx', seed=1, trim_in=0, trim_out=10, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_cr, back_cr, desc_cr = protection.load_anchors(self.segment(self.info(doc_ctx_rev, 1, entries_ctx)))
+        self.assertIsNone(back_cr)
+        self.assertTrue(desc_cr['capstone_suppressed'])
+        self.assertTrue(torch.equal(front_cr, v_tok[:, :, 14:15]))
+
+    def test_reverse_toggle_invalidates_digest_fingerprint_and_cached_receipt(self):
+        # Use a constant tensor so front == back; toggling reverse MUST still change source_digest.
+        v_const = torch.full((1, 24, 27, 4, 4), 1.25, dtype=torch.float32)
+        e_root = entry(1, 'a')
+        store.save_segment(self.folder, e_root, v_const, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_root, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        doc_fwd = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, reverse=False),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        doc_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+
+        seg_fwd = self.segment(self.info(doc_fwd, 1, entries))
+        seg_rev = self.segment(self.info(doc_rev, 1, entries))
+
+        _, _, desc_fwd = protection.load_anchors(seg_fwd)
+        _, _, desc_rev = protection.load_anchors(seg_rev)
+        self.assertNotEqual(desc_fwd['source_digest'], desc_rev['source_digest'])
+
+        fp_fwd = protection.cache_descriptor(seg_fwd)
+        fp_rev = protection.cache_descriptor(seg_rev)
+        self.assertNotEqual(fp_fwd, fp_rev)
+        self.assertEqual(fp_fwd['anchor_offset'], 27 - protection.TAIL_ANCHOR_TOKENS)
+        self.assertEqual(fp_rev['anchor_offset'], 0)
+
+        # Build matching receipts for fwd and rev and verify _validate_cached_receipt rejects cross-direction reuse.
+        samples = torch.zeros(1, 24, 12, 4, 4)
+        sample_digest = protection.disk_cache.content_digest(samples)
+
+        def _make_receipt(desc, offset):
+            r = protection.ProtectionReceipt()
+            r.complete = True
+            r.from_cache = True
+            r.accepted.add(sample_digest)
+            r.descriptor = dict(
+                desc, protection_mode='full', strength=0.7, anchor_offset=offset,
+                attention_balance=None, attention_blocks=None, seam_adapter_strength=0.0,
+            )
+            r.prepared = protection._json_canonical(dict(
+                method=protection.METHOD, base_descriptor=desc, anchor_offset=offset,
+                protection_mode='full', strength=0.7, configured_attention_balance=None,
+                configured_attention_blocks=None, seam_adapter_strength=0.0,
+                has_spatial_mask=False, windowed_at_prepare=False, cw_policy='auto',
+            ))
+            return r
+
+        r_fwd = _make_receipt(desc_fwd, fp_fwd['anchor_offset'])
+        r_rev = _make_receipt(desc_rev, fp_rev['anchor_offset'])
+        latent = dict(samples=samples)
+
+        # Matching direction validates cleanly.
+        self.assertEqual(protection._validate_cached_receipt(seg_fwd, r_fwd, r_fwd, latent)['source_digest'],
+                         desc_fwd['source_digest'])
+        self.assertEqual(protection._validate_cached_receipt(seg_rev, r_rev, r_rev, latent)['source_digest'],
+                         desc_rev['source_digest'])
+
+        # Opposite direction is rejected in both False->True and True->False transitions.
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_rev, r_rev, r_fwd, latent)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_fwd, r_fwd, r_rev, latent)
+
+    def test_reversed_same_shot_seam_fallback_tiebreak_and_phase_stats(self):
+        # Construct root with distinct spatial patterns at start [0:12) and end [15:27) and distinct phase-0/phase-1 stats.
+        root_video = torch.zeros(1, 24, 27, 4, 4, dtype=torch.float32)
+        for t in range(27):
+            root_video[:, :, t] = 2.0 if (t % 5 == 0) else -1.0
+        # Add spatially varying pattern (identical at start and end for tie-break test, distinct in middle).
+        pattern_edge = torch.linspace(-1.0, 1.0, 16, dtype=torch.float32).view(1, 1, 1, 4, 4)
+        pattern_mid = torch.linspace(1.0, -1.0, 16, dtype=torch.float32).view(1, 1, 1, 4, 4)
+        root_video[:, 0:3, :12] += pattern_edge
+        root_video[:, 0:3, 12:15] += pattern_mid
+        root_video[:, 0:3, 15:] += pattern_edge
+
+        e_root = entry(1, 'a')
+        store.save_segment(self.folder, e_root, root_video, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_root, 2: entry(2, 'b'), 3: entry(3, 'c')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        doc_rev = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, reverse=True),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Cut', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+
+        info_cont = self.info(doc_rev, 1, entries)
+        # Flat carried_video -> falls back to anc_start (0) with TAIL_ANCHOR_TOKENS in native forward order.
+        seg_flat = self.segment(info_cont)
+        anc_flat, off_flat = protection.load_anchor_clip(seg_flat)
+        self.assertEqual(off_flat, 0)
+        self.assertEqual(anc_flat.shape[2], protection.TAIL_ANCHOR_TOKENS)
+        self.assertTrue(torch.equal(anc_flat, root_video[:, :, :protection.TAIL_ANCHOR_TOKENS]))
+
+        # Tie-break test: carried seam matches both [0:12) and [15:27) equally -> prefer_start=True picks rel == 0.
+        carried_tie = root_video[:, :, :12].clone()
+        seg_tie = nodes.SegmentPlan(seg_flat.sequence, 39, 0, 124, (4, 4), carried_tie, None,
+                                    protection_source=info_cont)
+        anc_tie, off_tie = protection.load_anchor_clip(seg_tie)
+        self.assertEqual(off_tie, 0)
+        self.assertTrue(torch.equal(anc_tie, root_video[:, :, :protection.TAIL_ANCHOR_TOKENS]))
+        self.assertEqual(
+            protection._select_framing_window(root_video, carried_tie, protection.TAIL_ANCHOR_TOKENS, prefer_start=True),
+            0,
+        )
+        self.assertEqual(
+            protection._select_framing_window(root_video, carried_tie, protection.TAIL_ANCHOR_TOKENS, prefer_start=False),
+            27 - protection.TAIL_ANCHOR_TOKENS,
+        )
+
+        # Cut memory (same_shot=False) loads full visible forward span with offset 0.
+        info_cut = self.info(doc_rev, 2, entries)
+        anc_cut, off_cut = protection.load_anchor_clip(self.segment(info_cut))
+        self.assertEqual(off_cut, 0)
+        self.assertTrue(torch.equal(anc_cut, root_video))
+
+        # Native forward window preserves exact H3 5-token phase-0 / phase-1 stats.
+        stats = protection.compute_phase_stats(anc_flat, abs_offset=off_flat)
+        expected = protection.compute_phase_stats(root_video[:, :, :protection.TAIL_ANCHOR_TOKENS], abs_offset=0)
+        self.assertTrue(torch.allclose(stats[0].mean, expected[0].mean))
+        self.assertTrue(torch.allclose(stats[1].mean, expected[1].mean))
+        self.assertGreater(float(stats[0].mean.mean()), float(stats[1].mean.mean()))
+
 
 if __name__ == '__main__':
     unittest.main()

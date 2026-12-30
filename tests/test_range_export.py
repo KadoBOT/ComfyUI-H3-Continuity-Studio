@@ -24,29 +24,40 @@ def _load_module(name, rel_path):
 
 
 def _ensure_stub_pkg():
+    import importlib
     if "h3_continuity" not in sys.modules:
         pkg = types.ModuleType("h3_continuity")
         pkg.__path__ = [str(REPO_ROOT / "h3_continuity")]
         sys.modules["h3_continuity"] = pkg
     if "h3_continuity.layers" not in sys.modules:
-        _layers = types.ModuleType("h3_continuity.layers")
-        _layers.FEATURE = "video-layers-1"
-        _layers.ids = lambda parsed: []
-        _layers.clip_layers = lambda parsed, idx: []
-        _layers.validate = lambda parsed, boxes, requires: ({}, {})
-        _layers.check_memory = lambda parsed: None
-        _layers.layer_of = lambda parsed, target: None
-        _layers.stacked = lambda parsed, index: False
-        _layers.weight = lambda switch, at, frame: 1.0 if frame >= at["at"] else 0.0
-        sys.modules["h3_continuity.layers"] = _layers
+        try:
+            importlib.import_module("h3_continuity.layers")
+        except Exception:
+            _layers = types.ModuleType("h3_continuity.layers")
+            _layers.FEATURE = "video-layers-1"
+            _layers.ids = lambda parsed: []
+            _layers.clip_layers = lambda parsed, idx: []
+            _layers.validate = lambda parsed, boxes, requires: ({}, {})
+            _layers.check_memory = lambda parsed: None
+            _layers.layer_of = lambda parsed, target: None
+            _layers.stacked = lambda parsed, index: False
+            _layers.weight = lambda switch, at, frame: 1.0 if frame >= at["at"] else 0.0
+            sys.modules["h3_continuity.layers"] = _layers
     if "h3_continuity.still_scene" not in sys.modules:
-        _still_scene = types.ModuleType("h3_continuity.still_scene")
-        _still_scene.validate = lambda *a, **kw: None
-        sys.modules["h3_continuity.still_scene"] = _still_scene
+        try:
+            importlib.import_module("h3_continuity.still_scene")
+        except Exception:
+            _still_scene = types.ModuleType("h3_continuity.still_scene")
+            _still_scene.validate = lambda *a, **kw: None
+            sys.modules["h3_continuity.still_scene"] = _still_scene
     if "h3_continuity.reference_assets" not in sys.modules:
-        _ref_assets = types.ModuleType("h3_continuity.reference_assets")
-        _ref_assets.validate = lambda *a, **kw: None
-        sys.modules["h3_continuity.reference_assets"] = _ref_assets
+        try:
+            importlib.import_module("h3_continuity.reference_assets")
+        except Exception:
+            _ref_assets = types.ModuleType("h3_continuity.reference_assets")
+            _ref_assets.validate = lambda *a, **kw: None
+            _ref_assets.native_prompt = lambda *a, **kw: ""
+            sys.modules["h3_continuity.reference_assets"] = _ref_assets
 
 
 _ensure_stub_pkg()
@@ -278,7 +289,7 @@ class MultiTrackRangeSlicingTest(unittest.TestCase):
         }
         cls.funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list"],
+            ["_clip_disabled", "_trim_offset", "_entries", "edit_list"],
             ns,
         )
 
@@ -315,7 +326,7 @@ class RangeScopeReadinessTest(unittest.TestCase):
             "store": _FakeStore,
             "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
         }
-        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_trim_offset", "_entries", "edit_list"], track_ns)
+        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_clip_disabled", "_trim_offset", "_entries", "edit_list"], track_ns)
         fake_track_output = types.SimpleNamespace(edit_list=track_funcs["edit_list"])
         ns = {
             "rules": timeline,
@@ -624,7 +635,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            ["_clip_disabled", "_placements_by_id", "_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
             ns,
         )
         rows = funcs["edit_list"](parsed, {"segments": [], "bridges": []}, in_frame=48, out_frame=72)
@@ -745,7 +756,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         to_funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            ["_clip_disabled", "_placements_by_id", "_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
             to_ns,
         )
         full_rows = to_funcs["edit_list"](parsed, {"segments": [], "bridges": []})
@@ -1239,7 +1250,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
                 }
                 track_funcs = _extract_functions(
-                    "h3_continuity/track_output.py", ["_trim_offset", "_entries", "edit_list"], track_ns
+                    "h3_continuity/track_output.py", ["_clip_disabled", "_trim_offset", "_entries", "edit_list"], track_ns
                 )
                 ns = {
                     "os": os,
