@@ -221,6 +221,7 @@ def extract_metrics_payload(
     *,
     expected_recipe: str | None = None,
     expected_sha256: str | None = None,
+    expected_kind: str | None = None,
 ) -> dict[str, Any]:
     """Normalize and validate a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics`` or dataset ``summary``), or a ``train.py`` results JSON."""
     if payload is None:
@@ -280,7 +281,7 @@ def extract_metrics_payload(
                         "Refusing to package: training results 'regression_gate' must be a JSON object "
                         f"(got {type(gate).__name__})"
                     )
-                if gate.get("checked") is True and gate.get("passed") is not True and gate.get("overridden") is not True:
+                if gate.get("passed") is not True and gate.get("overridden") is not True:
                     reasons = gate.get("reasons")
                     reason_detail = (
                         f": {'; '.join(str(r) for r in reasons)}"
@@ -292,28 +293,27 @@ def extract_metrics_payload(
                         f"(passed={gate.get('passed')!r}, overridden={gate.get('overridden')!r}){reason_detail}"
                     )
 
+        payload_label = "Evaluation report" if is_eval_report else "Training results"
         if expected_recipe is not None:
-            if "recipe" in payload:
-                raw_recipe = payload["recipe"]
-                if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
-                    raise ValueError(
-                        f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
-                    )
-            elif is_eval_report:
+            if "recipe" not in payload:
                 raise ValueError(
-                    f"Evaluation report missing 'recipe' provenance field (expected {expected_recipe!r})"
+                    f"{payload_label} missing 'recipe' provenance field (expected {expected_recipe!r})"
+                )
+            raw_recipe = payload["recipe"]
+            if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
+                raise ValueError(
+                    f"{payload_label} recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
                 )
 
         if expected_sha256 is not None:
-            if "sha256" in payload:
-                raw_sha = payload["sha256"]
-                if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
-                    raise ValueError(
-                        f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
-                    )
-            elif is_eval_report:
+            if "sha256" not in payload:
                 raise ValueError(
-                    f"Evaluation report missing 'sha256' provenance field (expected {expected_sha256})"
+                    f"{payload_label} missing 'sha256' provenance field (expected {expected_sha256})"
+                )
+            raw_sha = payload["sha256"]
+            if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
+                raise ValueError(
+                    f"{payload_label} sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
                 )
 
         if "manifest_metrics" in payload:
@@ -325,17 +325,31 @@ def extract_metrics_payload(
         return {}
 
     if "summary" in payload and isinstance(payload["summary"], dict) and "kind" in payload and "dataset" in payload:
-        if expected_recipe is not None and "recipe" in payload:
+        if expected_kind is not None:
+            raw_kind = payload["kind"]
+            if not isinstance(raw_kind, str) or raw_kind.strip() != expected_kind:
+                raise ValueError(
+                    f"Dataset evaluation summary kind mismatch: expected {expected_kind!r}, got {raw_kind!r}"
+                )
+        if expected_recipe is not None:
+            if "recipe" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'recipe' provenance field (expected {expected_recipe!r})"
+                )
             raw_recipe = payload["recipe"]
             if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
                 raise ValueError(
-                    f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
+                    f"Dataset evaluation summary recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
                 )
-        if expected_sha256 is not None and "sha256" in payload:
+        if expected_sha256 is not None:
+            if "sha256" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'sha256' provenance field (expected {expected_sha256})"
+                )
             raw_sha = payload["sha256"]
             if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
                 raise ValueError(
-                    f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
+                    f"Dataset evaluation summary sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
                 )
         return {
             str(k): v
@@ -493,6 +507,7 @@ def package_artifact(
         metrics,
         expected_recipe=recipe.name,
         expected_sha256=digest,
+        expected_kind=recipe.kind,
     )
     if not resolved_metrics:
         msg = (

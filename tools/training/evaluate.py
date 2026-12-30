@@ -953,8 +953,12 @@ def evaluate_dit_lora_dataset(
             "val_cross_seam_velocity_l1_after": after["val_cross_seam_velocity_l1"],
         }
 
+        from tools.training.package import sha256_file
+
         result: dict[str, Any] = {
+            "recipe": recipe.name,
             "kind": "dit_lora",
+            "sha256": sha256_file(artifact_path),
             "dataset": str(dataset_path),
             "dataset_meta": ds_meta,
             "runtime_plan": dataclasses.asdict(resolved_plan),
@@ -1042,8 +1046,12 @@ def evaluate_vae_calibrator_dataset(
         details_out=details,
     )
 
+    from tools.training.package import sha256_file
+
     return {
+        "recipe": recipe.name,
         "kind": "vae_calibrator",
+        "sha256": sha256_file(artifact_path),
         "dataset": str(dataset_path),
         "dataset_meta": ds_meta,
         "runtime_plan": dataclasses.asdict(resolved_plan),
@@ -1113,8 +1121,12 @@ def evaluate_seam_adapter_dataset(
         details_out=details,
     )
 
+    from tools.training.package import sha256_file
+
     return {
+        "recipe": recipe.name,
         "kind": "seam_adapter",
+        "sha256": sha256_file(artifact_path),
         "dataset": str(dataset_path),
         "dataset_meta": ds_meta,
         "runtime_plan": dataclasses.asdict(resolved_plan),

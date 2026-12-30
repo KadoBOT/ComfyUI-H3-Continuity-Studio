@@ -2384,7 +2384,9 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             bad_envelope_cases = [
                 ("train_metrics_none_wrong_recipe", {"recipe": "wrong", "metrics": None}),
                 ("train_metrics_none_right_recipe", {"recipe": recipe.name, "metrics": None}),
-                ("train_wrong_recipe", {"recipe": "wrong", "metrics": {"val_loss": 0.1}}),
+                ("train_wrong_recipe", {"recipe": "wrong", "sha256": artifact_sha, "metrics": {"val_loss": 0.1}}),
+                ("train_missing_sha256", {"recipe": recipe.name, "metrics": {"val_loss": 0.1}}),
+                ("train_wrong_sha256", {"recipe": recipe.name, "sha256": "0" * 64, "metrics": {"val_loss": 0.1}}),
                 (
                     "hybrid_passed_and_metrics",
                     {
@@ -2430,7 +2432,11 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             self.assertEqual(entry_ok["metrics"], {"val_rf_velocity_mse_after": 7.04})
 
             # Valid train.py results JSON passes
-            train_results = {"recipe": recipe.name, "metrics": {"val_rf_velocity_mse_after": 6.8}}
+            train_results = {
+                "recipe": recipe.name,
+                "sha256": artifact_sha,
+                "metrics": {"val_rf_velocity_mse_after": 6.8},
+            }
             entry_train = train_pkg.package_artifact(
                 recipe,
                 artifact,
@@ -3666,6 +3672,9 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
             out_dir = Path(tmp) / "cli_out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "adapter.safetensors").write_bytes(b"mock-adapter")
+            (out_dir / "lora.safetensors").write_bytes(b"mock-lora")
             with mock.patch.object(
                 train_mod,
                 "train_seam_adapter",
@@ -4896,8 +4905,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(gpu16_dit.eval_calls, 2)
 
     def test_evaluate_artifact_on_dataset_delegates_and_cli_forwards_runtime_overrides(self) -> None:
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
         fake_dataset_report = {
+            "recipe": "seam_continuity_lora",
             "kind": "dit_lora",
+            "sha256": train_pkg.sha256_file(artifact_path),
             "dataset": "/tmp/ds.pt",
             "summary": {
                 "val_rf_velocity_mse_before": 0.42,
@@ -6186,6 +6198,8 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertTrue(best_ckpt.is_file())
             self.assertEqual(exported_path.read_bytes(), best_ckpt.read_bytes())
             res_best = json.loads((out_best / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(res_best["recipe"], "seam_continuity_lora")
+            self.assertEqual(res_best["sha256"], train_pkg.sha256_file(exported_path))
             self.assertEqual(res_best["selected_best_step"], 2)
             self.assertEqual(res_best["checkpoints"]["exported_source"], "best")
             self.assertTrue(res_best["regression_gate"]["passed"])
@@ -6812,6 +6826,322 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("failed regression gate", pkg_stderr.getvalue())
             self.assertFalse(manifest_path.exists())
+
+    def test_extract_metrics_payload_fail_closed_provenance_and_gate_probes(self) -> None:
+        """Reproduce and assert rejection of all three packaging provenance/gate bypass probes."""
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+
+        # Probe 1: Direct dataset summary omitting recipe/sha256 or mismatched recipe/kind/sha256
+        mismatched_seam_summary = {
+            "kind": "seam_adapter",
+            "dataset": "/tmp/ds.pt",
+            "summary": {"real_pair_boundary_delta_e76_after": 1.2},
+        }
+        with self.assertRaisesRegex(ValueError, "kind mismatch"):
+            train_pkg.extract_metrics_payload(
+                mismatched_seam_summary,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        bad_dataset_summaries = [
+            (
+                "missing_recipe_and_sha256",
+                {"kind": "dit_lora", "dataset": "/tmp/ds.pt", "summary": {"val_rf_velocity_mse_after": 0.3}},
+                "missing 'recipe'",
+            ),
+            (
+                "missing_sha256",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "missing 'sha256'",
+            ),
+            (
+                "missing_recipe",
+                {
+                    "kind": "dit_lora",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "missing 'recipe'",
+            ),
+            (
+                "mismatched_recipe",
+                {
+                    "recipe": "seam_transition_adapter",
+                    "kind": "dit_lora",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "recipe mismatch",
+            ),
+            (
+                "mismatched_kind",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "seam_adapter",
+                    "sha256": lora_sha,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "kind mismatch",
+            ),
+            (
+                "mismatched_sha256",
+                {
+                    "recipe": lora_recipe.name,
+                    "kind": "dit_lora",
+                    "sha256": "0" * 64,
+                    "dataset": "/tmp/ds.pt",
+                    "summary": {"val_rf_velocity_mse_after": 0.3},
+                },
+                "sha256 mismatch",
+            ),
+        ]
+        for label, payload, pattern in bad_dataset_summaries:
+            with self.subTest(probe="dataset_summary", case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        payload,
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        valid_dataset_summary = {
+            "recipe": lora_recipe.name,
+            "kind": lora_recipe.kind,
+            "sha256": lora_sha.upper(),
+            "dataset": "/tmp/ds.pt",
+            "summary": {"val_rf_velocity_mse_after": 0.31, "ignored_nan": float("nan")},
+        }
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                valid_dataset_summary,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"val_rf_velocity_mse_after": 0.31},
+        )
+
+        # Probe 2: train.py results JSON missing sha256 or mismatched sha256
+        train_missing_sha = {
+            "recipe": lora_recipe.name,
+            "metrics": {"val_rf_velocity_mse_after": 0.35},
+        }
+        with self.assertRaisesRegex(ValueError, "missing 'sha256'"):
+            train_pkg.extract_metrics_payload(
+                train_missing_sha,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        train_wrong_sha = {
+            "recipe": lora_recipe.name,
+            "sha256": "f" * 64,
+            "metrics": {"val_rf_velocity_mse_after": 0.35},
+        }
+        with self.assertRaisesRegex(ValueError, "sha256 mismatch"):
+            train_pkg.extract_metrics_payload(
+                train_wrong_sha,
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            )
+
+        # Probe 3: regression_gate with passed != True and overridden != True fails even when checked is missing or False
+        for label, bad_gate in (
+            ("missing_checked_passed_false", {"passed": False}),
+            ("checked_false_passed_false", {"checked": False, "passed": False, "overridden": False}),
+            ("checked_false_passed_none", {"checked": False, "passed": None, "overridden": False}),
+            ("empty_gate_dict", {}),
+            ("checked_missing_overridden_string", {"passed": False, "overridden": "true"}),
+        ):
+            with self.subTest(probe="regression_gate", case=label):
+                with self.assertRaisesRegex(ValueError, "failed regression gate"):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": lora_recipe.name,
+                            "sha256": lora_sha,
+                            "metrics": {"val_rf_velocity_mse_after": 0.5},
+                            "regression_gate": bad_gate,
+                        },
+                        expected_recipe=lora_recipe.name,
+                        expected_sha256=lora_sha,
+                        expected_kind=lora_recipe.kind,
+                    )
+
+        # Explicitly overridden gate without checked=True is allowed when provenance matches
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {
+                    "recipe": lora_recipe.name,
+                    "sha256": lora_sha,
+                    "metrics": {"val_rf_velocity_mse_after": 0.5},
+                    "regression_gate": {"checked": False, "passed": False, "overridden": True},
+                },
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"val_rf_velocity_mse_after": 0.5},
+        )
+
+        # Flat metrics dict without provenance/report keys remains supported
+        self.assertEqual(
+            train_pkg.extract_metrics_payload(
+                {"custom_metric": 1.25},
+                expected_recipe=lora_recipe.name,
+                expected_sha256=lora_sha,
+                expected_kind=lora_recipe.kind,
+            ),
+            {"custom_metric": 1.25},
+        )
+
+        # Verify package_artifact rejects all three probes end-to-end
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            for label, probe_payload in (
+                ("probe1_mismatched_dataset_summary", mismatched_seam_summary),
+                ("probe2_train_missing_sha256", train_missing_sha),
+                (
+                    "probe3_failed_gate_without_checked",
+                    {
+                        "recipe": lora_recipe.name,
+                        "sha256": lora_sha,
+                        "metrics": {"val_rf_velocity_mse_after": 0.5},
+                        "regression_gate": {"checked": False, "passed": False},
+                    },
+                ),
+            ):
+                with self.subTest(probe="package_artifact", case=label):
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            lora_recipe,
+                            lora_artifact,
+                            manifest_path=m_path,
+                            weights_dir=tmp_dir / "weights",
+                            metrics=probe_payload,
+                            root=REPO_ROOT,
+                            require_metrics=True,
+                        )
+            self.assertFalse(m_path.exists())
+
+    def test_dataset_evaluators_emit_recipe_and_sha256_provenance(self) -> None:
+        """All three direct dataset evaluators emit matching recipe + sha256 accepted by extract_metrics_payload."""
+        # 1. evaluate_dit_lora_dataset
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        lora_artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        lora_sha = train_pkg.sha256_file(lora_artifact)
+        lora_plan = train_cfg.resolve_runtime_plan(lora_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        target_blocks = [int(b) for b in lora_recipe.model["target_blocks"]]
+        fake_lora_eval_metrics = {
+            "val_rf_velocity_mse": 0.25,
+            "val_post_seam_x0_mse": 0.15,
+            "val_cross_seam_velocity_l1": 0.10,
+        }
+        dummy_dit = SimpleNamespace(
+            blocks={
+                b: SimpleNamespace(
+                    attn=SimpleNamespace(
+                        **{p: torch.nn.Linear(8, 8, bias=False) for p in lora_recipe.model["target_projections"]}
+                    )
+                )
+                for b in target_blocks
+            }
+        )
+        fake_eval_item = (torch.zeros(1, 16, 17, 2, 2), torch.zeros(1, 16, 17, 2, 2), 9)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ds_path = Path(tmp) / "fake_ds.pt"
+            fake_ds_path.write_bytes(b"placeholder")
+            with (
+                mock.patch.object(train_mod, "_load_dataset_splits", return_value=([], [], [], [], {})),
+                mock.patch.object(train_eval, "prepare_dit_eval_items", return_value=[fake_eval_item]),
+                mock.patch.object(train_eval, "evaluate_dit_lora_windows", return_value=fake_lora_eval_metrics),
+            ):
+                lora_out = train_eval.evaluate_dit_lora_dataset(
+                    lora_recipe,
+                    lora_artifact,
+                    fake_ds_path,
+                    plan=lora_plan,
+                    dit=dummy_dit,
+                )
+        self.assertEqual(lora_out["recipe"], lora_recipe.name)
+        self.assertEqual(lora_out["kind"], "dit_lora")
+        self.assertEqual(lora_out["sha256"], lora_sha)
+        extracted_lora = train_pkg.extract_metrics_payload(
+            lora_out,
+            expected_recipe=lora_recipe.name,
+            expected_sha256=lora_sha,
+            expected_kind=lora_recipe.kind,
+        )
+        self.assertEqual(extracted_lora["val_rf_velocity_mse_after"], 0.25)
+
+        # 2. evaluate_vae_calibrator_dataset
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        cal_sha = train_pkg.sha256_file(cal_artifact)
+        cal_plan = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with (
+            mock.patch.object(train_eval, "_load_eval_splits", return_value=([torch.zeros(1, 16, 17, 2, 2)], [], {})),
+            mock.patch.object(train_eval, "evaluate_vae_calibrator", return_value={"hop1_delta_e76_after": 0.42}),
+        ):
+            cal_out = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe,
+                cal_artifact,
+                "/tmp/fake_ds.pt",
+                plan=cal_plan,
+                vae=object(),
+            )
+        self.assertEqual(cal_out["recipe"], cal_recipe.name)
+        self.assertEqual(cal_out["kind"], "vae_calibrator")
+        self.assertEqual(cal_out["sha256"], cal_sha)
+        extracted_cal = train_pkg.extract_metrics_payload(
+            cal_out,
+            expected_recipe=cal_recipe.name,
+            expected_sha256=cal_sha,
+            expected_kind=cal_recipe.kind,
+        )
+        self.assertEqual(extracted_cal, {"hop1_delta_e76_after": 0.42})
+
+        # 3. evaluate_seam_adapter_dataset
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        seam_sha = train_pkg.sha256_file(seam_artifact)
+        seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with (
+            mock.patch.object(train_eval, "_load_eval_splits", return_value=([torch.zeros(1, 16, 17, 2, 2)], [], {})),
+            mock.patch.object(train_eval, "evaluate_seam_adapter", return_value={"seam_delta_e76_after": 0.55}),
+        ):
+            seam_out = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe,
+                seam_artifact,
+                "/tmp/fake_ds.pt",
+                plan=seam_plan,
+                vae=object(),
+            )
+        self.assertEqual(seam_out["recipe"], seam_recipe.name)
+        self.assertEqual(seam_out["kind"], "seam_adapter")
+        self.assertEqual(seam_out["sha256"], seam_sha)
+        extracted_seam = train_pkg.extract_metrics_payload(
+            seam_out,
+            expected_recipe=seam_recipe.name,
+            expected_sha256=seam_sha,
+            expected_kind=seam_recipe.kind,
+        )
+        self.assertEqual(extracted_seam, {"seam_delta_e76_after": 0.55})
 
 
 if __name__ == "__main__":
