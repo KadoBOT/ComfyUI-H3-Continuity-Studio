@@ -407,6 +407,8 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 BUILDING="building",
                 sequence_lock=lambda folder: _FakeLock(),
                 sequence_read_lock=lambda folder: _FakeLock(),
+                _begin_video_build_request=lambda folder: "req-1",
+                _end_video_build_request=lambda key: None,
                 rebuild_full_video=lambda *a, **kw: (rebuild_calls.append((a, kw)), "building")[1],
                 full_video_state=lambda folder, kind="full": {"building": True, "error": None},
             )
@@ -465,7 +467,11 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": fake_service,
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions(
+                    "h3_continuity/timeline_node.py",
+                    ["_range_scope", "_single_track_range_inputs", "request_video_build"],
+                    ns,
+                )
                 req_build = funcs["request_video_build"]
 
                 # 1. Full timeline export fails because clip 2 & 3 are unrendered
@@ -532,6 +538,8 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 BUILDING="building",
                 sequence_lock=lambda folder: _FakeLock(),
                 sequence_read_lock=lambda folder: _FakeLock(),
+                _begin_video_build_request=lambda folder: "req-2",
+                _end_video_build_request=lambda key: None,
                 rebuild_full_video=lambda *a, **kw: (rebuild_calls.append((a, kw)), "building")[1],
                 full_video_state=lambda folder, kind="full": {"building": True, "error": None},
             )
@@ -586,7 +594,11 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": types.SimpleNamespace(authorize_sequence=lambda *a, **kw: None),
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions(
+                    "h3_continuity/timeline_node.py",
+                    ["_range_scope", "_single_track_range_inputs", "request_video_build"],
+                    ns,
+                )
                 res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
                 self.assertTrue(res["ok"], res)
                 self.assertEqual(len(rebuild_calls), 1)
@@ -1927,6 +1939,109 @@ class PaddedRangeAudioExportTests(unittest.TestCase):
         self.assertNotIn("s1", load_log)
         self.assertNotIn("s5", load_log)
         self.assertIn("s3", load_log)
+
+    def test_single_track_range_inputs_preserves_rendered_padded_neighbors_and_skips_missing(self):
+        """request_video_build / expected_video_export must retain rendered padded neighbors for J/L audio."""
+        ct = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
+        doc = {
+            "version": 1,
+            "requires": ["cut-transitions-1"],
+            "boxes": [
+                {"id": "box_1", "frames": 100, "cut": True, "exact": True, "prompt": "1"},
+                {"id": "box_2", "frames": 100, "cut": True, "exact": True, "prompt": "2"},
+                {"id": "box_3", "frames": 100, "cut": True, "exact": True, "prompt": "3"},
+                {"id": "box_4", "frames": 100, "cut": True, "exact": True, "prompt": "4"},
+                {"id": "box_5", "frames": 100, "cut": True, "exact": True, "prompt": "5"},
+            ],
+            "cut_transitions": [
+                {"before": "box_3", "type": "none", "frames": 0, "audio_offset": 12, "audio_crossfade": 4},
+                {"before": "box_4", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+            ],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        with tempfile.TemporaryDirectory() as tmp:
+            # box_1 (far), box_2 (left neighbor: video+audio present), box_3 (in-range: video+audio present),
+            # box_4 (right neighbor: video present, audio safetensors MISSING), box_5 (far)
+            for fname in ("s1.mp4", "s1.safetensors", "s2.mp4", "s2.safetensors", "s3.mp4", "s3.safetensors", "s4.mp4", "s5.mp4", "s5.safetensors"):
+                Path(os.path.join(tmp, fname)).write_bytes(b"ok")
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "s1", "frames": 100, "context_frames": 0, "video": {"file": "s1.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "box_1"}},
+                    {"index": 2, "stem": "s2", "frames": 100, "context_frames": 0, "video": {"file": "s2.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "box_2"}},
+                    {"index": 3, "stem": "s3", "frames": 100, "context_frames": 0, "video": {"file": "s3.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "box_3"}},
+                    {"index": 4, "stem": "s4", "frames": 100, "context_frames": 0, "video": {"file": "s4.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "box_4"}},
+                    {"index": 5, "stem": "s5", "frames": 100, "context_frames": 0, "video": {"file": "s5.mp4", "fps": 24}, "audio_sample_rate": 48000, "timeline": {"box": "box_5"}},
+                ],
+                "bridges": [],
+            }
+            ns = {
+                "os": os,
+                "rules": timeline,
+                "store": types.SimpleNamespace(
+                    played_frames=_FakeStore.played_frames,
+                    placed=lambda m, count: [e for e in m["segments"] if 1 <= e["index"] <= count],
+                ),
+            }
+            with mock.patch.dict(sys.modules, {"h3_continuity.cut_transitions": ct}):
+                funcs = _extract_functions(
+                    "h3_continuity/timeline_node.py",
+                    ["_range_scope", "_single_track_range_inputs"],
+                    ns,
+                )
+                joined, use_spliced, use_replaced = funcs["_single_track_range_inputs"](
+                    tmp, parsed, manifest, 5, [], [], 200, 300
+                )
+            kept_indices = [e["index"] for e in joined["segments"]]
+            # box_2 (rendered padded neighbor) and box_3 (in-range) are preserved;
+            # box_4 (missing waveform file) and far clips box_1, box_5 are excluded.
+            self.assertEqual(kept_indices, [2, 3])
+            self.assertEqual(use_spliced, [])
+            self.assertEqual(use_replaced, [])
+
+    @unittest.skipUnless(_HAS_REAL_TORCH, "Real PyTorch required for waveform assembly tests")
+    def test_multitrack_load_row_wave_does_not_cache_none_across_pad_and_in_range_rows(self):
+        """A clip missing its waveform in a padded-margin row must still raise when encountered inside the range."""
+        sr = 48000
+        spf = sr // 24
+        # c1 spans [0, 60); c2 overlays V2 on [10, 20) splitting c1 into two rows: [0, 10) in pad margin and [20, 60) in range.
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "cut-transitions-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {"id": "c1", "track": "v1", "start": 0, "frames": 60, "cut": True, "exact": True, "prompt": "1"},
+                {"id": "c2", "track": "v2", "start": 10, "frames": 10, "cut": True, "exact": True, "prompt": "2"},
+                {"id": "c3", "track": "v1", "start": 60, "frames": 30, "cut": True, "exact": True, "prompt": "3"},
+            ],
+            "cut_transitions": [
+                {"before": "c3", "type": "none", "frames": 0, "audio_offset": -10, "audio_crossfade": 0},
+            ],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        waveforms = {
+            "s2": _real_torch.full((2, 10 * spf), 0.3, dtype=_real_torch.float32),
+            "s3": _real_torch.full((2, 30 * spf), 0.7, dtype=_real_torch.float32),
+        }
+        manifest = {
+            "segments": [
+                {"index": 1, "stem": "s1", "frames": 60, "context_frames": 0, "video": {"file": "s1.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "c1"}},
+                {"index": 2, "stem": "s2", "frames": 10, "context_frames": 0, "video": {"file": "s2.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "c2"}},
+                {"index": 3, "stem": "s3", "frames": 30, "context_frames": 0, "video": {"file": "s3.mp4", "fps": 24}, "audio_sample_rate": sr, "timeline": {"box": "c3"}},
+            ],
+            "bridges": [],
+        }
+        _, _, funcs = self._build_multitrack_audio_helpers(waveforms, missing_stems={"s1"})
+        entries = funcs["_entries"](manifest)
+        # Range [20, 60): pad_in = 9, so gen_rows has c1 on [9, 10) (in_pad_margin=True) BEFORE c1 on [20, 60) (in_pad_margin=False)
+        rows = funcs["edit_list"](parsed, manifest, in_frame=20, out_frame=60)
+        with self.assertRaises(FileNotFoundError):
+            funcs["_assemble_rows_audio"](
+                "/tmp", parsed, manifest, entries, rows,
+                spec={"in_frame": 20, "out_frame": 60, "audio_routing": "generated_only", "audio_clip_protection": False},
+            )
 
 
 if __name__ == "__main__":

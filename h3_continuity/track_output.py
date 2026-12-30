@@ -567,19 +567,24 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         if isinstance(bridge, dict) and bridge.get('bypass') is not True
     }
     waveform_cache = {}
+    missing_wave_errors = {}
     placements_by_id = _placements_by_id(parsed)
 
     def _load_row_wave(sound_id, entry, allow_missing_file):
         if not (entry and entry.get('audio_sample_rate')):
             return None
+        if sound_id in missing_wave_errors:
+            if allow_missing_file:
+                return None
+            raise missing_wave_errors[sound_id]
         if sound_id not in waveform_cache:
             try:
                 waveform_cache[sound_id] = store.load_waveform(folder, entry)
-            except (FileNotFoundError, OSError):
+            except (FileNotFoundError, OSError) as exc:
+                missing_wave_errors[sound_id] = exc
                 if allow_missing_file:
-                    waveform_cache[sound_id] = None
-                else:
-                    raise
+                    return None
+                raise
         return waveform_cache[sound_id]
 
     for row in gen_rows:
@@ -648,7 +653,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             own_sound.append(None)
     generated_sound = media.assemble_entry_audio(
         sound_items,
-        loop_wrap=loop_trim,
+        loop_wrap=bool(loop_trim and not has_range),
         cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
     )
     if audio_trim is not None:
