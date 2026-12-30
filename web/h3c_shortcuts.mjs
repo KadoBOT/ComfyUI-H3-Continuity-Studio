@@ -34,6 +34,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
   prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, singleOnly: true }),
   grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
+  jumpTimecode: Object.freeze({ key: 't', code: 'KeyT', requireShiftInSingle: true }),
 });
 
 const CHARACTER_SHORTCUT_BY_KEY = Object.freeze(
@@ -64,6 +65,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
       Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
       Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'T']), characterKey: true, action: 'jumpTimecode', description: 'Jump to timecode or frame' }),
     ]),
   }),
   Object.freeze({
