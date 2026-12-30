@@ -4,8 +4,8 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=de49decd3403';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=b1fcb79dedc4';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=d158da2280e8';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -589,12 +589,25 @@ export class StageTransport {
       id: 'frame-capture',
       label: 'Capture',
       icon: 'camera',
-      title: 'Match Frame & Playhead Capture (F · Shift+F jump to source)',
+      title: this._captureTooltip(true),
       className: 'h3c-tr-frame-capture',
       event: 'h3c-frame-capture-open',
       onClick: (_detail, ev) => this.frameCapture.toggle(ev?.currentTarget ?? this.frameCaptureButton),
-      isEnabled: (snap) => snap.hasClip !== false,
+      isEnabled: (snap) => Boolean(snap.hasVideo),
+      getTitle: (snap) => this._captureTooltip(Boolean(snap.hasVideo)),
     });
+    this.frameCaptureButton.setAttribute('aria-haspopup', 'dialog');
+    this.frameCaptureButton.setAttribute('aria-expanded', 'false');
+  }
+
+  _captureTooltip(hasVideo) {
+    if (!hasVideo) {
+      return 'Capture unavailable: render a clip or load a video first';
+    }
+    const mode = this.shortcutMode ?? 'single';
+    if (mode === 'off') return 'Capture current frame as PNG, save to Slots, pin to Cast, or Match Frame';
+    if (mode === 'modifier') return 'Capture frame or Match Frame (Alt+Shift+F · Alt+Shift+G PNG · Alt+Shift+R Match)';
+    return 'Capture frame or Match Frame (F · Shift+G PNG · Shift+F Match)';
   }
 
   setAudioMeterAvailable(available) {
@@ -764,6 +777,9 @@ export class StageTransport {
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    if (this.frameCaptureButton) {
+      this.frameCaptureButton.title = this._captureTooltip(Boolean(this.hasVideo));
+    }
     return normalized;
   }
 

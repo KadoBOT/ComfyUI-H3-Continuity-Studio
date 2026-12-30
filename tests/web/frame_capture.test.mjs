@@ -993,10 +993,14 @@ test('Capture-phase Escape closes ONLY the Frame Capture popover without closing
   assert.equal(studio.root.hidden, false, 'window capture-phase Escape isolation keeps Studio open even from document.body!');
   assert.equal(document.activeElement, captureBtn, 'Restores focus to trigger button');
 
-  // 3. Move playhead onto unrendered Clip 2 (timeline frame 65) with no video mounted -> Match Frame stays enabled, 4 capture mutations disabled
+  // 3. Move playhead onto unrendered Clip 2 (timeline frame 65) with no video mounted:
+  //    - Transport Capture button is strictly gated on hasVideo (disabled when no video frame exists at playhead!)
+  //    - Match Frame (Shift+F) remains accessible whenever a clip exists, and opening the popover programmatically still enables match-frame while disabling capture mutations
   studio.setScreen();
   editor.setPlayhead(65);
-  captureBtn.click();
+  studio.syncTransport();
+  assert.equal(captureBtn.disabled, true, 'Capture button disabled on unrendered clip with no video');
+  studio.transport.frameCapture.open(captureBtn);
   const popUnrendered = findAll(studio.root, (n) => n.classList?.contains('h3cfc-popover'))[0];
   assert.ok(popUnrendered);
   assert.match(popUnrendered.textContent, /Clip 2 · source f9 · unrendered/);
@@ -1004,6 +1008,8 @@ test('Capture-phase Escape closes ONLY the Frame Capture popover without closing
   assert.equal(findAll(popUnrendered, (n) => n.dataset?.captureAction === 'grab-picture')[0].disabled, true);
   assert.equal(findAll(popUnrendered, (n) => n.dataset?.captureAction === 'open-keyframe-patch')[0].disabled, true);
   assert.equal(findAll(popUnrendered, (n) => n.dataset?.captureAction === 'set-guide')[0].disabled, true);
+  studio.transport.frameCapture.close({ restoreFocus: false });
+  assert.equal(studio.runMatchFrame(), true, 'Match Frame (Shift+F) stays accessible on unrendered clip');
 
   // 4. Verify direct fetch fallback to POST /h3c/patches/extract-frame and POST /h3c/stills/pin when host helpers are absent
   const fetchCalls = [];

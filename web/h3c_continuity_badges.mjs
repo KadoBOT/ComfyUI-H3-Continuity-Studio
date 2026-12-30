@@ -1,6 +1,7 @@
 // Timeline Continuity Health Badges & Scene Exposure/Drift Sparklines.
 // Pure continuity health scoring, scene trajectory math, and crisp SVG/DOM HUD builders
 // over existing `/h3c/timeline/status` telemetry (`check` + `seam_warnings`).
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 
@@ -46,12 +47,15 @@ const CSS = `
   height: 6px;
   border-radius: 50%;
   flex: 0 0 6px;
-  box-shadow: 0 0 0 1px rgba(10, 13, 20, 0.82);
+  box-shadow: 0 0 0 1px var(--h3c-media-backdrop);
 }
 .h3chb-seam-dot[hidden] { display: none !important; }
-.h3chb-seam-dot.is-green { background: #49d68e; }
-.h3chb-seam-dot.is-amber { background: #f2b84b; }
-.h3chb-seam-dot.is-red { background: #f2645a; }
+.h3chb-seam-dot.is-green,
+.h3cet-root .h3cet-join-pill .h3cet-join-dot.h3chb-seam-dot.is-green { background: var(--h3c-status-ok); }
+.h3chb-seam-dot.is-amber,
+.h3cet-root .h3cet-join-pill .h3cet-join-dot.h3chb-seam-dot.is-amber { background: var(--h3c-status-warn); }
+.h3chb-seam-dot.is-red,
+.h3cet-root .h3cet-join-pill .h3cet-join-dot.h3chb-seam-dot.is-red { background: var(--h3c-status-danger); }
 
 .h3cet-root .h3cet-join-pill[data-seam-health="green"],
 .h3cet-root .h3cet-join-pill[data-seam-health="amber"],
@@ -59,19 +63,21 @@ const CSS = `
   max-width: 108px;
 }
 .h3cet-root .h3cet-join-pill.is-seam-red {
-  border-color: rgba(242, 100, 90, 0.9);
+  border-color: var(--h3c-status-danger);
 }
 
 .h3chb-pill {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 3.5px;
-  height: 16px;
-  padding: 0 5px;
+  justify-content: center;
+  gap: var(--h3c-target-gap, 4px);
+  min-height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px);
+  padding: 2px 6px;
   border-radius: 999px;
   font-family: inherit;
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -86,46 +92,50 @@ const CSS = `
 .h3chb-pill.is-expanded { margin-left: auto; }
 .h3cet-mem-badge:not([hidden]) + .h3chb-pill.is-expanded { margin-left: 0; }
 .h3chb-pill.is-compact {
-  height: 15px;
-  padding: 0 4.5px;
+  min-height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px);
+  padding: 2px 6px;
   margin-left: 3px;
   text-shadow: none;
 }
 .h3chb-pill.tone-green {
-  background: rgba(28, 68, 50, 0.72);
-  border: 1px solid rgba(73, 214, 142, 0.54);
-  color: #c8f7dc;
+  background: var(--h3c-success-surface);
+  border: 1px solid var(--h3c-success-border);
+  color: var(--h3c-success-text);
 }
 .h3chb-pill.tone-green:hover {
-  background: rgba(36, 88, 64, 0.88);
-  border-color: rgba(98, 232, 162, 0.85);
+  background: var(--h3c-success-surface);
+  border-color: var(--h3c-status-ok);
 }
 .h3chb-pill.tone-amber {
-  background: rgba(78, 53, 18, 0.78);
-  border: 1px solid rgba(242, 184, 75, 0.68);
-  color: #fde6ad;
+  background: var(--h3c-warning-surface);
+  border: 1px solid var(--h3c-warning-border);
+  color: var(--h3c-warning-text);
 }
 .h3chb-pill.tone-amber:hover {
-  background: rgba(98, 67, 22, 0.92);
-  border-color: rgba(248, 202, 104, 0.92);
+  background: var(--h3c-warning-surface);
+  border-color: var(--h3c-status-warn);
 }
 .h3chb-pill.tone-red {
-  background: rgba(84, 26, 26, 0.84);
-  border: 1px solid rgba(242, 100, 90, 0.78);
-  color: #ffd3cf;
+  background: var(--h3c-danger-surface);
+  border: 1px solid var(--h3c-danger-surface-border);
+  color: var(--h3c-danger-text);
 }
 .h3chb-pill.tone-red:hover {
-  background: rgba(108, 32, 32, 0.95);
-  border-color: rgba(255, 132, 124, 0.96);
+  background: var(--h3c-danger-surface);
+  border-color: var(--h3c-status-danger);
 }
 .h3chb-pill:focus-visible {
-  outline: 2px solid #8fbcff;
-  outline-offset: 1px;
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset, 1px);
 }
 .h3chb-spark {
   display: block;
   flex-shrink: 0;
   overflow: visible;
+}
+.h3chb-spark-drift {
+  stroke: var(--h3c-purple-text);
 }
 .h3chb-readout {
   line-height: 1;
@@ -137,16 +147,16 @@ const CSS = `
 
 .h3chb-scorecard {
   position: fixed;
-  z-index: 100020;
+  z-index: 60;
   pointer-events: none;
   min-width: 218px;
   max-width: 296px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: rgba(15, 19, 27, 0.97);
-  border: 1px solid #3c465c;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.64);
-  color: #e7edf6;
+  background: var(--h3c-surface-overlay);
+  border: 1px solid var(--h3c-border-strong);
+  box-shadow: var(--h3c-shadow-popover);
+  color: var(--h3c-text);
   font: 500 11px/1.38 system-ui, -apple-system, Segoe UI, sans-serif;
   font-variant-numeric: tabular-nums;
 }
@@ -157,22 +167,22 @@ const CSS = `
   gap: 6px;
   padding-bottom: 5px;
   margin-bottom: 5px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid var(--h3c-border-subtle);
 }
 .h3chb-sc-title {
   font-weight: 700;
-  color: #f3f6fc;
+  color: var(--h3c-text-strong);
   margin-right: auto;
 }
 .h3chb-sc-verdict {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 999px;
 }
-.h3chb-sc-verdict.tone-green { background: rgba(73, 214, 142, 0.18); color: #9af2c0; border: 1px solid rgba(73, 214, 142, 0.45); }
-.h3chb-sc-verdict.tone-amber { background: rgba(242, 184, 75, 0.2); color: #fce097; border: 1px solid rgba(242, 184, 75, 0.5); }
-.h3chb-sc-verdict.tone-red { background: rgba(242, 100, 90, 0.22); color: #ffc2bd; border: 1px solid rgba(242, 100, 90, 0.55); }
+.h3chb-sc-verdict.tone-green { background: var(--h3c-success-surface); color: var(--h3c-success-text); border: 1px solid var(--h3c-success-border); }
+.h3chb-sc-verdict.tone-amber { background: var(--h3c-warning-surface); color: var(--h3c-warning-text); border: 1px solid var(--h3c-warning-border); }
+.h3chb-sc-verdict.tone-red { background: var(--h3c-danger-surface); color: var(--h3c-danger-text); border: 1px solid var(--h3c-danger-surface-border); }
 .h3chb-sc-grid {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -180,34 +190,34 @@ const CSS = `
   align-items: baseline;
 }
 .h3chb-sc-key {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  color: #9ba6ba;
+  color: var(--h3c-text-muted);
   white-space: nowrap;
 }
 .h3chb-sc-val {
-  color: #e8eef8;
+  color: var(--h3c-text-strong);
   text-align: right;
   overflow-wrap: anywhere;
 }
-.h3chb-sc-val.is-warn { color: #fad782; }
-.h3chb-sc-val.is-bad { color: #ffaaa3; }
-.h3chb-sc-val.is-ok { color: #9ef0c1; }
+.h3chb-sc-val.is-warn { color: var(--h3c-warning-text); }
+.h3chb-sc-val.is-bad { color: var(--h3c-danger-text); }
+.h3chb-sc-val.is-ok { color: var(--h3c-success-text); }
 .h3chb-sc-notes {
   margin-top: 5px;
   padding-top: 5px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--h3c-border-subtle);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 10.5px;
-  color: #ffd099;
+  font-size: 11px;
+  color: var(--h3c-warning-text);
 }
-.h3chb-sc-notes.is-bad { color: #ffb5ae; }
+.h3chb-sc-notes.is-bad { color: var(--h3c-danger-text); }
 .h3chb-sc-foot {
   margin-top: 5px;
-  font-size: 10px;
-  color: #8b98b0;
+  font-size: 11px;
+  color: var(--h3c-text-muted);
 }
 `;
 
@@ -230,6 +240,7 @@ function svgEl(tag, attrs = {}) {
 }
 
 export function injectContinuityBadgeStyles() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById(CONTINUITY_BADGES_STYLE_ID)) return;
   const style = el('style');
@@ -775,35 +786,82 @@ export function evaluateTimelineContinuity(state, status, {
   const ti = trackIndex ?? tracks.buildIndex(state);
   const statusById = resolveStatusMap(boxes, status);
 
-  const items = boxes.map((box, index) => {
-    const statusBox = statusById.get(box.id) ?? null;
-    const prevIndex = tracks.previousIndex(state, index, false, ti);
-    const adjacentPrevIndex = tracks.previousIndex(state, index, true, ti);
-    const rendered = typeof isClipRendered === 'function'
-      ? Boolean(isClipRendered(index))
-      : Boolean(statusBox?.video || statusBox?.status === 'done' || statusBox?.status === 'outdated');
-    return extractClipTelemetry(state, index, box, statusBox, status, {
-      stale,
-      prevIndex,
-      adjacentPrevIndex,
-      isRendered: rendered,
-    });
-  });
-
-  // Partition each video track into contiguous scenes (starting at track head or `new_scene`).
+  // Partition each video track into ordered indices first so disabled clips (#533) are skipped cleanly.
   const visitedTracks = new Set();
   const trackOrderList = [];
+  const prevEnabledByIndex = new Map();
   for (let i = 0; i < boxes.length; i += 1) {
     const key = tracks.enabled(state) ? String(boxes[i]?.track ?? 'v1') : 'legacy';
     if (visitedTracks.has(key)) continue;
     visitedTracks.add(key);
-    trackOrderList.push(tracks.trackIndices(state, i, ti));
+    const ordered = tracks.trackIndices(state, i, ti);
+    trackOrderList.push(ordered);
+    let lastEnabled = null;
+    for (const idx of ordered) {
+      if (boxes[idx]?.disabled === true) {
+        prevEnabledByIndex.set(idx, null);
+      } else {
+        prevEnabledByIndex.set(idx, lastEnabled);
+        lastEnabled = idx;
+      }
+    }
   }
+
+  const items = boxes.map((box, index) => {
+    const statusBox = statusById.get(box.id) ?? null;
+    const isDisabled = box?.disabled === true;
+    const rawPrev = tracks.previousIndex(state, index, false, ti);
+    const prevIndex = isDisabled
+      ? null
+      : (rawPrev != null && boxes[rawPrev]?.disabled === true ? (prevEnabledByIndex.get(index) ?? null) : rawPrev);
+    const rawAdj = tracks.previousIndex(state, index, true, ti);
+    const adjacentPrevIndex = isDisabled || (rawAdj != null && boxes[rawAdj]?.disabled === true) ? null : rawAdj;
+    const rendered = typeof isClipRendered === 'function'
+      ? Boolean(isClipRendered(index))
+      : Boolean(statusBox?.video || statusBox?.status === 'done' || statusBox?.status === 'outdated');
+    const item = extractClipTelemetry(state, index, box, statusBox, status, {
+      stale: stale || isDisabled,
+      prevIndex,
+      adjacentPrevIndex,
+      isRendered: isDisabled ? false : rendered,
+    });
+    item.disabled = isDisabled;
+    if (isDisabled) {
+      item.seamHealth = {
+        level: 'neutral',
+        visible: false,
+        label: 'Disabled clip',
+        reasons: [],
+      };
+    }
+    return item;
+  });
 
   let globalSceneCounter = 0;
   for (const indices of trackOrderList) {
-    const scenes = [];
+    const enabledIndices = [];
     for (const idx of indices) {
+      const it = items[idx];
+      if (it.disabled) {
+        it.sceneNumber = 0;
+        it.sceneIndices = [];
+        it.posInScene = 0;
+        it.sceneLength = 0;
+        it.cumulativeLuma = 0;
+        it.driftScore = 0;
+        it.showBadge = false;
+        it.badgeLevel = 'green';
+        it.sparkline = { lumaValues: [0], driftValues: [0], activeIndex: 0, hasDriftCurve: false };
+        it.shortReadout = 'Off';
+        it.scorecard = buildScorecard(it);
+        it.signature = `disabled~${it.boxId}`;
+      } else {
+        enabledIndices.push(idx);
+      }
+    }
+
+    const scenes = [];
+    for (const idx of enabledIndices) {
       const it = items[idx];
       if (!scenes.length || it.joinKind === 'new_scene') {
         scenes.push([idx]);
@@ -998,6 +1056,7 @@ function ensureScorecardPortal() {
   attachPortalDismissListeners();
   if (scorecardEl && scorecardEl.parentNode === document.body) return scorecardEl;
   scorecardEl = el('div', 'h3chb-scorecard');
+  scorecardEl.setAttribute('data-h3c-surface', '');
   scorecardEl.setAttribute('role', 'tooltip');
   scorecardEl.hidden = true;
   document.body.append(scorecardEl);
@@ -1118,18 +1177,31 @@ export function decorateJoinPillContinuity(pill, report) {
   pill.classList.toggle('is-seam-amber', level === 'amber');
   pill.classList.toggle('is-seam-red', level === 'red');
 
+  const joinDot = [...(pill.children ?? [])].find((c) => c.classList?.contains?.('h3cet-join-dot'));
   if (report.seamHealth.visible) {
-    const dot = el('span', `h3chb-seam-dot is-${level}`);
-    dot.setAttribute('aria-hidden', 'true');
-    const joinDot = [...(pill.children ?? [])].find((c) => c.classList?.contains?.('h3cet-join-dot'));
-    if (joinDot && typeof joinDot.after === 'function') joinDot.after(dot);
-    else pill.prepend(dot);
+    if (joinDot) {
+      // Recolor the existing single join dot in place so Expanded Timeline never renders duplicate "• • Cut •" dots.
+      joinDot.classList.add('h3chb-seam-dot');
+      joinDot.classList.toggle('is-green', level === 'green');
+      joinDot.classList.toggle('is-amber', level === 'amber');
+      joinDot.classList.toggle('is-red', level === 'red');
+    } else {
+      const existingStandalone = [...(pill.children ?? [])].find((c) => c.classList?.contains?.('h3chb-seam-dot'));
+      const dot = existingStandalone ?? el('span', 'h3chb-seam-dot');
+      dot.classList.toggle('is-green', level === 'green');
+      dot.classList.toggle('is-amber', level === 'amber');
+      dot.classList.toggle('is-red', level === 'red');
+      dot.setAttribute('aria-hidden', 'true');
+      if (!existingStandalone) pill.prepend(dot);
+    }
     const lumaNote = report.metrics.adjacentLumaStep != null
       ? ` (Δ${formatSigned(report.metrics.adjacentLumaStep, 1)} L*)`
       : '';
     if (pill.title) {
       pill.title = `${pill.title} · Seam: ${report.seamHealth.label}${lumaNote}`;
     }
+  } else if (joinDot) {
+    joinDot.classList.remove('h3chb-seam-dot', 'is-green', 'is-amber', 'is-red');
   }
   return pill;
 }
@@ -1201,7 +1273,7 @@ export function createContinuityBadge(report, {
     class: 'h3chb-spark-drift',
     points: geom.driftPoints,
     fill: 'none',
-    stroke: '#d0a8ff',
+    stroke: 'var(--h3c-purple-text)',
     'stroke-width': '0.95',
     'stroke-linecap': 'round',
     'stroke-linejoin': 'round',

@@ -243,104 +243,48 @@ test('NleExportModal opens, switches all 4 formats, downloads 1-click payload, i
   assert.equal(modal.isOpen, false);
 });
 
-test('Studio mounts exportNleButton beside downloadVideo, isolates Studio.key/body Escape & shortcuts while open, and avoids disabled lock', async () => {
+test('summarizeTimelineForNle reads l.attachment.cues on text_lanes and Studio omits duplicate top-bar exportNleButton', async () => {
+  const summaryWithAttachment = summarizeTimelineForNle({
+    version: 1,
+    boxes: [{id: 'b1', frames: 72, exact: true, cut: true}],
+    text_lanes: [
+      {id: 'tl1', enabled: true, attachment: {enabled: true, cues: [{start: 0, end: 1, text: 'Hello'}, {start: 1, end: 2, text: 'World'}]}},
+      {id: 'tl2', enabled: false, attachment: {enabled: true, cues: [{start: 0, end: 1, text: 'Disabled'}]}},
+      {id: 'tl3', enabled: true, attachment: {enabled: false, cues: [{start: 0, end: 1, text: 'Attachment off'}]}},
+    ],
+  });
+  assert.equal(summaryWithAttachment.captions, 2, 'counts cues from enabled l.attachment.cues while skipping disabled lanes');
+
+  // Critical #5: Studio top bar omits duplicate archive-icon exportNleButton (OTIO & ZIP live inside ExportDialog -> NLE Interchange tab)
   const studio = new Studio();
-  assert.ok(studio.exportNleButton, 'Studio exposes exportNleButton');
-  assert.ok(studio.nleExport, 'Studio exposes NleExportModal controller');
-  const barChildren = studio.bar.children;
-  const paIdx = barChildren.indexOf(studio.projectActions);
-  const nleIdx = barChildren.indexOf(studio.exportNleButton);
+  assert.equal(studio.exportNleButton, undefined, 'Studio omits duplicate exportNleButton from top bar');
+  assert.equal(studio.bar.children.at(-1), studio.paneToggles);
+  assert.equal(studio.bar.children.at(-2), studio.projectActions);
   assert.equal(studio.projectActions.children.at(-1), studio.downloadVideo);
-  assert.ok(paIdx >= 0 && nleIdx === paIdx + 1, 'exportNleButton is mounted immediately beside projectActions/downloadVideo');
-  assert.equal(studio.nleExport.dialog.tabIndex, -1, 'dialog is programmatically focusable');
 
-  // Calling refreshSummary() while studio.host is null must NOT lock exportNleButton.disabled
-  studio.host = null;
-  studio.nleExport.refreshSummary();
-  assert.equal(studio.exportNleButton.disabled, false, 'refreshSummary without host must not permanently disable exportNleButton');
-
-  // Attach host and open NLE dialog via button click
-  let undoCount = 0;
-  studio.root.hidden = false;
-  studio.host = {
-    editor: {state: {version: 1, boxes: []}},
-    history: {endGroup: () => {}},
-    undo: () => { undoCount += 1; },
-    requestBody: () => ({name: 'seq', timeline: '{}', settings: {}}),
+  // Standalone NleExportModal still works cleanly when instantiated directly
+  const stubStudio = {
+    root: studio.root,
+    host: {
+      editor: {state: {version: 1, boxes: []}},
+      requestBody: () => ({name: 'seq', timeline: '{}', settings: {}}),
+    },
   };
-  studio.giveBack = () => {};
-  studio.snapshot = () => ({});
-  studio.exportNleButton.dispatchEvent({
-    type: 'click',
-    target: studio.exportNleButton,
-    bubbles: true,
-    button: 0,
-    preventDefault() {},
-    stopPropagation() {},
+  const modal = new NleExportModal(stubStudio, {
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      headers: {get: () => 'seq.otio'},
+      blob: async () => ({size: 64}),
+    }),
+    onTriggerDownload: () => {},
   });
-  assert.equal(studio.nleExport.isOpen, true);
-
-  // Clicking Download restores focus to downloadBtn when re-enabled instead of dropping to document.body
-  studio.nleExport.fetchFn = async () => ({
-    ok: true,
-    status: 200,
-    headers: {get: () => 'seq.fcpxml'},
-    blob: async () => ({size: 64}),
-  });
-  studio.nleExport.onTriggerDownload = () => {};
-  studio.nleExport.downloadBtn.focus();
-  await studio.nleExport.downloadSelected();
-  assert.equal(document.activeElement, studio.nleExport.downloadBtn, 'focus restored to downloadBtn after download completes');
-
-  // Even when focus/target drops to document.body, document capture-phase keydown (shortcuts & Escape) must NOT yank root focus or close Studio!
-  document.activeElement = document.body;
-  let ctrlZStopped = false;
-  document.dispatchEvent({
-    type: 'keydown',
-    key: 'z',
-    ctrlKey: true,
-    altKey: false,
-    shiftKey: false,
-    metaKey: false,
-    target: document.body,
-    preventDefault() {},
-    stopPropagation() { ctrlZStopped = true; },
-  });
-  assert.equal(ctrlZStopped, true);
-  assert.notEqual(document.activeElement, studio.root, 'document keydown capture must not yank focus onto studio.root while NLE modal is open');
-  assert.equal(undoCount, 0, 'Ctrl+Z must not undo Studio history behind open NLE modal');
-  assert.equal(studio.nleExport.isOpen, true);
-
-  let escPrevented = false;
-  let escStopped = false;
-  document.dispatchEvent({
-    type: 'keydown',
-    key: 'Escape',
-    target: document.body,
-    preventDefault() { escPrevented = true; },
-    stopPropagation() { escStopped = true; },
-  });
-  assert.equal(escPrevented, true);
-  assert.equal(escStopped, true);
-  assert.equal(studio.nleExport.isOpen, false, 'document Escape closes NLE modal');
-  assert.equal(studio.root.hidden, false, 'Studio workspace must remain open underneath');
-
-  // Native <dialog> cancel event also closes cleanly without closing Studio
-  studio.nleExport.open();
-  assert.equal(studio.nleExport.isOpen, true);
-  let cancelPrevented = false;
-  studio.nleExport.dialog.dispatchEvent({
-    type: 'cancel',
-    bubbles: false,
-    preventDefault() { cancelPrevented = true; },
-  });
-  assert.equal(cancelPrevented, true);
-  assert.equal(studio.nleExport.isOpen, false);
-  assert.equal(studio.root.hidden, false);
-
-  // Finally, Studio.close() closes an open NLE dialog cleanly
-  studio.nleExport.open();
-  assert.equal(studio.nleExport.isOpen, true);
-  studio.close();
-  assert.equal(studio.nleExport.isOpen, false);
+  assert.equal(modal.dialog.getAttribute('data-h3c-surface'), '');
+  modal.open();
+  assert.equal(modal.isOpen, true);
+  modal.downloadBtn.focus();
+  await modal.downloadSelected();
+  assert.equal(document.activeElement, modal.downloadBtn, 'focus restored to downloadBtn after download completes');
+  modal.close();
+  assert.equal(modal.isOpen, false);
 });

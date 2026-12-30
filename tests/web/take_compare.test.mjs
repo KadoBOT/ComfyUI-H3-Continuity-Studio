@@ -366,24 +366,41 @@ test('3 visual compare modes: Side-by-Side (2-up), Interactive Split-Wipe curtai
   dispatchKey(modal.curtainHandle, 'ArrowLeft', {shiftKey: true});
   assert.equal(modal.wipePercent, 67.5);
 
-  // 3. Rapid A/B Flip via Tab key
-  const tab1 = dispatchKey(modal.dialog, 'Tab');
-  assert.equal(tab1.defaultPrevented, true);
-  assert.equal(modal.mode, 'flip', 'Tab enters Rapid A/B Flip mode');
+  // 3. Tab MUST NEVER be hijacked (WCAG 2.1.2 No Keyboard Trap); Rapid A/B Flip uses F (and respects shortcutMode & editable guard)
+  const tabEv = dispatchKey(modal.dialog, 'Tab');
+  assert.equal(tabEv.defaultPrevented, false, 'Tab must never be hijacked for A/B flip');
+  assert.equal(modal.mode, 'wipe', 'Tab leaves current compare mode intact');
+
+  const flip1 = dispatchKey(modal.dialog, 'f', {code: 'KeyF'});
+  assert.equal(flip1.defaultPrevented, true);
+  assert.equal(modal.mode, 'flip', 'F enters Rapid A/B Flip mode');
   assert.equal(modal.flipSide, 'b');
   assert.equal(modal.paneA.hidden, true);
   assert.equal(modal.paneB.hidden, false);
 
-  dispatchKey(modal.dialog, 'Tab');
+  dispatchKey(modal.dialog, 'f', {code: 'KeyF'});
   assert.equal(modal.flipSide, 'a');
   assert.equal(modal.paneA.hidden, false);
   assert.equal(modal.paneB.hidden, true);
+
+  // Respects editable target guard
+  const noteInput = document.createElement('input');
+  noteInput.type = 'text';
+  const editableFlip = dispatchKey(noteInput, 'f', {code: 'KeyF'});
+  assert.equal(editableFlip.defaultPrevented, false, 'F inside editable input must not flip');
+  assert.equal(modal.flipSide, 'a');
 
   // Flip toggle button also toggles A <-> B
   modal.flipToggleBtn.click();
   assert.equal(modal.flipSide, 'b');
 
+  // Clicking per-take Compare opens the SAME unified modal pre-selected to Active vs Clicked take
   modal.close();
+  const secondTake = panel.boxSection.drawnPart.takes[0];
+  const unifiedFromRow = panel.compare(panel.boxSection, secondTake);
+  assert.ok(unifiedFromRow, 'TakesPanel.compare opens unified TakeCompareModal');
+  assert.equal(unifiedFromRow.takeB?.take?.folder, secondTake.folder);
+  unifiedFromRow.close();
 });
 
 test('Continuity Lead-In Audition pre-rolls last 1.0s of Clip N-1 seamlessly into both Take A and Take B across the cut', async () => {

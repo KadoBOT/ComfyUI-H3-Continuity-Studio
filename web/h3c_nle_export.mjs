@@ -1,4 +1,4 @@
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -41,18 +41,19 @@ export const NLE_FORMATS = [
 
 const CSS = `
 .h3cx-nle-dialog {
-  background: #171a21;
-  color: #e6eaf2;
-  border: 1px solid #2e3442;
-  border-radius: 12px;
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong);
+  border-radius: var(--h3c-dialog-radius);
   padding: 18px 20px;
   width: min(520px, calc(100vw - 32px));
   max-height: calc(100vh - 40px);
   overflow: auto;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--h3c-dialog-shadow);
 }
 .h3cx-nle-dialog::backdrop {
-  background: rgba(8, 10, 14, 0.62);
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
 }
 .h3cx-nle-head {
   display: flex;
@@ -65,11 +66,12 @@ const CSS = `
   margin: 0;
   font-size: 16px;
   font-weight: 650;
+  color: var(--h3c-text-strong);
 }
 .h3cx-nle-summary {
   margin: 0 0 14px;
   font-size: 12.5px;
-  color: #9aa4b8;
+  color: var(--h3c-text-muted);
 }
 .h3cx-nle-list {
   display: flex;
@@ -85,20 +87,24 @@ const CSS = `
   gap: 4px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid #2b3140;
-  background: #1d212b;
+  border: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-card);
   color: inherit;
   cursor: pointer;
   width: 100%;
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .h3cx-nle-option:hover {
-  border-color: #465169;
-  background: #222734;
+  border-color: var(--h3b-hover-line);
+  background: var(--h3c-surface-hover);
 }
 .h3cx-nle-option[aria-checked="true"] {
-  border-color: #4ea1f3;
-  background: rgba(78, 161, 243, 0.12);
+  border-color: var(--h3b-accent-line);
+  background: var(--h3c-accent-surface);
+}
+.h3cx-nle-option:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
 }
 .h3cx-nle-opt-top {
   display: flex;
@@ -110,44 +116,44 @@ const CSS = `
 .h3cx-nle-opt-name {
   font-size: 13.5px;
   font-weight: 600;
-  color: #eef2f9;
+  color: var(--h3c-text-strong);
 }
 .h3cx-nle-opt-badge {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 7px;
   border-radius: 999px;
-  background: #293040;
-  color: #b7c3da;
+  background: var(--h3c-surface-elevated);
+  color: var(--h3c-text-muted);
 }
 .h3cx-nle-option[aria-checked="true"] .h3cx-nle-opt-badge {
-  background: rgba(78, 161, 243, 0.24);
-  color: #9ed0ff;
+  background: var(--h3b-pressed);
+  color: var(--h3c-accent-text);
 }
 .h3cx-nle-opt-desc {
   font-size: 12px;
   line-height: 1.4;
-  color: #9ea8bc;
+  color: var(--h3c-text-muted);
 }
 .h3cx-nle-media-row {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: #c8d1e2;
+  color: var(--h3c-text);
   margin-bottom: 14px;
   padding: 8px 10px;
-  border-radius: 7px;
-  background: #13161c;
-  border: 1px solid #262b38;
+  border-radius: var(--h3c-control-radius);
+  background: var(--h3c-surface-recessed);
+  border: 1px solid var(--h3c-border);
 }
 .h3cx-nle-status {
   margin: 0 0 12px;
   font-size: 12.5px;
-  color: #9ed0ff;
+  color: var(--h3c-accent-text);
 }
 .h3cx-nle-status.is-error {
-  color: #ff8a8a;
+  color: var(--h3c-danger-text);
 }
 .h3cx-nle-foot {
   display: flex;
@@ -187,7 +193,13 @@ export function summarizeTimelineForNle(state) {
     ? state.timed_text.cues.length
     : 0)
     + (Array.isArray(state?.text_lanes)
-      ? state.text_lanes.reduce((acc, l) => acc + (l?.enabled !== false && Array.isArray(l?.cues) ? l.cues.length : 0), 0)
+      ? state.text_lanes.reduce((acc, l) => {
+        if (!l || l.enabled === false || l.attachment?.enabled === false) return acc;
+        const cues = Array.isArray(l.attachment?.cues)
+          ? l.attachment.cues
+          : (Array.isArray(l.cues) ? l.cues : null);
+        return acc + (cues ? cues.length : 0);
+      }, 0)
       : 0);
   let frames = 0;
   if (Array.isArray(state?.tracks)) {
@@ -265,6 +277,7 @@ export class NleExportModal {
 
   _buildDialog() {
     const dialog = this.dialog = makeEl('dialog', 'h3c-dialog h3cx-nle-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.tabIndex = -1;
     dialog.setAttribute('aria-label', 'Export NLE timeline');
     this._focusManager = createModalFocusManager({

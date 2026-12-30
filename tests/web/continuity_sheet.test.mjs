@@ -275,10 +275,10 @@ const {
   formatSequenceTimecode,
   renderStoryboardReportHtml,
   sanitizeReportImageSrc,
-} = await import('../../web/h3c_continuity_sheet.mjs?v=9acf3320ad60');
-const { CheckPanel } = await import('../../web/h3c_check.mjs?v=634187856d0d');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=b84b739eac41');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=8fa0797cf131');
+} = await import('../../web/h3c_continuity_sheet.mjs?v=6a2393988b3f');
+const { CheckPanel } = await import('../../web/h3c_check.mjs?v=54b720d45e0f');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=4c855767db80');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=e1f209a877e5');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
@@ -944,4 +944,106 @@ test('source guardrails: zero innerHTML assignments and zero forbidden legacy vi
   const forbidden = new RegExp(`${['Canvas', 'view'].join('\\s+')}|${['H3', 'Canvas'].join('\\s+')}`, 'i');
   assert.equal(/\.innerHTML\b/.test(source), false, 'must not use innerHTML');
   assert.equal(forbidden.test(source), false, 'must remain free of legacy view strings');
+});
+
+test('ContinuitySheetModal Identity Consistency Matrix displays cast/location drift, CUSUM onset, 1-click anchor pinning, graceful 404 fallback, and clear missing-still copy', async () => {
+  setupContinuityDom();
+  let undoCount = 0;
+  let commitCount = 0;
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, prompt: 'Mara enters diner.', memory: 'scene' },
+      { id: 'c2', frames: 68, cut: false, prompt: 'Mara speaks.', memory: 'scene' },
+      { id: 'c3', frames: 68, cut: false, prompt: 'Mara turns away.', memory: 'scene' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: 'c1.mp4', frames: 73, fps: 24 } },
+      { id: 'c2', status: 'done', video: { file: 'c2.mp4', frames: 68, fps: 24 } },
+      { id: 'c3', status: 'next' },
+    ],
+  };
+  const editor = {
+    state,
+    status,
+    selected: 0,
+    readOnly: [],
+    statusOf: (box) => status.boxes.find((b) => b.id === box.id) ?? null,
+    host: { project: { name: 'demo' }, context: () => 39, connected: () => ({ images: [] }) },
+    undoStep: () => { undoCount += 1; },
+    commit: () => { commitCount += 1; },
+  };
+
+  // Rendered clip missing extracted boundary stills uses clear "No extracted boundary still" copy, while unrendered keeps "Unrendered"
+  const sheetModel = buildContinuitySheetModel(editor);
+  assert.match(sheetModel.clips[0].incomingThumb.fallbackText, /No extracted boundary still/i);
+  assert.match(sheetModel.clips[2].incomingThumb.fallbackText, /Unrendered incoming frame/);
+
+  // 1) Graceful 404 fallback when server endpoint is unavailable
+  const modal404 = new ContinuitySheetModal(editor, {
+    fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+  });
+  modal404.open();
+  assert.equal(modal404.dialog.getAttribute('data-h3c-surface'), '');
+  modal404.setViewMode('matrix');
+  await modal404.loadIdentityMatrix();
+  assert.match(modal404.bodyEl.textContent, /not available/i);
+  modal404.close({ restoreFocus: false });
+
+  // 2) Populated Identity Matrix with cast cluster, CUSUM drift onset, alerts, and 1-click anchor pin
+  const modalOk = new ContinuitySheetModal(editor, {
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        drifted: true,
+        drift_onset_index: 2,
+        flagged_indices: [2],
+        cast_clusters: {
+          mara: {
+            cluster_kind: 'cast',
+            cluster_id: 'Mara',
+            clip_indices: [0, 1, 2],
+            root_fidelity: [1.0, 0.92, 0.61],
+            adjacent_fidelity: [1.0, 0.92, 0.66],
+            quality_health: [0.98, 0.95, 0.84],
+            cusum_curve: [0.0, 0.04, 0.42],
+            drifted: true,
+            drift_onset_index: 2,
+            flagged_clip_indices: [2],
+          },
+        },
+        alerts: [{ cluster_id: 'Mara', drift_kind: 'gradual_generational_drift', drift_onset_index: 2, message: 'Cast identity drifted at Clip 3.' }],
+        recommendations: [
+          {
+            box_id: 'c3',
+            box_index: 2,
+            drift_kinds: ['gradual_generational_drift'],
+            memories: [{ box: 'c1', frame: 24, label: 'Mara root look' }],
+          },
+        ],
+      }),
+    }),
+  });
+  modalOk.open();
+  modalOk.setViewMode('matrix');
+  await modalOk.loadIdentityMatrix();
+
+  assert.match(modalOk.bodyEl.textContent, /Identity Consistency Matrix/);
+  assert.match(modalOk.bodyEl.textContent, /CUSUM onset · Clip 3/);
+  assert.match(modalOk.bodyEl.textContent, /Cast identity drifted at Clip 3/);
+
+  const pinBtn = findAll(modalOk.bodyEl, (n) => n.dataset?.action === 'apply-identity-anchors')[0];
+  assert.ok(pinBtn, 'Renders 1-click Pin Anchors button');
+  pinBtn.click();
+  assert.equal(undoCount, 1);
+  assert.equal(commitCount, 1);
+  assert.equal(state.boxes[2].memory, 'selected');
+  assert.deepEqual(state.boxes[2].memories, [{ box: 'c1', frame: 24, label: 'Mara root look' }]);
+  assert.equal(pinBtn.textContent, 'Pinned');
+  modalOk.close({ restoreFocus: false });
 });

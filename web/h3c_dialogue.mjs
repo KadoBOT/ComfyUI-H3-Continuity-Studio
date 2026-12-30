@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import {visibleLength} from './h3c_tracks.mjs?v=d3f095203e2d';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
 import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=a2b2b817f368';
 

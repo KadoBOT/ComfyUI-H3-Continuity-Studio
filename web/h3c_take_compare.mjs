@@ -1,9 +1,16 @@
 // Frame-synchronized dual-<video> A/B Take Compare Modal supporting Clip takes, Bridge takes, and Patch takes.
-// Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (Tab / toggle),
+// Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (F / toggle),
 // with optional Continuity Lead-In Audition ("Pre-roll last 1.0s of Clip N-1"), Audio Solo A / B / Mute, synchronous
 // 1-frame stepping (',' / '.'), inline star rating, 1-click Use Take B, and Send Range [In, Out] to Comp.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {
+  isEditableTarget,
+  loadShortcutPrefs,
+  matchesAltShortcut,
+  matchesCharacterShortcut,
+  normalizeShortcutMode,
+} from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -21,12 +28,12 @@ const END_EPSILON_SEC = 0.012;
 const CSS = `
 .h3ctk-head .h3ctk-compare,
 .h3cx-studio .h3ctk-head .h3ct-button.h3ctk-compare:not([role=tab]) {
-  min-height: 23px; padding: 2px 8px; font-size: 11px; border-radius: 5px; gap: 4px;
-  background: #1c2536; border-color: #385585; color: #cfe2ff;
+  min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 11px; border-radius: 5px; gap: 4px;
+  background: var(--h3c-accent-surface); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
 }
 .h3ctk-head .h3ctk-compare:hover:not(:disabled),
 .h3cx-studio .h3ctk-head .h3ct-button.h3ctk-compare:not([role=tab]):hover:not(:disabled) {
-  background: #283854; border-color: #537cc0; color: #fff; filter: none;
+  background: var(--h3c-accent-surface-hover); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent); filter: none;
 }
 .h3ctk-head .h3ctk-compare svg,
 .h3cx-studio .h3ctk-head .h3ctk-compare svg { width: 13px; height: 13px; flex: 0 0 13px; }
@@ -37,13 +44,12 @@ const CSS = `
   width: min(1240px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
   height: min(840px, calc(100dvh - 24px)); max-height: calc(100dvh - 24px);
   display: flex; flex-direction: column; overflow: hidden;
-  background: #14171d; color: #dfe3ea;
-  border: 1px solid #323948; border-radius: 10px;
+  background: var(--h3c-surface); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-dialog-radius);
   font: 12px/1.35 system-ui, -apple-system, sans-serif;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
-  z-index: 1750;
+  box-shadow: var(--h3c-dialog-shadow);
 }
-.h3ctcmp-dialog::backdrop { background: rgba(7, 9, 13, 0.82); backdrop-filter: blur(2px); }
+.h3ctcmp-dialog::backdrop { background: var(--h3c-backdrop); backdrop-filter: var(--h3c-backdrop-blur); }
 .h3ctcmp-dialog * { box-sizing: border-box; }
 .h3ctcmp-dialog [hidden] { display: none !important; }
 .h3ctcmp-dialog .h3ci-sr {
@@ -53,96 +59,98 @@ const CSS = `
 
 .h3ctcmp-head {
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 9px 12px; background: #191d25; border-bottom: 1px solid #2b313e;
+  padding: 9px 12px; background: var(--h3c-surface-low); border-bottom: 1px solid var(--h3c-border);
 }
 .h3ctcmp-title-wrap { display: flex; align-items: center; gap: 8px; margin-right: auto; min-width: 0; }
-.h3ctcmp-title { font-size: 13px; font-weight: 600; color: #eef2f8; white-space: nowrap; }
+.h3ctcmp-title { font-size: 13px; font-weight: 600; color: var(--h3c-text-strong); white-space: nowrap; }
 .h3ctcmp-phase-pill {
   display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-  font-size: 11px; font-weight: 600; background: #21362c; border: 1px solid #356950; color: #9be4be;
+  font-size: 11px; font-weight: 600; background: var(--h3c-success-surface); border: 1px solid var(--h3c-success-border); color: var(--h3c-success-text);
   white-space: nowrap;
 }
-.h3ctcmp-phase-pill.is-leadin { background: #362a18; border-color: #9e7429; color: #ffd98a; }
+.h3ctcmp-phase-pill.is-leadin { background: var(--h3c-warning-surface); border-color: var(--h3c-warning-border); color: var(--h3c-warning-text); }
 
 .h3ctcmp-modes {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-  background: #11141a; border: 1px solid #2a303d; border-radius: 6px;
+  display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); padding: 2px;
+  background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius);
 }
 .h3ctcmp-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  min-height: 27px; padding: 3px 9px; border-radius: 5px;
-  border: 1px solid #2e3544; background: #222732; color: #d5dce8;
+  min-height: 28px; padding: 3px 9px; border-radius: 5px;
+  border: 1px solid var(--h3b-line); background: var(--h3b-bg); color: var(--h3b-text);
   font: 500 12px/1.2 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-.h3ctcmp-btn:hover:not(:disabled) { background: #2c3342; border-color: #444f64; color: #fff; }
-.h3ctcmp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ctcmp-btn:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3b-hover-line); color: var(--h3c-text-strong); }
+.h3ctcmp-btn:focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 .h3ctcmp-btn:disabled { opacity: 0.45; cursor: default; }
 .h3ctcmp-btn svg { width: 14px; height: 14px; flex: 0 0 14px; }
 .h3ctcmp-btn[aria-pressed="true"] {
-  background: #283b5b; border-color: #5b88d6; color: #e8f1ff;
+  background: var(--h3b-pressed); border-color: var(--h3c-state-active-border); color: var(--h3c-accent-text);
 }
-.h3ctcmp-modes .h3ctcmp-btn { border-color: transparent; background: transparent; min-height: 24px; padding: 2px 9px; }
-.h3ctcmp-modes .h3ctcmp-btn[aria-pressed="true"] { background: #2b3f63; border-color: #5683cf; color: #fff; }
-.h3ctcmp-btn-primary { background: #3764b0; border-color: #5485d8; color: #fff; font-weight: 600; }
-.h3ctcmp-btn-primary:hover:not(:disabled) { background: #4373c4; border-color: #709ce8; }
-.h3ctcmp-btn-leadin[aria-pressed="true"] { background: #2c3824; border-color: #6ea34b; color: #dbffbf; }
-.h3ctcmp-close { min-width: 28px; width: 28px; padding: 0; background: transparent; border-color: transparent; color: #9da7b8; }
+.h3ctcmp-modes .h3ctcmp-btn { border-color: transparent; background: transparent; min-height: var(--h3c-target-min, 24px); padding: 2px 9px; }
+.h3ctcmp-modes .h3ctcmp-btn[aria-pressed="true"] { background: var(--h3b-pressed); border-color: var(--h3c-state-active-border); color: var(--h3c-text-on-accent); }
+.h3ctcmp-btn-primary { background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent); font-weight: 600; }
+.h3ctcmp-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line); }
+.h3ctcmp-btn-leadin[aria-pressed="true"] { background: var(--h3c-success-surface); border-color: var(--h3c-success-border); color: var(--h3c-success-text); }
+.h3ctcmp-close { min-width: 28px; width: 28px; padding: 0; background: transparent; border-color: transparent; color: var(--h3b-muted); }
 
 .h3ctcmp-selectors {
   flex: 0 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center; gap: 8px; padding: 8px 12px;
-  background: #161921; border-bottom: 1px solid #282e3b;
+  background: var(--h3c-bg); border-bottom: 1px solid var(--h3c-border);
 }
 .h3ctcmp-slot {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0;
-  padding: 5px 8px; border-radius: 6px; background: #1b1f29; border: 1px solid #2b3240;
+  padding: 5px 8px; border-radius: var(--h3c-control-radius); background: var(--h3c-surface-card); border: 1px solid var(--h3c-border);
 }
-.h3ctcmp-slot-a { border-left: 3px solid #4c82db; }
-.h3ctcmp-slot-b { border-left: 3px solid #e09f3e; }
+.h3ctcmp-slot-a { border-left: 3px solid var(--h3b-accent-line); }
+.h3ctcmp-slot-b { border-left: 3px solid var(--h3c-badge-b-border); }
 .h3ctcmp-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 20px; height: 20px; padding: 0 6px; border-radius: 4px;
   font: 700 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
-.h3ctcmp-badge-a { background: rgba(76, 130, 219, 0.22); color: #9ec5ff; border: 1px solid rgba(76, 130, 219, 0.5); }
-.h3ctcmp-badge-b { background: rgba(224, 159, 62, 0.22); color: #ffd089; border: 1px solid rgba(224, 159, 62, 0.5); }
+.h3ctcmp-badge-a { background: var(--h3c-accent-surface); color: var(--h3c-accent-text); border: 1px solid var(--h3b-accent-line); }
+.h3ctcmp-badge-b { background: var(--h3c-badge-b-surface); color: var(--h3c-badge-b-text); border: 1px solid var(--h3c-badge-b-border); }
 .h3ctcmp-select {
-  flex: 1 1 180px; min-width: 120px; min-height: 26px; padding: 2px 7px;
-  border-radius: 5px; border: 1px solid #2f3747; background: #12151b; color: #e4e9f2;
-  font: 500 12px/1.3 system-ui, sans-serif;
+  flex: 1 1 180px; min-width: 120px; min-height: 28px; padding: 2px 7px;
+  border-radius: 5px; border: 1px solid var(--h3c-border-control); background: var(--h3c-surface-recessed); color: var(--h3c-text);
+  font: 500 12px/1.3 system-ui, sans-serif; color-scheme: dark;
 }
-.h3ctcmp-slot-meta { font-size: 11px; color: #929cae; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.h3ctcmp-stars { display: inline-flex; align-items: center; gap: 0; margin-left: auto; }
+.h3ctcmp-slot-meta { font-size: 11px; color: var(--h3c-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.h3ctcmp-stars { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); margin-left: auto; }
 .h3ctcmp-star {
-  appearance: none; border: 0; background: transparent; padding: 1px 2px; margin: 0;
-  min-width: 18px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 4px; font-size: 13px; line-height: 1; color: #5c6577; cursor: pointer;
+  appearance: none; border: 0; background: transparent; padding: 0; margin: 0;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px);
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 4px; font-size: 15px; line-height: 1; color: var(--h3c-text-muted); cursor: pointer;
 }
-.h3ctcmp-star[aria-pressed="true"] { color: #eab308; }
-.h3ctcmp-star:hover:not(:disabled) { color: #facc15; background: rgba(234, 179, 8, 0.14); }
+.h3ctcmp-star[aria-pressed="true"] { color: var(--h3c-star-active); }
+.h3ctcmp-star:hover:not(:disabled) { color: var(--h3c-star-hover); background: var(--h3c-surface-hover); }
+.h3ctcmp-star:focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 
 .h3ctcmp-banner {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  padding: 7px 12px; font-size: 12px; background: #1e2430; border-bottom: 1px solid #323c4e; color: #dce4f2;
+  padding: 7px 12px; font-size: 12px; background: var(--h3c-surface-elevated); border-bottom: 1px solid var(--h3c-border-strong); color: var(--h3c-text);
 }
-.h3ctcmp-banner.is-warn { background: #292114; border-bottom-color: #b88d32; color: #f7e2b4; }
-.h3ctcmp-banner.is-error { background: #2c1a1e; border-bottom-color: #8c3d47; color: #ffb3b8; }
+.h3ctcmp-banner.is-warn { background: var(--h3c-warning-surface); border-bottom-color: var(--h3c-warning-border); color: var(--h3c-warning-text); }
+.h3ctcmp-banner.is-error { background: var(--h3c-danger-surface); border-bottom-color: var(--h3c-danger-surface-border); color: var(--h3c-danger-text); }
 .h3ctcmp-banner-actions { display: inline-flex; align-items: center; gap: 6px; }
 
 .h3ctcmp-stage {
   position: relative; flex: 1 1 auto; min-width: 0; min-height: 180px;
-  display: flex; flex-direction: column; background: #090b0f; overflow: hidden; user-select: none;
+  display: flex; flex-direction: column; background: var(--h3c-media-backdrop); overflow: hidden; user-select: none;
 }
 .h3ctcmp-viewport {
   position: relative; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; overflow: hidden;
 }
 .h3ctcmp-viewport[data-mode="side"] {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px; background: #222834;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2px; background: var(--h3c-border);
 }
 .h3ctcmp-pane {
   position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0;
-  background: #090b0f; overflow: hidden;
+  background: var(--h3c-media-backdrop); overflow: hidden;
 }
 .h3ctcmp-viewport[data-mode="wipe"] .h3ctcmp-pane,
 .h3ctcmp-viewport[data-mode="flip"] .h3ctcmp-pane {
@@ -151,98 +159,100 @@ const CSS = `
 .h3ctcmp-viewport[data-mode="wipe"] { cursor: ew-resize; touch-action: none; }
 .h3ctcmp-video, .h3ctcmp-lead-video {
   position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: contain; background: #090b0f; pointer-events: none;
+  object-fit: contain; background: var(--h3c-media-backdrop); pointer-events: none;
 }
 .h3ctcmp-lead-wrap {
-  position: absolute; inset: 0; z-index: 4; background: #090b0f; pointer-events: none;
+  position: absolute; inset: 0; z-index: 4; background: var(--h3c-media-backdrop); pointer-events: none;
 }
 .h3ctcmp-lead-tag {
   position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
   padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
-  background: rgba(38, 29, 14, 0.88); border: 1px solid #c49a3a; color: #ffe1a3;
+  background: var(--h3c-warning-surface); border: 1px solid var(--h3c-warning-border); color: var(--h3c-warning-text);
   white-space: nowrap; z-index: 5;
 }
 .h3ctcmp-corner {
   position: absolute; top: 10px; z-index: 6; display: inline-flex; align-items: center; gap: 6px;
-  padding: 3px 9px; border-radius: 6px; font-size: 11px; font-weight: 600;
-  background: rgba(14, 17, 23, 0.82); border: 1px solid rgba(255, 255, 255, 0.14); color: #eef3fb;
+  padding: 3px 9px; border-radius: var(--h3c-control-radius); font-size: 11px; font-weight: 600;
+  background: var(--h3c-overlay-scrim); border: 1px solid var(--h3c-border-strong); color: var(--h3c-text-strong);
   pointer-events: none; max-width: calc(100% - 20px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.h3ctcmp-corner-a { left: 10px; border-color: rgba(76, 130, 219, 0.55); }
-.h3ctcmp-corner-b { right: 10px; border-color: rgba(224, 159, 62, 0.55); }
+.h3ctcmp-corner-a { left: 10px; border-color: var(--h3b-accent-line); }
+.h3ctcmp-corner-b { right: 10px; border-color: var(--h3c-badge-b-border); }
 .h3ctcmp-viewport[data-mode="side"] .h3ctcmp-pane-b .h3ctcmp-corner-b { left: 10px; right: auto; }
 
 .h3ctcmp-curtain {
   position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
-  background: #e8eef9; box-shadow: 0 0 8px rgba(0, 0, 0, 0.85); z-index: 7; pointer-events: none;
+  background: var(--h3c-text-strong); box-shadow: 0 0 8px rgba(0, 0, 0, 0.85); z-index: 7; pointer-events: none;
 }
 .h3ctcmp-curtain-handle {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   width: 30px; height: 30px; border-radius: 50%;
-  background: #1a2232; border: 2px solid #e8eef9; color: #fff;
+  background: var(--h3c-accent-surface); border: 2px solid var(--h3c-text-strong); color: var(--h3c-text-on-accent);
   display: flex; align-items: center; justify-content: center;
   font-size: 12px; font-weight: 700; cursor: ew-resize; pointer-events: auto;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
 }
-.h3ctcmp-curtain-handle:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
+.h3ctcmp-curtain-handle:focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; }
 .h3ctcmp-stage-overlay-bar {
   position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 8;
   display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 999px;
-  background: rgba(18, 22, 30, 0.88); border: 1px solid #333d4f; color: #dfe6f2; font-size: 11px;
+  background: var(--h3c-overlay-scrim); border: 1px solid var(--h3c-border-strong); color: var(--h3c-text); font-size: 11px;
 }
-.h3ctcmp-wipe-range { width: 130px; accent-color: #6d9be8; cursor: pointer; margin: 0; }
+.h3ctcmp-wipe-range { width: 130px; min-height: var(--h3c-target-min, 24px); accent-color: var(--h3b-accent); cursor: pointer; margin: 0; }
 
 .h3ctcmp-footer {
   flex: 0 0 auto; display: flex; flex-direction: column; gap: 7px;
-  padding: 8px 12px 10px; background: #181c24; border-top: 1px solid #2b313e;
+  padding: 8px 12px 10px; background: var(--h3c-surface-low); border-top: 1px solid var(--h3c-border);
 }
 .h3ctcmp-scrub-row {
-  position: relative; display: flex; align-items: center; height: 22px;
+  position: relative; display: flex; align-items: center; min-height: var(--h3c-target-min, 24px);
 }
 .h3ctcmp-range-fill {
   position: absolute; top: 7px; bottom: 7px; border-radius: 3px;
-  background: rgba(88, 138, 222, 0.35); border: 1px solid rgba(114, 162, 242, 0.65);
+  background: var(--h3c-accent-surface-hover); border: 1px solid var(--h3b-accent-line);
   pointer-events: none; z-index: 1;
 }
 .h3ctcmp-cut-tick {
   position: absolute; top: 1px; bottom: 1px; width: 2px; transform: translateX(-1px);
-  background: #f0b44c; z-index: 2; pointer-events: none;
+  background: var(--h3c-warning-accent); z-index: 2; pointer-events: none;
 }
 .h3ctcmp-cut-label {
-  position: absolute; top: -6px; left: 4px; font: 700 9px/1 ui-monospace, SFMono-Regular, monospace;
-  color: #ffd37d; letter-spacing: 0.04em; white-space: nowrap;
+  position: absolute; top: -8px; left: 4px; font: 700 11px/1 ui-monospace, SFMono-Regular, monospace;
+  color: var(--h3c-warning-text); letter-spacing: 0.04em; white-space: nowrap;
 }
 .h3ctcmp-scrubber {
-  position: relative; z-index: 3; width: 100%; margin: 0;
-  accent-color: #6d9be8; cursor: pointer;
+  position: relative; z-index: 3; width: 100%; min-height: var(--h3c-target-min, 24px); margin: 0;
+  accent-color: var(--h3b-accent); cursor: pointer;
 }
 
 .h3ctcmp-controls {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .h3ctcmp-group {
-  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: wrap;
 }
 .h3ctcmp-group + .h3ctcmp-group {
-  padding-left: 8px; border-left: 1px solid #2b3240;
+  padding-left: 8px; border-left: 1px solid var(--h3c-border);
 }
 .h3ctcmp-decisions { margin-left: auto; }
 .h3ctcmp-timecode {
   display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 4px;
-  background: #101319; border: 1px solid #29303e; color: #e6ecf5;
+  background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border); color: var(--h3c-text);
   font: 500 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .h3ctcmp-range-pill {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px;
-  background: #21314a; border: 1px solid #486ea8; color: #d6e5ff;
+  background: var(--h3c-accent-surface); border: 1px solid var(--h3b-pressed-line); color: var(--h3c-accent-text);
   font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap;
 }
 .h3ctcmp-range-clear {
-  appearance: none; border: 0; background: transparent; color: #c7d9f7;
-  cursor: pointer; padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 3px;
+  appearance: none; border: 0; background: transparent; color: var(--h3c-accent-text);
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer; padding: 0; font-size: 13px; line-height: 1; border-radius: 3px;
 }
-.h3ctcmp-range-clear:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.h3ctcmp-range-clear:hover { background: var(--h3c-surface-hover); color: var(--h3c-text-on-accent); }
 
 @media (max-width: 820px) {
   .h3ctcmp-selectors { grid-template-columns: minmax(0, 1fr); }
@@ -890,6 +900,7 @@ export class TakeCompareModal {
 
   _build() {
     const dialog = this.dialog = el('dialog', 'h3c-dialog h3ctcmp-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     this._focusManager = createModalFocusManager({
       container: () => this.dialog,
       initialFocus: () => this.playBtn,
@@ -911,7 +922,7 @@ export class TakeCompareModal {
     for (const [modeId, label, tip] of [
       ['side', 'Side-by-Side', 'Side-by-Side 2-up view (1)'],
       ['wipe', 'Split-Wipe', 'Interactive vertical Split-Wipe curtain (2)'],
-      ['flip', 'Rapid Flip', 'Full-frame Rapid A/B Flip — press Tab to toggle A/B (3)'],
+      ['flip', 'Rapid Flip', 'Full-frame Rapid A/B Flip — press F to toggle A/B (3)'],
     ]) {
       const btn = el('button', 'h3ctcmp-btn', label);
       btn.type = 'button';
@@ -1034,9 +1045,9 @@ export class TakeCompareModal {
     this.wipeRange.setAttribute('aria-label', 'Split-wipe position');
     this.wipeRange.addEventListener('input', () => this.setWipe(Number(this.wipeRange.value)));
 
-    this.flipToggleBtn = el('button', 'h3ctcmp-btn h3ctcmp-flip-btn', 'Flip A ↔ B (Tab)');
+    this.flipToggleBtn = el('button', 'h3ctcmp-btn h3ctcmp-flip-btn', 'Flip A ↔ B (F)');
     this.flipToggleBtn.type = 'button';
-    this.flipToggleBtn.title = 'Rapidly flip between Take A and Take B (Tab)';
+    this.flipToggleBtn.title = 'Rapidly flip between Take A and Take B (F)';
     this.flipToggleBtn.addEventListener('click', () => this.flipAB());
     this.overlayBar.append(this.wipeRangeLabel, this.wipeRange, this.flipToggleBtn);
 
@@ -1899,17 +1910,32 @@ export class TakeCompareModal {
     this._syncUI();
   }
 
+  _shortcutMode() {
+    const studioRoot = this.section?.root?.closest?.('.h3cx-studio')
+      ?? this.editor?.root?.closest?.('.h3cx-studio')
+      ?? (typeof document !== 'undefined' ? document.querySelector?.('.h3cx-studio') : null);
+    if (studioRoot?.dataset?.shortcutMode) {
+      return normalizeShortcutMode(studioRoot.dataset.shortcutMode);
+    }
+    if (typeof this.editor?.host?.shortcutMode === 'function') {
+      return normalizeShortcutMode(this.editor.host.shortcutMode());
+    }
+    return loadShortcutPrefs().mode;
+  }
+
   _onKeydown(event, {fromDocument = false} = {}) {
+    // NEVER hijack Tab — allow native / createModalFocusManager Tab focus navigation (WCAG 2.1.1 / 2.1.2).
+    if (event.key === 'Tab') return;
+
     if (fromDocument) event.stopImmediatePropagation?.();
     event.stopPropagation?.();
 
     const tag = String(event.target?.tagName ?? '').toUpperCase();
     const inputType = String(event.target?.type ?? '').toLowerCase();
-    const inText = tag === 'TEXTAREA' || (tag === 'INPUT' && inputType !== 'range' && inputType !== 'button' && inputType !== 'checkbox');
-    const inSelect = tag === 'SELECT';
     const inRange = tag === 'INPUT' && inputType === 'range';
+    const inSelect = tag === 'SELECT';
+    const inEditable = !inRange && isEditableTarget(event.target);
     const isSliderHandle = event.target === this.curtainHandle;
-    const lower = String(event.key ?? '').toLowerCase();
 
     if (event.key === 'Escape') {
       event.preventDefault?.();
@@ -1917,68 +1943,82 @@ export class TakeCompareModal {
       else this.close();
       return;
     }
-    if (inText) return;
+    if (inEditable) return;
 
-    // Rapid A/B Flip via Tab
-    if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !inSelect) {
-      event.preventDefault?.();
-      this.flipAB();
-      return;
-    }
-
-    // Play / Pause via Space
+    // Play / Pause via Space (non-character shortcut: active in all shortcut modes)
     if ((event.key === ' ' || event.code === 'Space') && !event.ctrlKey && !event.altKey && !event.metaKey && !inSelect) {
       event.preventDefault?.();
       this.togglePlay();
       return;
     }
 
-    // Clear range via Alt+X
-    if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
+    // Clear range via Alt+X (modifier shortcut: active in all shortcut modes)
+    if (matchesAltShortcut(event, 'x', 'KeyX')) {
       event.preventDefault?.();
       this.clearRange();
       return;
     }
 
-    if (event.ctrlKey || event.metaKey || event.altKey || inSelect) return;
+    // Non-character Arrow stepping (active in all shortcut modes outside sliders/selects)
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && !inSelect && !inRange && !isSliderHandle) {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault?.();
+        this.stepFrames(event.shiftKey ? -17 : -1);
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault?.();
+        this.stepFrames(event.shiftKey ? 17 : 1);
+        return;
+      }
+    }
 
-    if (event.key === ',' || (!inRange && !isSliderHandle && event.key === 'ArrowLeft' && !event.shiftKey)) {
+    if (inSelect) return;
+
+    // Character shortcuts respect WCAG 2.2 SC 2.1.4 shortcutMode ('single' | 'modifier' | 'off')
+    const mode = this._shortcutMode();
+    if (mode === 'off') return;
+
+    if (matchesCharacterShortcut(event, {key: 'f', code: 'KeyF', allowShiftInSingle: false}, mode)) {
+      event.preventDefault?.();
+      this.flipAB();
+    } else if (matchesCharacterShortcut(event, {key: ',', altKeyChar: '<', code: 'Comma', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.stepFrames(-1);
-    } else if (event.key === '.' || (!inRange && !isSliderHandle && event.key === 'ArrowRight' && !event.shiftKey)) {
+    } else if (matchesCharacterShortcut(event, {key: '.', altKeyChar: '>', code: 'Period', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.stepFrames(1);
-    } else if (event.key === '<' || (!inRange && !isSliderHandle && event.key === 'ArrowLeft' && event.shiftKey)) {
+    } else if (matchesCharacterShortcut(event, {key: '<', altKeyChar: ',', code: 'Comma', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true}, mode)) {
       event.preventDefault?.();
       this.stepFrames(-17);
-    } else if (event.key === '>' || (!inRange && !isSliderHandle && event.key === 'ArrowRight' && event.shiftKey)) {
+    } else if (matchesCharacterShortcut(event, {key: '>', altKeyChar: '.', code: 'Period', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true}, mode)) {
       event.preventDefault?.();
       this.stepFrames(17);
-    } else if (event.key === '1') {
+    } else if (matchesCharacterShortcut(event, {key: '1', code: 'Digit1', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.setMode('side');
-    } else if (event.key === '2') {
+    } else if (matchesCharacterShortcut(event, {key: '2', code: 'Digit2', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.setMode('wipe');
-    } else if (event.key === '3') {
+    } else if (matchesCharacterShortcut(event, {key: '3', code: 'Digit3', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.setMode('flip');
-    } else if (lower === 's') {
+    } else if (matchesCharacterShortcut(event, {key: 's', code: 'KeyS', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.swapAB();
-    } else if (lower === 'l') {
+    } else if (matchesCharacterShortcut(event, {key: 'l', code: 'KeyL', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.toggleLoop();
-    } else if (lower === 'p') {
+    } else if (matchesCharacterShortcut(event, {key: 'p', code: 'KeyP', allowShiftInSingle: false, modifierKey: 'a', modifierCode: 'KeyA'}, mode)) {
       event.preventDefault?.();
       this.toggleLeadIn();
-    } else if (lower === 'm') {
+    } else if (matchesCharacterShortcut(event, {key: 'm', code: 'KeyM', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.setAudioMode(this.audioMode === 'mute' ? 'a' : 'mute');
-    } else if (lower === 'i') {
+    } else if (matchesCharacterShortcut(event, {key: 'i', code: 'KeyI', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.markIn();
-    } else if (lower === 'o') {
+    } else if (matchesCharacterShortcut(event, {key: 'o', code: 'KeyO', allowShiftInSingle: false}, mode)) {
       event.preventDefault?.();
       this.markOut();
     }
@@ -2091,7 +2131,8 @@ export class TakeCompareModal {
       this.wipeRangeLabel.hidden = true;
       this.wipeRange.hidden = true;
       this.flipToggleBtn.hidden = false;
-      setText(this.flipToggleBtn, `Showing ${this.flipSide.toUpperCase()} · Flip (Tab)`);
+      const flipHint = this._shortcutMode() === 'modifier' ? 'Alt+Shift+F' : this._shortcutMode() === 'off' ? '' : 'F';
+      setText(this.flipToggleBtn, flipHint ? `Showing ${this.flipSide.toUpperCase()} · Flip (${flipHint})` : `Showing ${this.flipSide.toUpperCase()} · Flip`);
     }
 
     // Lead-in overlays & corner badges
@@ -2111,16 +2152,17 @@ export class TakeCompareModal {
       setText(this.leadTagB, tagText);
     }
 
+    const flipCornerHint = this._shortcutMode() === 'modifier' ? ' (Alt+Shift+F to flip)' : this._shortcutMode() === 'off' ? '' : ' (F to flip)';
     setText(
       this.cornerA,
       this.mode === 'flip'
-        ? `A · ${this.takeA ? describeCandidate(this.takeA) : ''} (Tab to flip)`
+        ? `A · ${this.takeA ? describeCandidate(this.takeA) : ''}${flipCornerHint}`
         : `A · ${this.takeA ? describeCandidate(this.takeA) : ''}`,
     );
     setText(
       this.cornerB,
       this.mode === 'flip'
-        ? `B · ${this.takeB ? describeCandidate(this.takeB) : ''} (Tab to flip)`
+        ? `B · ${this.takeB ? describeCandidate(this.takeB) : ''}${flipCornerHint}`
         : `B · ${this.takeB ? describeCandidate(this.takeB) : ''}`,
     );
 

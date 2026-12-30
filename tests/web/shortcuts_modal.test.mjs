@@ -658,13 +658,18 @@ test('ShortcutsModal (? / Ctrl+/ / Cmd+/ / header button): capture-phase Escape 
     },
   });
 
-  // 1) Header Command Palette trigger button is mounted in `studio.bar` outside `studio.projectActions`
-  assert.ok(studio.commandPaletteButton, 'Studio header exposes command palette button');
-  assert.equal(studio.commandPaletteButton.parentNode, studio.bar);
-  assert.equal(studio.projectActions.contains(studio.commandPaletteButton), false);
-  studio.commandPaletteButton.click();
+  // 1) Unified Shortcuts & Command Palette trigger is the single `?` button in `projectActions` (no duplicate ⌘/ button!)
+  assert.equal(studio.commandPaletteButton, undefined, 'Studio top bar omits duplicate commandPaletteButton');
+  assert.equal(studio.exportNleButton, undefined, 'Studio top bar omits duplicate exportNleButton');
+  assert.ok(studio.shortcutsButton, 'Studio exposes single ? shortcutsButton');
+  assert.equal(studio.projectActions.contains(studio.shortcutsButton), true);
+  studio.shortcutsButton.click();
   assert.equal(studio.shortcutsModal.isOpen, true);
   assert.equal(document.activeElement, studio.shortcutsModal.searchInput);
+  assert.notEqual(studio.shortcutsModal.bodyEl.getAttribute('role'), 'listbox', 'Body avoids invalid aria-required-children listbox role');
+  assert.equal(studio.shortcutsModal.searchInput.type, 'text', 'Uses type="text" with conditional clear button instead of native search ×');
+  assert.ok(studio.shortcutsModal.diagnosticsButton, 'Unified dialog preserves #529 Diagnostics Bundle button');
+  assert.ok(studio.shortcutsModal.modeGroup, 'Unified dialog preserves WCAG 2.1.4 Shortcut Mode radio group');
 
   // All 4 required NLE categories render in exact order
   const headings = findAll(studio.shortcutsModal.bodyEl, (n) => n.classList?.contains('h3c-sc-group-title'));
@@ -914,16 +919,18 @@ test('Inserted bridge seam loop, exported full_video MP4 seam loop fallback, and
   editor.destroy();
 });
 
-test('Studio mobile -> desktop resize preserves commandPaletteButton at the far right end of top bar', async () => {
+test('Studio mobile -> desktop resize preserves canonical [..., projectActions, paneToggles] top bar ordering', async () => {
   const doc = {
     version: 1,
     boxes: [{ id: 'a', frames: 73, cut: true, prompt: 'Clip A.', seed: 1 }],
   };
   const { studio, editor } = await makeStudioHarness(doc);
 
-  // Initial desktop order: [..., projectActions, exportNleButton, commandPaletteButton]
-  assert.equal(studio.bar.children.at(-1), studio.commandPaletteButton);
-  assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
+  // Initial desktop order: [..., projectActions, paneToggles] (no duplicate exportNleButton / commandPaletteButton!)
+  assert.equal(studio.exportNleButton, undefined);
+  assert.equal(studio.commandPaletteButton, undefined);
+  assert.equal(studio.bar.children.at(-1), studio.paneToggles);
+  assert.equal(studio.bar.children.at(-2), studio.projectActions);
 
   // Switch to mobile (`projectActions` moves into `mobileMore`), then back to desktop (`bar`)
   studio.mobileMedia.matches = true;
@@ -933,8 +940,81 @@ test('Studio mobile -> desktop resize preserves commandPaletteButton at the far 
   studio.mobileMedia.matches = false;
   studio.renderMobile();
   assert.equal(studio.projectActions.parentNode, studio.bar);
-  assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
-  assert.equal(studio.bar.children.at(-1), studio.commandPaletteButton, 'command palette button remains at far right after mobile->desktop resize');
+  assert.equal(studio.bar.children.at(-2), studio.projectActions);
+  assert.equal(studio.bar.children.at(-1), studio.paneToggles, 'paneToggles remains at far right after mobile->desktop resize');
+
+  studio.giveBack();
+  editor.destroy();
+});
+
+test('WCAG 2.2 SC 2.1.4: shortcutMode off/modifier gates ALL RC.1 character hotkeys (, . < > [ ] P F Shift+F D) while keeping Alt+Arrows, Home/End, Ctrl+/ active', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip 1.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip 2.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4' }, frames: 72, fps: 24 } },
+      ],
+    },
+  });
+
+  studio.setView('full');
+  studio.seekTimeline(48);
+  editor.select(1);
+
+  // Off mode disables ALL single-char RC.1 hotkeys (including D clip-disable & P seam loop!)
+  studio.setShortcutMode('off', { announce: false });
+  for (const [k, extra] of [
+    ['.', { code: 'Period' }],
+    [',', { code: 'Comma' }],
+    ['>', { shiftKey: true, code: 'Period' }],
+    ['<', { shiftKey: true, code: 'Comma' }],
+    ['[', { code: 'BracketLeft' }],
+    [']', { code: 'BracketRight' }],
+    ['p', { code: 'KeyP' }],
+    ['d', { code: 'KeyD' }],
+  ]) {
+    const ev = makeKeyEvent(k, studio.root, extra);
+    studio.key(ev);
+    assert.equal(ev.defaultPrevented, false, `Key ${k} must be disabled in shortcutMode="off"`);
+  }
+  assert.equal(studio.currentPlayheadFrame(), 48, 'Playhead unchanged when character keys are off');
+  assert.equal(Boolean(editor.state.boxes[1].disabled), false, 'D must not disable clip when shortcutMode="off"');
+
+  // Modifier keys (Alt+ArrowLeft, Home, End, Ctrl+/) stay active in Off mode!
+  studio.key(makeKeyEvent('Home', studio.root));
+  assert.equal(studio.currentPlayheadFrame(), 0, 'Home stays active in Off mode');
+  studio.key(makeKeyEvent('ArrowRight', studio.root, { altKey: true }));
+  assert.equal(studio.currentPlayheadFrame(), 72, 'Alt+ArrowRight stays active in Off mode');
+  studio.key(makeKeyEvent('/', studio.root, { ctrlKey: true, code: 'Slash' }));
+  assert.equal(studio.shortcutsModal.isOpen, true, 'Ctrl+/ stays active in Off mode');
+  studio.shortcutsModal.close();
+
+  // Require Alt+Shift mode blocks bare single keys and accepts Alt+Shift+A for seam loop (no collision with Alt+Shift+P prevMarker!)
+  studio.setShortcutMode('modifier', { announce: false });
+  const bareP = makeKeyEvent('p', studio.root, { code: 'KeyP' });
+  studio.key(bareP);
+  assert.equal(bareP.defaultPrevented, false, 'Bare P blocked in modifier mode');
+
+  const altShiftA = makeKeyEvent('A', studio.root, { altKey: true, shiftKey: true, code: 'KeyA' });
+  studio.key(altShiftA);
+  assert.equal(altShiftA.defaultPrevented, true, 'Alt+Shift+A auditions incoming seam loop in modifier mode');
+  assert.deepEqual(studio.sequencePlayer?._region, { start: 1.5, end: 4.5, loop: true });
+
+  const bareD = makeKeyEvent('d', studio.root, { code: 'KeyD' });
+  studio.key(bareD);
+  assert.equal(bareD.defaultPrevented, false, 'Bare D blocked in modifier mode');
+  const altShiftD = makeKeyEvent('D', studio.root, { altKey: true, shiftKey: true, code: 'KeyD' });
+  studio.key(altShiftD);
+  assert.equal(altShiftD.defaultPrevented, true, 'Alt+Shift+D toggles clip disable in modifier mode');
+  assert.equal(editor.state.boxes[1].disabled, true);
 
   studio.giveBack();
   editor.destroy();

@@ -1,9 +1,18 @@
 // Pro NLE Match-Frame & 1-Click Playhead Continuity Frame Capture ("Grab to Pictures / Cast / Next Clip Guide / Fix Frame").
 // Zero ComfyUI imports: pure DOM + timeline/tracks/shot-preview helpers so it runs cleanly in both browsers and Node tests.
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {
+  formatShortcutHint,
+  isEditableTarget,
+  loadShortcutPrefs,
+  matchesCharacterShortcut,
+  normalizeShortcutMode,
+} from './h3c_shortcuts.mjs?v=170573f7fdcc';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=7a3433787f54';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=6ed2d5259f9d';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=f9af243c91ff';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=191b49ccd9d9';
 import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=e4672b5b3b3c';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -14,98 +23,100 @@ const FPS = model.FPS || 24;
 
 const CSS = `
 .h3cfc-popover {
-  position: fixed; z-index: 2200; width: min(352px, calc(100vw - 16px));
-  max-height: min(540px, calc(100vh - 16px)); overflow-y: auto;
+  position: fixed; z-index: 40; width: min(352px, calc(100vw - 16px));
+  max-height: min(560px, calc(100vh - 16px)); overflow-y: auto;
   display: flex; flex-direction: column; gap: 8px; padding: 10px;
-  background: #1a1d24; color: #dfe3ea; border: 1px solid #3c4556; border-radius: 8px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  background: var(--h3c-surface); color: var(--h3c-text); border: 1px solid var(--h3c-border-strong); border-radius: 8px;
+  box-shadow: var(--h3c-shadow-popover);
   font: 12px/1.4 system-ui, -apple-system, sans-serif; box-sizing: border-box;
 }
 .h3cfc-popover * { box-sizing: border-box; }
 .h3cfc-popover[hidden], .h3cfc-popover [hidden] { display: none !important; }
 .h3cfc-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding-bottom: 6px; border-bottom: 1px solid #2c313c;
+  padding-bottom: 6px; border-bottom: 1px solid var(--h3c-border);
 }
 .h3cfc-title {
   display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; font-weight: 600; color: #e8eef8; min-width: 0;
+  font-size: 12px; font-weight: 600; color: var(--h3c-text-strong); min-width: 0;
 }
-.h3cfc-title svg { width: 15px; height: 15px; color: #8fbcff; flex: 0 0 15px; }
+.h3cfc-title svg { width: 15px; height: 15px; color: var(--h3c-focus-color); flex: 0 0 15px; }
 .h3cfc-close {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0;
+  width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0;
   border: 1px solid transparent; border-radius: 5px; background: transparent;
-  color: #9ea7b8; cursor: pointer;
+  color: var(--h3c-text-muted); cursor: pointer;
 }
-.h3cfc-close:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.h3cfc-close:hover:not(:disabled) { background: var(--h3b-hover); color: var(--h3c-text-strong); }
 .h3cfc-close svg { width: 14px; height: 14px; }
 .h3cfc-target {
   display: flex; flex-direction: column; gap: 2px; padding: 6px 8px;
-  border-radius: 6px; background: #12151b; border: 1px solid #2a303c;
+  border-radius: var(--h3c-control-radius); background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border);
 }
 .h3cfc-target-main {
-  font-weight: 600; color: #d6e5ff; font-variant-numeric: tabular-nums;
+  font-weight: 600; color: var(--h3c-accent-text); font-variant-numeric: tabular-nums;
 }
 .h3cfc-target-sub {
-  font-size: 11px; color: #9aa3b2; font-variant-numeric: tabular-nums;
+  font-size: 11px; color: var(--h3c-text-muted); font-variant-numeric: tabular-nums;
 }
 .h3cfc-group {
   display: flex; flex-direction: column; gap: 5px;
 }
 .h3cfc-group + .h3cfc-group {
-  padding-top: 7px; border-top: 1px solid #282d38;
+  padding-top: 7px; border-top: 1px solid var(--h3c-border);
 }
 .h3cfc-label {
-  font-size: 11px; font-weight: 600; color: #9fb0c9; letter-spacing: 0.01em;
+  font-size: 11px; font-weight: 600; color: var(--h3c-text-muted); letter-spacing: 0.01em;
 }
 .h3cfc-btn {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   width: 100%; min-height: 30px; padding: 5px 9px;
-  border: 1px solid #353d4c; border-radius: 6px; background: #232833;
-  color: #e4eaf4; font: 500 12px/1.3 system-ui, sans-serif; text-align: left; cursor: pointer;
+  border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius); background: var(--h3b-bg);
+  color: var(--h3b-text); font: 500 12px/1.3 system-ui, sans-serif; text-align: left; cursor: pointer;
   transition: background-color 0.12s, border-color 0.12s;
 }
-.h3cfc-btn:hover:not(:disabled) { background: #2c3342; border-color: #5578b4; color: #fff; }
+.h3cfc-btn:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3b-hover-line); color: var(--h3c-text-strong); }
 .h3cfc-btn:focus-visible, .h3cfc-select:focus-visible, .h3cfc-close:focus-visible {
-  outline: 2px solid #8fbcff; outline-offset: 1px;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset);
 }
 .h3cfc-btn:disabled { opacity: 0.45; cursor: default; }
 .h3cfc-btn-primary {
-  background: #2b4778; border-color: #4d78c2; color: #f2f6ff;
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent);
 }
-.h3cfc-btn-primary:hover:not(:disabled) { background: #365994; border-color: #6c96df; }
+.h3cfc-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line); }
 .h3cfc-btn-left {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0;
 }
-.h3cfc-btn-left svg { width: 15px; height: 15px; flex: 0 0 15px; color: #9dbef1; }
+.h3cfc-btn-left svg { width: 15px; height: 15px; flex: 0 0 15px; color: var(--h3c-accent-muted); }
 .h3cfc-kbd {
   flex: 0 0 auto; padding: 1px 5px; border-radius: 4px;
-  background: #14171f; border: 1px solid #313846; color: #aab4c4;
-  font: 500 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border-strong); color: var(--h3c-text-muted);
+  font: 500 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .h3cfc-row {
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
 .h3cfc-select {
   flex: 1 1 0; min-width: 0; min-height: 28px; padding: 3px 6px;
-  border: 1px solid #353d4c; border-radius: 5px; background: #13161d;
-  color: #dfe3ea; font: 12px/1.3 system-ui, sans-serif;
+  border: 1px solid var(--h3c-border-control); border-radius: 5px; background: var(--h3c-surface-recessed);
+  color: var(--h3c-text); font: 12px/1.3 system-ui, sans-serif; color-scheme: dark;
 }
 .h3cfc-status {
-  margin: 0; padding: 6px 8px; border-radius: 6px;
-  background: #192922; border: 1px solid #335f4a; color: #a8e5c3;
+  margin: 0; padding: 6px 8px; border-radius: var(--h3c-control-radius);
+  background: var(--h3c-success-surface); border: 1px solid var(--h3c-success-border); color: var(--h3c-success-text);
   font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere;
 }
 .h3cfc-status.is-busy {
-  background: #1b2434; border-color: #426191; color: #cfe0fb;
+  background: var(--h3c-accent-surface); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
 }
 .h3cfc-status.is-error {
-  background: #2e1b1e; border-color: #7c3b42; color: #ffb8b3;
+  background: var(--h3c-danger-surface); border-color: var(--h3c-danger-surface-border); color: var(--h3c-danger-text);
 }
 `;
 
 export function injectFrameCaptureStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -1646,6 +1657,32 @@ export class FrameCaptureController {
     this._selectedCastMode = 'look_next';
     this._selectedGuideDest = 'next_first';
     this._cleanupListeners = null;
+    this._focusManager = null;
+    this.onGrabFrame = null;
+    this.onSlotSaved = null;
+    this.canGrabFrame = null;
+    this.getShortcutMode = null;
+  }
+
+  configure({ onGrabFrame, onSlotSaved, canGrabFrame, getShortcutMode } = {}) {
+    if (onGrabFrame !== undefined) this.onGrabFrame = onGrabFrame;
+    if (onSlotSaved !== undefined) this.onSlotSaved = onSlotSaved;
+    if (canGrabFrame !== undefined) this.canGrabFrame = canGrabFrame;
+    if (getShortcutMode !== undefined) this.getShortcutMode = getShortcutMode;
+  }
+
+  _shortcutMode(studioRoot = null) {
+    if (typeof this.getShortcutMode === 'function') {
+      return normalizeShortcutMode(this.getShortcutMode());
+    }
+    const root = studioRoot ?? findAncestorByClass(this.contextNode(), 'h3cx-studio');
+    if (root?.dataset?.shortcutMode) {
+      return normalizeShortcutMode(root.dataset.shortcutMode);
+    }
+    if (this.transport?.shortcutMode) {
+      return normalizeShortcutMode(this.transport.shortcutMode);
+    }
+    return loadShortcutPrefs().mode;
   }
 
   get isOpen() {
@@ -1681,10 +1718,12 @@ export class FrameCaptureController {
 
     studioRoot.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      if (String(event.key ?? '').toLowerCase() !== 'f') return;
+      const mode = this._shortcutMode(studioRoot);
+      const isMatch = matchesCharacterShortcut(event, 'matchFrame', mode);
+      const isCapture = !isMatch && matchesCharacterShortcut(event, 'frameCapture', mode);
+      if (!isMatch && !isCapture) return;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      if (isEditableNode(event.target) || isEditableNode(activeEl)) return;
+      if (isEditableTarget(event.target) || isEditableTarget(activeEl)) return;
       const openDialog = findDescendant(studioRoot, (n) => n.tagName === 'DIALOG' && Boolean(n.open));
       if (openDialog) return;
       const focusView = findDescendant(studioRoot, (n) => n.classList?.contains?.('h3cx-focus') && !n.hidden);
@@ -1693,16 +1732,20 @@ export class FrameCaptureController {
       const editor = resolveEditorFromNode(studioRoot);
       if (!editor?.state?.boxes?.length) return;
 
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      if (event.shiftKey) {
+      if (isMatch) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
         const { match } = resolveLivePlayheadMatch(editor, studioRoot, { fps: this.fps });
         if (match && match.kind !== 'gap') {
           executeMatchFrame(editor, match, { eventTarget: this.transport?.root ?? studioRoot, fps: this.fps });
         }
         return;
       }
+
       const btn = findDescendant(studioRoot, (n) => n.dataset?.actionId === 'frame-capture') ?? anchor;
+      if (btn && btn.disabled) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
       this.toggle(btn);
     });
   }
@@ -1737,7 +1780,9 @@ export class FrameCaptureController {
     }
 
     const pop = this.popover = el('div', 'h3cfc-popover');
+    pop.setAttribute('data-h3c-surface', '');
     pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-modal', 'true');
     pop.setAttribute('aria-label', 'Match Frame and Playhead Capture');
     pop.tabIndex = -1;
 
@@ -1750,6 +1795,13 @@ export class FrameCaptureController {
     this._installGlobalIsolation(studioRoot);
 
     const firstBtn = findDescendant(pop, (n) => n.tagName === 'BUTTON' && !n.disabled && !n.classList?.contains?.('h3cfc-close'));
+    this._focusManager = createModalFocusManager({
+      container: () => this.popover,
+      initialFocus: () => firstBtn ?? this.popover,
+      fallbackFocus: () => this.trigger,
+      restoreFocus: false,
+    });
+    this._focusManager.activate({ previousFocus: this.trigger, initialFocus: firstBtn ?? pop, focus: false });
     (firstBtn ?? pop).focus?.({ preventScroll: true });
     return pop;
   }
@@ -1757,6 +1809,8 @@ export class FrameCaptureController {
   close({ restoreFocus = false } = {}) {
     this._cleanupListeners?.();
     this._cleanupListeners = null;
+    this._focusManager?.deactivate({ restoreFocus: false });
+    this._focusManager = null;
     const prevTrigger = this.trigger;
     const pop = this.popover;
     this.popover = null;
@@ -2000,6 +2054,9 @@ export class FrameCaptureController {
     };
 
     // Group 1: NLE Match Frame
+    const shortcutMode = this._shortcutMode();
+    const matchKbd = formatShortcutHint('matchFrame', shortcutMode);
+    const grabKbd = formatShortcutHint('grabFrame', shortcutMode);
     const matchGroup = el('div', 'h3cfc-group');
     const matchLabel = match?.kind === 'bridge'
       ? `Match Frame → Bridge before Clip ${match.clipNumber} (f${match.sourceFrame})`
@@ -2012,7 +2069,7 @@ export class FrameCaptureController {
       actionId: 'match-frame',
       iconName: 'viewer',
       text: matchLabel,
-      kbd: 'Shift+F',
+      kbd: matchKbd,
       primary: true,
       disabled: !editor || !match || match.kind === 'gap' || this.busy,
       title: 'Switch viewer directly to the underlying Clip, Bridge, or Patch at its exact local source frame',
@@ -2022,26 +2079,49 @@ export class FrameCaptureController {
       },
     }));
 
-    // Group 2: Project Pictures + Surgical Fix Frame Patch
+    // Group 2: Download PNG, Save to Slots (@image17+) & Surgical Fix Frame Patch
     const quickGroup = el('div', 'h3cfc-group');
-    quickGroup.append(el('span', 'h3cfc-label', '1-Click Continuity & Retouch'));
+    quickGroup.append(el('span', 'h3cfc-label', 'Capture & Retouch'));
 
     const unrenderedHint = captureTarget && !clipRendered
       ? `Render Clip ${captureTarget.clipNumber} first before extracting frames.`
       : readOnly ? 'Timeline is read-only.' : '';
+    const canDownloadPng = typeof this.onGrabFrame === 'function'
+      ? Boolean((typeof this.canGrabFrame === 'function' ? this.canGrabFrame() : clipRendered) && !this.busy)
+      : false;
+
+    if (typeof this.onGrabFrame === 'function') {
+      quickGroup.append(
+        makeActionBtn({
+          actionId: 'download-png',
+          iconName: 'download',
+          text: 'Download PNG',
+          kbd: grabKbd,
+          disabled: !canDownloadPng,
+          title: grabKbd
+            ? `Download the current frame as a PNG file (${grabKbd})`
+            : 'Download the current frame as a PNG file',
+          onClick: () => {
+            this.close({ restoreFocus: false });
+            this.onGrabFrame({ mode: 'download' });
+          },
+        }),
+      );
+    }
 
     quickGroup.append(
       makeActionBtn({
         actionId: 'grab-picture',
         iconName: 'refs',
         text: captureTarget
-          ? `Grab Frame to Project Pictures (Clip ${captureTarget.clipNumber} · f${captureTarget.frame})`
-          : 'Grab Frame to Project Pictures (@imageN)',
+          ? `Save to Slots (Clip ${captureTarget.clipNumber} · f${captureTarget.frame})`
+          : 'Save to Slots (@image17+)',
         disabled: !canMutateCapture,
-        title: unrenderedHint || 'Extract exact PNG at playhead and add to Project Pictures (@image17+)',
-        onClick: () => this._runAction('Extracting frame to Project Pictures…', async () => {
+        title: unrenderedHint || 'Extract exact PNG at playhead and save to Slots (@image17+)',
+        onClick: () => this._runAction('Saving frame to Slots…', async () => {
           const res = await grabFrameToPictures(editor, match, { fetchImpl: this.fetchImpl });
-          this._setStatus('ok', `Added @${res.slot} (${res.title}) to Project Pictures.`);
+          this.onSlotSaved?.(editor, res.slot);
+          this._setStatus('ok', `Saved @${res.slot} (${res.title}) to Slots.`);
           return res;
         }),
       }),

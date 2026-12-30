@@ -1,7 +1,7 @@
 // Multi-scene visual continuity contact sheet, pinned scene-root drift comparison rail,
 // and self-contained printable HTML/PDF storyboard & continuity audit report.
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
@@ -40,16 +40,15 @@ const CSS = `
   width: min(1240px, calc(100vw - 28px)); max-width: calc(100vw - 28px);
   height: min(860px, calc(100dvh - 28px)); max-height: calc(100dvh - 28px);
   display: flex; flex-direction: column; overflow: hidden;
-  background: #14171f; color: #e3e8f2;
-  border: 1px solid #2e3545; border-radius: 10px;
+  background: var(--h3c-bg); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border); border-radius: var(--h3c-dialog-radius);
   font: 13px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.68);
-  z-index: 1750;
+  box-shadow: var(--h3c-dialog-shadow);
 }
 .h3ccs-dialog:modal { overscroll-behavior: contain; }
 .h3ccs-dialog::backdrop {
-  background: rgba(7, 9, 14, 0.76);
-  backdrop-filter: blur(2px);
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
   overscroll-behavior: contain;
 }
 .h3ccs-dialog * { box-sizing: border-box; }
@@ -57,85 +56,85 @@ const CSS = `
 
 .h3ccs-head {
   flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 14px 18px 12px; border-bottom: 1px solid #282f3d; background: #181c26;
+  padding: 14px 18px 12px; border-bottom: 1px solid var(--h3c-border); background: var(--h3c-surface-low);
 }
 .h3ccs-head-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.h3ccs-title { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.25; color: #eef2fa; }
-.h3ccs-subtitle { margin: 0; font-size: 12px; color: #9fa9bc; font-variant-numeric: tabular-nums; }
+.h3ccs-title { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.25; color: var(--h3c-text-strong); }
+.h3ccs-subtitle { margin: 0; font-size: 12px; color: var(--h3c-text-muted); font-variant-numeric: tabular-nums; }
 .h3ccs-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
 
 .h3ccs-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 30px; padding: 4px 11px;
-  border: 1px solid #394256; border-radius: 6px;
-  background: #222836; color: #e3e8f2;
+  border: 1px solid var(--h3b-line); border-radius: var(--h3c-control-radius);
+  background: var(--h3b-bg); color: var(--h3b-text);
   font: 500 12px/1.25 inherit; white-space: nowrap; cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.h3ccs-btn:hover:not(:disabled) { background: #2b3345; border-color: #546484; color: #fff; }
+.h3ccs-btn:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3b-hover-line); color: var(--h3c-text-on-accent); }
 .h3ccs-btn:disabled { opacity: 0.48; cursor: default; }
 .h3ccs-btn:focus-visible, .h3ccs-pill:focus-visible, .h3ccs-close:focus-visible {
-  outline: 2px solid #8fbcff; outline-offset: 1px;
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px);
 }
 .h3ccs-btn-primary {
-  background: #2b4f8c; border-color: #4c78c4; color: #f5f8ff;
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent);
 }
 .h3ccs-btn-primary:hover:not(:disabled) {
-  background: #355fa6; border-color: #6c97e0;
+  background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line);
 }
 .h3ccs-close {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 30px; min-height: 30px; padding: 0 8px;
-  border: 1px solid transparent; border-radius: 6px;
-  background: transparent; color: #a7b1c4; font-size: 18px; line-height: 1; cursor: pointer;
+  border: 1px solid transparent; border-radius: var(--h3c-control-radius);
+  background: transparent; color: var(--h3c-text-muted); font-size: 18px; line-height: 1; cursor: pointer;
 }
-.h3ccs-close:hover { background: #262d3c; color: #f0f4fc; }
+.h3ccs-close:hover { background: var(--h3c-surface-hover); color: var(--h3c-text-strong); }
 
 .h3ccs-toolbar {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px 14px;
-  flex-wrap: wrap; padding: 9px 18px; border-bottom: 1px solid #252b38; background: #161a23;
+  flex-wrap: wrap; padding: 9px 18px; border-bottom: 1px solid var(--h3c-border-subtle); background: var(--h3c-surface-low);
 }
 .h3ccs-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3ccs-pill {
   display: inline-flex; align-items: center; gap: 6px;
   min-height: 28px; padding: 3px 11px;
-  border: 1px solid #353e50; border-radius: 999px;
-  background: #1d222e; color: #c5cede;
+  border: 1px solid var(--h3b-line); border-radius: 999px;
+  background: var(--h3c-surface); color: var(--h3c-text);
   font: 500 12px/1.25 inherit; cursor: pointer; white-space: nowrap;
 }
-.h3ccs-pill:hover:not(:disabled) { border-color: #596987; color: #f3f7ff; }
+.h3ccs-pill:hover:not(:disabled) { border-color: var(--h3b-hover-line); color: var(--h3c-text-strong); }
 .h3ccs-pill[aria-pressed="true"] {
-  background: #253b61; border-color: #6ea5ff; color: #f4f8ff;
+  background: var(--h3b-pressed); border-color: var(--h3b-accent-line); color: var(--h3c-text-strong);
 }
 .h3ccs-pin-toggle[aria-pressed="true"] {
-  background: #2c3852; border-color: #7eb0ff; color: #f4f8ff;
-  box-shadow: inset 0 0 0 1px rgba(126, 176, 255, 0.25);
+  background: var(--h3b-pressed); border-color: var(--h3c-focus-color); color: var(--h3c-text-strong);
+  box-shadow: inset 0 0 0 1px var(--h3b-pressed-line);
 }
 .h3ccs-toolbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; }
-.h3ccs-counter { font-size: 12px; color: #9aa5b8; font-variant-numeric: tabular-nums; }
-.h3ccs-status { font-size: 12px; color: #9fc3ff; }
-.h3ccs-status.is-error { color: #ff948a; }
+.h3ccs-counter { font-size: 12px; color: var(--h3c-text-muted); font-variant-numeric: tabular-nums; }
+.h3ccs-status { font-size: 12px; color: var(--h3c-accent-muted); }
+.h3ccs-status.is-error { color: var(--h3c-danger-text); }
 
 .h3ccs-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 18px; padding: 16px 18px 20px;
 }
 .h3ccs-empty {
-  padding: 28px 20px; border: 1px dashed #323a4b; border-radius: 8px;
-  background: #181c25; color: #a4aec0; text-align: center; font-size: 13px;
+  padding: 28px 20px; border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
+  background: var(--h3c-surface-low); color: var(--h3c-text-muted); text-align: center; font-size: 13px;
 }
 
 .h3ccs-scene {
   display: flex; flex-direction: column; gap: 10px;
-  padding: 12px 14px 14px; border: 1px solid #283040; border-radius: 9px; background: #171b24;
+  padding: 12px 14px 14px; border: 1px solid var(--h3c-border); border-radius: 9px; background: var(--h3c-surface-low);
 }
 .h3ccs-scene-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap;
-  padding-bottom: 8px; border-bottom: 1px solid #252c3b;
+  padding-bottom: 8px; border-bottom: 1px solid var(--h3c-border-subtle);
 }
 .h3ccs-scene-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.h3ccs-scene-title { margin: 0; font-size: 14px; font-weight: 650; color: #edf2fc; }
-.h3ccs-scene-meta { font-size: 12px; color: #98a3b8; font-variant-numeric: tabular-nums; }
+.h3ccs-scene-title { margin: 0; font-size: 14px; font-weight: 650; color: var(--h3c-text-strong); }
+.h3ccs-scene-meta { font-size: 12px; color: var(--h3c-text-muted); font-variant-numeric: tabular-nums; }
 
 .h3ccs-scene-layout { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .h3ccs-scene-layout.is-pinned {
@@ -144,57 +143,57 @@ const CSS = `
 .h3ccs-root-rail {
   position: sticky; top: 6px;
   display: flex; flex-direction: column; gap: 8px;
-  padding: 10px; border: 1px solid #3f5d91; border-radius: 8px;
-  background: #151d2c;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+  padding: 10px; border: 1px solid var(--h3b-pressed-line); border-radius: 8px;
+  background: var(--h3c-accent-surface);
+  box-shadow: var(--h3c-shadow-popover);
 }
 .h3ccs-root-rail-head {
   display: flex; flex-direction: column; gap: 2px;
-  padding-bottom: 6px; border-bottom: 1px solid #273650;
+  padding-bottom: 6px; border-bottom: 1px solid var(--h3c-border);
 }
 .h3ccs-root-rail-kicker {
-  font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #8ab6ff;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--h3c-accent-muted);
 }
-.h3ccs-root-rail-title { font-size: 12px; font-weight: 600; color: #ebf2ff; }
+.h3ccs-root-rail-title { font-size: 12px; font-weight: 600; color: var(--h3c-text-strong); }
 .h3ccs-root-rail-tc {
   font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color: #9fb0cc; font-variant-numeric: tabular-nums;
+  color: var(--h3c-text-muted); font-variant-numeric: tabular-nums;
 }
 .h3ccs-root-rail-frames { display: flex; flex-direction: column; gap: 7px; }
 
 .h3ccs-clip-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .h3ccs-card {
   display: flex; flex-direction: column; gap: 9px;
-  padding: 11px 12px; border: 1px solid #2b3242; border-radius: 8px; background: #1b202b;
+  padding: 11px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-card);
 }
-.h3ccs-card.is-selected { border-color: #5b8fe8; box-shadow: inset 0 0 0 1px rgba(91, 143, 232, 0.32); }
-.h3ccs-card.is-flagged { border-color: #a9544f; background: #1f1e28; }
+.h3ccs-card.is-selected { border-color: var(--h3c-state-active-border); box-shadow: inset 0 0 0 1px var(--h3b-pressed-line); }
+.h3ccs-card.is-flagged { border-color: var(--h3c-danger-surface-border); background: var(--h3c-surface); }
 .h3ccs-card-top {
   display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
 }
 .h3ccs-card-id { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
-.h3ccs-clip-num { font-size: 13px; font-weight: 700; color: #f0f4fc; }
+.h3ccs-clip-num { font-size: 13px; font-weight: 700; color: var(--h3c-text-strong); }
 .h3ccs-timecode {
   font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
-  padding: 2px 7px; border-radius: 4px; background: #12161f; border: 1px solid #293040; color: #c8d3e6;
+  padding: 2px 7px; border-radius: 4px; background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border); color: var(--h3c-text);
 }
 .h3ccs-card-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 
 .h3ccs-badge {
   display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 550; line-height: 1.35; white-space: nowrap;
-  border: 1px solid #3c465c; background: #232938; color: #d5deed;
+  border: 1px solid var(--h3c-border-strong); background: var(--h3c-surface-elevated); color: var(--h3c-text);
 }
-.h3ccs-badge-join-continue { border-color: #356958; background: rgba(46, 122, 94, 0.18); color: #9de4c7; }
-.h3ccs-badge-join-cut { border-color: #6a5b38; background: rgba(186, 146, 62, 0.16); color: #f4d68c; }
-.h3ccs-badge-join-bridge { border-color: #4a6298; background: rgba(84, 126, 209, 0.2); color: #b9d2ff; }
-.h3ccs-badge-join-new_scene { border-color: #6b4d8f; background: rgba(132, 90, 186, 0.2); color: #dbc4ff; }
-.h3ccs-badge-memory { border-color: #3b4c68; background: rgba(65, 92, 138, 0.18); color: #c5d6f2; }
-.h3ccs-badge-root { border-color: #4e79bf; background: rgba(78, 121, 191, 0.22); color: #cce0ff; }
-.h3ccs-badge-ok { border-color: #336650; background: rgba(48, 130, 94, 0.18); color: #9be3c0; }
-.h3ccs-badge-warn { border-color: #b47c34; background: rgba(204, 142, 52, 0.18); color: #f7d288; }
-.h3ccs-badge-danger { border-color: #b8534e; background: rgba(214, 84, 78, 0.2); color: #ffb5b0; }
+.h3ccs-badge-join-continue { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
+.h3ccs-badge-join-cut { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3ccs-badge-join-bridge { border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3ccs-badge-join-new_scene { border-color: var(--h3c-purple-border); background: var(--h3c-purple-surface); color: var(--h3c-purple-text); }
+.h3ccs-badge-memory { border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3ccs-badge-root { border-color: var(--h3b-accent-line); background: var(--h3b-pressed); color: var(--h3c-accent-text); }
+.h3ccs-badge-ok { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
+.h3ccs-badge-warn { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3ccs-badge-danger { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
 
 .h3ccs-frames-row {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: stretch;
@@ -204,10 +203,10 @@ const CSS = `
 }
 .h3ccs-drift-strip {
   display: flex; flex-direction: column; gap: 5px;
-  padding: 6px 7px; border: 1px dashed #44649c; border-radius: 6px; background: #141c2b;
+  padding: 6px 7px; border: 1px dashed var(--h3b-pressed-line); border-radius: var(--h3c-control-radius); background: var(--h3c-accent-surface);
 }
 .h3ccs-drift-strip-label {
-  font-size: 10px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: #8cb7ff;
+  font-size: 11px; font-weight: 650; letter-spacing: 0.03em; text-transform: uppercase; color: var(--h3c-accent-muted);
 }
 .h3ccs-drift-strip-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 
@@ -216,21 +215,21 @@ const CSS = `
 }
 .h3ccs-thumb-caption {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 11px; color: #9aa5b8;
+  font-size: 11px; color: var(--h3c-text-muted);
 }
 .h3ccs-thumb-stage {
   position: relative; width: 100%; aspect-ratio: 16 / 9;
-  border: 1px solid #2b3242; border-radius: 6px; overflow: hidden;
-  background: #0d1017; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius); overflow: hidden;
+  background: var(--h3c-media-backdrop); display: flex; align-items: center; justify-content: center;
 }
 .h3ccs-thumb-img {
-  display: block; width: 100%; height: 100%; object-fit: contain; background: #0d1017;
+  display: block; width: 100%; height: 100%; object-fit: contain; background: var(--h3c-media-backdrop);
 }
 .h3ccs-thumb-fallback {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
   width: 100%; height: 100%; padding: 8px; text-align: center;
-  color: #7d879b; font-size: 11px; background: repeating-linear-gradient(
-    -45deg, #11151e, #11151e 8px, #141924 8px, #141924 16px
+  color: var(--h3c-text-muted); font-size: 11px; background: repeating-linear-gradient(
+    -45deg, var(--h3c-surface-recessed), var(--h3c-surface-recessed) 8px, var(--h3c-surface-low) 8px, var(--h3c-surface-low) 16px
   );
 }
 
@@ -240,34 +239,80 @@ const CSS = `
 .h3ccs-cast-pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px 7px; border-radius: 5px;
-  border: 1px solid #39455b; background: #161b26; color: #d6e0f2; font-size: 11px;
+  border: 1px solid var(--h3c-border-strong); background: var(--h3c-surface-low); color: var(--h3c-text); font-size: 11px;
 }
-.h3ccs-cast-pill.is-place { border-color: #3d6bb8; background: #172236; color: #c7dcff; }
-.h3ccs-cast-empty { font-size: 11px; color: #7f899c; }
+.h3ccs-cast-pill.is-place { border-color: var(--h3b-accent); background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3ccs-cast-empty { font-size: 11px; color: var(--h3c-text-subtle); }
 
 .h3ccs-prompt {
   margin: 0; padding: 6px 8px; border-radius: 5px;
-  background: #141821; border: 1px solid #242b39;
-  color: #cfd7e6; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+  background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border-subtle);
+  color: var(--h3c-text); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
 }
-.h3ccs-prompt.is-empty { color: #7f899c; font-style: italic; }
+.h3ccs-prompt.is-empty { color: var(--h3c-text-subtle); font-style: italic; }
 
 .h3ccs-telemetry {
   display: flex; flex-direction: column; gap: 5px;
-  padding: 7px 9px; border-radius: 6px; background: #141821; border: 1px solid #252c3b;
+  padding: 7px 9px; border-radius: var(--h3c-control-radius); background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border-subtle);
 }
 .h3ccs-metrics { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; font-size: 11px; }
 .h3ccs-metric {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
-  padding: 1px 6px; border-radius: 4px; background: #1b202c; border: 1px solid #2d3547; color: #c3cde0;
+  padding: 1px 6px; border-radius: 4px; background: var(--h3c-surface); border: 1px solid var(--h3c-border); color: var(--h3c-text);
 }
-.h3ccs-metric.is-flagged { border-color: #b85c56; background: rgba(208, 86, 78, 0.16); color: #ffb7b2; }
+.h3ccs-metric.is-flagged { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
 .h3ccs-warnings {
   display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none;
-  font-size: 12px; color: #f4b79e;
+  font-size: 12px; color: var(--h3c-warning-text);
 }
 .h3ccs-warnings li { overflow-wrap: anywhere; }
+
+/* Identity Consistency Matrix section */
+.h3ccs-matrix-wrap {
+  display: flex; flex-direction: column; gap: 14px; min-width: 0;
+}
+.h3ccs-matrix-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-low);
+}
+.h3ccs-matrix-kpis {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px;
+}
+.h3ccs-matrix-kpi {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 10px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-card);
+}
+.h3ccs-matrix-kpi-lbl {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--h3c-text-muted);
+}
+.h3ccs-matrix-kpi-val {
+  font-size: 14px; font-weight: 650; color: var(--h3c-text-strong); font-variant-numeric: tabular-nums;
+}
+.h3ccs-matrix-kpi-val.is-warn { color: var(--h3c-warning-text); }
+.h3ccs-matrix-kpi-val.is-ok { color: var(--h3c-success-text); }
+.h3ccs-matrix-cluster {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 11px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-card);
+}
+.h3ccs-matrix-cluster.is-drifted { border-color: var(--h3c-warning-border); }
+.h3ccs-matrix-table-wrap { width: 100%; overflow-x: auto; }
+.h3ccs-matrix-table {
+  width: 100%; border-collapse: collapse; font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.h3ccs-matrix-table th, .h3ccs-matrix-table td {
+  padding: 5px 8px; border-bottom: 1px solid var(--h3c-border-subtle); text-align: left; white-space: nowrap;
+}
+.h3ccs-matrix-table th { color: var(--h3c-text-muted); font-weight: 600; background: var(--h3c-surface-low); }
+.h3ccs-matrix-table tr.is-onset td { background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3ccs-matrix-recs { display: flex; flex-direction: column; gap: 8px; }
+.h3ccs-matrix-rec {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 11px; border: 1px solid var(--h3b-pressed-line); border-radius: 8px; background: var(--h3c-accent-surface);
+}
+.h3ccs-matrix-rec-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 260px; }
+.h3ccs-matrix-rec-title { font-size: 12.5px; font-weight: 600; color: var(--h3c-text-strong); }
+.h3ccs-matrix-rec-meta { font-size: 11.5px; color: var(--h3c-text-muted); }
 
 @media (max-width: 820px) {
   .h3ccs-scene-layout.is-pinned { grid-template-columns: minmax(0, 1fr); }
@@ -501,7 +546,7 @@ function parseLumaFromWarnings(warnings) {
   return null;
 }
 
-function resolveClipThumb(state, index, kind, boxStatus, { context, connectedImages, trackIndex, viewUrl }) {
+function resolveClipThumb(state, index, kind, boxStatus, { context, connectedImages, trackIndex, viewUrl, isRendered = false }) {
   const thumbFile = kind === 'first' ? boxStatus?.first_thumb : boxStatus?.thumb;
   const suffix = kind === 'first' ? '_first.png' : '_last.png';
   if (thumbFile) {
@@ -558,10 +603,12 @@ function resolveClipThumb(state, index, kind, boxStatus, { context, connectedIma
   return {
     url: '',
     file: null,
-    kind: 'unrendered',
+    kind: isRendered ? 'missing_still' : 'unrendered',
     label: kind === 'first' ? `Incoming (${suffix})` : `Outgoing (${suffix})`,
-    badge: 'Unrendered',
-    fallbackText: kind === 'first' ? 'Unrendered incoming frame' : 'Unrendered outgoing frame',
+    badge: isRendered ? 'No still' : 'Unrendered',
+    fallbackText: isRendered
+      ? (kind === 'first' ? 'No extracted boundary still (incoming)' : 'No extracted boundary still (outgoing)')
+      : (kind === 'first' ? 'Unrendered incoming frame' : 'Unrendered outgoing frame'),
   };
 }
 
@@ -688,10 +735,10 @@ export function buildContinuitySheetModel(editorOrInput, options = {}) {
     );
 
     const incomingThumb = resolveClipThumb(state, index, 'first', boxStatus, {
-      context, connectedImages, trackIndex, viewUrl,
+      context, connectedImages, trackIndex, viewUrl, isRendered,
     });
     const outgoingThumb = resolveClipThumb(state, index, 'last', boxStatus, {
-      context, connectedImages, trackIndex, viewUrl,
+      context, connectedImages, trackIndex, viewUrl, isRendered,
     });
 
     const fresh = model.isFresh(state, index, trackIndex);
@@ -1448,14 +1495,19 @@ function buildThumbDom(thumb, altText, { compact = false } = {}) {
 }
 
 export class ContinuitySheetModal {
-  constructor(editor) {
+  constructor(editor, { fetchImpl = null } = {}) {
     this.editor = editor;
+    this.fetchImpl = fetchImpl;
     this.isOpen = false;
+    this.viewMode = 'sheet';
     this.filter = 'all';
     this.pinSceneRoot = false;
     this.exporting = false;
     this.opener = null;
     this.lastModel = null;
+    this.identityMatrix = null;
+    this.identityMatrixLoading = false;
+    this.identityMatrixError = '';
     this.dialog = null;
     this._captureTargets = [];
     this._focusManager = null;
@@ -1468,6 +1520,7 @@ export class ContinuitySheetModal {
     dialogSeq += 1;
     const titleId = `h3ccs-title-${dialogSeq}`;
     const dialog = el('dialog', 'h3c-dialog h3ccs-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.tabIndex = -1;
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', titleId);
@@ -1528,6 +1581,17 @@ export class ContinuitySheetModal {
     }
 
     const toolbarRight = el('div', 'h3ccs-toolbar-right');
+    this.matrixTabBtn = el('button', 'h3ccs-pill h3ccs-matrix-toggle', 'Identity Matrix');
+    this.matrixTabBtn.type = 'button';
+    this.matrixTabBtn.dataset.view = 'matrix';
+    this.matrixTabBtn.title = 'Inspect cast & location identity drift scores, CUSUM drift onset clips, and 1-click visual memory anchor pins';
+    this.matrixTabBtn.setAttribute('aria-pressed', String(this.viewMode === 'matrix'));
+    this.matrixTabBtn.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.setViewMode(this.viewMode === 'matrix' ? 'sheet' : 'matrix');
+    });
+
     this.pinBtn = el('button', 'h3ccs-pill h3ccs-pin-toggle', 'Pin Scene Root Anchor');
     this.pinBtn.type = 'button';
     this.pinBtn.title = 'Pin each scene chapter’s canonical Root Clip incoming/outgoing frames beside every downstream clip to spot long-chain drift';
@@ -1542,7 +1606,7 @@ export class ContinuitySheetModal {
     this.statusEl = el('span', 'h3ccs-status', '');
     this.statusEl.setAttribute('role', 'status');
     this.statusEl.hidden = true;
-    toolbarRight.append(this.pinBtn, this.counterEl, this.statusEl);
+    toolbarRight.append(this.matrixTabBtn, this.pinBtn, this.counterEl, this.statusEl);
     toolbar.append(filtersGroup, toolbarRight);
 
     this.bodyEl = el('div', 'h3ccs-body');
@@ -1657,10 +1721,117 @@ export class ContinuitySheetModal {
   setFilter(mode) {
     if (!FILTER_MODES.includes(mode)) return;
     this.filter = mode;
+    this.viewMode = 'sheet';
     for (const [key, btn] of this.filterButtons ?? []) {
       btn.setAttribute('aria-pressed', String(key === mode));
     }
+    if (this.matrixTabBtn) this.matrixTabBtn.setAttribute('aria-pressed', 'false');
     if (this.isOpen) this.render();
+  }
+
+  setViewMode(mode) {
+    const next = mode === 'matrix' ? 'matrix' : 'sheet';
+    this.viewMode = next;
+    if (this.matrixTabBtn) {
+      this.matrixTabBtn.setAttribute('aria-pressed', String(next === 'matrix'));
+      this.matrixTabBtn.classList.toggle('is-active', next === 'matrix');
+    }
+    for (const [key, btn] of this.filterButtons ?? []) {
+      btn.setAttribute('aria-pressed', String(next === 'sheet' && key === this.filter));
+    }
+    if (this.isOpen) this.render();
+    if (next === 'matrix' && !this.identityMatrix && !this.identityMatrixLoading) {
+      void this.loadIdentityMatrix();
+    }
+  }
+
+  async loadIdentityMatrix({ fetchImpl = null } = {}) {
+    const fetcher = fetchImpl ?? this.fetchImpl ?? globalThis.fetch;
+    const state = this.editor?.state ?? { boxes: [] };
+    const name = this.editor?.host?.project?.name ?? this.editor?.host?.name?.() ?? '';
+    this.identityMatrixLoading = true;
+    this.identityMatrixError = '';
+    if (this.isOpen && this.viewMode === 'matrix') this.render();
+
+    if (typeof fetcher !== 'function') {
+      this.identityMatrixLoading = false;
+      this.identityMatrix = null;
+      this.identityMatrixError = 'Identity consistency analysis requires a live Studio server connection.';
+      if (this.isOpen && this.viewMode === 'matrix') this.render();
+      return null;
+    }
+
+    try {
+      const resp = await fetcher('/h3c/timeline/identity-matrix', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          timeline: state,
+          name: String(name || ''),
+          include_recommendations: true,
+        }),
+      });
+      if (!resp || resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        this.identityMatrix = null;
+        this.identityMatrixError = 'Identity Consistency Matrix endpoint is not available on this server yet.';
+        return null;
+      }
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch {
+        data = null;
+      }
+      if (!resp.ok || data?.ok === false) {
+        this.identityMatrix = null;
+        this.identityMatrixError = String(data?.error || data?.message || `Identity consistency analysis failed (HTTP ${resp.status}).`);
+        return null;
+      }
+      this.identityMatrix = data?.report ?? data?.matrix ?? data ?? null;
+      this.identityMatrixError = '';
+      return this.identityMatrix;
+    } catch {
+      this.identityMatrix = null;
+      this.identityMatrixError = 'Identity consistency analysis is currently unavailable (offline or endpoint not reachable).';
+      return null;
+    } finally {
+      this.identityMatrixLoading = false;
+      if (this.isOpen && this.viewMode === 'matrix') this.render();
+    }
+  }
+
+  applyIdentityAnchors(boxId, rawMemories) {
+    const editor = this.editor;
+    const boxes = editor?.state?.boxes;
+    if (!Array.isArray(boxes) || !boxId) return false;
+    const readOnly = Boolean(editor?.readOnly?.length || editor?.promptDraftsReady?.() === false);
+    if (readOnly) {
+      this._setStatus('Cannot pin anchors while timeline is read-only.', { error: true });
+      return false;
+    }
+    const idx = boxes.findIndex((b) => b?.id === boxId);
+    if (idx < 0) return false;
+    const normalized = (Array.isArray(rawMemories) ? rawMemories : [])
+      .map((item) => {
+        const bId = String(item?.box ?? item?.box_id ?? '').trim();
+        const frame = Number.isInteger(item?.frame) ? item.frame : Math.max(0, Math.round(Number(item?.frame) || 0));
+        if (!bId) return null;
+        return {
+          box: bId,
+          frame,
+          label: String(item?.label || 'visual continuity').trim() || 'visual continuity',
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+    if (!normalized.length) return false;
+
+    editor.undoStep?.();
+    boxes[idx].memory = 'selected';
+    boxes[idx].memories = normalized;
+    editor.commit?.();
+    this._setStatus(`Pinned ${normalized.length} visual memory anchor${normalized.length === 1 ? '' : 's'} to Clip ${idx + 1} (Ctrl+Z to undo).`);
+    return true;
   }
 
   setPinSceneRoot(enabled) {
@@ -1748,10 +1919,20 @@ export class ContinuitySheetModal {
     this.counterEl.textContent = `Showing ${view.shownClips} of ${sheetModel.totalClips} clips`;
 
     for (const [key, btn] of this.filterButtons) {
-      btn.setAttribute('aria-pressed', String(key === this.filter));
+      btn.setAttribute('aria-pressed', String(this.viewMode === 'sheet' && key === this.filter));
+    }
+    if (this.matrixTabBtn) {
+      this.matrixTabBtn.setAttribute('aria-pressed', String(this.viewMode === 'matrix'));
+      this.matrixTabBtn.classList.toggle('is-active', this.viewMode === 'matrix');
     }
     this.pinBtn.setAttribute('aria-pressed', String(this.pinSceneRoot));
     this.pinBtn.classList.toggle('is-active', this.pinSceneRoot);
+    this.pinBtn.hidden = this.viewMode === 'matrix';
+
+    if (this.viewMode === 'matrix') {
+      this.bodyEl.replaceChildren(this._renderIdentityMatrix(sheetModel));
+      return view;
+    }
 
     if (!view.scenes.length) {
       const emptyMsg = !sheetModel.totalClips
@@ -1922,5 +2103,203 @@ export class ContinuitySheetModal {
 
     card.append(top, framesRow, castRow, promptEl, telemetryEl);
     return card;
+  }
+
+  _renderIdentityMatrix(sheetModel) {
+    const wrap = el('section', 'h3ccs-matrix-wrap');
+    wrap.dataset.section = 'identity-matrix';
+
+    const head = el('div', 'h3ccs-matrix-head');
+    const headLeft = el('div', 'h3ccs-head-main');
+    headLeft.append(
+      el('h3', 'h3ccs-scene-title', 'Identity Consistency Matrix'),
+      el('p', 'h3ccs-subtitle', 'Cast & location perceptual fidelity, CUSUM drift onset detection, and 1-click visual memory anchor pinning.'),
+    );
+    const refreshBtn = el('button', 'h3ccs-btn', this.identityMatrixLoading ? 'Analyzing…' : 'Refresh Matrix');
+    refreshBtn.type = 'button';
+    refreshBtn.dataset.action = 'refresh-identity-matrix';
+    refreshBtn.disabled = this.identityMatrixLoading;
+    refreshBtn.addEventListener('click', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      void this.loadIdentityMatrix();
+    });
+    head.append(headLeft, refreshBtn);
+    wrap.append(head);
+
+    if (this.identityMatrixLoading) {
+      wrap.append(el('div', 'h3ccs-empty', 'Computing cast & location identity consistency matrix…'));
+      return wrap;
+    }
+    if (this.identityMatrixError) {
+      wrap.append(el('div', 'h3ccs-empty', this.identityMatrixError));
+      return wrap;
+    }
+
+    const data = this.identityMatrix;
+    const castClusters = data?.cast_clusters && typeof data.cast_clusters === 'object'
+      ? Object.values(data.cast_clusters)
+      : [];
+    const locationClusters = data?.location_clusters && typeof data.location_clusters === 'object'
+      ? Object.values(data.location_clusters)
+      : [];
+    const sceneRuns = Array.isArray(data?.scene_runs) ? data.scene_runs : [];
+    const clusters = [
+      ...castClusters.map((c) => ({ ...c, _kindLabel: 'Cast' })),
+      ...locationClusters.map((c) => ({ ...c, _kindLabel: 'Location' })),
+      ...sceneRuns.map((c) => ({ ...c, _kindLabel: 'Scene' })),
+    ];
+    const alerts = Array.isArray(data?.alerts) ? data.alerts : [];
+    const rawRecs = Array.isArray(data?.recommendations)
+      ? data.recommendations
+      : (data?.recommendations && typeof data.recommendations === 'object' ? Object.values(data.recommendations) : []);
+
+    if (!data || (!clusters.length && !alerts.length && !rawRecs.length && !(Array.isArray(data.clips) && data.clips.length))) {
+      wrap.append(el('div', 'h3ccs-empty', 'No identity consistency clusters available yet. Render at least two clips to inspect cast/location drift and anchor recommendations.'));
+      return wrap;
+    }
+
+    const clipNumById = new Map((sheetModel?.clips ?? []).map((c) => [c.id, c.clipNumber]));
+    const formatPct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v * 100)}%` : '—');
+    const formatNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—');
+
+    const kpis = el('div', 'h3ccs-matrix-kpis');
+    const drifted = Boolean(data.drifted || alerts.length > 0 || clusters.some((c) => c.drifted));
+    const onsetIdx = Number.isInteger(data.drift_onset_index) ? data.drift_onset_index : null;
+    const flaggedCount = Array.isArray(data.flagged_indices) ? data.flagged_indices.length : 0;
+
+    const addKpi = (label, value, tone = '') => {
+      const box = el('div', 'h3ccs-matrix-kpi');
+      box.append(
+        el('span', 'h3ccs-matrix-kpi-lbl', label),
+        el('span', `h3ccs-matrix-kpi-val${tone ? ` ${tone}` : ''}`, value),
+      );
+      kpis.append(box);
+    };
+    addKpi('Sequence Identity', drifted ? 'Drift detected' : 'Consistent', drifted ? 'is-warn' : 'is-ok');
+    addKpi('CUSUM Drift Onset', onsetIdx != null ? `Clip ${onsetIdx + 1}` : 'None', onsetIdx != null ? 'is-warn' : 'is-ok');
+    addKpi('Flagged Clips', String(flaggedCount), flaggedCount > 0 ? 'is-warn' : 'is-ok');
+    addKpi('Pin Recommendations', String(rawRecs.length));
+    wrap.append(kpis);
+
+    if (rawRecs.length) {
+      const recSection = el('div', 'h3ccs-matrix-recs');
+      recSection.append(el('h4', 'h3ccs-scene-title', '1-Click Visual Memory Anchor Recommendations'));
+      const readOnly = Boolean(this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false);
+      for (const rec of rawRecs) {
+        const boxId = String(rec?.box_id ?? rec?.box ?? '').trim();
+        const clipNum = Number.isInteger(rec?.box_index) ? rec.box_index + 1 : (clipNumById.get(boxId) ?? '?');
+        const mems = Array.isArray(rec?.memories)
+          ? rec.memories
+          : (Array.isArray(rec?.anchors)
+            ? rec.anchors.map((a) => ({ box: a.box_id ?? a.box, frame: a.frame, label: a.label || 'visual continuity' }))
+            : []);
+        if (!boxId || !mems.length) continue;
+
+        const row = el('div', 'h3ccs-matrix-rec');
+        row.dataset.boxId = boxId;
+        const main = el('div', 'h3ccs-matrix-rec-main');
+        const driftLabel = Array.isArray(rec.drift_kinds) && rec.drift_kinds.length
+          ? ` · ${rec.drift_kinds.join(', ').replaceAll('_', ' ')}`
+          : '';
+        main.append(el('div', 'h3ccs-matrix-rec-title', `Clip ${clipNum}${driftLabel}`));
+        const anchorSummary = mems
+          .map((m) => {
+            const srcNum = clipNumById.get(m.box) ?? m.box;
+            return `Clip ${srcNum} @ f${m.frame}${m.label ? ` (${m.label})` : ''}`;
+          })
+          .join(' · ');
+        main.append(el('div', 'h3ccs-matrix-rec-meta', `Pin anchors: ${anchorSummary}`));
+
+        const pinAction = el('button', 'h3ccs-btn h3ccs-btn-primary', 'Pin Anchors');
+        pinAction.type = 'button';
+        pinAction.dataset.action = 'apply-identity-anchors';
+        pinAction.dataset.boxId = boxId;
+        pinAction.disabled = readOnly;
+        if (readOnly) pinAction.title = 'Timeline is read-only';
+        pinAction.addEventListener('click', (event) => {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          if (this.applyIdentityAnchors(boxId, mems)) {
+            pinAction.textContent = 'Pinned';
+          }
+        });
+        row.append(main, pinAction);
+        recSection.append(row);
+      }
+      wrap.append(recSection);
+    }
+
+    if (alerts.length) {
+      const alertBox = el('div', 'h3ccs-telemetry');
+      alertBox.append(el('span', 'h3ccs-scene-title', `Drift Alerts (${alerts.length})`));
+      const ul = el('ul', 'h3ccs-warnings');
+      for (const al of alerts) {
+        const onsetTag = Number.isInteger(al.drift_onset_index) ? ` [onset Clip ${al.drift_onset_index + 1}]` : '';
+        ul.append(el('li', '', `${al.cluster_id || al.cluster_kind || 'Cluster'}${onsetTag}: ${al.message || al.drift_kind || 'Drift detected'}`));
+      }
+      alertBox.append(ul);
+      wrap.append(alertBox);
+    }
+
+    for (const cluster of clusters) {
+      const card = el('article', `h3ccs-matrix-cluster${cluster.drifted ? ' is-drifted' : ''}`);
+      card.dataset.clusterId = String(cluster.cluster_id || '');
+      const cHead = el('div', 'h3ccs-scene-head');
+      const titleWrap = el('div', 'h3ccs-scene-title-wrap');
+      titleWrap.append(
+        el('span', 'h3ccs-badge h3ccs-badge-memory', cluster._kindLabel),
+        el('h4', 'h3ccs-scene-title', String(cluster.cluster_id || 'Cluster')),
+      );
+      if (cluster.drifted) {
+        const onsetLabel = Number.isInteger(cluster.drift_onset_index)
+          ? `CUSUM onset · Clip ${cluster.drift_onset_index + 1}`
+          : 'Drift detected';
+        titleWrap.append(el('span', 'h3ccs-badge h3ccs-badge-warn', onsetLabel));
+      } else {
+        titleWrap.append(el('span', 'h3ccs-badge h3ccs-badge-ok', 'Consistent'));
+      }
+      cHead.append(titleWrap);
+      card.append(cHead);
+
+      const indices = Array.isArray(cluster.clip_indices) ? cluster.clip_indices : [];
+      const rootFid = Array.isArray(cluster.root_fidelity) ? cluster.root_fidelity : [];
+      const adjFid = Array.isArray(cluster.adjacent_fidelity) ? cluster.adjacent_fidelity : [];
+      const qual = Array.isArray(cluster.quality_health) ? cluster.quality_health : [];
+      const cusum = Array.isArray(cluster.cusum_curve) ? cluster.cusum_curve : [];
+
+      if (indices.length) {
+        const tableWrap = el('div', 'h3ccs-matrix-table-wrap');
+        const table = el('table', 'h3ccs-matrix-table');
+        const thead = el('thead');
+        const trHead = el('tr');
+        for (const col of ['Clip', 'Root Fidelity', 'Adjacent', 'Quality', 'CUSUM', 'Status']) {
+          trHead.append(el('th', '', col));
+        }
+        thead.append(trHead);
+        const tbody = el('tbody');
+        indices.forEach((clipIdx, pos) => {
+          const isOnset = Number.isInteger(cluster.drift_onset_index) && clipIdx === cluster.drift_onset_index;
+          const isFlagged = Array.isArray(cluster.flagged_clip_indices) && cluster.flagged_clip_indices.includes(clipIdx);
+          const tr = el('tr', isOnset ? 'is-onset' : '');
+          tr.append(
+            el('td', '', `Clip ${clipIdx + 1}`),
+            el('td', '', formatPct(rootFid[pos])),
+            el('td', '', formatPct(adjFid[pos])),
+            el('td', '', formatPct(qual[pos])),
+            el('td', '', formatNum(cusum[pos])),
+            el('td', '', isOnset ? 'CUSUM drift onset' : (isFlagged ? 'Flagged' : 'Clean')),
+          );
+          tbody.append(tr);
+        });
+        table.append(thead, tbody);
+        tableWrap.append(table);
+        card.append(tableWrap);
+      }
+
+      wrap.append(card);
+    }
+
+    return wrap;
   }
 }

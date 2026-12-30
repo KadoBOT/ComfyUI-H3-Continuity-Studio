@@ -585,7 +585,7 @@ test('OverlapInspector mounts Inspect A/B seam button and compares cross-track s
   assert.equal(overlap.seamInspector, null);
 });
 
-test('TimelineEditor mounts Inspect A/B seam in clip header actions for Continue, Transition, unbridged Cut, and New scene clips', async () => {
+test('TimelineEditor omits duplicate Inspect A/B seam from clip header actions (keeping BridgePanel & OverlapInspector) and SeamInspectorModal uses native <dialog>', async () => {
   setupDom();
   const proto = Object.getPrototypeOf(document.createElement('div'));
   proto.querySelectorAll ??= () => [];
@@ -646,31 +646,10 @@ test('TimelineEditor mounts Inspect A/B seam in clip header actions for Continue
   studioShell.append(editor.root);
 
   try {
-    // Before Clip 2 renders: button is visible on Continue Clip 2, disabled with exact reason
-    editor.setStatus({
-      ok: true,
-      boxes: [
-        { id: 'b1', status: 'done', thumb: file('1_last.png'), first_thumb: file('1_first.png') },
-        { id: 'b2', status: 'next' },
-        { id: 'b3', status: 'done', thumb: file('3_last.png'), first_thumb: file('3_first.png') },
-        { id: 'b4', status: 'done', thumb: file('4_last.png'), first_thumb: file('4_first.png') },
-      ],
-      bridges: [],
-    });
+    // Critical #1: clipActions must NOT include duplicate Inspect A/B seam button (prevents inspector overflow clipping Delete)
+    assert.equal(editor.inspectSeamButton, undefined, 'TimelineEditor clipActions omits duplicate inspectSeamButton');
+    assert.throws(() => buttonNamed(editor.clipActions, 'Inspect A/B seam'));
 
-    // Clip 1 (first clip) -> hidden
-    editor.select(0);
-    assert.equal(editor.inspectSeamButton.hidden, true, 'hidden on Clip 1');
-
-    // Clip 2 (Continue, unrendered) -> visible, disabled with reason
-    editor.select(1);
-    editor.setTab('box');
-    assert.equal(editor.bridgeDetails.hidden, true, 'bridgeDetails is hidden on Continue clips');
-    assert.equal(editor.inspectSeamButton.hidden, false, 'header Inspect A/B seam is visible on Continue clips!');
-    assert.equal(editor.inspectSeamButton.disabled, true);
-    assert.match(editor.inspectSeamButton.title, /Render box 2 first/);
-
-    // Now mark Clip 2 rendered -> enabled across Continue (b2), unbridged Cut (b3), and New scene (b4)!
     editor.setStatus({
       ok: true,
       full_video: file('full.mp4'),
@@ -683,23 +662,20 @@ test('TimelineEditor mounts Inspect A/B seam in clip header actions for Continue
       bridges: [],
     });
 
-    for (const idx of [1, 2, 3]) {
-      editor.select(idx);
-      assert.equal(editor.inspectSeamButton.hidden, false, `visible on clip ${idx + 1}`);
-      assert.equal(editor.inspectSeamButton.disabled, false, `enabled on clip ${idx + 1}`);
-    }
-
-    // Clicking header Inspect A/B seam on Continue Clip 2 opens modal & Loop Seam bubbles h3c-play-region to Studio shell
+    // Opening SeamInspectorModal directly via BridgePanel uses native <dialog class="h3c-dialog h3csi-dialog" data-h3c-surface="">
     editor.select(1);
     editor.bridges.seamInspector = new SeamInspectorModal(editor, {
       eventTarget: editor.clipActions,
       frameLoader: async () => makeSolidFrame(24, 16, [80, 90, 100]),
     });
-    editor.inspectSeamButton.click();
+    await editor.bridges.openSeamInspector({ boxIndex: 1 });
     await new Promise((r) => setTimeout(r, 10));
 
     const modal = editor.bridges.seamInspector;
     assert.equal(modal.isOpen(), true);
+    assert.equal(modal.root.tagName, 'DIALOG');
+    assert.equal(modal.root.classList.contains('h3c-dialog'), true);
+    assert.equal(modal.root.getAttribute('data-h3c-surface'), '');
     assert.equal(modal.joinPillEl.textContent, 'Continue');
     assert.match(modal.titleEl.textContent, /Clip 1 → Clip 2/);
 

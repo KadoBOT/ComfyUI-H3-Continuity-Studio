@@ -1,7 +1,7 @@
 // 1:1 pure ES module mirror of h3_continuity/checkpoint_diff.py plus the Studio Checkpoint & Snapshot
 // Visual Diff + Selective Cherry-Pick Restore <dialog> inspector.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
-import {getFocusableElements} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {compilePromptSpec, validatePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
@@ -142,6 +142,55 @@ function snippet(text, maxLen = SNIPPET_MAX_LEN) {
   const collapsed = text.replace(/\s+/g, ' ').trim();
   if (collapsed.length <= maxLen) return collapsed;
   return `${collapsed.slice(0, Math.max(1, maxLen - 1)).trimEnd()}\u2026`;
+}
+
+function diffPromptSnippets(beforeText, afterText, maxLen = SNIPPET_MAX_LEN) {
+  const bRaw = typeof beforeText === 'string' ? beforeText.trim() : '';
+  const aRaw = typeof afterText === 'string' ? afterText.trim() : '';
+  if (!bRaw && !aRaw) return {before_snippet: '', after_snippet: ''};
+  if (bRaw === aRaw) return {before_snippet: snippet(bRaw, maxLen), after_snippet: snippet(aRaw, maxLen)};
+
+  const bLines = bRaw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const aLines = aRaw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let prefix = 0;
+  while (prefix < bLines.length && prefix < aLines.length && bLines[prefix] === aLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < bLines.length - prefix
+    && suffix < aLines.length - prefix
+    && bLines[bLines.length - 1 - suffix] === aLines[aLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  let bChunk = bLines.slice(prefix, bLines.length - suffix).join(' \u00b7 ');
+  let aChunk = aLines.slice(prefix, aLines.length - suffix).join(' \u00b7 ');
+  if (prefix > 0 && (bChunk || aChunk)) {
+    // Include one line of section header context if the changed line sits under a structured header.
+    const prevLine = bLines[prefix - 1] || '';
+    const ctx = /^\[[^\]]+\]$|^[a-z0-9_ ]+:\s*$/i.test(prevLine) ? `${prevLine} ` : '\u2026 ';
+    bChunk = bChunk ? `${ctx}${bChunk}` : `${ctx}(removed)`;
+    aChunk = aChunk ? `${ctx}${aChunk}` : `${ctx}(removed)`;
+  }
+
+  // If the differing lines still share a long identical prefix, zoom into the first differing phrase.
+  if (bChunk && aChunk && bChunk.slice(0, maxLen - 1) === aChunk.slice(0, maxLen - 1)) {
+    let charIdx = 0;
+    const minLen = Math.min(bChunk.length, aChunk.length);
+    while (charIdx < minLen && bChunk[charIdx] === aChunk[charIdx]) charIdx += 1;
+    const windowStart = Math.max(0, charIdx - 24);
+    const bSlice = bChunk.slice(windowStart);
+    const aSlice = aChunk.slice(windowStart);
+    bChunk = windowStart > 0 ? `\u2026${bSlice}` : bSlice;
+    aChunk = windowStart > 0 ? `\u2026${aSlice}` : aSlice;
+  }
+
+  return {
+    before_snippet: snippet(bChunk || bRaw, maxLen),
+    after_snippet: snippet(aChunk || aRaw, maxLen),
+  };
 }
 
 // IEEE 802.3 CRC-32 matching Python zlib.crc32(str.encode('utf-8')) for missing-seed fallback parity.
@@ -2174,12 +2223,12 @@ const MODAL_CSS = `
   max-width: min(920px, calc(100vw - 28px));
   max-height: calc(100vh - 28px);
   padding: 0;
-  border: 1px solid #454e5e;
-  border-radius: 10px;
-  background: #171a21;
-  color: #e2e6ee;
+  border: 1px solid var(--h3c-border-strong);
+  border-radius: var(--h3c-dialog-radius);
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
   font: 13px/1.45 system-ui, -apple-system, sans-serif;
-  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.62);
+  box-shadow: var(--h3c-dialog-shadow);
   overflow: hidden;
 }
 .h3ccd-dialog[open] {
@@ -2187,7 +2236,8 @@ const MODAL_CSS = `
   flex-direction: column;
 }
 .h3ccd-dialog::backdrop {
-  background: rgba(7, 9, 13, 0.72);
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
 }
 .h3ccd-dialog * {
   box-sizing: border-box;
@@ -2198,8 +2248,8 @@ const MODAL_CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 14px 18px 12px;
-  border-bottom: 1px solid #2b313d;
-  background: #1c2029;
+  border-bottom: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-low);
 }
 .h3ccd-title-wrap {
   display: flex;
@@ -2211,20 +2261,20 @@ const MODAL_CSS = `
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: #f0f4fc;
+  color: var(--h3c-text-strong);
 }
 .h3ccd-subtitle {
   margin: 0;
   font-size: 12px;
-  color: #9aa3b5;
+  color: var(--h3c-text-muted);
 }
 .h3ccd-summary-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   padding: 10px 18px;
-  border-bottom: 1px solid #282e3a;
-  background: #151820;
+  border-bottom: 1px solid var(--h3c-border);
+  background: var(--h3c-bg);
 }
 .h3ccd-stat {
   display: inline-flex;
@@ -2232,16 +2282,16 @@ const MODAL_CSS = `
   gap: 5px;
   padding: 3px 9px;
   border-radius: 5px;
-  border: 1px solid #303746;
-  background: #1f2430;
+  border: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-elevated);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: #cfd6e3;
+  color: var(--h3c-text);
 }
-.h3ccd-stat.is-added { border-color: #2f684e; background: #162920; color: #9ce6bf; }
-.h3ccd-stat.is-removed { border-color: #793b44; background: #2c171b; color: #ffb5be; }
-.h3ccd-stat.is-modified { border-color: #7c5e2a; background: #2b2213; color: #f6cf86; }
-.h3ccd-stat.is-reordered { border-color: #4f4685; background: #1f1c33; color: #cbc3ff; }
+.h3ccd-stat.is-added { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
+.h3ccd-stat.is-removed { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
+.h3ccd-stat.is-modified { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3ccd-stat.is-reordered { border-color: var(--h3c-purple-border); background: var(--h3c-purple-surface); color: var(--h3c-purple-text); }
 .h3ccd-toolbar {
   display: flex;
   align-items: center;
@@ -2249,13 +2299,13 @@ const MODAL_CSS = `
   flex-wrap: wrap;
   gap: 8px;
   padding: 9px 18px;
-  border-bottom: 1px solid #282e3a;
-  background: #191d26;
+  border-bottom: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-low);
 }
 .h3ccd-filters {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--h3c-target-gap, 4px);
 }
 .h3ccd-pill {
   display: inline-flex;
@@ -2263,22 +2313,26 @@ const MODAL_CSS = `
   gap: 5px;
   min-height: 28px;
   padding: 3px 10px;
-  border: 1px solid #363e4e;
-  border-radius: 6px;
-  background: #232834;
-  color: #c2cad8;
+  border: 1px solid var(--h3b-line);
+  border-radius: var(--h3c-control-radius);
+  background: var(--h3b-bg);
+  color: var(--h3b-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 .h3ccd-pill:hover:not(:disabled) {
-  background: #2c3342;
-  border-color: #4a556b;
+  background: var(--h3b-hover);
+  border-color: var(--h3b-hover-line);
 }
 .h3ccd-pill[aria-pressed="true"] {
-  background: #2c3f61;
-  border-color: #5f89ce;
-  color: #eaf2ff;
+  background: var(--h3b-pressed);
+  border-color: var(--h3c-state-active-border);
+  color: var(--h3c-accent-text);
+}
+.h3ccd-pill:focus-visible, .h3ccd-btn:focus-visible, .h3ccd-scope-select:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
 }
 .h3ccd-bulk-tools {
   display: inline-flex;
@@ -2291,7 +2345,7 @@ const MODAL_CSS = `
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: #aab3c4;
+  color: var(--h3c-text-muted);
   cursor: pointer;
 }
 .h3ccd-body {
@@ -2315,21 +2369,21 @@ const MODAL_CSS = `
   gap: 8px;
   font-size: 12px;
   font-weight: 600;
-  color: #b8c2d4;
+  color: var(--h3c-text-muted);
 }
 .h3ccd-card {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid #2e3543;
+  border: 1px solid var(--h3c-border);
   border-radius: 7px;
-  background: #1d212b;
+  background: var(--h3c-surface-card);
 }
-.h3ccd-card.is-removed { border-left: 3px solid #d16574; }
-.h3ccd-card.is-modified { border-left: 3px solid #e0ad4e; }
-.h3ccd-card.is-added { border-left: 3px solid #49b37e; }
-.h3ccd-card.is-reordered { border-left: 3px solid #9687f5; }
+.h3ccd-card.is-removed { border-left: 3px solid var(--h3c-status-danger); }
+.h3ccd-card.is-modified { border-left: 3px solid var(--h3c-status-warn); }
+.h3ccd-card.is-added { border-left: 3px solid var(--h3c-status-ok); }
+.h3ccd-card.is-reordered { border-left: 3px solid var(--h3c-purple-border); }
 .h3ccd-card-head {
   display: flex;
   align-items: center;
@@ -2341,7 +2395,7 @@ const MODAL_CSS = `
   align-items: center;
   gap: 7px;
   font-weight: 600;
-  color: #eef2fa;
+  color: var(--h3c-text-strong);
   cursor: pointer;
 }
 .h3ccd-badge {
@@ -2351,23 +2405,24 @@ const MODAL_CSS = `
   border-radius: 4px;
   font-size: 11px;
   font-weight: 600;
-  border: 1px solid #394254;
-  background: #252b38;
-  color: #c8d1e0;
+  border: 1px solid var(--h3c-border-strong);
+  background: var(--h3c-surface-elevated);
+  color: var(--h3c-text);
 }
-.h3ccd-badge.is-added { border-color: #2f684e; background: #162920; color: #9ce6bf; }
-.h3ccd-badge.is-removed { border-color: #793b44; background: #2c171b; color: #ffb5be; }
-.h3ccd-badge.is-modified { border-color: #7c5e2a; background: #2b2213; color: #f6cf86; }
-.h3ccd-badge.is-reordered { border-color: #4f4685; background: #1f1c33; color: #cbc3ff; }
+.h3ccd-badge.is-added { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
+.h3ccd-badge.is-removed { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
+.h3ccd-badge.is-modified { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3ccd-badge.is-reordered { border-color: var(--h3c-purple-border); background: var(--h3c-purple-surface); color: var(--h3c-purple-text); }
 .h3ccd-scope-select {
   margin-left: auto;
-  min-height: 26px;
+  min-height: 28px;
   padding: 2px 8px;
-  border: 1px solid #3a4354;
+  border: 1px solid var(--h3c-border-control);
   border-radius: 5px;
-  background: #14171f;
-  color: #dce3f0;
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
   font-size: 12px;
+  color-scheme: dark;
 }
 .h3ccd-chips {
   display: flex;
@@ -2379,8 +2434,8 @@ const MODAL_CSS = `
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #262c3a;
-  color: #b7c2d6;
+  background: var(--h3c-surface-elevated);
+  color: var(--h3c-text-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -2393,20 +2448,20 @@ const MODAL_CSS = `
 .h3ccd-diff-box {
   padding: 7px 9px;
   border-radius: 5px;
-  border: 1px solid #2b3240;
-  background: #151820;
-  color: #c9d1e0;
+  border: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
   overflow-wrap: anywhere;
 }
 .h3ccd-diff-box.is-snapshot {
-  border-color: #364763;
-  background: #151c28;
+  border-color: var(--h3b-pressed-line);
+  background: var(--h3c-accent-surface);
 }
 .h3ccd-diff-caption {
   display: block;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  color: #8b96ab;
+  color: var(--h3c-text-muted);
   margin-bottom: 2px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -2415,17 +2470,17 @@ const MODAL_CSS = `
   margin: 12px 0;
   padding: 18px;
   text-align: center;
-  border: 1px dashed #323a4a;
+  border: 1px dashed var(--h3c-border-strong);
   border-radius: 7px;
-  color: #98a2b5;
+  color: var(--h3c-text-muted);
 }
 .h3ccd-error {
   margin: 0;
   padding: 8px 12px;
-  border-radius: 6px;
-  border: 1px solid #8a434d;
-  background: #2d161b;
-  color: #ffc2c9;
+  border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3c-danger-surface-border);
+  background: var(--h3c-danger-surface);
+  color: var(--h3c-danger-text);
   font-size: 12px;
 }
 .h3ccd-footer {
@@ -2435,12 +2490,12 @@ const MODAL_CSS = `
   flex-wrap: wrap;
   gap: 10px;
   padding: 12px 18px;
-  border-top: 1px solid #2b313d;
-  background: #1c2029;
+  border-top: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-low);
 }
 .h3ccd-selection-note {
   font-size: 12px;
-  color: #a5b0c4;
+  color: var(--h3c-text-muted);
   font-variant-numeric: tabular-nums;
 }
 .h3ccd-actions {
@@ -2455,30 +2510,30 @@ const MODAL_CSS = `
   justify-content: center;
   min-height: 30px;
   padding: 4px 12px;
-  border: 1px solid #3c4454;
-  border-radius: 6px;
-  background: #262c38;
-  color: #e4e9f2;
+  border: 1px solid var(--h3b-line);
+  border-radius: var(--h3c-control-radius);
+  background: var(--h3b-bg);
+  color: var(--h3b-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 .h3ccd-btn:hover:not(:disabled) {
-  background: #303848;
-  border-color: #505b70;
+  background: var(--h3b-hover);
+  border-color: var(--h3b-hover-line);
 }
 .h3ccd-btn:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .h3ccd-btn-primary {
-  background: #3b69b8;
-  border-color: #5685d8;
-  color: #ffffff;
+  background: var(--h3b-accent);
+  border-color: var(--h3b-accent-line);
+  color: var(--h3c-text-on-accent);
 }
 .h3ccd-btn-primary:hover:not(:disabled) {
-  background: #4676c9;
-  border-color: #6d9be8;
+  background: var(--h3b-accent-hover);
+  border-color: var(--h3b-accent-hover-line);
 }
 `;
 
@@ -2615,28 +2670,12 @@ export class CheckpointDiffInspector {
 
     this._onWindowKeydown = (event) => {
       if (!this.isOpen) return;
+      if (event.key === 'Tab') return;
       event.stopImmediatePropagation?.();
       event.stopPropagation?.();
       if (event.key === 'Escape') {
         event.preventDefault?.();
         if (!this.busy) this.close();
-        return;
-      }
-      if (event.key === 'Tab' && this.dialog) {
-        const focusables = getFocusableElements(this.dialog);
-        if (focusables.length > 0) {
-          const first = focusables[0];
-          const last = focusables.at(-1);
-          const active = typeof document !== 'undefined' ? document.activeElement : null;
-          const inDialog = Boolean(active && this.dialog.contains?.(active));
-          if (event.shiftKey && (!inDialog || active === first || active === this.dialog)) {
-            event.preventDefault?.();
-            last?.focus?.({preventScroll: true});
-          } else if (!event.shiftKey && (!inDialog || active === last || active === this.dialog)) {
-            event.preventDefault?.();
-            first?.focus?.({preventScroll: true});
-          }
-        }
         return;
       }
       const insideDialog = Boolean(event.target && this.dialog?.contains?.(event.target));
@@ -2650,11 +2689,24 @@ export class CheckpointDiffInspector {
 
   _buildDom() {
     const dialog = this.dialog = domEl('dialog', 'h3c-dialog h3ccd-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', `Compare with ${this.snapshotLabel}`);
+    this._focusManager = createModalFocusManager({
+      container: () => this.dialog,
+      initialFocus: () => this.headerCloseBtn,
+      fallbackFocus: () => this.studio?.root,
+      restoreFocus: true,
+    });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (!this.busy) this.close();
+    });
     dialog.addEventListener('close', () => {
       this._detachWindowKeys();
       this.isOpen = false;
+      this._focusManager?.deactivate?.();
       dialog.remove();
     });
 
@@ -2761,13 +2813,13 @@ export class CheckpointDiffInspector {
 
   open() {
     if (this.isOpen) return this;
-    this._beforeFocus = typeof document !== 'undefined' ? document.activeElement : null;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement : null;
     if (this.mount && !this.dialog.parentNode) this.mount.append(this.dialog);
     this.isOpen = true;
     this._attachWindowKeys();
     if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
     else this.dialog.open = true;
-    this.headerCloseBtn?.focus?.();
+    this._focusManager?.activate({previousFocus, initialFocus: this.headerCloseBtn});
     return this;
   }
 
@@ -2781,9 +2833,7 @@ export class CheckpointDiffInspector {
       this.dialog.open = false;
       this.dialog.remove();
     }
-    if (this._beforeFocus && typeof this._beforeFocus.focus === 'function') {
-      try { this._beforeFocus.focus(); } catch {}
-    }
+    this._focusManager?.deactivate({restoreFocus: true});
   }
 
   selectionCount() {
@@ -2807,11 +2857,22 @@ export class CheckpointDiffInspector {
 
   _renderSummaryBar() {
     const s = this.diff.summary;
+    const clipFramesDelta = (this.diff.clips ?? []).reduce((acc, c) => acc + (Number(c.frames_delta) || 0), 0);
+    const clipSecondsDelta = round2(clipFramesDelta / FPS);
+    const tracksMode = Boolean(
+      (Array.isArray(this.currentTimeline?.tracks) && this.currentTimeline.tracks.length > 0)
+      || (Array.isArray(this.snapshotTimeline?.tracks) && this.snapshotTimeline.tracks.length > 0),
+    );
     this.summaryBar.replaceChildren();
     const items = [
       [`Clips: ${s.current_clip_count} vs ${s.snapshot_clip_count} (${formatSigned(s.clip_count_delta)})`, ''],
-      [`Duration: ${formatSigned(s.total_frames_delta, 'f')} (${formatSigned(s.total_seconds_delta, 's')})`, ''],
     ];
+    if (tracksMode || clipFramesDelta !== s.total_frames_delta) {
+      items.push([`Sequence span: ${formatSigned(s.total_frames_delta, 'f')} (${formatSigned(s.total_seconds_delta, 's')})`, '']);
+      items.push([`Clip delta: ${formatSigned(clipFramesDelta, 'f')} (${formatSigned(clipSecondsDelta, 's')})`, '']);
+    } else {
+      items.push([`Duration: ${formatSigned(s.total_frames_delta, 'f')} (${formatSigned(s.total_seconds_delta, 's')})`, '']);
+    }
     if (s.modified_clips) items.push([`${s.modified_clips} modified`, 'is-modified']);
     if (s.removed_clips) items.push([`${s.removed_clips} removed from snapshot`, 'is-removed']);
     if (s.added_clips) items.push([`${s.added_clips} added in current`, 'is-added']);
@@ -2992,12 +3053,17 @@ export class CheckpointDiffInspector {
     if (chips.childNodes.length > 0) card.append(chips);
 
     if (clip.prompt_changed || clip.status === 'removed' || clip.status === 'added') {
+      const snapBoxObj = Number.isInteger(clip.snapshot_index) ? this.snapshotTimeline?.boxes?.[clip.snapshot_index] : null;
+      const curBoxObj = Number.isInteger(clip.current_index) ? this.currentTimeline?.boxes?.[clip.current_index] : null;
+      const displaySnippets = (clip.prompt_changed && snapBoxObj && curBoxObj)
+        ? diffPromptSnippets(effectivePrompt(snapBoxObj), effectivePrompt(curBoxObj))
+        : clip.prompt_diff;
       const pair = domEl('div', 'h3ccd-diff-pair');
       if (clip.status !== 'added') {
         const snapBox = domEl('div', 'h3ccd-diff-box is-snapshot');
         snapBox.append(
           domEl('span', 'h3ccd-diff-caption', 'Snapshot prompt'),
-          domEl('span', '', clip.prompt_diff.before_snippet || '(empty prompt)'),
+          domEl('span', '', displaySnippets.before_snippet || '(empty prompt)'),
         );
         pair.append(snapBox);
       }
@@ -3005,7 +3071,7 @@ export class CheckpointDiffInspector {
         const curBox = domEl('div', 'h3ccd-diff-box');
         curBox.append(
           domEl('span', 'h3ccd-diff-caption', 'Current prompt'),
-          domEl('span', '', clip.prompt_diff.after_snippet || '(empty prompt)'),
+          domEl('span', '', displaySnippets.after_snippet || '(empty prompt)'),
         );
         pair.append(curBox);
       }

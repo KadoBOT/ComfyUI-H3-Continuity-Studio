@@ -6,7 +6,7 @@ import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=fd55ca0e570e';
-import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=d3fc6b445953';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=f264a28f0b9e';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
 export const MAX_TAKES = 6;
@@ -137,10 +137,10 @@ const CSS = `
 .h3ctk-takes { display: inline-flex; align-items: center; gap: 4px; }
 .h3ctk-render { display: inline-flex; align-items: center; gap: 6px; }
 .h3ctk-marks { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-.h3ctk-stars { display: inline-flex; align-items: center; gap: 0; }
-.h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 1px 1.5px; margin: 0;
-  min-width: 18px; min-height: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
-  font-size: 13px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
+  .h3ctk-stars { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); }
+.h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { appearance: none; border: 0; background: transparent; padding: 0; margin: 0;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;
+  font-size: 14px; line-height: 1; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; transition: color .12s ease, background-color .12s ease; }
 .h3ctk-star[aria-pressed="true"], .h3cx-studio .h3ctk-stars .h3ctk-star[aria-pressed="true"] { color: #eab308; }
 .h3ctk-stars:hover .h3ctk-star, .h3cx-studio .h3ctk-stars:hover .h3ctk-star { color: #f5c542; }
 .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star:hover ~ .h3ctk-star { color: var(--h3c-icon-muted, #8892a4); }
@@ -1001,6 +1001,7 @@ export class TakesPanel {
 
   compare(section, take) {
     if (!take?.video) return;
+    const modal = canCompareTakes(section) ? openTakeCompare(section, {takeB: take}) : null;
     const boxId = this.list?.box ?? this.editor.box()?.id ?? null;
     const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
@@ -1030,8 +1031,10 @@ export class TakesPanel {
         label,
         inUseLabel,
         autoplay: false,
+        openedModal: Boolean(modal),
       },
     }));
+    return modal;
   }
 
   // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)

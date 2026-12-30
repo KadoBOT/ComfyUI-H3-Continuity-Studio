@@ -1,7 +1,7 @@
 // Motivated Cutaway, Reaction & B-Roll Seam-Cover Layer Assistant (pure JS, zero GPU).
 // 1-to-1 mirror of h3_continuity/cutaway_broll.py plus native <dialog> assistant UI.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 export const STYLE_ID = 'h3c-cutaway-assistant-style';
@@ -1878,15 +1878,15 @@ const CSS = `
   width: min(720px, calc(100vw - 28px)); max-width: calc(100vw - 28px);
   max-height: min(760px, 88dvh);
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1b1e25; color: #e2e6ee;
-  border: 1px solid #2e3440; border-radius: 10px;
+  background: var(--h3c-surface); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border); border-radius: var(--h3c-dialog-radius);
   font: 13px/1.45 system-ui, -apple-system, sans-serif;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
-  z-index: 1650;
+  box-shadow: var(--h3c-dialog-shadow);
 }
 .h3cca-dialog:modal { overscroll-behavior: contain; }
 .h3cca-dialog::backdrop {
-  background: rgba(8, 10, 14, 0.72);
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
   overscroll-behavior: contain;
 }
 .h3cca-dialog * { box-sizing: border-box; }
@@ -1894,28 +1894,28 @@ const CSS = `
 
 .h3cca-head {
   flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 14px 18px 12px; border-bottom: 1px solid #2a2f3a; background: #181b21;
+  padding: 14px 18px 12px; border-bottom: 1px solid var(--h3c-border); background: var(--h3c-surface-low);
 }
-.h3cca-title { margin: 0; font-size: 16px; font-weight: 600; color: #f0f3f8; }
-.h3cca-subtitle { margin: 3px 0 0; font-size: 12px; color: #9fa7b5; }
+.h3cca-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--h3c-text-strong); }
+.h3cca-subtitle { margin: 3px 0 0; font-size: 12px; color: var(--h3c-text-muted); }
 .h3cca-close {
   flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
-  border: 1px solid transparent; border-radius: 6px;
-  background: transparent; color: #9fa7b5; font-size: 18px; line-height: 1; cursor: pointer;
+  border: 1px solid transparent; border-radius: var(--h3c-control-radius);
+  background: transparent; color: var(--h3c-text-muted); font-size: 18px; line-height: 1; cursor: pointer;
 }
-.h3cca-close:hover { background: #262b35; color: #f0f3f8; }
-.h3cca-close:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cca-close:hover { background: var(--h3c-surface-hover); color: var(--h3c-text-strong); }
+.h3cca-close:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 
 .h3cca-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 14px; padding: 14px 18px;
+  display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 20px;
 }
-.h3cca-section { display: flex; flex-direction: column; gap: 7px; }
+.h3cca-section { flex: 0 0 auto; display: flex; flex-direction: column; gap: 7px; }
 .h3cca-section-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
 .h3cca-label {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9fa7b5;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--h3c-text-muted);
 }
 
 .h3cca-cards {
@@ -1927,33 +1927,33 @@ const CSS = `
 .h3cca-card {
   display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
   padding: 10px 12px; text-align: left;
-  border: 1px solid #2d3340; border-radius: 8px;
-  background: #14171d; color: #dfe3ea; cursor: pointer;
+  border: 1px solid var(--h3c-border); border-radius: 8px;
+  background: var(--h3c-surface-recessed); color: var(--h3c-text); cursor: pointer;
   transition: border-color 0.14s, background 0.14s;
 }
-.h3cca-card:hover { border-color: #465166; background: #191d25; }
+.h3cca-card:hover { border-color: var(--h3c-border-strong); background: var(--h3c-surface-low); }
 .h3cca-card.selected {
-  border-color: #5b8ee6; background: rgba(61, 107, 184, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(91, 142, 230, 0.35);
+  border-color: var(--h3c-state-active-border); background: var(--h3c-accent-surface);
+  box-shadow: inset 0 0 0 1px var(--h3b-pressed-line);
 }
-.h3cca-card:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cca-card:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cca-card-top {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
 }
-.h3cca-card-title { font-size: 13px; font-weight: 600; color: #f0f3f8; }
-.h3cca-card-sub { font-size: 12px; color: #b7c0ce; }
-.h3cca-card-rat { font-size: 11px; color: #8c95a4; line-height: 1.35; }
+.h3cca-card-title { font-size: 13px; font-weight: 600; color: var(--h3c-text-strong); }
+.h3cca-card-sub { font-size: 12px; color: var(--h3c-text); }
+.h3cca-card-rat { font-size: 11px; color: var(--h3c-text-muted); line-height: 1.35; }
 
 .h3cca-pill {
   display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
-  font-size: 10px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
-  border: 1px solid rgba(92, 201, 143, 0.4); background: rgba(92, 201, 143, 0.14); color: #7ee2ae;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
+  border: 1px solid var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text);
 }
 .h3cca-pill-info {
-  border-color: rgba(143, 188, 255, 0.38); background: rgba(61, 107, 184, 0.18); color: #bdd6ff;
+  border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text);
 }
 .h3cca-pill-warn {
-  border-color: rgba(240, 196, 122, 0.42); background: rgba(240, 196, 122, 0.13); color: #f0c47a;
+  border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text);
 }
 
 .h3cca-modes {
@@ -1961,97 +1961,97 @@ const CSS = `
 }
 .h3cca-mode-btn {
   flex: 1 1 auto; min-height: 32px; padding: 5px 10px;
-  border: 1px solid #2e3440; border-radius: 6px;
-  background: #14171d; color: #cfd5e0; font: 500 12px/1.25 system-ui, sans-serif;
+  border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius);
+  background: var(--h3c-surface-recessed); color: var(--h3c-text); font: 500 12px/1.25 system-ui, sans-serif;
   cursor: pointer; text-align: center;
 }
-.h3cca-mode-btn:hover:not(:disabled) { border-color: #465166; background: #1a1e26; }
+.h3cca-mode-btn:hover:not(:disabled) { border-color: var(--h3c-border-strong); background: var(--h3c-surface-low); }
 .h3cca-mode-btn.active {
-  border-color: #5b8ee6; background: #263a5e; color: #ffffff;
+  border-color: var(--h3c-state-active-border); background: var(--h3b-pressed); color: var(--h3c-text-on-accent);
 }
 .h3cca-mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.h3cca-mode-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cca-mode-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 
 .h3cca-controls {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
-  padding: 10px 12px; border: 1px solid #2a2f3a; border-radius: 8px; background: #14171d;
+  padding: 10px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-recessed);
 }
 @media (max-width: 560px) {
   .h3cca-controls { grid-template-columns: 1fr; }
 }
 .h3cca-field { display: flex; flex-direction: column; gap: 4px; }
-.h3cca-field-label { font-size: 11px; font-weight: 500; color: #aeb6c4; }
+.h3cca-field-label { font-size: 11px; font-weight: 500; color: var(--h3c-text-muted); }
 .h3cca-field-row { display: flex; align-items: center; gap: 6px; }
 .h3cca-number {
   width: 76px; min-height: 28px; padding: 3px 7px;
-  border: 1px solid #343b48; border-radius: 5px;
-  background: #1d212a; color: #eef2f8; font: 500 12px/1.2 system-ui, sans-serif;
+  border: 1px solid var(--h3c-border-strong); border-radius: 5px;
+  background: var(--h3c-surface); color: var(--h3c-text-strong); font: 500 12px/1.2 system-ui, sans-serif;
 }
 .h3cca-number:disabled { opacity: 0.45; }
-.h3cca-hint { font-size: 11px; color: #8c95a4; }
+.h3cca-hint { font-size: 11px; color: var(--h3c-text-muted); }
 
 .h3cca-preview-wrap {
   display: flex; flex-direction: column; gap: 6px;
-  padding: 10px 12px; border: 1px solid #2a2f3a; border-radius: 8px; background: #14171d;
+  padding: 10px 12px; border: 1px solid var(--h3c-border); border-radius: 8px; background: var(--h3c-surface-recessed);
 }
 .h3cca-preview-bar {
-  display: flex; width: 100%; height: 26px; border-radius: 6px; overflow: hidden;
-  border: 1px solid #2f3644; background: #101217;
+  display: flex; width: 100%; height: 26px; border-radius: var(--h3c-control-radius); overflow: hidden;
+  border: 1px solid var(--h3c-border); background: var(--h3c-media-backdrop);
 }
 .h3cca-seg {
   display: flex; align-items: center; justify-content: center;
   min-width: 0; padding: 0 6px; font-size: 11px; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.h3cca-seg-main { background: rgba(78, 161, 243, 0.25); color: #cde5ff; }
-.h3cca-seg-cutaway { background: rgba(224, 169, 79, 0.34); color: #ffe5b4; border-left: 1px solid #e0a94f; border-right: 1px solid #e0a94f; }
-.h3cca-seg-layer { background: rgba(176, 124, 232, 0.28); color: #ebd9ff; }
+.h3cca-seg-main { background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3cca-seg-cutaway { background: var(--h3c-badge-b-surface); color: var(--h3c-badge-b-text); border-left: 1px solid var(--h3c-badge-b-border); border-right: 1px solid var(--h3c-badge-b-border); }
+.h3cca-seg-layer { background: var(--h3c-purple-surface); color: var(--h3c-purple-text); }
 .h3cca-preview-caption {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  font-size: 11px; color: #a8b0bf;
+  font-size: 11px; color: var(--h3c-text-muted);
 }
 
 .h3cca-badges { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .h3cca-textarea {
   width: 100%; min-height: 78px; padding: 8px 10px; resize: vertical;
-  border: 1px solid #343b48; border-radius: 6px;
-  background: #13161c; color: #eef2f8; font: 12.5px/1.45 system-ui, sans-serif;
+  border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-control-radius);
+  background: var(--h3c-surface-recessed); color: var(--h3c-text-strong); font: 12.5px/1.45 system-ui, sans-serif;
 }
-.h3cca-textarea:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cca-textarea:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cca-link {
-  padding: 0; border: 0; background: transparent; color: #8fbcff;
+  padding: 0; border: 0; background: transparent; color: var(--h3c-focus-color);
   font: 500 11px/1.2 system-ui, sans-serif; cursor: pointer;
 }
 .h3cca-link:hover { text-decoration: underline; }
 
 .h3cca-error {
-  padding: 8px 10px; border: 1px solid rgba(242, 119, 119, 0.45); border-radius: 6px;
-  background: rgba(242, 119, 119, 0.12); color: #ffb8b8; font-size: 12px;
+  padding: 8px 10px; border: 1px solid var(--h3c-danger-surface-border); border-radius: var(--h3c-control-radius);
+  background: var(--h3c-danger-surface); color: var(--h3c-danger-text); font-size: 12px;
 }
 
 .h3cca-foot {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 12px 18px; border-top: 1px solid #2a2f3a; background: #181b21;
+  padding: 12px 18px; border-top: 1px solid var(--h3c-border); background: var(--h3c-surface-low);
 }
 .h3cca-check {
-  display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: #c7cfdc; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--h3c-text); cursor: pointer;
 }
-.h3cca-check input[type="checkbox"] { margin: 0; accent-color: #4a7fd4; }
+.h3cca-check input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
 .h3cca-foot-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .h3cca-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: 32px; padding: 5px 13px; border-radius: 6px;
-  border: 1px solid #323947; background: #242934; color: #e2e6ee;
+  min-height: 32px; padding: 5px 13px; border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3b-line); background: var(--h3b-bg); color: var(--h3b-text);
   font: 500 13px/1.2 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3cca-btn:hover:not(:disabled) { background: #2d3340; border-color: #454f63; }
+.h3cca-btn:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3b-hover-line); }
 .h3cca-btn:disabled { opacity: 0.45; cursor: default; }
-.h3cca-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cca-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cca-btn-primary {
-  background: #3d6bb8; border-color: #5585d6; color: #ffffff; font-weight: 600;
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent); font-weight: 600;
 }
-.h3cca-btn-primary:hover:not(:disabled) { background: #4878c8; border-color: #6d9ae6; }
+.h3cca-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line); }
 `;
 
 function ensureStyle() {
@@ -2114,6 +2114,7 @@ export function openCutawayAssistantDialog({
 
   const restoreFocus = typeof document !== 'undefined' ? document.activeElement : null;
   const dialog = domEl('dialog', 'h3c-dialog h3cca-dialog');
+  dialog.setAttribute('data-h3c-surface', '');
   const titleId = `h3cca-title-${++dialogCounter}`;
   dialog.setAttribute('aria-labelledby', titleId);
 

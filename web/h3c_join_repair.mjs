@@ -1,6 +1,7 @@
 // Deterministic Join Disconnection Classifier & 1-Click Non-Destructive Repair Assistant for CheckPanel.
 // Plain DOM without ComfyUI imports; prepares exact undo-safe timeline state and focuses the target editor/inspector
 // without ever auto-queuing GPU renders.
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {
@@ -13,38 +14,38 @@ import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 const STYLE_ID = 'h3jr-style';
 const CSS = `
 .h3jr-root { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 8px 10px; min-width: 0;
-  background: #171c26; border: 1px solid #3c4860; border-radius: 6px; color: #dfe6f2; font-size: 12px; }
+  background: var(--h3c-surface-low); border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-control-radius); color: var(--h3c-text); font-size: 12px; }
 .h3jr-root[hidden], .h3jr-root [hidden] { display: none !important; }
 .h3jr-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.h3jr-title { font-weight: 600; color: #eef3fc; margin-right: auto; }
-.h3jr-sev { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
-  padding: 1px 6px; border-radius: 999px; border: 1px solid #55627a; background: rgba(85,98,122,.22); color: #d4deef; }
-.h3jr-sev.critical { border-color: #e0605a; background: rgba(224,96,90,.2); color: #ffb8b3; }
-.h3jr-sev.warning { border-color: #d49b38; background: rgba(212,155,56,.2); color: #f7d894; }
-.h3jr-sev.advisory { border-color: #5b8fe8; background: rgba(91,143,232,.18); color: #bcd5ff; }
-.h3jr-summary { color: #c4cede; line-height: 1.4; overflow-wrap: anywhere; }
+.h3jr-title { font-weight: 600; color: var(--h3c-text-strong); margin-right: auto; }
+.h3jr-sev { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3c-border-strong); background: var(--h3c-surface-elevated); color: var(--h3c-text); }
+.h3jr-sev.critical { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
+.h3jr-sev.warning { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3jr-sev.advisory { border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text); }
+.h3jr-summary { color: var(--h3c-text); line-height: 1.4; overflow-wrap: anywhere; }
 .h3jr-findings { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .h3jr-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px;
-  font-size: 11px; line-height: 1.3; border: 1px solid #3c475c; background: #202736; color: #d5dfef;
+  font-size: 11px; line-height: 1.3; border: 1px solid var(--h3c-border-strong); background: var(--h3c-surface-elevated); color: var(--h3c-text);
   max-width: 100%; overflow-wrap: anywhere; }
-.h3jr-chip.critical { border-color: rgba(224,96,90,.65); background: rgba(224,96,90,.14); color: #ffc2bd; }
-.h3jr-chip.warning { border-color: rgba(212,155,56,.6); background: rgba(212,155,56,.13); color: #f6d99c; }
+.h3jr-chip.critical { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text); }
+.h3jr-chip.warning { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
 .h3jr-recipes { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .h3jr-card { display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; border-radius: 5px;
-  background: #1d2330; border: 1px solid #313a4d; min-width: 0; }
-.h3jr-card.recommended { border-color: #5b8fe8; background: #1e283a; }
+  background: var(--h3c-surface-card); border: 1px solid var(--h3c-border); min-width: 0; }
+.h3jr-card.recommended { border-color: var(--h3c-state-active-border); background: var(--h3c-accent-surface); }
 .h3jr-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.h3jr-card-title { font-weight: 600; color: #edf3ff; margin-right: auto; }
-.h3jr-rec-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
-  background: rgba(91,143,232,.24); border: 1px solid #6ea5ff; color: #d9e8ff; }
-.h3jr-badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: #262e3f;
-  border: 1px solid #3b465e; color: #b9c5d9; font-variant-numeric: tabular-nums; }
-.h3jr-rationale { color: #b8c2d4; font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.h3jr-card-title { font-weight: 600; color: var(--h3c-text-strong); margin-right: auto; }
+.h3jr-rec-pill { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  background: var(--h3b-pressed); border: 1px solid var(--h3b-accent-line); color: var(--h3c-accent-text); }
+.h3jr-badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--h3c-surface-elevated);
+  border: 1px solid var(--h3c-border-strong); color: var(--h3c-text-muted); font-variant-numeric: tabular-nums; }
+.h3jr-rationale { color: var(--h3c-text-muted); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
 .h3jr-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .h3jr-actions .h3ct-button { font-size: 11.5px; padding: 2px 8px; }
-.h3jr-status { padding: 5px 7px; border-radius: 4px; background: rgba(91,143,232,.14);
-  border: 1px solid rgba(110,165,255,.4); color: #d7e6ff; font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
-.h3jr-status.problem { background: rgba(224,96,90,.15); border-color: rgba(224,96,90,.5); color: #ffb8b3; }
+.h3jr-status { padding: 5px 7px; border-radius: 4px; background: var(--h3c-accent-surface);
+  border: 1px solid var(--h3b-pressed-line); color: var(--h3c-accent-text); font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.h3jr-status.problem { background: var(--h3c-danger-surface); border-color: var(--h3c-danger-surface-border); color: var(--h3c-danger-text); }
 `;
 
 export const LIGHTNESS_STEP_WARN = 4.5;
@@ -87,6 +88,7 @@ function button(label, title, onClick, className = '') {
 }
 
 function injectStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

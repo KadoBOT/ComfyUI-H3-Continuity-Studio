@@ -331,10 +331,10 @@ def run_tests() -> None:
             assert page.locator("#h3w-tab-nodes").get_attribute("aria-selected") == "true"
             assert "H3C_Timeline" in page.locator('[data-node-detail="true"]').inner_text()
 
-            # 3. Tab 2 — All 28 Custom Nodes Explorer
+            # 3. Tab 2 — All 29 Custom Nodes Explorer
             node_rows = page.locator('[data-node-list="true"] button.h3w-item-row')
-            assert node_rows.count() == 28, f"Expected 28 node rows, got {node_rows.count()}"
-            for idx in range(28):
+            assert node_rows.count() == 29, f"Expected 29 node rows, got {node_rows.count()}"
+            for idx in range(29):
                 row = node_rows.nth(idx)
                 node_id = row.get_attribute("data-node-id")
                 row.click()
@@ -346,13 +346,13 @@ def run_tests() -> None:
 
             # Stage filter + search
             page.locator('button.h3w-chip[data-stage="continuity"]').click()
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 9
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 10
             page.locator('button.h3w-chip[data-stage="all"]').click()
             search_nodes = page.locator('input[aria-label="Search custom nodes"]')
             search_nodes.fill("ContinuityProtection")
             assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 1
             search_nodes.fill("")
-            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 28
+            assert page.locator('[data-node-list="true"] button.h3w-item-row').count() == 29
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in nodes tab"
             _assert_no_overflow(page, "nodes tab desktop")
 
@@ -369,7 +369,7 @@ def run_tests() -> None:
                     collected_links.add(href)
             _assert_no_overflow(page, "matrix tab desktop")
 
-            # 5. Tab 4 — MCP & Automation Builder (all 67 tools + client configurator)
+            # 5. Tab 4 — MCP & Automation Builder (all 81 tools + client configurator)
             page.locator("#h3w-tab-mcp").click()
             assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in mcp tab"
@@ -381,9 +381,9 @@ def run_tests() -> None:
             assert "https://studio.example.com/comfy" in page.locator('[data-mcp-snippet="true"]').inner_text()
 
             tool_rows = page.locator('[data-tool-list="true"] button.h3w-item-row')
-            assert tool_rows.count() == 67, f"Expected 67 MCP tool rows, got {tool_rows.count()}"
+            assert tool_rows.count() == 81, f"Expected 81 MCP tool rows, got {tool_rows.count()}"
             page.locator('button.h3w-chip[data-cat="timeline"]').click()
-            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 8
+            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 12
             page.locator('button.h3w-chip[data-cat="all"]').click()
             tool_search = page.locator('input[aria-label="Filter MCP tools"]')
             tool_search.fill("h3_timeline_edit")
@@ -544,7 +544,7 @@ def run_tests() -> None:
         assert not page_errors, f"Page errors observed: {page_errors}"
         assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
         print(
-            f"PASS: feature_wizard.py verified 28 nodes, 67 MCP tools, all 6 goals, "
+            f"PASS: feature_wizard.py verified 29 nodes, 81 MCP tools, all 6 goals, "
             f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
         )
     finally:

@@ -74,7 +74,9 @@ with sync_playwright() as p:
     }
     page.screenshot(path=str(ROOT/'.tmp'/'video-layers-1440.png'))
     picker.get_by_role('button',name='2b',exact=True).click();settle()
-    page.get_by_role('button',name='Raw text',exact=True).click();settle()
+    raw_btn=page.get_by_role('button',name='Raw text',exact=True)
+    if raw_btn.is_visible():
+        raw_btn.click();settle()
     prompt=page.locator('textarea[aria-label="Clip prompt (raw text)"]')
     found['picked prompt']=prompt.input_value()=='Close on her hands.'
     found['picked row']=page.locator('.h3ct-stack-row.picked[data-video="b2v1"]').count()==1
@@ -84,6 +86,9 @@ with sync_playwright() as p:
     page.wait_for_function("stored().boxes[1].layers[0].prompt==='Close on her hands, flour.'",timeout=3000)
     found['typed into the layer']=page.evaluate("stored().boxes[1].prompt==='Wide on the kitchen.'")
     page.evaluate("editor.setTab('box');editor.renderPanel()");settle()
+    adv_summary=page.locator('details.h3ct-settings-section > summary',has_text='Advanced and experimental')
+    if adv_summary.is_visible() and not page.locator('input[aria-label="Fade frames"]').is_visible():
+        adv_summary.click();settle()
     fade=page.locator('input[aria-label="Fade frames"]')
     found['switch shown']=fade.is_visible() and page.locator('select[aria-label="Sound"]').is_visible()
     fade.fill('4');fade.dispatch_event('change');settle()

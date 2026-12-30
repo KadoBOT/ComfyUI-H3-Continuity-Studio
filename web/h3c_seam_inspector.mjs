@@ -1,6 +1,8 @@
 // Client-side Seam A/B Frame Inspector: pure RGBA continuity metrics, 4 comparison modes
 // (Split-Wipe, 50/50 Onion-Skin, Pixel-Diff Heatmap, Side-by-Side), boundary frame resolution
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=6f86006543fc';
@@ -30,83 +32,90 @@ const JOIN_DISPLAY = {
 };
 
 const CSS = `
-.h3csi-backdrop { position: fixed; inset: 0; z-index: 10065; display: flex; align-items: center; justify-content: center;
-  padding: 16px; background: rgba(7, 9, 14, 0.76); color: #e6ecf5; font: 13px/1.45 system-ui, -apple-system, sans-serif; }
-.h3csi-backdrop [hidden] { display: none !important; }
-.h3csi-backdrop * { box-sizing: border-box; }
-.h3csi-dialog { width: min(1040px, 100%); max-height: min(92vh, 880px); background: #161920; border: 1px solid #323948;
-  border-radius: 10px; box-shadow: 0 24px 58px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; overflow: hidden; }
-.h3csi-head { display: flex; flex-direction: column; gap: 8px; padding: 11px 16px; border-bottom: 1px solid #272d39;
-  background: #181c24; flex: none; }
+.h3csi-dialog:not([open]) { display: none !important; }
+.h3csi-dialog[open] {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(1040px, calc(100vw - 24px)); max-width: calc(100vw - 24px);
+  max-height: min(92dvh, 880px);
+  background: var(--h3c-surface); color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong); border-radius: var(--h3c-dialog-radius);
+  box-shadow: var(--h3c-dialog-shadow);
+  font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.h3csi-dialog::backdrop { background: var(--h3c-backdrop); backdrop-filter: var(--h3c-backdrop-blur); }
+.h3csi-dialog [hidden] { display: none !important; }
+.h3csi-dialog * { box-sizing: border-box; }
+.h3csi-head { display: flex; flex-direction: column; gap: 8px; padding: 11px 16px; border-bottom: 1px solid var(--h3c-border);
+  background: var(--h3c-surface-low); flex: none; }
 .h3csi-head-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .h3csi-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.h3csi-title { margin: 0; font-size: 15px; font-weight: 600; color: #eef3fc; }
-.h3csi-join-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid #486492;
-  background: rgba(38, 60, 94, 0.55); color: #dbe9ff; white-space: nowrap; }
-.h3csi-join-pill.new_scene { border-color: #9e7d3b; background: rgba(196, 154, 58, 0.18); color: #f6d586; }
-.h3csi-join-pill.continue { border-color: #3d7d63; background: rgba(82, 196, 140, 0.16); color: #a7efd0; }
+.h3csi-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--h3c-text-strong); }
+.h3csi-join-pill { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--h3b-pressed-line);
+  background: var(--h3c-accent-surface); color: var(--h3c-accent-text); white-space: nowrap; }
+.h3csi-join-pill.new_scene { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
+.h3csi-join-pill.continue { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text); }
 .h3csi-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
-.h3csi-select { height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid #343d4e; background: #101319;
-  color: #e6ecf5; font: 12px/1.3 inherit; max-width: 280px; }
+.h3csi-select { height: 28px; padding: 0 8px; border-radius: var(--h3c-control-radius); border: 1px solid var(--h3c-border-control);
+  background: var(--h3c-surface-recessed); color: var(--h3c-text); font: 12px/1.3 inherit; max-width: 280px; color-scheme: dark; }
 .h3csi-icon-btn, .h3csi-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  min-height: 28px; padding: 3px 10px; border-radius: 6px; border: 1px solid #364052; background: #1d222d;
-  color: #dce5f3; font: 12px/1.3 inherit; font-weight: 500; cursor: pointer; white-space: nowrap; }
+  min-height: 28px; padding: 3px 10px; border-radius: var(--h3c-control-radius); border: 1px solid var(--h3b-line); background: var(--h3b-bg);
+  color: var(--h3b-text); font: 12px/1.3 inherit; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .h3csi-icon-btn { padding: 3px 7px; min-width: 28px; }
 .h3csi-icon-btn svg, .h3csi-btn svg { width: 14px; height: 14px; flex: 0 0 14px; }
-.h3csi-icon-btn:hover:not(:disabled), .h3csi-btn:hover:not(:disabled) { border-color: #5d7399; background: #252c3b; color: #fff; }
+.h3csi-icon-btn:hover:not(:disabled), .h3csi-btn:hover:not(:disabled) { border-color: var(--h3b-hover-line); background: var(--h3b-hover); color: var(--h3c-text-strong); }
 .h3csi-icon-btn:disabled, .h3csi-btn:disabled { opacity: 0.42; cursor: default; }
-.h3csi-btn.primary { border-color: #5b8fe8; background: #23385c; color: #eef5ff; }
-.h3csi-btn.primary:hover:not(:disabled) { background: #2d4978; border-color: #79a7f7; }
+.h3csi-btn.primary { border-color: var(--h3b-accent-line); background: var(--h3b-accent); color: var(--h3c-text-on-accent); font-weight: 600; }
+.h3csi-btn.primary:hover:not(:disabled) { background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line); }
 .h3csi-metrics { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.h3csi-metric { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border-radius: 6px;
-  border: 1px solid #2e3646; background: #12151c; font-size: 12px; font-variant-numeric: tabular-nums; }
-.h3csi-metric-k { color: #8f9cb0; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
-.h3csi-metric-v { color: #eef3fc; font-weight: 600; }
-.h3csi-metric.ok { border-color: #2f5444; background: rgba(60, 130, 96, 0.13); }
-.h3csi-metric.ok .h3csi-metric-v { color: #9ce6c2; }
-.h3csi-metric.warn { border-color: #967434; background: rgba(196, 154, 58, 0.16); }
-.h3csi-metric.warn .h3csi-metric-v { color: #f6d586; }
-.h3csi-metric.alert { border-color: #c95650; background: rgba(224, 96, 90, 0.18); }
-.h3csi-metric.alert .h3csi-metric-v { color: #ffb3ad; }
-.h3csi-metric.muted .h3csi-metric-v { color: #b9c4d6; }
-.h3csi-callout { padding: 6px 10px; border-radius: 6px; border: 1px solid #a9514b; background: rgba(224, 96, 90, 0.14);
-  color: #ffd0cc; font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.h3csi-callout.warn { border-color: #8f6f32; background: rgba(196, 154, 58, 0.14); color: #f6ddb0; }
+.h3csi-metric { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border-radius: var(--h3c-control-radius);
+  border: 1px solid var(--h3c-border); background: var(--h3c-surface-recessed); font-size: 12px; font-variant-numeric: tabular-nums; }
+.h3csi-metric-k { color: var(--h3c-text-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.h3csi-metric-v { color: var(--h3c-text-strong); font-weight: 600; }
+.h3csi-metric.ok { border-color: var(--h3c-success-border); background: var(--h3c-success-surface); }
+.h3csi-metric.ok .h3csi-metric-v { color: var(--h3c-success-text); }
+.h3csi-metric.warn { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); }
+.h3csi-metric.warn .h3csi-metric-v { color: var(--h3c-warning-text); }
+.h3csi-metric.alert { border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); }
+.h3csi-metric.alert .h3csi-metric-v { color: var(--h3c-danger-text); }
+.h3csi-metric.muted .h3csi-metric-v { color: var(--h3c-text-muted); }
+.h3csi-callout { padding: 6px 10px; border-radius: var(--h3c-control-radius); border: 1px solid var(--h3c-danger-surface-border);
+  background: var(--h3c-danger-surface); color: var(--h3c-danger-text); font-size: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.h3csi-callout.warn { border-color: var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text); }
 .h3csi-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 9px 16px; border-bottom: 1px solid #252b36; background: #14171e; flex: none; }
-.h3csi-modes, .h3csi-pairs { display: inline-flex; align-items: center; gap: 3px; padding: 3px; border-radius: 7px;
-  background: #0f1218; border: 1px solid #2b3240; flex-wrap: wrap; }
-.h3csi-tab { padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: #9aa6b8;
+  padding: 9px 16px; border-bottom: 1px solid var(--h3c-border); background: var(--h3c-bg); flex: none; }
+.h3csi-modes, .h3csi-pairs { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); padding: 3px; border-radius: 7px;
+  background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border); flex-wrap: wrap; }
+.h3csi-tab { min-height: 26px; padding: 4px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--h3c-text-muted);
   font: 12px/1.25 inherit; font-weight: 500; cursor: pointer; white-space: nowrap; }
-.h3csi-tab:hover:not(:disabled) { color: #eef3fc; }
-.h3csi-tab[aria-pressed="true"] { background: #263852; color: #f3f8ff; box-shadow: inset 0 0 0 1px #5b8fe8; }
+.h3csi-tab:hover:not(:disabled) { color: var(--h3c-text-strong); background: var(--h3c-surface-hover); }
+.h3csi-tab[aria-pressed="true"] { background: var(--h3b-pressed); color: var(--h3c-accent-text); border-color: var(--h3c-state-active-border); }
 .h3csi-tab:disabled { opacity: 0.4; cursor: default; }
 .h3csi-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.h3csi-control-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #b7c2d4;
+.h3csi-control-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--h3c-text);
   font-variant-numeric: tabular-nums; }
-.h3csi-range { width: 130px; accent-color: var(--h3c-accent); cursor: pointer; }
-.h3csi-stage-wrap { position: relative; flex: 1 1 auto; min-height: 280px; background: #0c0e13;
+.h3csi-range { width: 130px; min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); accent-color: var(--h3b-accent); cursor: pointer; }
+.h3csi-stage-wrap { position: relative; flex: 1 1 auto; min-height: 280px; background: var(--h3c-media-backdrop);
   display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px 14px; user-select: none; }
 .h3csi-canvas-box { position: relative; display: inline-flex; align-items: center; justify-content: center;
-  max-width: 100%; max-height: 100%; border: 1px solid #2a3140; border-radius: 6px; overflow: hidden; background: #090b0f; }
+  max-width: 100%; max-height: 100%; border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius); overflow: hidden; background: var(--h3c-media-bg); }
 .h3csi-canvas { display: block; max-width: 100%; max-height: min(56vh, 520px); width: auto; height: auto; touch-action: none; }
 .h3csi-canvas.split-vertical { cursor: ew-resize; }
 .h3csi-canvas.split-horizontal { cursor: ns-resize; }
-.h3csi-tag { position: absolute; z-index: 2; padding: 3px 8px; border-radius: 5px; background: rgba(12, 15, 22, 0.84);
-  border: 1px solid rgba(130, 150, 184, 0.38); color: #eef3fc; font-size: 11px; font-weight: 600; pointer-events: none;
+.h3csi-tag { position: absolute; z-index: 2; padding: 3px 8px; border-radius: 5px; background: var(--h3c-overlay-scrim);
+  border: 1px solid var(--h3c-border-strong); color: var(--h3c-text-strong); font-size: 11px; font-weight: 600; pointer-events: none;
   max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3csi-tag.tag-a { top: 8px; left: 8px; }
 .h3csi-tag.tag-b { top: 8px; right: 8px; }
 .h3csi-tag.tag-b.horizontal-bottom { top: auto; bottom: 8px; left: 8px; right: auto; }
-.h3csi-empty { padding: 28px 20px; text-align: center; color: #9aa6b8; border: 1px dashed #313a4b; border-radius: 8px;
-  max-width: 520px; background: #12161e; }
+.h3csi-empty { padding: 28px 20px; text-align: center; color: var(--h3c-text-muted); border: 1px dashed var(--h3c-border-strong); border-radius: 8px;
+  max-width: 520px; background: var(--h3c-surface-recessed); }
 .h3csi-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  padding: 10px 16px; border-top: 1px solid #272d39; background: #181c24; flex: none; }
-.h3csi-source-note { font-size: 12px; color: #8f9cb0; min-width: 0; overflow-wrap: anywhere; }
+  padding: 10px 16px; border-top: 1px solid var(--h3c-border); background: var(--h3c-surface-low); flex: none; }
+.h3csi-source-note { font-size: 12px; color: var(--h3c-text-muted); min-width: 0; overflow-wrap: anywhere; }
 .h3csi-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.h3csi-backdrop :is(button, input, select):focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
+.h3csi-dialog :is(button, input, select):focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; }
 @media (max-width: 680px) {
-  .h3csi-backdrop { padding: 8px; }
   .h3csi-head, .h3csi-toolbar, .h3csi-foot { padding: 8px 10px; }
   .h3csi-select { max-width: 100%; }
   .h3csi-range { width: 100px; }
@@ -121,6 +130,7 @@ function el(tag, className, text) {
 }
 
 function injectStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || document.getElementById?.(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -1159,33 +1169,23 @@ export class SeamInspectorModal {
   }
 
   _buildDom() {
-    this.root = el('div', 'h3csi-backdrop');
-    this.root.tabIndex = -1;
-    this.root.addEventListener('pointerdown', (event) => event.stopPropagation?.());
-    this.root.addEventListener('click', (event) => {
-      if (event.target === this.root) this.close();
-    });
-    this.root.addEventListener('keydown', (event) => {
-      this._handleKeyDown(event);
-      if (this._open) event.stopPropagation?.();
-    });
-
-    this.dialogEl = el('div', 'h3csi-dialog');
+    this.dialogEl = el('dialog', 'h3c-dialog h3csi-dialog');
+    this.dialogEl.setAttribute('data-h3c-surface', '');
     this.dialogEl.tabIndex = -1;
-    this.dialogEl.setAttribute('role', 'dialog');
     this.dialogEl.setAttribute('aria-modal', 'true');
     this.dialogEl.setAttribute('aria-label', 'Seam A/B Frame Inspector');
+    this.root = this.dialogEl;
+
     this.dialogEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation?.();
       const tag = event.target?.tagName;
       if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if (event.target?.closest?.('button, input, select, textarea')) return;
       this.dialogEl.focus?.({ preventScroll: true });
     });
-    this.dialogEl.addEventListener('click', () => {
-      if (!this._open) return;
-      if (typeof document !== 'undefined' && !this.dialogEl.contains(document.activeElement)) {
-        this.dialogEl.focus?.({ preventScroll: true });
-      }
+    this.dialogEl.addEventListener('keydown', (event) => {
+      this._handleKeyDown(event);
+      if (this._open && event.key !== 'Tab') event.stopPropagation?.();
     });
 
     // Header
@@ -1378,7 +1378,6 @@ export class SeamInspectorModal {
     foot.append(this.sourceNoteEl, actions);
 
     this.dialogEl.append(head, toolbar, stageWrap, foot);
-    this.root.append(this.dialogEl);
   }
 
   _bindCanvasPointer() {
@@ -1423,35 +1422,59 @@ export class SeamInspectorModal {
     this.target = { index, overlap: overlap ? { ...overlap } : null };
     if (mode && SEAM_VIEW_MODES.some((m) => m.id === mode)) this.mode = mode;
     this.pair = pair;
-    this._restoreFocus = typeof document !== 'undefined' ? document.activeElement : null;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement : null;
     this._open = true;
 
     const host = this.mount ?? (typeof document !== 'undefined' ? (document.body ?? document.head) : null);
-    if (host && this.root.parentNode !== host) host.append(this.root);
+    this._dialogController?.close?.({ restoreFocus: false });
+    this._dialogController = openAccessibleModalDialog(this.dialogEl, {
+      mount: host,
+      previousFocus,
+      initialFocus: () => this.closeBtn ?? this.dialogEl,
+      fallbackFocus: () => this.editor?.root,
+      closeOnBackdrop: true,
+      removeOnClose: true,
+      restoreFocus: true,
+      onClose: () => {
+        this._cleanupAfterClose();
+      },
+    });
     globalThis.addEventListener?.('keydown', this._onKeyDown, true);
     if (typeof document !== 'undefined' && document !== globalThis) {
       document.addEventListener?.('keydown', this._onKeyDown, true);
     }
 
-    const promise = this.refresh();
-    (this.closeBtn ?? this.dialogEl)?.focus?.({ preventScroll: true });
-    return promise;
+    return this.refresh();
   }
 
-  close() {
-    if (!this._open) return;
+  _cleanupAfterClose() {
+    const wasOpen = this._open;
     this._open = false;
+    this._dialogController = null;
     this._loadToken += 1;
     this._draggingWipe = false;
     globalThis.removeEventListener?.('keydown', this._onKeyDown, true);
     if (typeof document !== 'undefined' && document !== globalThis) {
       document.removeEventListener?.('keydown', this._onKeyDown, true);
     }
-    this.root?.remove?.();
-    const prev = this._restoreFocus;
-    this._restoreFocus = null;
-    prev?.focus?.();
-    this.onClose?.();
+    if (wasOpen) this.onClose?.();
+  }
+
+  close() {
+    if (!this._open && !this._dialogController) return;
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({ restoreFocus: true });
+      return;
+    }
+    this._cleanupAfterClose();
+    if (typeof this.dialogEl?.close === 'function' && this.dialogEl.open) {
+      try { this.dialogEl.close(); } catch { this.dialogEl.open = false; }
+    } else if (this.dialogEl) {
+      this.dialogEl.open = false;
+    }
+    this.dialogEl?.remove?.();
   }
 
   destroy() {
@@ -1853,6 +1876,7 @@ export class SeamInspectorModal {
 
   _handleKeyDown(event) {
     if (!this._open || !event) return;
+    if (event.key === 'Tab') return;
     if (this._handledEvents.has(event)) return;
     this._handledEvents.add(event);
 
@@ -1865,33 +1889,6 @@ export class SeamInspectorModal {
       event.preventDefault?.();
       stopAll();
       this.close();
-      return;
-    }
-
-    if (event.key === 'Tab') {
-      const items = this._focusables();
-      if (!items.length) {
-        event.preventDefault?.();
-        stopAll();
-        this.dialogEl.focus?.({ preventScroll: true });
-        return;
-      }
-      const first = items[0];
-      const last = items.at(-1);
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
-      if (event.shiftKey && (active === first || !this.dialogEl.contains(active))) {
-        event.preventDefault?.();
-        stopAll();
-        last.focus?.();
-        return;
-      }
-      if (!event.shiftKey && (active === last || !this.dialogEl.contains(active))) {
-        event.preventDefault?.();
-        stopAll();
-        first.focus?.();
-        return;
-      }
-      if (!event.target || !this.dialogEl.contains(event.target)) stopAll();
       return;
     }
 

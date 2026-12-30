@@ -2,6 +2,7 @@
 // 1. Stamp / clear musical beat & bar markers on the Timeline ruler (preserving manual user markers).
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
@@ -25,20 +26,21 @@ const BEAT_LABEL_RE = /^(?:Bar \d+(?:\s*·.*)?|Beat \d+(?:\.\d+)?(?:\s*·.*)?)$/
 
 const CSS = `
 .h3cbe-panel { display: flex; flex-direction: column; gap: 5px; padding: 6px 8px; margin: 2px 0 4px;
-  border: 1px solid #35414b; border-radius: 5px; background: #141a1f; }
+  border: 1px solid var(--h3c-border); border-radius: 5px; background: var(--h3c-surface-low); }
 .h3cbe-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.h3cbe-tag { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #c8d2dc; white-space: nowrap; }
-.h3cbe-sep { width: 1px; height: 16px; background: #313b45; flex: 0 0 1px; }
-.h3cbe-btn.is-active, .h3cbe-btn[aria-pressed="true"] { background: #294366; border-color: #79a6e8; color: #f0f6ff; }
+.h3cbe-tag { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--h3c-text); white-space: nowrap; }
+.h3cbe-sep { width: 1px; height: 16px; background: var(--h3c-border); flex: 0 0 1px; }
+.h3cbe-btn.is-active, .h3cbe-btn[aria-pressed="true"] { background: var(--h3b-pressed); border-color: var(--h3b-accent-line); color: var(--h3c-text-strong); }
 .h3cbe-split-bar { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; padding: 5px 6px;
-  border: 1px solid #333b48; border-radius: 5px; background: #151821; }
+  border: 1px solid var(--h3c-border); border-radius: 5px; background: var(--h3c-surface-low); }
 .h3cbe-split-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.h3cbe-split-caption { font-size: 11px; color: #9ea8b8; min-width: 38px; font-weight: 600; }
-.h3cbe-status { margin: 0; font-size: 11px; color: #b9c5d3; }
+.h3cbe-split-caption { font-size: 11px; color: var(--h3c-text-muted); min-width: 38px; font-weight: 600; }
+.h3cbe-status { margin: 0; font-size: 11px; color: var(--h3c-text-muted); }
 .h3cbe-status:empty { display: none; }
 `;
 
 export function ensureBeatEditStyles() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');

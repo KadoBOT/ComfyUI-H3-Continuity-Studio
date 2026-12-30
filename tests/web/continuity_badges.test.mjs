@@ -848,3 +848,61 @@ test('Expanded Timeline supports bridged joins, multi-track join pills, severe q
   assert.equal(editor.selected, 1);
   assert.equal(editor.activeTab, 'takes');
 });
+
+test('decorateJoinPillContinuity recolors existing .h3cet-join-dot in place (zero duplicate dots) and evaluateTimelineContinuity skips #533 disabled clips', () => {
+  setupStudioDom();
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 85, cut: true, prompt: 'Establish' },
+      { id: 'c2', frames: 85, cut: false, disabled: true, prompt: 'Disabled middle clip' },
+      { id: 'c3', frames: 85, cut: false, prompt: 'Enabled downstream clip' },
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      { id: 'c1', status: 'done', video: { file: 'c1.mp4', frames: 85, fps: 24 } },
+      {
+        id: 'c2',
+        status: 'outdated',
+        video: { file: 'c2.mp4', frames: 85, fps: 24 },
+        seam_warnings: [{ kind: 'stale_continuation', message: 'Stale while disabled' }],
+      },
+      {
+        id: 'c3',
+        status: 'done',
+        video: { file: 'c3.mp4', frames: 85, fps: 24 },
+        check: {
+          checked: '2026-12-25T12:00:00',
+          problems: [],
+          continuity: { adjacent_luma_step: 1.0, warnings: [] },
+        },
+      },
+    ],
+  };
+
+  const reports = evaluateTimelineContinuity(state, status);
+  assert.equal(reports[1].disabled, true);
+  assert.equal(reports[1].showBadge, false, 'Disabled clip hides continuity badge');
+  assert.equal(reports[1].seamHealth.visible, false, 'Disabled clip suppresses seam dot');
+  assert.equal(reports[2].prevIndex, 0, 'Enabled downstream clip resolves previous enabled clip (skipping disabled c2)');
+  assert.equal(reports[2].seamHealth.level, 'green');
+
+  // Verify decorateJoinPillContinuity recolors the existing single .h3cet-join-dot instead of appending a second dot
+  const joinPill = document.createElement('button');
+  joinPill.className = 'h3cet-join-pill kind-continue';
+  joinPill.title = 'Join into Clip 3: Extend';
+  const existingDot = document.createElement('span');
+  existingDot.className = 'h3cet-join-dot';
+  const label = document.createElement('span');
+  label.textContent = 'Extend';
+  joinPill.append(existingDot, label);
+
+  decorateJoinPillContinuity(joinPill, reports[2]);
+  const allDots = findAll(joinPill, (n) => n.classList?.contains('h3cet-join-dot') || n.classList?.contains('h3chb-seam-dot'));
+  assert.equal(allDots.length, 1, 'Recolors existing .h3cet-join-dot in place without adding a duplicate dot');
+  assert.equal(existingDot.classList.contains('h3chb-seam-dot'), true);
+  assert.equal(existingDot.classList.contains('is-green'), true);
+  assert.equal(joinPill.textContent, 'Extend');
+});

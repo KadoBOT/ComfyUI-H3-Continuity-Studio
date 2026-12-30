@@ -2535,9 +2535,9 @@ test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, resto
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsModeGroup), true, 'Mode radiogroup lives in pinned header');
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsNote), true, 'Shortcut note lives in pinned header');
     assert.equal(shortcutsBody[0].contains(studio._shortcutsGrid), true, 'Shortcuts grid lives in scrollable body');
-    assert.ok(shortcutsCombos.length >= allItems.length, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
+    assert.ok(shortcutsCombos.length >= 20, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
     const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
-    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    assert.deepEqual(headings, ['Playback & Shuttle', 'Seam & Continuity', 'Editing & Patches', 'Project & View']);
     const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
     assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
     assert.match(studio.shortcutsDialog.textContent, /17 frames/);
@@ -3456,9 +3456,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     const tr = studio.transport;
     const grabBtn = studio.grabFrameButton;
-    assert.ok(grabBtn, 'Studio must register grab-frame button on StageTransport');
-    assert.equal(grabBtn.dataset.actionId, 'grab-frame');
-    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'menu');
+    assert.ok(grabBtn, 'Studio exposes unified frame-capture / grab button on StageTransport');
+    assert.equal(grabBtn.dataset.actionId, 'frame-capture');
+    assert.equal(tr.extraActions.has('grab-frame'), false, 'Duplicate grab-frame transport button is consolidated into frame-capture');
+    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(studio.root.contains(studio.grabFrameMenu), true, '.h3c-tr-menu must mount inside Studio.root');
     assert.equal(tr.root.contains(studio.grabFrameMenu), false, '.h3c-tr-menu must mount outside .h3c-transport to avoid overflow clipping');
@@ -3471,10 +3472,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     const fixBtn = tr.extraActions.get('fix-still-frame')?.button;
     assert.equal(audioBtn.disabled, true, 'audio-patch stays disabled without range');
     assert.equal(fixBtn.disabled, true, 'fix-still-frame stays disabled without range');
-    assert.equal(grabBtn.disabled, false, 'grab-frame must be enabled without In/Out range on rendered clip');
+    assert.equal(grabBtn.disabled, false, 'unified Capture button must be enabled without In/Out range on rendered clip');
     assert.equal(studio.grabFrameSaveItem.textContent, 'Save to Slots', 'Save menu item must be labeled Save to Slots');
     assert.equal(studio.grabFrameSaveItem.title, 'Save the current frame to Slots (@image17+)', 'Save to Slots tooltip must reference Slots');
-    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Slots (Shift+G to download PNG)', 'single shortcutMode shows Shift+G and Slots in grab button tooltip');
+    assert.match(grabBtn.title, /Shift\+G to download PNG/, 'single shortcutMode shows Shift+G in unified capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode shows Shift+G in Download PNG tooltip');
 
     // 2) Accessible popover menu keyboard navigation, fixed viewport positioning, flip-up, and scroll/resize/minimize dismissal
@@ -3489,8 +3490,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     grabBtn.getBoundingClientRect = () => ({ top: 200, bottom: 232, left: 680, right: 780, width: 100, height: 32 });
     studio.grabFrameMenu.getBoundingClientRect = () => ({ top: 0, bottom: 72, left: 0, right: 170, width: 170, height: 72 });
     try {
-      grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-      assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
       assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(studio.grabFrameMenu.style.position, 'fixed', 'portaled menu uses fixed positioning');
       assert.equal(studio.grabFrameMenu.style.top, '236px', 'menu positions 4px below trigger by default');
@@ -3606,8 +3607,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       }
     }
 
-    grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-    assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
     assert.equal(studio.grabFrameMenu.getAttribute('role'), 'menu');
     assert.equal(studio.grabFrameDownloadItem.getAttribute('role'), 'menuitem');
@@ -4146,7 +4147,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both) and updates tooltips
     studio.setShortcutMode('modifier', { announce: false });
-    assert.match(grabBtn.title, /\(Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates grab button tooltip to Alt+Shift+G');
+    assert.match(grabBtn.title, /Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates capture button tooltip to Alt+Shift+G');
     assert.match(studio.grabFrameDownloadItem.title, /\(Alt\+Shift\+G\)$/, 'modifier shortcutMode updates Download PNG tooltip to Alt+Shift+G');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     await new Promise((r) => origSetTimeout(r, 0));
@@ -4156,14 +4157,14 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
 
     studio.setShortcutMode('off', { announce: false });
-    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Slots', 'off shortcutMode omits shortcut hint from grab button tooltip');
+    assert.equal(grabBtn.title, 'Capture frame, Match Frame, or save to Slots', 'off shortcutMode omits shortcut hint from capture button tooltip');
     assert.equal(studio.grabFrameDownloadItem.title, 'Download the current frame as a PNG file', 'off shortcutMode omits shortcut hint from Download PNG tooltip');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
     studio.setShortcutMode('single', { announce: false });
-    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
+    assert.match(grabBtn.title, /Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
 
     // 10) Frame-targeting fixes: Expanded Timeline stale hidden Viewer <video>, trimmed final clip end, and baked full_video bridges

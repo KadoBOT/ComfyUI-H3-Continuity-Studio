@@ -1,6 +1,6 @@
 // Zero-GPU AI Rough-Cut Pacing Analyzer, Dead-Air / Frozen-Seam Trim Advisor & 1-Click Undoable Tighten Engine.
 // Pure rules aligned 1:1 with `h3_continuity/pacing_rough_cut.py`; zero top-level DOM side effects.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import * as model from './h3c_timeline_model.mjs?v=e4672b5b3b3c';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -1345,11 +1345,11 @@ const CSS = `
   max-height: min(86vh, 840px);
   margin: auto;
   padding: 0;
-  border: 1px solid #354158;
-  border-radius: 12px;
-  background: #131722;
-  color: #e6ecf8;
-  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.65);
+  border: 1px solid var(--h3c-border);
+  border-radius: var(--h3c-dialog-radius);
+  background: var(--h3c-bg);
+  color: var(--h3c-text);
+  box-shadow: var(--h3c-dialog-shadow);
   font-family: inherit;
   font-size: 12.5px;
   overflow: hidden;
@@ -1359,8 +1359,8 @@ const CSS = `
   flex-direction: column;
 }
 .h3crc-dialog::backdrop {
-  background: rgba(6, 9, 15, 0.72);
-  backdrop-filter: blur(2px);
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
 }
 .h3crc-dialog [hidden] {
   display: none !important;
@@ -1371,8 +1371,8 @@ const CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px 12px;
-  background: #181d2b;
-  border-bottom: 1px solid #293246;
+  background: var(--h3c-surface-low);
+  border-bottom: 1px solid var(--h3c-border);
   flex-shrink: 0;
 }
 .h3crc-title-wrap {
@@ -1385,7 +1385,7 @@ const CSS = `
   margin: 0;
   font-size: 15px;
   font-weight: 650;
-  color: #f2f6ff;
+  color: var(--h3c-text-strong);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1393,13 +1393,13 @@ const CSS = `
 .h3crc-title svg {
   width: 16px;
   height: 16px;
-  color: #77a7ff;
+  color: var(--h3c-accent-muted);
   flex-shrink: 0;
 }
 .h3crc-subtitle {
   margin: 0;
   font-size: 11.5px;
-  color: #9ba7bd;
+  color: var(--h3c-text-muted);
 }
 .h3crc-head-right {
   display: inline-flex;
@@ -1412,27 +1412,34 @@ const CSS = `
   align-items: center;
   gap: 5px;
   font-size: 11.5px;
-  color: #b7c3d9;
-  background: #111520;
-  border: 1px solid #2e384e;
-  border-radius: 6px;
+  color: var(--h3c-text);
+  background: var(--h3c-surface-recessed);
+  border: 1px solid var(--h3c-border);
+  border-radius: var(--h3c-control-radius);
   padding: 3px 8px;
 }
 .h3crc-pad-input {
-  width: 44px;
-  background: #1a2130;
-  border: 1px solid #3c4a66;
+  width: 48px;
+  min-height: var(--h3c-target-min, 24px);
+  background: var(--h3c-surface);
+  border: 1px solid var(--h3c-border-strong);
   border-radius: 4px;
-  color: #eef3ff;
+  color: var(--h3c-text-strong);
   font-size: 11.5px;
-  padding: 2px 4px;
+  padding: 2px 5px;
   text-align: right;
 }
+.h3crc-pad-input:focus-visible,
+.h3crc-close:focus-visible,
+.h3crc-btn:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset, 1px);
+}
 .h3crc-close {
-  border: 1px solid #323c52;
-  background: #1e2433;
-  color: #cad3e5;
-  border-radius: 6px;
+  border: 1px solid var(--h3b-line);
+  background: var(--h3b-bg);
+  color: var(--h3c-text-muted);
+  border-radius: var(--h3c-control-radius);
   width: 28px;
   height: 28px;
   display: inline-flex;
@@ -1441,8 +1448,8 @@ const CSS = `
   cursor: pointer;
 }
 .h3crc-close:hover {
-  background: #2a3348;
-  color: #fff;
+  background: var(--h3b-hover);
+  color: var(--h3c-text-strong);
 }
 .h3crc-body {
   display: flex;
@@ -1459,8 +1466,8 @@ const CSS = `
   gap: 8px;
 }
 .h3crc-kpi {
-  background: #181e2c;
-  border: 1px solid #293349;
+  background: var(--h3c-surface-card);
+  border: 1px solid var(--h3c-border);
   border-radius: 8px;
   padding: 8px 10px;
   display: flex;
@@ -1468,28 +1475,28 @@ const CSS = `
   gap: 2px;
 }
 .h3crc-kpi-lbl {
-  font-size: 10.5px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #8f9cb3;
+  color: var(--h3c-text-muted);
 }
 .h3crc-kpi-val {
   font-size: 14px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  color: #eef4ff;
+  color: var(--h3c-text-strong);
 }
 .h3crc-kpi-val.is-saving {
-  color: #6ee7b7;
+  color: var(--h3c-success-text);
 }
 .h3crc-kpi-sub {
   font-size: 11px;
-  color: #9aa7be;
+  color: var(--h3c-text-muted);
   font-variant-numeric: tabular-nums;
 }
 .h3crc-chart-box {
-  background: #161b27;
-  border: 1px solid #283146;
+  background: var(--h3c-surface-low);
+  border: 1px solid var(--h3c-border);
   border-radius: 8px;
   padding: 9px 11px;
   display: flex;
@@ -1506,14 +1513,14 @@ const CSS = `
 .h3crc-chart-title {
   font-size: 11.5px;
   font-weight: 600;
-  color: #d6e0f2;
+  color: var(--h3c-text-strong);
 }
 .h3crc-chart-legend {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 10.5px;
-  color: #98a4bb;
+  font-size: 11px;
+  color: var(--h3c-text-muted);
 }
 .h3crc-leg-dot {
   display: inline-block;
@@ -1537,7 +1544,7 @@ const CSS = `
 .h3crc-toolbar-lbl {
   font-size: 12px;
   font-weight: 600;
-  color: #d6e0f5;
+  color: var(--h3c-text-strong);
 }
 .h3crc-toolbar-btns {
   display: inline-flex;
@@ -1550,8 +1557,8 @@ const CSS = `
   gap: 8px;
 }
 .h3crc-card {
-  background: #181e2c;
-  border: 1px solid #2c3750;
+  background: var(--h3c-surface-card);
+  border: 1px solid var(--h3c-border);
   border-radius: 8px;
   padding: 10px 12px;
   display: flex;
@@ -1560,10 +1567,10 @@ const CSS = `
 }
 .h3crc-card.is-unchecked {
   opacity: 0.68;
-  border-color: #242c3d;
+  border-color: var(--h3c-border-subtle);
 }
 .h3crc-card.is-outlier {
-  border-color: #7c5827;
+  border-color: var(--h3c-warning-border);
 }
 .h3crc-card-top {
   display: flex;
@@ -1576,47 +1583,47 @@ const CSS = `
   align-items: center;
   gap: 7px;
   font-weight: 600;
-  color: #eff4ff;
+  color: var(--h3c-text-strong);
   cursor: pointer;
 }
 .h3crc-scene-pill, .h3crc-reason-pill, .h3crc-delta-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 2px 7px;
   border-radius: 999px;
   white-space: nowrap;
   font-weight: 550;
 }
 .h3crc-scene-pill {
-  background: #222b3e;
-  color: #b8c6df;
-  border: 1px solid #35435f;
+  background: var(--h3c-surface-elevated);
+  color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong);
 }
 .h3crc-reason-pill {
-  background: #243656;
-  color: #cfe2ff;
-  border: 1px solid #44669e;
+  background: var(--h3c-accent-surface);
+  color: var(--h3c-accent-text);
+  border: 1px solid var(--h3b-pressed-line);
 }
 .h3crc-reason-pill.is-high {
-  background: #422329;
-  color: #ffc2c7;
-  border-color: #8c434f;
+  background: var(--h3c-danger-surface);
+  color: var(--h3c-danger-text);
+  border-color: var(--h3c-danger-surface-border);
 }
 .h3crc-reason-pill.is-outlier {
-  background: #3f2f18;
-  color: #ffd99b;
-  border-color: #8a6429;
+  background: var(--h3c-warning-surface);
+  color: var(--h3c-warning-text);
+  border-color: var(--h3c-warning-border);
 }
 .h3crc-delta-pill {
   margin-left: auto;
-  background: #16362b;
-  color: #7ef2c2;
-  border: 1px solid #2b6e55;
+  background: var(--h3c-success-surface);
+  color: var(--h3c-success-text);
+  border: 1px solid var(--h3c-success-border);
   font-variant-numeric: tabular-nums;
 }
 .h3crc-summary {
   margin: 0;
   font-size: 12px;
-  color: #cfd9ec;
+  color: var(--h3c-text);
   line-height: 1.4;
 }
 .h3crc-meta-row {
@@ -1633,10 +1640,10 @@ const CSS = `
   flex-wrap: wrap;
 }
 .h3crc-guard-tag {
-  font-size: 10.5px;
-  color: #9db0ce;
-  background: #121723;
-  border: 1px solid #283248;
+  font-size: 11px;
+  color: var(--h3c-text-muted);
+  background: var(--h3c-surface-recessed);
+  border: 1px solid var(--h3c-border-subtle);
   border-radius: 4px;
   padding: 2px 6px;
 }
@@ -1647,10 +1654,10 @@ const CSS = `
   margin-left: auto;
 }
 .h3crc-preview-slot {
-  border-radius: 6px;
+  border-radius: var(--h3c-control-radius);
   overflow: hidden;
-  background: #0b0e15;
-  border: 1px solid #303d57;
+  background: var(--h3c-media-backdrop);
+  border: 1px solid var(--h3c-border-strong);
   max-height: 180px;
 }
 .h3crc-preview-slot video {
@@ -1658,20 +1665,20 @@ const CSS = `
   max-height: 180px;
   display: block;
   object-fit: contain;
-  background: #000;
+  background: var(--h3c-media-bg);
 }
 .h3crc-empty {
   padding: 16px;
   text-align: center;
-  background: #171c28;
-  border: 1px dashed #313d54;
+  background: var(--h3c-surface-low);
+  border: 1px dashed var(--h3c-border-strong);
   border-radius: 8px;
-  color: #a9b6cc;
+  color: var(--h3c-text-muted);
   font-size: 12.5px;
 }
 .h3crc-notes-box {
-  background: #171c27;
-  border: 1px solid #2c3549;
+  background: var(--h3c-surface-low);
+  border: 1px solid var(--h3c-border);
   border-radius: 8px;
   padding: 8px 11px;
   display: flex;
@@ -1681,11 +1688,11 @@ const CSS = `
 .h3crc-notes-title {
   font-size: 11px;
   font-weight: 600;
-  color: #ffd596;
+  color: var(--h3c-warning-text);
 }
 .h3crc-note-line {
   font-size: 11.5px;
-  color: #b7c3d8;
+  color: var(--h3c-text-muted);
 }
 .h3crc-foot {
   display: flex;
@@ -1693,14 +1700,14 @@ const CSS = `
   justify-content: space-between;
   gap: 10px;
   padding: 11px 16px;
-  background: #181d2b;
-  border-top: 1px solid #293246;
+  background: var(--h3c-surface-low);
+  border-top: 1px solid var(--h3c-border);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
 .h3crc-foot-hint {
   font-size: 11px;
-  color: #93a0b8;
+  color: var(--h3c-text-muted);
 }
 .h3crc-foot-actions {
   display: inline-flex;
@@ -1712,10 +1719,11 @@ const CSS = `
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid #38445e;
-  background: #202737;
-  color: #e2e9f8;
-  border-radius: 6px;
+  min-height: 28px;
+  border: 1px solid var(--h3b-line);
+  background: var(--h3b-bg);
+  color: var(--h3b-text);
+  border-radius: var(--h3c-control-radius);
   padding: 5px 10px;
   font-family: inherit;
   font-size: 11.5px;
@@ -1729,27 +1737,27 @@ const CSS = `
   flex-shrink: 0;
 }
 .h3crc-btn:hover:not(:disabled) {
-  background: #2a344a;
-  border-color: #546890;
-  color: #fff;
+  background: var(--h3b-hover);
+  border-color: var(--h3b-hover-line);
+  color: var(--h3c-text-on-accent);
 }
 .h3crc-btn:disabled {
   opacity: 0.44;
   cursor: default;
 }
 .h3crc-btn.is-accent {
-  background: #1d3554;
-  border-color: #4676b4;
-  color: #e3f0ff;
+  background: var(--h3c-accent-surface);
+  border-color: var(--h3b-pressed-line);
+  color: var(--h3c-accent-text);
 }
 .h3crc-btn.is-primary {
-  background: #255799;
-  border-color: #5b93df;
-  color: #f6faff;
+  background: var(--h3b-accent);
+  border-color: var(--h3b-accent-line);
+  color: var(--h3c-text-on-accent);
   font-weight: 600;
 }
 .h3crc-btn.is-primary:hover:not(:disabled) {
-  background: #2e67b2;
+  background: var(--h3b-accent-hover);
 }
 `;
 
@@ -1827,7 +1835,7 @@ function buildShotRhythmSvg(analysis, selectedIds) {
         y1: padT - 6,
         x2: roundDec(padL + firstIdx * slotW, 1),
         y2: padT + plotH + 4,
-        stroke: '#33405a',
+        stroke: 'var(--h3c-border-strong)',
         'stroke-width': '1',
       }));
     }
@@ -1838,7 +1846,7 @@ function buildShotRhythmSvg(analysis, selectedIds) {
         y1: yMed,
         x2: roundDec(x2, 1),
         y2: yMed,
-        stroke: '#5873a8',
+        stroke: 'var(--h3b-pressed-line)',
         'stroke-width': '1',
         'stroke-dasharray': '3 3',
       }));
@@ -1850,7 +1858,7 @@ function buildShotRhythmSvg(analysis, selectedIds) {
           y1: yOut,
           x2: roundDec(x2, 1),
           y2: yOut,
-          stroke: '#9b6b29',
+          stroke: 'var(--h3c-warning-border)',
           'stroke-width': '1',
           'stroke-dasharray': '2 4',
         }));
@@ -1878,8 +1886,8 @@ function buildShotRhythmSvg(analysis, selectedIds) {
         width: roundDec(barW, 1),
         height: roundDec(hFull, 1),
         rx: '3',
-        fill: 'rgba(110, 231, 183, 0.22)',
-        stroke: '#3c8c6f',
+        fill: 'var(--h3c-success-surface)',
+        stroke: 'var(--h3c-success-border)',
         'stroke-width': '1',
         'stroke-dasharray': '2 2',
       }));
@@ -1888,8 +1896,8 @@ function buildShotRhythmSvg(analysis, selectedIds) {
     const yEff = yOf(effVis);
     const hEff = Math.max(2, padT + plotH - yEff);
     const fill = c.is_pacing_outlier
-      ? (isSel ? '#d99b38' : '#e08b3e')
-      : (isSel ? '#3b82f6' : '#4a5a78');
+      ? (isSel ? 'var(--h3c-warning-border)' : 'var(--h3c-status-warn)')
+      : (isSel ? 'var(--h3b-accent)' : 'var(--h3c-border-control)');
 
     const rect = svgEl('rect', {
       x: roundDec(bx, 1),
@@ -1912,10 +1920,10 @@ function buildShotRhythmSvg(analysis, selectedIds) {
     if (clips.length <= 24 || i % Math.ceil(clips.length / 20) === 0) {
       const lbl = svgEl('text', {
         x: roundDec(cx, 1),
-        y: height - 6,
+        y: height - 5,
         'text-anchor': 'middle',
-        fill: c.is_pacing_outlier ? '#ffd596' : '#96a3ba',
-        'font-size': '9.5',
+        fill: c.is_pacing_outlier ? 'var(--h3c-warning-text)' : 'var(--h3c-text-muted)',
+        'font-size': '11',
       });
       lbl.textContent = `C${c.clip_number}`;
       svg.append(lbl);
@@ -1927,7 +1935,7 @@ function buildShotRhythmSvg(analysis, selectedIds) {
       class: 'h3crc-tempo-curve',
       points: curvePoints.join(' '),
       fill: 'none',
-      stroke: '#8ab4ff',
+      stroke: 'var(--h3c-focus-color)',
       'stroke-width': '1.5',
       'stroke-linejoin': 'round',
       'stroke-linecap': 'round',
@@ -1973,6 +1981,7 @@ export function openRoughCutAdvisorModal({
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3crc-title-${++dialogSeq}`;
   const dialog = el('dialog', 'h3c-dialog h3crc-dialog');
+  dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('aria-labelledby', titleId);
   dialog.setAttribute('closedby', 'any');
   dialog.tabIndex = -1;
@@ -1982,7 +1991,7 @@ export function openRoughCutAdvisorModal({
   const titleWrap = el('div', 'h3crc-title-wrap');
   const titleEl = el('h1', 'h3crc-title');
   titleEl.id = titleId;
-  titleEl.append(icon('scissors'), el('span', null, 'AI Rough-Cut Pacing & Trim Advisor'));
+  titleEl.append(icon('scissors'), el('span', null, 'Rough-Cut Pacing & Trim Advisor'));
   const subtitleEl = el(
     'p',
     'h3crc-subtitle',
@@ -2165,9 +2174,9 @@ export function openRoughCutAdvisorModal({
       return item;
     };
     legend.append(
-      makeLeg('#3b82f6', 'Tightened'),
-      makeLeg('rgba(110,231,183,0.45)', 'Trimmed frames'),
-      makeLeg('#e08b3e', `Outlier (>${analysis.outlier_ratio_threshold}x median)`),
+      makeLeg('var(--h3b-accent)', 'Tightened'),
+      makeLeg('var(--h3c-success-border)', 'Trimmed frames'),
+      makeLeg('var(--h3c-status-warn)', `Outlier (>${analysis.outlier_ratio_threshold}x median)`),
     );
     chartHead.append(legend);
     chartBox.replaceChildren(chartHead, buildShotRhythmSvg(analysis, selectedIds));

@@ -1,6 +1,7 @@
 // Zero-GPU pre-render sequence continuity preflight guard & 1-click undo-safe auto-fix engine.
 // Mirrored 1-to-1 with h3_continuity/continuity_preflight.py.
 // Pure DOM + stdlib JS (zero ComfyUI imports) so tests run directly under node --test with fake_dom.mjs.
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 
 export const STYLE_ID = 'h3c-continuity-preflight-style';
 
@@ -123,17 +124,17 @@ const CSS = `
 .h3ccp-guard {
   display: flex; flex-direction: column; gap: 8px;
   padding: 10px 12px; border-radius: 7px;
-  border: 1px solid rgba(240, 196, 122, 0.42);
-  background: rgba(240, 196, 122, 0.08);
-  color: #dfe3ea; font-size: 12px; line-height: 1.4;
+  border: 1px solid var(--h3c-warning-border);
+  background: var(--h3c-warning-surface);
+  color: var(--h3c-text); font-size: 12px; line-height: 1.4;
 }
 .h3ccp-guard-error {
-  border-color: rgba(242, 139, 130, 0.48);
-  background: rgba(242, 139, 130, 0.09);
+  border-color: var(--h3c-danger-surface-border);
+  background: var(--h3c-danger-surface);
 }
 .h3ccp-guard-resolved {
-  border-color: rgba(129, 201, 149, 0.45);
-  background: rgba(129, 201, 149, 0.1);
+  border-color: var(--h3c-success-border);
+  background: var(--h3c-success-surface);
 }
 .h3ccp-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -142,20 +143,20 @@ const CSS = `
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
 .h3ccp-title {
-  font-weight: 600; font-size: 12.5px; color: #f5d393;
+  font-weight: 600; font-size: 12.5px; color: var(--h3c-warning-text);
 }
-.h3ccp-guard-error .h3ccp-title { color: #f6aca6; }
-.h3ccp-guard-resolved .h3ccp-title { color: #9ce0b0; }
+.h3ccp-guard-error .h3ccp-title { color: var(--h3c-danger-text); }
+.h3ccp-guard-resolved .h3ccp-title { color: var(--h3c-success-text); }
 .h3ccp-pill {
   display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px;
   font-size: 11px; font-weight: 600; line-height: 1.35;
-  border: 1px solid rgba(240, 196, 122, 0.38); background: rgba(240, 196, 122, 0.14); color: #f0c47a;
+  border: 1px solid var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text);
 }
 .h3ccp-pill-error {
-  border-color: rgba(242, 139, 130, 0.45); background: rgba(242, 139, 130, 0.16); color: #f6aca6;
+  border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text);
 }
 .h3ccp-pill-ok {
-  border-color: rgba(129, 201, 149, 0.45); background: rgba(129, 201, 149, 0.16); color: #9ce0b0;
+  border-color: var(--h3c-success-border); background: var(--h3c-success-surface); color: var(--h3c-success-text);
 }
 .h3ccp-list {
   display: flex; flex-direction: column; gap: 6px;
@@ -164,33 +165,33 @@ const CSS = `
 .h3ccp-item {
   display: flex; flex-direction: column; gap: 3px;
   padding: 7px 9px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #15171c;
+  border: 1px solid var(--h3c-border); background: var(--h3c-bg);
 }
 .h3ccp-item-error {
-  border-color: rgba(242, 139, 130, 0.36);
+  border-color: var(--h3c-danger-surface-border);
 }
 .h3ccp-item-top {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
 }
 .h3ccp-clip-tag {
-  font-weight: 600; color: #dfe3ea;
+  font-weight: 600; color: var(--h3c-text-strong);
 }
 .h3ccp-kind-badge {
   display: inline-flex; align-items: center; padding: 1px 5px; border-radius: 4px;
-  font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
-  border: 1px solid rgba(240, 196, 122, 0.34); background: rgba(240, 196, 122, 0.12); color: #f0c47a;
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+  border: 1px solid var(--h3c-warning-border); background: var(--h3c-warning-surface); color: var(--h3c-warning-text);
 }
 .h3ccp-item-error .h3ccp-kind-badge {
-  border-color: rgba(242, 139, 130, 0.42); background: rgba(242, 139, 130, 0.14); color: #f6aca6;
+  border-color: var(--h3c-danger-surface-border); background: var(--h3c-danger-surface); color: var(--h3c-danger-text);
 }
 .h3ccp-fix-badge {
   display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
-  font-size: 10.5px; font-weight: 500;
-  border: 1px solid rgba(143, 188, 255, 0.35); background: rgba(61, 107, 184, 0.18); color: #b7d2ff;
+  font-size: 11px; font-weight: 500;
+  border: 1px solid var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text);
 }
-.h3ccp-msg { color: #cfd5df; }
-.h3ccp-hint { color: #9ea6b4; font-size: 11.5px; }
-.h3ccp-applied-summary { color: #bfead0; font-size: 12px; }
+.h3ccp-msg { color: var(--h3c-text); }
+.h3ccp-hint { color: var(--h3c-text-muted); font-size: 11.5px; }
+.h3ccp-applied-summary { color: var(--h3c-success-text); font-size: 12px; }
 .h3ccp-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
 }
@@ -200,29 +201,30 @@ const CSS = `
 .h3ccp-btn {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 28px; padding: 4px 10px; border-radius: 5px;
-  border: 1px solid #353c49; background: #252a33; color: #dfe3ea;
+  border: 1px solid var(--h3b-line); background: var(--h3b-bg); color: var(--h3b-text);
   font: 500 12px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3ccp-btn:hover:not(:disabled) { background: #2e343f; border-color: #495264; }
-.h3ccp-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ccp-btn:hover:not(:disabled) { background: var(--h3b-hover); border-color: var(--h3b-hover-line); }
+.h3ccp-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3ccp-btn:disabled { opacity: 0.45; cursor: default; }
 .h3ccp-btn-autofix {
-  background: #2f5ea8; border-color: #4d80d1; color: #fff; font-weight: 600;
+  background: var(--h3b-accent); border-color: var(--h3b-accent-line); color: var(--h3c-text-on-accent); font-weight: 600;
 }
-.h3ccp-btn-autofix:hover:not(:disabled) { background: #396cbe; border-color: #6b99e3; }
+.h3ccp-btn-autofix:hover:not(:disabled) { background: var(--h3b-accent-hover); border-color: var(--h3b-accent-hover-line); }
 .h3ccp-toggle {
   display: inline-flex; align-items: center; gap: 5px;
   min-height: 26px; padding: 3px 8px; border-radius: 5px;
-  border: 1px solid #323846; background: #1b1e25; color: #b7c0ce;
+  border: 1px solid var(--h3c-border); background: var(--h3c-surface); color: var(--h3c-text-muted);
   font: 500 11.5px/1.2 system-ui, sans-serif; cursor: pointer;
 }
 .h3ccp-toggle[aria-pressed="true"] {
-  border-color: rgba(143, 188, 255, 0.48); background: rgba(61, 107, 184, 0.2); color: #dceaff;
+  border-color: var(--h3b-pressed-line); background: var(--h3c-accent-surface); color: var(--h3c-accent-text);
 }
-.h3ccp-toggle:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3ccp-toggle:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset, 1px); }
 `;
 
 export function ensureContinuityPreflightStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
