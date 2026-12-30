@@ -140,6 +140,11 @@
         "h3_export_workflow"
       ]
     },
+    "GET /h3c/diagnostics/bundle": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Browser-triggered redacted support diagnostics download for Studio Help dialog and error recovery toast."
+    },
     "GET /h3c/library/projects": {
       "status": "mcp_covered",
       "tools": [
@@ -192,6 +197,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_project_export_json"
+      ]
+    },
+    "GET /h3c/projects/{id}/export-archive": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_export_archive"
       ]
     },
     "GET /h3c/refmods": {
@@ -420,6 +431,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_project_import_json"
+      ]
+    },
+    "POST /h3c/projects/import-archive": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_project_import_archive"
       ]
     },
     "POST /h3c/projects/migrate-legacy": {
@@ -832,8 +849,10 @@
         "h3_register_workflow",
         "h3_export_workflow",
         "h3_project_export_json",
+        "h3_project_export_archive",
         "h3_export_dataset",
         "h3_project_import_json",
+        "h3_project_import_archive",
         "h3_project_manage",
         "h3_checkpoints"
       ],
