@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=20099253854f';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=7a9ed1373598';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import * as model from './h3c_timeline_model.mjs?v=88369e24f603';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=88369e24f603';
+import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
+import * as model from './h3c_timeline_model.mjs?v=691a37ba4eac';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=691a37ba4eac';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=7bce54dc2126';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f05f310918cf';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=dd37fa03b390';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=2e9018c9b77a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -92,6 +92,7 @@ const CSS=`
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip:hover{border-color:#ad995e;background:#53482b}
 .h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}.h3ct-track-clip.h3ct-dimmed{opacity:.28;filter:saturate(.45)}
+.h3ct-track-clip.is-disabled{background:var(--h3c-surface-low,#181c23);border-style:dashed;border-color:var(--h3c-border-control,#6b768c)}.h3ct-track-clip.is-disabled img{filter:grayscale(.85) brightness(.48)}.h3ct-track-clip.is-disabled .h3ct-clip-title{color:var(--h3c-text-muted,#9ca5b5)}.h3ct-track-clip .h3ct-disabled-badge{position:static;margin-left:3px;flex:0 0 auto}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
@@ -562,7 +563,8 @@ export class TrackEditor {
   const isTrimmedLeft=Number.isInteger(box.trim_in)&&box.trim_in>0;
   const isTrimmedRight=Number.isInteger(box.trim_out)&&box.trim_out<renderedTotal;
   const inSelection=Boolean(this.editor.selectedIds?.has(box.id));
-  const item=el('div','h3ct-track-clip');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',`Clip ${index+1}`);
+  const isDisabled=model.clipDisabled(box);
+  const item=el('div','h3ct-track-clip');item.tabIndex=0;item.setAttribute('role','button');item.setAttribute('aria-label',isDisabled?`Clip ${index+1}, disabled`:`Clip ${index+1}`);
   const isImported=model.isImported(state,index);
   const isMissing=status?.status==='missing';
   const isLoopClosing=model.isLoopClosing(state,index,ctx?.trackIndex);
@@ -573,13 +575,14 @@ export class TrackEditor {
     trackIndex:ctx?.trackIndex??null,
     boxIndex:index,
   }):null;
-  item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
+  item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);item.dataset.disabled=isDisabled?'1':'0';
   item.dataset.loop=!isLoopClosing?'':loopInfo?.stale?'stale':(loopInfo&&!loopInfo.ready)?'warn':'on';
   const matchSet=this.editor.timelineIndex?.getMatchSet?.()??null;
   const isDimmed=Boolean(matchSet&&!matchSet.has(box.id));
   item.dataset.filterMatch=!matchSet?'':(isDimmed?'0':'1');
   if(status)item.classList.add(status.status);
   item.classList.toggle('h3ct-dimmed',isDimmed);
+  item.classList.toggle('is-disabled',isDisabled);
   item.classList.toggle('imported',isImported);
   item.classList.toggle('loop-closing',isLoopClosing);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);
@@ -592,6 +595,7 @@ export class TrackEditor {
   item.classList.toggle('new-scene',cutMark&&!!box.new_scene);
   item.style.left=`${100*start/this.span}%`;item.style.width=`${100*visible/this.span}%`;
   item.title=[`Clip ${index+1}: ${model.lengthLabel(state,index,context)}`,
+   isDisabled?'Disabled (skipped in playback & export; press D to enable)':'',
    isImported?`Imported${box.import_name?` · ${box.import_name}`:''}${status?.video?.width&&status?.video?.height?` · ${status.video.width}×${status.video.height}`:''}`:info.mode,
    isLoopClosing?`Loop to start: ${loopInfo?.stale?`outdated (Clip ${loopInfo.clipNumber} changed)`:loopInfo?.ready?loopInfo.sourceLabel:(loopInfo?.reason||'needs Clip 1 opening frame')}`:'',
    status?.status==='outdated'?`Outdated take, still playing: ${status.reason??'the box changed since it was rendered'} Regenerate it to update it.`:status?.reason,
@@ -610,6 +614,7 @@ export class TrackEditor {
   else if(status?.status==='done')meta.classList.add('is-done');
   else if(status?.status==='next')meta.classList.add('is-next');
   label.append(meta);
+  if(isDisabled)label.append(el('span','h3ct-disabled-badge','Disabled'));
   if(isMissing)label.append(el('span','h3ct-missing-badge','Missing video'));
   else if(isImported)label.append(el('span','h3ct-imported-badge','Imported'));
   if(isLoopClosing){
