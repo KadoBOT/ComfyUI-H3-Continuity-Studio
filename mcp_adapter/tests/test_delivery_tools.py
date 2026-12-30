@@ -42,6 +42,7 @@ class DeliveryToolsTest(unittest.TestCase):
         self.host.routes[('POST', '/h3c/timeline/export/stems')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/interchange')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/subtitles')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
+        self.host.routes[('POST', '/h3c/timeline/import/subtitles')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/api/v1/projects/proj-123/export')] = lambda req: (200, {'api_version': 1, 'echo': json.loads(req['body'])})
 
     def test_build_video_native_default_and_mezzanine_options(self):
@@ -243,6 +244,48 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertTrue(managed_vid['echo']['burn_in_captions'])
         self.assertEqual(managed_vid['echo']['subtitle_source'], 'dialogue')
         self.assertNotIn('export_subtitles', managed_vid['echo'])
+
+    def test_import_subtitles_native_and_managed(self):
+        import hashlib
+        from pathlib import Path
+
+        native_res = self.tools.h3_import_subtitles(
+            self.native_target,
+            self.native_rev,
+            content='1\n00:00:00,500 --> 00:00:02,000\nElena: Hello!\n',
+            filename='scene.srt',
+            format='srt',
+            target_type='dialogue',
+            audio_slot='audio4',
+            recording_file={'type': 'input', 'subfolder': '', 'filename': 'line.wav'},
+        )
+        self.assertTrue(native_res['ok'])
+        self.assertEqual(native_res['echo']['format'], 'srt')
+        self.assertEqual(native_res['echo']['target_type'], 'dialogue')
+        self.assertEqual(native_res['echo']['audio_slot'], 'audio4')
+        self.assertEqual(native_res['echo']['filename'], 'scene.srt')
+
+        vtt_path = Path(self.directory.name) / 'captions.vtt'
+        vtt_bytes = b'WEBVTT\n\n00:00.000 --> 00:01.500\nTitle Card\n'
+        vtt_path.write_bytes(vtt_bytes)
+        vtt_sha = hashlib.sha256(vtt_bytes).hexdigest()
+        self.host.routes[('POST', '/h3c/api/v1/assets')] = lambda req: (
+            201,
+            {'id': 'asset_vtt1', 'sha256': vtt_sha, 'media': {'format': 'vtt'}},
+        )
+        managed_res = self.tools.h3_import_subtitles(
+            self.managed_target,
+            self.managed_rev,
+            path=str(vtt_path),
+            format='vtt',
+            target_type='timed_text',
+            upload_asset=True,
+        )
+        self.assertTrue(managed_res['ok'])
+        self.assertEqual(managed_res['echo']['format'], 'vtt')
+        self.assertEqual(managed_res['echo']['target_type'], 'timed_text')
+        self.assertEqual(managed_res['echo']['filename'], 'captions.vtt')
+        self.assertEqual(managed_res['asset']['id'], 'asset_vtt1')
 
     def test_export_stems_and_interchange_forward_range_and_loudness_preset(self):
         native_stems = self.tools.h3_export_stems(

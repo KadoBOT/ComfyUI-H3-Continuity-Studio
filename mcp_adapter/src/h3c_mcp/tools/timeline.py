@@ -3501,6 +3501,69 @@ class TimelineTools(ToolGroup):
         return self.post('/h3c/timeline/export/subtitles', body, timeout=self.client.long_timeout)
 
     @studio_tool(
+        'h3_import_subtitles',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/timeline/import/subtitles', 'POST /h3c/api/v1/assets'),
+    )
+    def h3_import_subtitles(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        content: str | None = None,
+        path: str | None = None,
+        filename: str | None = None,
+        format: Literal['auto', 'srt', 'vtt', 'json'] = 'auto',
+        target_type: Literal['timed_text', 'dialogue'] = 'timed_text',
+        audio_slot: str = 'audio1',
+        recording_file: dict[str, Any] | None = None,
+        existing_ids: list[str] | None = None,
+        upload_asset: bool = False,
+    ) -> dict[str, Any]:
+        """Parse and validate UTF-8 SRT, WebVTT, or Whisper JSON subtitles into timed_text or dialogue cues, optionally storing the file as a managed whisper asset."""
+        if (content is None and path is None) or (content is not None and path is not None):
+            raise StudioError("Provide either 'content' or 'path' (not both) for h3_import_subtitles.", code='invalid_arguments')
+        resolved_content = content
+        resolved_filename = filename
+        uploaded_asset: dict[str, Any] | None = None
+        if path is not None:
+            local = self.client.local_path(path)
+            try:
+                resolved_content = local.read_text(encoding='utf-8-sig')
+            except (OSError, UnicodeDecodeError) as error:
+                raise StudioError(f'Subtitle file could not be read as UTF-8: {error}', code='invalid_arguments') from error
+            if not resolved_filename:
+                resolved_filename = local.name
+            if target.kind == 'managed' and upload_asset:
+                uploaded_asset = self.client.upload(str(local), 'whisper')
+        elif target.kind == 'managed' and upload_asset:
+            raise StudioError("upload_asset=True requires a local 'path' to upload original subtitle bytes.", code='invalid_arguments')
+
+        extra: dict[str, Any] = {
+            'content': resolved_content,
+            'format': format,
+            'target_type': target_type,
+            'audio_slot': audio_slot,
+        }
+        if resolved_filename:
+            extra['filename'] = resolved_filename
+        if recording_file is not None:
+            extra['recording_file'] = recording_file
+        if existing_ids is not None:
+            extra['existing_ids'] = list(existing_ids)
+
+        if target.kind == 'managed':
+            result = self.post('/h3c/timeline/import/subtitles', extra, timeout=self.client.long_timeout)
+        else:
+            _, body = self.ctx.domain(target, expected_revision, extra)
+            result = self.post('/h3c/timeline/import/subtitles', body, timeout=self.client.long_timeout)
+        if uploaded_asset is not None:
+            result = {**result, 'asset': uploaded_asset}
+        return result
+
+    @studio_tool(
         'h3_export_stems',
         read_only=False,
         destructive=False,

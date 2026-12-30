@@ -5,7 +5,8 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1595411cd3d7';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=52747198b1fb';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e31bf0e966db';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=17afc33f7ce8';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=09a020233a09';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -2250,7 +2251,7 @@ export class ExpandedTimeline {
     const specs = [
       { type: 'video', rail: 'V+', label: '+ Video lane', hint: 'or drop video files' },
       { type: 'audio', rail: 'A+', label: '+ Audio lane', hint: 'or drop audio file' },
-      { type: 'text', rail: 'T+', label: '+ Text lane', hint: 'or drop Whisper JSON' },
+      { type: 'text', rail: 'T+', label: '+ Text lane', hint: 'or drop SRT, WebVTT, or JSON' },
     ];
     for (const spec of specs) {
       const row = el('div', 'h3cet-empty-lane');
@@ -2324,7 +2325,7 @@ export class ExpandedTimeline {
             if (this.active) this._syncFooterAndEmptyLanes(this.editor.state, this._spans);
           });
         } else if (spec.type === 'text') {
-          const txt = files.find(isJsonFile);
+          const txt = files.find(isSubtitleFile);
           if (!txt) return;
           event.preventDefault();
           event.stopPropagation();

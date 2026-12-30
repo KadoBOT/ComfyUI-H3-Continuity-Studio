@@ -1433,6 +1433,27 @@ test('Review regressions: multi-track real drops, legacy raw Dialogue section, a
   assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real Text drop in tracks mode succeeds without missing-track error');
   assert.equal(editor.state.text_lanes?.length, 1);
 
+  // Verify Timed Text upload accept/labels and real .srt / .vtt drops onto empty Text lane
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.srt'));
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.vtt'));
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.json'));
+  assert.match(editor.audioLanes.textButton.title, /SRT/i);
+  assert.match(editor.audioLanes.textButton.title, /WebVTT/i);
+
+  const srtBytes = new TextEncoder().encode('1\n00:00:00,500 --> 00:00:02,000\nOpening Title\n').buffer;
+  dropOn('text', { name: 'captions.srt', type: 'application/x-subrip', arrayBuffer: async () => srtBytes });
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
+  assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real SRT drop on + Text lane succeeds');
+  assert.equal(editor.state.text_lanes?.length, 2);
+  assert.equal(editor.state.text_lanes[1].attachment.cues[0].text, 'Opening Title');
+
+  const vttBytes = new TextEncoder().encode('WEBVTT\n\n00:01.000 --> 00:02.500\n<v Elena><i>Scene Two</i></v>\n').buffer;
+  dropOn('text', { name: 'captions.vtt', type: 'text/vtt', arrayBuffer: async () => vttBytes });
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
+  assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real WebVTT drop on + Text lane succeeds');
+  assert.equal(editor.state.text_lanes?.length, 3);
+  assert.equal(editor.state.text_lanes[2].attachment.cues[0].text, 'Scene Two');
+
   editor.destroy();
 });
 

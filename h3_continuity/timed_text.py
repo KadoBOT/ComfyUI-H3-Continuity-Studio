@@ -132,6 +132,83 @@ def import_whisper(data, source_name, source_sha256):
     return value
 
 
+def detect_format(raw, filename=None):
+    """Detect timed text input format: 'json', 'vtt', or 'srt'."""
+    if isinstance(raw, (dict, list)):
+        return "json"
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise _error("import", "must be valid UTF-8 text") from exc
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        raise _error("import", "must be UTF-8 text, bytes, or a JSON timing object/array")
+    from . import subtitles
+    return subtitles.detect_subtitle_format(text, filename=filename)
+
+
+def import_subtitles(raw, source_name, source_sha256, *, fmt=None):
+    """Import Whisper JSON, SRT, or WebVTT into a validated schema v1 timed_text attachment."""
+    if isinstance(raw, (dict, list)):
+        return import_whisper(raw, source_name, source_sha256)
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise _error("import", "must be valid UTF-8 text") from exc
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        raise _error("import", "must be UTF-8 text, bytes, or a JSON timing object/array")
+
+    resolved = (str(fmt).strip().lower() if fmt is not None else "")
+    if resolved in ("", "auto"):
+        resolved = detect_format(text, filename=source_name)
+    elif resolved == "whisper":
+        resolved = "json"
+    elif resolved == "subrip":
+        resolved = "srt"
+    elif resolved == "webvtt":
+        resolved = "vtt"
+
+    if resolved == "json":
+        try:
+            data = json.loads(text.lstrip("\ufeff"))
+        except ValueError as exc:
+            raise _error("import", f"is not valid JSON: {exc}") from exc
+        return import_whisper(data, source_name, source_sha256)
+
+    if resolved not in ("srt", "vtt"):
+        raise _error("import", f"unsupported format {fmt!r}; expected json, srt, or vtt")
+
+    from . import subtitles
+    parsed_cues = subtitles.parse_subtitles(text, fmt=resolved, filename=source_name, extract_speakers=False)
+    cues = [
+        dict(id=f"cue{index + 1}", start=item["start"], end=item["end"], text=item["text"])
+        for index, item in enumerate(parsed_cues)
+    ]
+    if not cues:
+        raise _error("import", "contains no timed text")
+    value = dict(
+        version=1,
+        source_name=source_name,
+        source_sha256=source_sha256,
+        enabled=True,
+        audio_slot="audio1",
+        sync_audio=False,
+        start=0,
+        source_start=0,
+        duration=1,
+        direction="",
+        cues=cues,
+    )
+    value = validate(value)
+    value["duration"] = max(item["end"] for item in cues)
+    return value
+
+
 def clock(value, audio_clips, placements=None):
     """Resolve by slot presence; absent synced lanes retain their stored independent clock."""
     if value is None:

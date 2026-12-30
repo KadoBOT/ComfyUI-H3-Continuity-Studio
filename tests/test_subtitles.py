@@ -1330,5 +1330,188 @@ class CaptionBurnInRenderTest(unittest.TestCase):
                 self.assertEqual(kw["target_space"].id, arg_var)
 
 
+class SubtitleImportAndRoundTripTest(unittest.TestCase):
+    def test_parse_srt_bom_crlf_multiline_speakers_and_tags(self):
+        from h3_continuity import subtitles
+
+        srt = (
+            "\ufeff1\r\n"
+            "00:00:01,250 --> 00:00:03,500\r\n"
+            "Elena: <i>Hello</i> world!\r\n"
+            "Second line here.\r\n"
+            "\r\n"
+            "2\r\n"
+            "01:02.500 --> 01:05.000\r\n"
+            "<b>Welcome</b> back.\r\n"
+        )
+        cues = subtitles.parse_srt(srt)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0]["start_ms"], 1250)
+        self.assertEqual(cues[0]["end_ms"], 3500)
+        self.assertAlmostEqual(cues[0]["start"], 1.25)
+        self.assertAlmostEqual(cues[0]["end"], 3.5)
+        self.assertEqual(cues[0]["speaker"], "Elena")
+        self.assertEqual(cues[0]["text"], "Hello world!\nSecond line here.")
+        self.assertEqual(cues[1]["start_ms"], 62500)
+        self.assertEqual(cues[1]["end_ms"], 65000)
+        self.assertEqual(cues[1]["speaker"], "")
+        self.assertEqual(cues[1]["text"], "Welcome back.")
+
+        # extract_speakers=False keeps literal colon text
+        no_speaker = subtitles.parse_srt(srt, extract_speakers=False)
+        self.assertEqual(no_speaker[0]["speaker"], "")
+        self.assertEqual(no_speaker[0]["text"], "Elena: Hello world!\nSecond line here.")
+
+    def test_parse_vtt_headers_blocks_settings_voice_tags_and_entities(self):
+        from h3_continuity import subtitles
+
+        vtt = (
+            "\ufeffWEBVTT - Studio Captions\r\n"
+            "Kind: captions\r\n"
+            "Language: en\r\n"
+            "\r\n"
+            "NOTE This comment block should be ignored.\r\n"
+            "Even across multiple lines.\r\n"
+            "\r\n"
+            "STYLE\r\n"
+            "::cue { color: white; }\r\n"
+            "\r\n"
+            "REGION\r\n"
+            "id:top\r\n"
+            "\r\n"
+            "cue-alpha\r\n"
+            "00:00.500 --> 00:02.250 align:start position:10%\r\n"
+            "<v.loud Elena>Tom &amp; Jerry &lt;3 <i>live</i></v>\r\n"
+            "\r\n"
+            "00:00:03.000 --> 00:00:04.500 line:80%\r\n"
+            "Marcus: Check <00:00:03.500><c.hi>this</c> out.\r\n"
+        )
+        cues = subtitles.parse_vtt(vtt)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0]["start_ms"], 500)
+        self.assertEqual(cues[0]["end_ms"], 2250)
+        self.assertEqual(cues[0]["speaker"], "Elena")
+        self.assertEqual(cues[0]["text"], "Tom & Jerry <3 live")
+        self.assertEqual(cues[1]["start_ms"], 3000)
+        self.assertEqual(cues[1]["end_ms"], 4500)
+        self.assertEqual(cues[1]["speaker"], "Marcus")
+        self.assertEqual(cues[1]["text"], "Check this out.")
+
+    def test_round_trip_parity_with_serialize_srt_and_vtt(self):
+        from h3_continuity import subtitles
+
+        original = [
+            {"id": "c1", "start_ms": 1000, "end_ms": 2500, "text": "Hello world!", "speaker": "Elena"},
+            {"id": "c2", "start_ms": 3250, "end_ms": 5000, "text": "Line 1\nLine 2 & more", "speaker": "Marcus"},
+            {"id": "c3", "start_ms": 6000, "end_ms": 7500, "text": "No speaker here", "speaker": ""},
+        ]
+        srt = subtitles.serialize_srt(original, include_speakers=True)
+        parsed_srt = subtitles.parse_subtitles(srt, filename="export.srt")
+        self.assertEqual(
+            [(c["start_ms"], c["end_ms"], c["speaker"], c["text"]) for c in parsed_srt],
+            [(c["start_ms"], c["end_ms"], c["speaker"], c["text"]) for c in original],
+        )
+
+        vtt = subtitles.serialize_vtt(original, include_speakers=True)
+        parsed_vtt = subtitles.parse_subtitles(vtt, filename="export.vtt")
+        self.assertEqual(
+            [(c["start_ms"], c["end_ms"], c["speaker"], c["text"]) for c in parsed_vtt],
+            [(c["start_ms"], c["end_ms"], c["speaker"], c["text"]) for c in original],
+        )
+
+    def test_parse_errors_and_control_token_rejection(self):
+        from h3_continuity import subtitles
+
+        # Reversed range
+        with self.assertRaisesRegex(ValueError, "must be after start"):
+            subtitles.parse_srt("1\n00:00:03,000 --> 00:00:02,000\nOops\n")
+        # Equal range
+        with self.assertRaisesRegex(ValueError, "must be after start"):
+            subtitles.parse_srt("1\n00:00:02,000 --> 00:00:02,000\nOops\n")
+        # Negative timestamp
+        with self.assertRaisesRegex(ValueError, "negative timestamp"):
+            subtitles.parse_srt("1\n-00:00:01,000 --> 00:00:02,000\nOops\n")
+        # Empty text after tag stripping
+        with self.assertRaisesRegex(ValueError, "empty text"):
+            subtitles.parse_vtt("WEBVTT\n\n00:00.000 --> 00:01.000\n<i>   </i>\n")
+        # Missing WEBVTT header
+        with self.assertRaisesRegex(ValueError, "WEBVTT"):
+            subtitles.parse_vtt("00:00.000 --> 00:01.000\nHello\n")
+        # H3 control tokens in SRT and VTT (including entity-escaped in VTT)
+        for bad in ("<d>Hi</d>", "<|audio|>", "<scenetrans>", "<cutoff>"):
+            with self.assertRaisesRegex(ValueError, "control token"):
+                subtitles.parse_srt(f"1\n00:00:00,000 --> 00:00:01,000\n{bad}\n")
+            with self.assertRaisesRegex(ValueError, "control token"):
+                subtitles.parse_vtt(f"WEBVTT\n\n00:00.000 --> 00:01.000\n{bad}\n")
+        with self.assertRaisesRegex(ValueError, "control token"):
+            subtitles.parse_vtt("WEBVTT\n\n00:00.000 --> 00:01.000\n&lt;d&gt;Hi&lt;/d&gt;\n")
+
+    def test_timed_text_import_subtitles_srt_vtt_and_json(self):
+        from h3_continuity import timed_text
+
+        sha = "a" * 64
+        srt = "1\n00:00:00,500 --> 00:00:02,000\nChapter 1: Dawn\n"
+        att_srt = timed_text.import_subtitles(srt, "titles.srt", sha)
+        self.assertEqual(att_srt["version"], 1)
+        self.assertEqual(att_srt["source_name"], "titles.srt")
+        self.assertEqual(att_srt["duration"], 2.0)
+        self.assertEqual(att_srt["cues"], [{"id": "cue1", "start": 0.5, "end": 2.0, "text": "Chapter 1: Dawn"}])
+
+        vtt = b"WEBVTT\n\n00:01.000 --> 00:03.250\n<v Narrator><b>Opening</b></v>\n"
+        att_vtt = timed_text.import_subtitles(vtt, "titles.vtt", sha)
+        self.assertEqual(att_vtt["duration"], 3.25)
+        self.assertEqual(att_vtt["cues"], [{"id": "cue1", "start": 1.0, "end": 3.25, "text": "Opening"}])
+
+        whisper_json = '{"segments": [{"start": 0.0, "end": 1.5, "text": "Hello"}]}'
+        att_json = timed_text.import_subtitles(whisper_json, "whisper.json", sha)
+        self.assertEqual(att_json["duration"], 1.5)
+        self.assertEqual(att_json["cues"][0]["text"], "Hello")
+
+        with self.assertRaises(ValueError):
+            timed_text.import_subtitles("1\n00:00:00,000 --> 00:00:01,000\n<d>No</d>\n", "bad.srt", sha)
+
+    def test_managed_asset_inspect_accepts_srt_vtt_and_json(self):
+        import hashlib
+        import importlib.util
+        from pathlib import Path
+
+        if not all(importlib.util.find_spec(mod) for mod in ("jsonschema", "av", "PIL")):
+            self.skipTest("requires jsonschema, av, and PIL")
+        from h3_continuity.timeline_api.assets import Assets
+        from h3_continuity.timeline_api.contracts import APIError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = SimpleNamespace(root=root)
+            assets = Assets(records, {"input": root, "output": root, "user": root})
+
+            srt_file = root / "sample.srt"
+            srt_bytes = b"1\n00:00:00,000 --> 00:00:01,500\nHello SRT\n"
+            srt_file.write_bytes(srt_bytes)
+            suffix, media = assets._inspect(srt_file, "whisper", hashlib.sha256(srt_bytes).hexdigest())
+            self.assertEqual(suffix, ".srt")
+            self.assertEqual(media, {"format": "srt"})
+
+            vtt_file = root / "sample.vtt"
+            vtt_bytes = b"WEBVTT\n\n00:00.000 --> 00:01.500\nHello VTT\n"
+            vtt_file.write_bytes(vtt_bytes)
+            suffix, media = assets._inspect(vtt_file, "whisper", hashlib.sha256(vtt_bytes).hexdigest())
+            self.assertEqual(suffix, ".vtt")
+            self.assertEqual(media, {"format": "vtt"})
+
+            json_file = root / "sample.json"
+            json_bytes = b'{"segments":[{"start":0,"end":1.5,"text":"Hello JSON"}]}'
+            json_file.write_bytes(json_bytes)
+            suffix, media = assets._inspect(json_file, "whisper", hashlib.sha256(json_bytes).hexdigest())
+            self.assertEqual(suffix, ".json")
+            self.assertEqual(media, {"format": "whisper"})
+
+            bad_file = root / "bad.srt"
+            bad_bytes = b"1\n00:00:02,000 --> 00:00:01,000\nReversed\n"
+            bad_file.write_bytes(bad_bytes)
+            with self.assertRaises(APIError):
+                assets._inspect(bad_file, "whisper", hashlib.sha256(bad_bytes).hexdigest())
+
+
 if __name__ == "__main__":
     unittest.main()

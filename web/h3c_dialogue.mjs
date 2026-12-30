@@ -7,6 +7,7 @@ import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df6
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
+import {detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=09a020233a09';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -113,12 +114,23 @@ export function newCue(existing, clip) {
     origin: 'manual'};
 }
 
-// {cues, skipped}: a supplied timed transcript of `clip`'s recording as unchecked cues. Times are the recording's own;
-// portrayal is unknown until someone looks at the footage. Segments keep their speaker; empty ones are skipped.
-export function cuesFromTranscript(data, clip, existing) {
-  const segments = Array.isArray(data) ? data : Array.isArray(data?.segments) ? data.segments
-    : Array.isArray(data?.chunks) ? data.chunks : null;
-  if (!segments) throw new Error("A transcript needs segments, chunks or a timing array of lines; words alone don't mark lines.");
+// {cues, skipped}: a supplied timed transcript (SRT, WebVTT, or Whisper JSON) of `clip`'s recording as unchecked
+// cues. Times are the recording's own; portrayal is unknown until someone looks at the footage. Segments keep their
+// speaker; empty ones are skipped.
+export function cuesFromTranscript(data, clip, existing, {filename = ''} = {}) {
+  let source = data;
+  if (typeof data === 'string') {
+    const fmt = detectSubtitleFormat(data, filename);
+    if (fmt === 'json') {
+      const cleanJson = data.startsWith('\uFEFF') ? data.slice(1) : data;
+      source = JSON.parse(cleanJson);
+    } else {
+      source = parseSubtitles(data, {format: fmt, filename, extractSpeakers: true});
+    }
+  }
+  const segments = Array.isArray(source) ? source : Array.isArray(source?.segments) ? source.segments
+    : Array.isArray(source?.chunks) ? source.chunks : null;
+  if (!segments) throw new Error("A transcript needs SRT, WebVTT, or Whisper JSON segments, chunks, or a timing array of lines; words alone don't mark lines.");
   const next = freeIds(existing), cues = [];
   let skipped = 0;
   segments.forEach((segment, index) => {
@@ -292,13 +304,13 @@ export class DialoguePanel {
     this.slotSelect.setAttribute('aria-label', 'Recording the cues belong to');
     this.slotSelect.addEventListener('change', () => this.render(true));
     this.upload = el('input');
-    this.upload.type = 'file'; this.upload.accept = '.json,application/json'; this.upload.hidden = true;
+    this.upload.type = 'file'; this.upload.accept = '.json,.srt,.vtt,application/json,text/vtt,application/x-subrip,text/plain'; this.upload.hidden = true;
     this.upload.addEventListener('change', () => {
       const file = this.upload.files?.[0]; this.upload.value = '';
       if (file) this.importTranscript(file);
     });
-    this.importButton = button('Import transcript…', 'Add cues from a timed transcript of this recording (Whisper-style JSON); '
-      + 'segments keep their speaker', () => this.upload.click());
+    this.importButton = button('Import transcript…', 'Add cues from a timed transcript or subtitle file of this recording '
+      + '(SRT, WebVTT, or Whisper JSON); segments and speaker prefixes keep their speaker', () => this.upload.click());
     this.storyButton = button('From Story', "Add cues from the dialogue Story planned for each clip, placed through this recording's clip",
       () => this.fromStory());
     this.lockButton = button('Lock recording', 'Keep this recording on the sequence clock: no bridge may then add time '
@@ -317,6 +329,16 @@ export class DialoguePanel {
     this.root.append(this.summary, el('p', 'h3ct-hint', "Each cue holds a recording's exact words at its own times. Clips "
       + 'speak them as <d> lines on their own clock, and replacement bridges keep the footage where someone speaks on '
       + 'screen. Check a cue once its words and times match the recording.'), head, this.list, this.draftEl);
+    this.root.addEventListener('dragover', (event) => {
+      if (event.dataTransfer?.types?.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
+    });
+    this.root.addEventListener('drop', (event) => {
+      const file = event.dataTransfer?.files?.[0];
+      if (file && isSubtitleFile(file)) {
+        event.preventDefault(); event.stopPropagation();
+        this.importTranscript(file);
+      }
+    });
   }
 
   get cues() { return Array.isArray(this.editor.state.dialogue?.cues) ? this.editor.state.dialogue.cues : []; }
@@ -345,7 +367,8 @@ export class DialoguePanel {
     const clip = this.clip();
     if (!clip) return;
     try {
-      this.add(cuesFromTranscript(JSON.parse(await file.text()), clip, this.cues), file.name);
+      const text = await file.text();
+      this.add(cuesFromTranscript(text, clip, this.cues, {filename: file.name}), file.name);
     } catch (error) { this.message.textContent = error.message; }
   }
 

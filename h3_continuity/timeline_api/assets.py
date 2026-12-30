@@ -115,12 +115,24 @@ class Assets:
             except (av.error.FFmpegError, OSError, StopIteration, ValueError):
                 raise APIError("invalid_asset", "Audio bytes could not be decoded.", status=422) from None
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-            canonical(data)
-            timed_text.import_whisper(data, "original.json", checksum)
-        except (OSError, ValueError, TypeError):
-            raise APIError("invalid_asset", "Whisper bytes must contain valid timed cues or words.", status=422) from None
-        return ".json", {"format": "whisper"}
+            text = path.read_text(encoding="utf-8-sig")
+            detected = timed_text.detect_format(text)
+            if detected == "json":
+                data = json.loads(text)
+                canonical(data)
+                timed_text.import_whisper(data, "original.json", checksum)
+                return ".json", {"format": "whisper"}
+            if detected == "vtt":
+                timed_text.import_subtitles(text, "original.vtt", checksum, fmt="vtt")
+                return ".vtt", {"format": "vtt"}
+            timed_text.import_subtitles(text, "original.srt", checksum, fmt="srt")
+            return ".srt", {"format": "srt"}
+        except (OSError, UnicodeError, ValueError, TypeError):
+            raise APIError(
+                "invalid_asset",
+                "Subtitle bytes must contain valid Whisper JSON, SRT, or WebVTT timed cues or words.",
+                status=422,
+            ) from None
 
     def _install(self, original, root, relative, checksum):
         destination = contained(root, root / relative)
