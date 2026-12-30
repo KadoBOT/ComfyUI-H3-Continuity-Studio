@@ -2,9 +2,9 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [3.1.0-rc.1] - 2026-12-26
+## [3.1.0] - 2026-12-30
 
-> **H3 Continuity Studio 3.1.0-rc.1 — Unified Continuity, Colab-Trained `.safetensors` Weights, Wave 1 Stitch Polish (`#517`–`#542`) & Full NLE AI Video Editor (`#197`–`#231`)**: unifies all 35 v3.1 continuity, latent-physics, audio-stability, and NLE editing workstreams plus all 26 Wave 1 Stitch PRs into a single release candidate (`29` `H3C_*` ComfyUI V3 nodes, `82` `h3_*` MCP tools, `134` classified HTTP routes, `8` shipped skills, `3` bundled Colab-trained `.safetensors` weights, and a ready-to-run `examples/default_workflow_v3.1.0_rc1_continuity.json`).
+> **H3 Continuity Studio 3.1.0 — Unified Continuity, Colab-Trained `.safetensors` Weights, Wave 1 Stitch Polish (`#517`–`#542`) & Full NLE AI Video Editor (`#197`–`#231`)**: unifies all 35 v3.1 continuity, latent-physics, audio-stability, and NLE editing workstreams plus all 26 Wave 1 Stitch PRs into a single stable release (`29` `H3C_*` ComfyUI V3 nodes, `82` `h3_*` MCP tools, `134` classified HTTP routes, `8` shipped skills, `3` bundled Colab-trained `.safetensors` weights, and a ready-to-run `examples/default_workflow_v3.1.0_rc1_continuity.json`).
 
 ### Executive Summary & What to Expect
 

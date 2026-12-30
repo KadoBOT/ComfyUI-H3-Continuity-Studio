@@ -82,6 +82,23 @@ def _download_checkpoint(spec: str, cache_dir: str) -> str:
     return hf_hub_download(repo_id=repo_id, filename=filename, cache_dir=cache_dir)
 
 
+def _load_frozen_projector(calibrator_path: str | Path | None, device: Any) -> Any:
+    """Load an isolated, frozen ``PhasePhotometricProjector`` for training losses.
+
+    Uses ``use_cache=False`` so moving the projector to ``device`` never mutates
+    the shared CPU singleton in ``h3_continuity.learned_continuity``, and sets
+    ``requires_grad_(False)`` on all parameters so autograd steps never allocate
+    or accumulate projector gradients.
+    """
+    from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
+
+    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path, use_cache=False)
+    projector = projector.to(device).eval()
+    for p in projector.parameters():
+        p.requires_grad_(False)
+    return projector
+
+
 def _compute_sample_weights(
     items: list[dict[str, Any]],
     training_cfg: dict[str, Any],
@@ -627,7 +644,6 @@ def train_seam_adapter(
 
     from h3_continuity.learned_continuity import (
         H3SeamTransitionAdapter,
-        load_vae_roundtrip_calibrator,
         save_seam_transition_adapter,
     )
     from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
@@ -675,8 +691,7 @@ def train_seam_adapter(
             "0 verified continuation pairs)."
         )
 
-    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
-    projector = projector.to(device).eval()
+    projector = _load_frozen_projector(calibrator_path, device)
 
     tr = recipe.training
     ev = recipe.evaluation
@@ -1400,7 +1415,6 @@ def train_dit_lora(
     import torch.nn as nn
     import torch.nn.functional as F
 
-    from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
     from tools.training.evaluate import (
         DIT_LORA_EULER_METRIC_KEYS,
         evaluate_dit_lora_windows,
@@ -1573,8 +1587,7 @@ def train_dit_lora(
         T_max=total_steps,
         eta_min=float(tr.get("min_learning_rate", 2e-5)),
     )
-    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
-    projector = projector.to(device).eval()
+    projector = _load_frozen_projector(calibrator_path, device)
 
     w_vel = float(tr.get("velocity_loss_weight", 0.35))
     w_photo = float(tr.get("photometric_loss_weight", 0.25))
