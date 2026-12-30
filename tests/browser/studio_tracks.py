@@ -5,11 +5,14 @@ from playwright.sync_api import sync_playwright
 import os,json
 ROOT=Path.cwd().resolve()
 from studio_fixture import FIXTURE as BASE
-FIXTURE=BASE.replace('host.prepareStillPrompts=async()=>null;','host.hasStillImageInput=()=>true;host.prepareStillPrompts=async()=>null;')
+FIXTURE=BASE.replace('host.prepareStillPrompts=async()=>null;','host.hasStillImageInput=()=>true;host.prepareStillPrompts=async()=>null;').replace(
+ 'const studio=new Studio();studio.open(host);',
+ 'const studio=new Studio();host.undo=()=>{studio.hideUndoToast();host.history.undo();};host.showUndoToast=(message,options={})=>studio.showUndoToast(message,{onUndo:()=>host.undo(),...options});studio.open(host);',
+)
 with sync_playwright() as p:
  executable=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE') or 'C:/Program Files/Google/Chrome/Application/chrome.exe'
  browser=p.chromium.launch(executable_path=executable,headless=True,args=['--disable-gpu'])
- page=browser.new_page(viewport=dict(width=1440,height=1000));errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+ page=browser.new_page(viewport=dict(width=1440,height=1000));errors=[];dialogs=[];page.on('pageerror',lambda e:errors.append(str(e)));page.on('dialog',lambda d:(dialogs.append(d.message),d.dismiss()))
  def route(request):
   path=unquote(urlparse(request.request.url).path)
   if path=='/fixture':return request.fulfill(body=FIXTURE,content_type='text/html')
@@ -27,14 +30,21 @@ with sync_playwright() as p:
  assert page.get_by_role('tab',name='References',exact=True).get_attribute('aria-selected')=='true'
  page.get_by_role('tab',name='References',exact=True).press('Home')
  assert page.get_by_role('tab',name='Viewer',exact=True).get_attribute('aria-selected')=='true'
- assert page.locator('.h3cx-project-actions button svg').count()==6
+ assert page.locator('.h3cx-project-actions button svg').count()==7
  assert page.locator('input[aria-label="Takes to render"]').count()==0
  assert page.locator('.h3ct-clip-actions summary').count()==0
  page.get_by_role('button',name='Add video lane',exact=True).click()
  assert page.evaluate("stored().tracks.filter(t=>t.type==='video').length")==2
  assert page.get_by_role('button',name='Collapse video lanes',exact=True).is_visible()
  before=page.evaluate('JSON.stringify(stored())')
- page.once('dialog',lambda d:d.dismiss());page.get_by_role('button',name='Delete Video 1',exact=True).click()
+ page.get_by_role('button',name='Delete Video 1',exact=True).click()
+ toast=page.locator('.h3cx-toasts .h3cx-undo-toast')
+ toast.wait_for(state='visible',timeout=5000)
+ assert toast.locator('.h3cx-undo-toast-text').inner_text()=='Deleted Video 1 and its contents'
+ assert not dialogs,dialogs
+ assert page.evaluate("!stored().tracks.some(t=>t.id==='v1')")
+ toast.locator('.h3cx-undo-toast-action').click()
+ toast.wait_for(state='hidden',timeout=3000)
  assert page.evaluate('JSON.stringify(stored())')==before
  page.get_by_role('button',name='Delete Video 2',exact=True).click()
  assert page.evaluate("stored().tracks.filter(t=>t.type==='video').length")==1
@@ -66,8 +76,14 @@ with sync_playwright() as p:
  page.get_by_role('checkbox',name='Use overlap switch',exact=True).uncheck()
  assert page.evaluate('stored().overlap_switches.length')==0
  page.evaluate('editor.inspectClip()')
- page.get_by_role('tab',name='Prompt',exact=True).press('End')
- assert page.get_by_role('tab',name='Settings',exact=True).get_attribute('aria-selected')=='true'
+ page.get_by_role('tab',name='Clip',exact=True).press('End')
+ assert page.get_by_role('tab',name='Still shots',exact=True).get_attribute('aria-selected')=='true'
+ page.get_by_role('tab',name='Still shots',exact=True).press('Home')
+ assert page.get_by_role('tab',name='Clip',exact=True).get_attribute('aria-selected')=='true'
+ page.get_by_role('tab',name='Clip',exact=True).press('ArrowRight')
+ assert page.get_by_role('tab',name='Continuity',exact=True).get_attribute('aria-selected')=='true'
+ page.get_by_role('tab',name='Continuity',exact=True).press('Home')
+ assert page.get_by_role('tab',name='Clip',exact=True).get_attribute('aria-selected')=='true'
  # Inspector sections are switched, Resolve-style: the seed is random off and 42 on, and off hides its fields.
  seed=page.locator('.h3sw-head').filter(has_text='Fixed seed')
  if seed.get_attribute('aria-checked')=='true':seed.click()
@@ -91,12 +107,16 @@ with sync_playwright() as p:
   d.innerHTML='<summary>Probe (2)</summary>x';document.querySelector('.h3cx-inspector').append(d)}""")
  page.wait_for_function("document.querySelector('details.probe').open===true")
  page.evaluate("document.querySelector('details.probe').remove()")
- # A populated lane needs confirmation; Undo restores its clips and placement.
+ # Deleting a populated lane shows an Undo toast without native dialogs; Undo restores its clips and placement.
  before_delete=page.evaluate('JSON.stringify(stored())')
  page.get_by_role('button',name='Expand video lanes',exact=True).click()
- page.once('dialog',lambda d:d.accept());page.get_by_role('button',name='Delete Video 2',exact=True).click()
+ page.get_by_role('button',name='Delete Video 2',exact=True).click()
+ toast.wait_for(state='visible',timeout=5000)
+ assert toast.locator('.h3cx-undo-toast-text').inner_text()=='Deleted Video 2 and its contents'
+ assert not dialogs,dialogs
  assert page.evaluate("!stored().tracks.some(t=>t.id==='v2')")
- page.evaluate('editor.host.history.undo()')
+ toast.locator('.h3cx-undo-toast-action').click()
+ toast.wait_for(state='hidden',timeout=3000)
  assert page.evaluate('JSON.stringify(stored())')==before_delete
  # Import into two independent text lanes without overwriting the first.
  for text in ['First title','Second title']:

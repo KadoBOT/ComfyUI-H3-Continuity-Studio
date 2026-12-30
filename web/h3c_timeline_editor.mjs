@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=e878ae02d85d';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a01580655c02';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=91af392df1a6';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
@@ -27,7 +27,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=347a6be2f344';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=d94c8c2c207a';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=b2784980dd53';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=4f778a495b76';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=62cded0fcb19';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=cddfbacbb473';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=9416af25c847';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -618,7 +618,7 @@ const CSS = `
 .h3ct-lora-select.is-missing { border-color: #c78d3c; color: #f6ddb0; }
 .h3ct-lora-field { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 11px; color: #aab1bd; }
 .h3ct-lora-field-label { font-size: 11px; font-weight: 500; color: #aab1bd; white-space: nowrap; }
-.h3ct-lora-strength { width: 66px; height: 28px; padding: 2px 6px; font: inherit; font-variant-numeric: tabular-nums;
+.h3ct-lora-strength { width: 78px; height: 28px; padding: 2px 5px; font: inherit; font-variant-numeric: tabular-nums;
   text-align: right; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
 .h3ct-lora-select:focus-visible, .h3ct-lora-strength:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; border-color: #4d8eff; }

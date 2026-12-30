@@ -2741,8 +2741,7 @@ export class PromptFormPanel {
     if(showLegacy)rootChildren.push(legacyBanner);
     if(showNotice)rootChildren.push(noticeEl);
     if(isAdvancedPeek)rootChildren.push(advPeekEl);
-    rootChildren.push(this._presenceEl,this._warningsEl,this.note);
-    if(hasDrafts)rootChildren.push(this.discardButton);
+    rootChildren.push(this._presenceEl,this._warningsEl,this.note,this.discardButton);
     rootChildren.push(panel);
     syncChildren(this.root,rootChildren);
     const wantPanelLabel=titleOf(this.section);

@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path.cwd().resolve()
 OUT = ROOT / '.tmp'
 OUT.mkdir(exist_ok=True)
-FIXTURE = r'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+FIXTURE = r'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:#15171b;color:#ddd;font:14px Arial}*{box-sizing:border-box}</style></head><body>
 <script>window.fixtureApp={registerExtension(){},ui:{settings:{getSettingValue:()=>false}},extensionManager:{dialog:{confirm:async()=>true}}};</script>
 <script type="module">
@@ -77,7 +77,7 @@ def run(page, width, height):
     def route(request):
         path = unquote(urlparse(request.request.url).path)
         if path == '/fixture':
-            return request.fulfill(body=FIXTURE, content_type='text/html')
+            return request.fulfill(body=FIXTURE, content_type='text/html; charset=utf-8')
         if path == '/scripts/app.js':
             return request.fulfill(body='export const app=window.fixtureApp;', content_type='text/javascript')
         if path == '/scripts/api.js':
@@ -94,19 +94,38 @@ def run(page, width, height):
     switch = page.locator('.h3pf > legend [role=switch]')
     tab = lambda name: page.locator('.h3pf').get_by_role('tab', name=name, exact=True)
 
+    def ensure_structured():
+        structure_btn = page.get_by_role('button', name='Structure prompt', exact=True)
+        if structure_btn.count() and structure_btn.is_visible():
+            structure_btn.click()
+
+    def add_from_cast(entity_id):
+        page.evaluate('editor.flushTyping()')
+        trigger = page.get_by_role('button', name='Add from Cast', exact=True).first
+        trigger.scroll_into_view_if_needed()
+        trigger.click()
+        pop = page.locator('.h3cc-popover')
+        pop.wait_for(state='visible')
+        pop.locator(f'button[data-entity="{entity_id}"]').click()
+        if pop.is_visible():
+            page.keyboard.press('Escape')
+
     def advanced(on):
         if (switch.get_attribute('aria-checked') == 'true') != on:
             switch.click()
         assert switch.get_attribute('aria-checked') == ('true' if on else 'false')
 
     before = page.evaluate('stored()')
+    ensure_structured()
     advanced(True)
     advanced(False)
     page.get_by_role('button', name='Raw text', exact=True).click()
-    page.get_by_role('button', name='Sections', exact=True).click()
+    assert page.get_by_role('button', name='Structure prompt', exact=True).is_visible()
+    ensure_structured()
+    assert page.get_by_role('button', name='Sections', exact=True).get_attribute('aria-pressed') == 'true'
     assert page.evaluate('stored()') == before
     history_before = page.evaluate('host.history.entries.length')
-    page.get_by_label('Add from Cast', exact=True).first.select_option('e1')
+    add_from_cast('e1')
     page.wait_for_function("doc().boxes[0].cast?.['<Subject 1>']==='e1'")
     assert page.evaluate('host.history.entries.length') == history_before + 1
     page.evaluate('host.history.undo()')
@@ -178,7 +197,9 @@ def run(page, width, height):
     tab('Camera').click()
     assert page.get_by_label('Shot 2 Camera movement', exact=True).input_value() == 'A slow spiral around her left shoulder'
     tab('Shots').click()
-    page.get_by_role('button', name='Use typed dialogue', exact=True).click()
+    use_typed = page.get_by_role('button', name='Use typed dialogue', exact=True)
+    if use_typed.count() and use_typed.is_visible():
+        use_typed.click()
     shot_two = page.locator('section[aria-label="Shot 2"]')
     shot_two.get_by_role('button', name='Add dialogue', exact=True).click()
     for label, value in [('speaker IDs', 'S1'), ('speaker', '<Subject 1>'), ('language', 'English'), ('words', 'Yes. Café 雨.')]:
@@ -206,15 +227,17 @@ def run(page, width, height):
     page.screenshot(path=str(OUT / f'prompt-forms-{width}.png'))
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
     page.evaluate('addAlternate()')
+    ensure_structured()
     main = page.evaluate('doc().boxes[1].prompt')
     page.get_by_label('Existing text', exact=True).fill('New alternate view.')
     assert page.evaluate('doc().boxes[1].prompt') == main
     assert page.evaluate('doc().boxes[1].layers[0].prompt') == 'New alternate view.'
-    page.get_by_label('Add from Cast', exact=True).first.select_option('e1')
+    add_from_cast('e1')
     page.wait_for_function("doc().boxes[1].cast?.['<Subject 1>']==='e1'")
     assert page.evaluate('editor.pickedLayer()===null')
     assert page.evaluate('doc().boxes[1].layers[0].prompt') == 'New alternate view.'
     page.evaluate('loadMany()')
+    ensure_structured()
     page.locator('.h3pf').get_by_role('tab', name='Shots', exact=True).click()
     rest = page.evaluate('doc().boxes.slice(1).map(b=>b.prompt)')
     page.get_by_label('Shot 1 description', exact=True).fill('One edited clip in a long Timeline.')

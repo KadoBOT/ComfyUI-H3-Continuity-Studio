@@ -1,5 +1,6 @@
 """Browser performance regression suite for Compact clip switching, progress-only refresh, and rAF scrubbing."""
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright
@@ -140,8 +141,20 @@ def _serve_route(html):
 
 
 def main(screenshot_path=None):
+    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if not executable:
+        for candidate in (
+            Path("C:/Program Files/Google/Chrome/Application/chrome.exe"),
+            Path("/usr/bin/google-chrome"),
+        ):
+            if candidate.is_file():
+                executable = str(candidate)
+                break
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            **({"executable_path": executable} if executable else {}),
+            headless=True,
+        )
         try:
             # 1 & 2. Compact 30-clip switching: 0 childList mutations and < 100ms for 10 switches (legacy + structured)
             for mode_name, structured in [("legacy", False), ("structured", True)]:

@@ -91,8 +91,8 @@ export class ChainSettings {
       this.audioContinuationInput),
       field('Audio feather', 'The last carried audio regenerates over this many ticks of 25 ms, rising from frozen to '
         + 'free. 0 keeps all carried audio frozen (freeze mode only).', this.featherInput, el('span', 'h3ct-hint', 'ticks of 25 ms, 0–16')),
-      field('VAE round-trip calibrator', 'Applies the trained inverse round-trip calibrator (0.0–1.0) to pixel re-encodes '
-        + '(composited tails, bridges, flatten, imported clips) and Studio continuous export. 0 disables it.',
+      field('VAE round-trip calibrator', 'Applies the trained inverse round-trip calibrator (0.0–1.0) once at encode time '
+        + 'on pixel re-encodes (composited tails, bridges, flatten, imported clips, off-grid windows); decode and export paths stay raw. 0 disables it.',
       this.vaeCalibratorInput, el('span', 'h3ct-hint', '0–1, default 0'), this.vaeCalibratorStatusEl),
       this.slicesEl);
   }
