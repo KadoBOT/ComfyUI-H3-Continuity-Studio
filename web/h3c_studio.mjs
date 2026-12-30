@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a21f960584ad';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a82820e07944';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import { addPictures } from './h3c_pictures.mjs?v=2d0a89b98fc8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=63a367caf033';
+import { addPictures } from './h3c_pictures.mjs?v=4a229a509376';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=f50e4bede1a4';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d4c24422a95b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=befa2a457054';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -28,13 +28,13 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=93dfba1e25f7';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0a760a53a170';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5393c8deb238';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=76f4c8ae83d3';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=59459205499f';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9f2da2dc70fe';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -581,6 +581,9 @@ const CSS = `
 .h3cx-error-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:#351f23; color:#ffd8d4; border:1px solid #8a454d; font-size:12px; }
 .h3cx-error-toast[hidden] { display:none !important; }
 .h3cx-error-toast-text { flex:1 1 auto; min-width:0; color:#ffd8d4; overflow-wrap:anywhere; }
+.h3cx-studio .h3cx-error-toast-diagnostics { flex:0 0 auto; min-height:var(--h3c-target-min,24px); padding:2px 8px; border:1px solid #a95d65; border-radius:4px; background:rgba(255,216,212,.12); color:#ffd8d4; font-size:11px; font-weight:600; white-space:nowrap; }
+.h3cx-studio .h3cx-error-toast-diagnostics:hover:not(:disabled) { background:rgba(255,216,212,.22); border-color:#d4868e; color:#fff2f0; }
+.h3cx-studio .h3cx-error-toast-diagnostics:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
 .h3cx-error-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
@@ -663,6 +666,10 @@ const CSS = `
 .h3c-dialog-head.h3cx-shortcuts-header { display:block; flex:0 0 auto; padding:14px 18px 10px; border-bottom:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface,#1d2027); }
 .h3cx-shortcuts-header .h3cx-note { margin:0; font-size:12px; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:2px; }
+.h3cx-shortcuts-head-actions { display:inline-flex; align-items:center; gap:8px; flex:0 0 auto; }
+.h3cx-studio .h3cx-diagnostics-btn { min-height:var(--h3c-target-min,24px); padding:4px 10px; font-size:12px; font-weight:600; white-space:nowrap; }
+.h3cx-shortcuts-diagnostics-status { margin:6px 0 0; padding:6px 10px; border:1px solid var(--h3c-border,#2c313c); border-radius:var(--h3c-control-radius,6px); background:var(--h3c-surface-low,#181c23); color:var(--h3c-text-strong,#f0f3f8); font-size:12px; line-height:1.35; }
+.h3cx-shortcuts-diagnostics-status.is-error { border-color:var(--h3c-danger-border,#8c3b46); background:var(--h3c-danger-surface,#2d1b20); color:var(--h3c-danger-text,#ffd6dc); }
 .h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
   margin:8px 0 6px; padding:7px 10px; border:1px solid var(--h3c-border,#2c313c); border-radius:var(--h3c-control-radius,6px); background:var(--h3c-surface-low,#181c23); }
 .h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:var(--h3c-text-muted,#9ca5b5); }
@@ -1158,7 +1165,7 @@ export class Studio {
     // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
@@ -1215,8 +1222,14 @@ export class Studio {
       this.setView('bridge', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-take', (event) => {
-      this.chosen = event.detail ?? null;
-      this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
+      const detail = event.detail ?? null;
+      if (detail?.inUse && !detail.patch && !detail.bridge) {
+        this.chosen = null;
+        this.setView('take', {autoplay: detail.autoplay !== false});
+        return;
+      }
+      this.chosen = detail;
+      this.setView('chosen', {autoplay: detail?.autoplay !== false});
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
@@ -1694,15 +1707,19 @@ export class Studio {
       this._resumeStatusToastTimer();
     });
 
+    this._diagnosticsLock = createAsyncLock();
     this.errorToast = el('div', 'h3cx-error-toast');
     this.errorToast.setAttribute('role', 'alert');
     this.errorToast.hidden = true;
     this.errorToastText = el('span', 'h3cx-error-toast-text', '');
+    this.errorToastDiagnosticsBtn = button('Download diagnostics', 'Download a redacted diagnostics bundle for troubleshooting', () => (
+      this.downloadDiagnostics({ buttonEl: this.errorToastDiagnosticsBtn })
+    ), 'h3cx-error-toast-diagnostics');
     this.errorToastDismissBtn = button('×', 'Dismiss error notice', () => {
       this.hideErrorNotice();
     }, 'h3cx-toast-dismiss h3cx-error-toast-dismiss');
     this.errorToastDismissBtn.setAttribute('aria-label', 'Dismiss error notice');
-    this.errorToast.append(this.errorToastText, this.errorToastDismissBtn);
+    this.errorToast.append(this.errorToastText, this.errorToastDiagnosticsBtn, this.errorToastDismissBtn);
 
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
@@ -3351,6 +3368,95 @@ export class Studio {
     if (this.errorToast) this.errorToast.hidden = true;
   }
 
+  _activeDiagnosticsProjectId() {
+    const host = this.host;
+    if (!host) return null;
+    const rawPid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
+    const pid = rawPid || host.projectStore?.projectId || host.existingProjectId?.() || null;
+    return typeof pid === 'string' && pid.trim() ? pid.trim() : null;
+  }
+
+  _setShortcutsDiagnosticsStatus(message = '', { isError = false } = {}) {
+    const elStatus = this.shortcutsDiagnosticsStatus;
+    if (!elStatus) return;
+    const text = typeof message === 'string' ? message.trim() : '';
+    elStatus.textContent = text;
+    elStatus.hidden = !text;
+    elStatus.classList?.toggle?.('is-error', Boolean(text && isError));
+    elStatus.setAttribute?.('role', isError ? 'alert' : 'status');
+  }
+
+  async downloadDiagnostics({ buttonEl = null } = {}) {
+    this._diagnosticsLock ??= createAsyncLock();
+    return runAsyncAction(
+      { button: buttonEl, busyLabel: 'Downloading…', lock: this._diagnosticsLock },
+      async () => {
+        const inShortcutsDialog = Boolean(this.shortcutsDialog?.open || buttonEl === this.shortcutsDiagnosticsBtn);
+        if (inShortcutsDialog) this._setShortcutsDiagnosticsStatus('');
+        try {
+          const basePath = '/h3c/diagnostics/bundle';
+          const projectId = this._activeDiagnosticsProjectId();
+          const url = projectId
+            ? `${basePath}?project_id=${encodeURIComponent(projectId)}`
+            : basePath;
+          if (typeof globalThis.fetch !== 'function') {
+            throw new Error('Diagnostics download is unavailable right now.');
+          }
+          const resp = await globalThis.fetch(url, { method: 'GET', cache: 'no-store' });
+          if (!resp || !resp.ok) {
+            let detail = '';
+            try {
+              const errData = await resp?.json?.();
+              if (errData?.error) detail = String(errData.error);
+            } catch {}
+            throw new Error(detail || `Diagnostics request failed (HTTP ${resp?.status ?? 'error'}).`);
+          }
+          const disposition = resp.headers?.get?.('content-disposition') || '';
+          const match = /filename\*?=(?:UTF-8''|"?)([^";\r\n]+)"?/i.exec(disposition);
+          const filename = (match?.[1] || '').trim() || 'h3c-diagnostics.json';
+          let blob = null;
+          if (typeof resp.blob === 'function') {
+            blob = await resp.blob();
+          } else if (typeof resp.text === 'function') {
+            const text = await resp.text();
+            blob = typeof Blob === 'function' ? new Blob([text], { type: 'application/json' }) : null;
+          }
+          if (blob && typeof URL?.createObjectURL === 'function') {
+            const objectUrl = URL.createObjectURL(blob);
+            try {
+              this._downloadFileUrl(objectUrl, filename);
+            } finally {
+              if (typeof URL.revokeObjectURL === 'function') {
+                const timer = setTimeout(() => {
+                  try { URL.revokeObjectURL(objectUrl); } catch {}
+                }, 1000);
+                timer?.unref?.();
+              }
+            }
+          } else {
+            this._downloadFileUrl(url, filename);
+          }
+          if (inShortcutsDialog) {
+            this._setShortcutsDiagnosticsStatus('Diagnostics bundle downloaded.');
+          }
+          this.showStatusToast?.('Diagnostics bundle downloaded.');
+          return { ok: true, filename };
+        } catch (error) {
+          if (inShortcutsDialog) {
+            const detail = formatUserError(error, 'Something went wrong. Please try again.');
+            const prefix = 'Could not download diagnostics';
+            const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
+              ? `${prefix}: ${detail}`
+              : detail;
+            this._setShortcutsDiagnosticsStatus(message, { isError: true });
+          }
+          this._showRecoveryError('Could not download diagnostics', error);
+          return { ok: false, error };
+        }
+      },
+    );
+  }
+
   _showRecoveryError(prefix, error) {
     const detail = formatUserError(error, 'Something went wrong. Please try again.');
     const message = prefix && !detail.toLowerCase().startsWith(prefix.toLowerCase())
@@ -3632,10 +3738,23 @@ export class Studio {
     return this.libraryManager.open();
   }
 
+  _teardownExportUi() {
+    this.closeExportMenu?.();
+    this.closeExportDialog?.({restoreFocus: false});
+    this.closeExportConfirmDialog?.(false);
+    this.datasetExportDialog?.close?.();
+    this._continuousExportNotice = null;
+    this._continuousExportChecking = false;
+    this._dismissedExportError = '';
+    this._lastExportError = '';
+    this._lastExportAnnouncement = '';
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
     this.closeStageOverlays({restoreFocus: false});
+    this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
@@ -4331,12 +4450,20 @@ export class Studio {
     const head = el('div', 'h3cx-shortcuts-head');
     const title = el('h2', 'h3c-dialog-title', 'Keyboard shortcuts');
     title.id = 'h3cx-shortcuts-title';
+    const headActions = el('div', 'h3cx-shortcuts-head-actions');
+    const diagnosticsBtn = this.shortcutsDiagnosticsBtn = button(
+      'Download diagnostics',
+      'Download a redacted diagnostics bundle for troubleshooting',
+      () => this.downloadDiagnostics({ buttonEl: diagnosticsBtn }),
+      'h3cx-diagnostics-btn',
+    );
     const closeBtn = this._shortcutsCloseBtn = el('button', 'h3c-dialog-close', '×');
     closeBtn.type = 'button';
     closeBtn.title = 'Close keyboard shortcuts';
     closeBtn.setAttribute('aria-label', 'Close keyboard shortcuts');
     closeBtn.addEventListener('click', () => this.closeShortcutsDialog());
-    head.append(title, closeBtn);
+    headActions.append(diagnosticsBtn, closeBtn);
+    head.append(title, headActions);
 
     const modeBar = el('div', 'h3cx-shortcuts-mode');
     const modeLabel = el('span', 'h3cx-shortcuts-mode-label', 'Character shortcuts');
@@ -4358,9 +4485,14 @@ export class Studio {
     modeGroup.setAttribute('aria-labelledby', modeLabel.id);
     modeBar.append(modeLabel, modeGroup);
 
+    const diagStatus = this.shortcutsDiagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');
+    diagStatus.hidden = true;
+    diagStatus.setAttribute('role', 'status');
+    diagStatus.setAttribute('aria-live', 'polite');
+
     const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
     const header = el('div', 'h3c-dialog-head h3cx-shortcuts-header');
-    header.append(head, modeBar, note);
+    header.append(head, diagStatus, modeBar, note);
     const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
     this._renderShortcutsDialogContent();
     const body = this._shortcutsBody = el('div', 'h3c-dialog-body h3cx-shortcuts-body');
@@ -4385,6 +4517,7 @@ export class Studio {
     const dialog = this.shortcutsDialog;
     if (!dialog || dialog.open) return;
     ensureThemeStyle();
+    this._setShortcutsDiagnosticsStatus('');
     this._shortcutsModeRadio?.sync?.(this.shortcutMode());
     this._renderShortcutsDialogContent();
     this._shortcutsController = openAccessibleModalDialog(dialog, {
@@ -5447,7 +5580,7 @@ export class Studio {
     }
   }
 
-  closeExportDialog() {
+  closeExportDialog({restoreFocus = true} = {}) {
     if (!this.exportDialog) return;
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
@@ -5460,7 +5593,7 @@ export class Studio {
     try { dlg.close?.(); } catch {}
     dlg.open = false;
     dlg.remove?.();
-    focus?.deactivate?.({restoreFocus: true});
+    focus?.deactivate?.({restoreFocus: Boolean(restoreFocus)});
   }
 
   syncExportDialog(status) {
@@ -7610,14 +7743,10 @@ export class Studio {
     this.host = null;
     this.setReferencesTab('prepare');
     this.emptyImportMismatch = null;
-    this.closeExportMenu?.();
+    this._teardownExportUi();
     this.closeGrabFrameMenu?.();
     this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
     this._grabFrameBusy = false;
-    this.closeExportDialog?.();
-    this.closeExportConfirmDialog?.(false);
-    this._continuousExportNotice = null;
-    this._continuousExportChecking = false;
     if (this.sizeMatchBanner) { this.sizeMatchBanner.hidden = true; this.sizeMatchBanner.replaceChildren(); }
     if (this.clipSizeMatchEl) { this.clipSizeMatchEl.hidden = true; this.clipSizeMatchEl.replaceChildren(); }
     if (this.patchSizeMatchEl) { this.patchSizeMatchEl.hidden = true; this.patchSizeMatchEl.replaceChildren(); }
@@ -10547,8 +10676,9 @@ export class Studio {
       if (pList?.patch !== chosen.patch || !pList.found || pList.found.ok === false || pList.found.busy) return true;
       const section = pList.found.patch;
       if (pList.found.ok !== true && !Array.isArray(section?.takes)) return true;
-      return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-        && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
+      const matches = (video) => video?.filename === chosen.video.filename
+        && video?.subfolder === chosen.video.subfolder && video?.type === chosen.video.type;
+      return matches(section?.in_use?.video) || (section?.takes ?? []).some(take => matches(take.video));
     }
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
