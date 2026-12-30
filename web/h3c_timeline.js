@@ -35,10 +35,10 @@ import {
 } from './h3c_batch_client.mjs?v=6f3a2a304096';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=e97b33f1d6ae';
+import { studio } from './h3c_studio.mjs?v=c2bf5d56d9f8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=8341b30e5543';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=b0dc949b8419';
-import { CACHED_REF_COPY, formatUserError, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
+import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c52eb0d88245';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=60d1b0a1c906';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1011e6ce6185';
@@ -253,11 +253,58 @@ function recordStep() {
   (tracker?.captureCanvasState ?? tracker?.checkState)?.call(tracker);
 }
 
+function isAbortError(error, signal) {
+  return Boolean(signal?.aborted || error?.name === 'AbortError');
+}
+
+export async function parseExportResponse(response, fallback = 'Export failed', {signal = null, cancelMessage = ''} = {}) {
+  const cancelledText = cancelMessage || `${fallback.replace(/\s+failed$/i, '')} cancelled.`;
+  if (signal?.aborted) {
+    return {ok: false, aborted: true, error: cancelledText};
+  }
+  const status = Number(response?.status) || 0;
+  const statusText = typeof response?.statusText === 'string' ? response.statusText.trim() : '';
+  const {data, rawText} = await readJsonResponseSafe(response, {parseJSON});
+  if (signal?.aborted) {
+    return {ok: false, aborted: true, error: cancelledText};
+  }
+  const hasObjectData = Boolean(data && typeof data === 'object' && !Array.isArray(data));
+  const detail = hasObjectData && typeof data.error === 'string' ? data.error.trim() : '';
+  const httpFailed = response?.ok === false || status >= 400;
+  if (httpFailed) {
+    if (detail) {
+      return {...data, ok: false, status, error: detail};
+    }
+    const statusLabel = status
+      ? `HTTP ${status}${statusText ? ` (${statusText})` : ''}`
+      : 'an HTTP error';
+    return {
+      ...(hasObjectData ? data : {}),
+      ok: false,
+      status,
+      error: `${fallback}: server returned ${statusLabel}.`,
+    };
+  }
+  if (!hasObjectData) {
+    const statusSuffix = status ? ` (HTTP ${status})` : '';
+    const isEmptyBody = status === 204 || (typeof response?.text === 'function' && (!rawText || !rawText.trim()));
+    return {
+      ok: false,
+      status,
+      error: isEmptyBody
+        ? `${fallback}: server returned an empty response${statusSuffix}.`
+        : `${fallback}: server returned an unexpected non-JSON response${statusSuffix}.`,
+    };
+  }
+  return data;
+}
+
 export class TimelineHost {
   constructor(node) {
     this.node = node;
     this.timer = null;
     this.request = 0;
+    this.videoBuildRequest = 0;
     this.statusRetries = 0;
     this.serverBatch = null;
     this.directPromptIds = new Set();
@@ -4459,12 +4506,12 @@ export class TimelineHost {
     return snap ?? null;
   }
 
-  async buildVideo(quality = 'draft', options = null) {
+  async buildVideo(quality = 'draft', options = null, {signal} = {}) {
     if (this.projectAttached || this.project) return null;
     const name = widgetValue(this.node, 'name');
     if (!name) return null;
     const body = this.requestBody();
-    const request = ++this.request;
+    const buildRequest = (this.videoBuildRequest = (this.videoBuildRequest || 0) + 1);
     const payload = options && typeof options === 'object' ? {...body, ...options, quality} : {...body, quality};
     const unchanged = () => {
       const now = this.requestBody();
@@ -4474,16 +4521,36 @@ export class TimelineHost {
       const response = await api.fetchApi(VIDEO_BUILD_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
         body: stringifyJSON(payload),
       });
-      const status = await response.json();
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Video build cancelled.'};
+      }
+      const status = await parseExportResponse(response, 'Video build failed', {
+        signal,
+        cancelMessage: 'Video build cancelled.',
+      });
+      if (signal?.aborted || status?.aborted) {
+        return {ok: false, aborted: true, error: 'Video build cancelled.'};
+      }
       if (this.removed) return status;
-      if (status?.ok && request === this.request && unchanged()) {
-        this.editor.setStatus(status);
-        if (status.video_export?.building || status.full_video_building || status.preview_video_building || status.delivery_video?.building) {
-          this.schedule(15000, {force: true});
+      const building = Boolean(
+        status?.video_export?.building
+        || status?.full_video_building
+        || status?.partial_video_building
+        || status?.preview_video_building
+        || status?.delivery_video?.building,
+      );
+      if (status?.ok) {
+        if (buildRequest === this.videoBuildRequest && unchanged()) {
+          this.editor.setStatus(status);
+          const hasActiveRefresh = Boolean(this.timer || (this.statusInFlight && !this.statusAbort?.signal?.aborted));
+          if (building && !hasActiveRefresh) {
+            this.schedule(15000, {force: true});
+          }
         }
-      } else if (status && status.ok === false && request === this.request && unchanged()) {
+      } else if (status && status.ok === false && buildRequest === this.videoBuildRequest && unchanged()) {
         const current = this.editor.status;
         if (current?.ok) {
           const nextExport = current.video_export ? {...current.video_export, building: false, error: status.error} : undefined;
@@ -4492,8 +4559,11 @@ export class TimelineHost {
       }
       return status;
     } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Video build cancelled.'};
+      }
       const message = `Video build failed: ${formatUserError(error, 'Try again.')}`;
-      if (!this.removed && request === this.request && unchanged()) {
+      if (!this.removed && buildRequest === this.videoBuildRequest && unchanged()) {
         const current = this.editor.status;
         if (current?.ok) {
           const nextExport = current.video_export ? {...current.video_export, building: false, error: message} : undefined;
@@ -4504,7 +4574,7 @@ export class TimelineHost {
     }
   }
 
-  async exportStems(options = {}) {
+  async exportStems(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'Stem export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
     if (!name) return {ok: false, error: 'Sequence name is required.'};
@@ -4513,15 +4583,25 @@ export class TimelineHost {
       const response = await api.fetchApi(EXPORT_STEMS_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await response.json();
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Stem export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Stem export failed', {
+        signal,
+        cancelMessage: 'Stem export cancelled.',
+      });
     } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Stem export cancelled.'};
+      }
       return {ok: false, error: `Stem export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
 
-  async exportInterchange(options = {}) {
+  async exportInterchange(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'NLE interchange export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
     if (!name) return {ok: false, error: 'Sequence name is required.'};
@@ -4530,15 +4610,25 @@ export class TimelineHost {
       const response = await api.fetchApi(EXPORT_INTERCHANGE_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await response.json();
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Interchange export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Interchange export failed', {
+        signal,
+        cancelMessage: 'Interchange export cancelled.',
+      });
     } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Interchange export cancelled.'};
+      }
       return {ok: false, error: `Interchange export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
 
-  async exportSubtitles(options = {}) {
+  async exportSubtitles(options = {}, {signal} = {}) {
     if (this.projectAttached || this.project) return {ok: false, error: 'Subtitle export is unavailable on attached API projects.'};
     const name = widgetValue(this.node, 'name');
     if (!name) return {ok: false, error: 'Sequence name is required.'};
@@ -4547,10 +4637,20 @@ export class TimelineHost {
       const response = await api.fetchApi(EXPORT_SUBTITLES_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await response.json();
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Subtitle export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Subtitle export failed', {
+        signal,
+        cancelMessage: 'Subtitle export cancelled.',
+      });
     } catch (error) {
+      if (isAbortError(error, signal)) {
+        return {ok: false, aborted: true, error: 'Subtitle export cancelled.'};
+      }
       return {ok: false, error: `Subtitle export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
