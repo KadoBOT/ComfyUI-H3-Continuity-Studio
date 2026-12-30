@@ -63,8 +63,9 @@ def clear_caches() -> None:
 def file_sha256(path: str | os.PathLike[str]) -> str:
     """Compute and cache the SHA-256 hex digest for ``path`` keyed by a 5-tuple stat signature."""
     src = Path(path)
+    realpath = os.path.realpath(src)
     st = src.stat()
-    cache_key = (os.path.realpath(src), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _SHA256_CACHE_LOCK:
         cached = _SHA256_CACHE.get(cache_key)
         if cached is not None:
@@ -72,12 +73,14 @@ def file_sha256(path: str | os.PathLike[str]) -> str:
             return cached
     digest = hashlib.sha256()
     with src.open("rb") as handle:
+        fst = os.fstat(handle.fileno())
+        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     result = digest.hexdigest()
     with _SHA256_CACHE_LOCK:
-        _SHA256_CACHE[cache_key] = result
-        _SHA256_CACHE.move_to_end(cache_key)
+        _SHA256_CACHE[insert_key] = result
+        _SHA256_CACHE.move_to_end(insert_key)
         while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
             _SHA256_CACHE.popitem(last=False)
     return result
@@ -105,19 +108,23 @@ def _load_manifest_cached(manifest_path: Path) -> dict[str, Any]:
     """Load and parse a weights manifest JSON dict using a bounded 5-tuple stat-keyed cache."""
     if not manifest_path.is_file():
         raise FileNotFoundError(f"H3 weights manifest not found at {manifest_path}")
+    realpath = os.path.realpath(manifest_path)
     st = manifest_path.stat()
-    cache_key = (os.path.realpath(manifest_path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _MANIFEST_CACHE_LOCK:
         cached = _MANIFEST_CACHE.get(cache_key)
         if cached is not None:
             _MANIFEST_CACHE.move_to_end(cache_key)
             return cached
-    parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    with manifest_path.open("r", encoding="utf-8") as handle:
+        fst = os.fstat(handle.fileno())
+        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
+        parsed = json.loads(handle.read())
     if not isinstance(parsed, dict):
         raise ValueError(f"H3 weights manifest at {manifest_path} must be a JSON object")
     with _MANIFEST_CACHE_LOCK:
-        _MANIFEST_CACHE[cache_key] = parsed
-        _MANIFEST_CACHE.move_to_end(cache_key)
+        _MANIFEST_CACHE[insert_key] = parsed
+        _MANIFEST_CACHE.move_to_end(insert_key)
         while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
             _MANIFEST_CACHE.popitem(last=False)
     return parsed
@@ -187,10 +194,10 @@ def resolve_bundled_weight(
             for fname, entry in matches:
                 resolved_name = str(entry.get("filename") or fname)
                 if fname == fallback or resolved_name == fallback:
-                    return resolved_name, root / resolved_name, entry
+                    return resolved_name, root / resolved_name, copy.deepcopy(entry)
             fname, entry = matches[0]
             resolved_name = str(entry.get("filename") or fname)
-            return resolved_name, root / resolved_name, entry
+            return resolved_name, root / resolved_name, copy.deepcopy(entry)
 
     return fallback, root / fallback, None
 
@@ -238,7 +245,7 @@ def list_continuity_weights(
     lora_path_resolver: Callable[[str], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Return manifest metadata and on-disk availability for bundled and external H3 continuity weights."""
-    root = Path(weights_dir) if weights_dir is not None else _DEFAULT_WEIGHTS_DIR
+    root = Path(weights_dir) if weights_dir is not None else DEFAULT_WEIGHTS_DIR
     manifest_path = root / MANIFEST_FILENAME
     try:
         manifest = _load_manifest_cached(manifest_path)

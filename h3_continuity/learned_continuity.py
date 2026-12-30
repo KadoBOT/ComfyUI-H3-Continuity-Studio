@@ -21,8 +21,6 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
-import hashlib
-import json
 import math
 import os
 import threading
@@ -46,7 +44,8 @@ SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
 
 def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
     """Load the versioned weight manifest from ``h3_continuity/weights/manifest.json``."""
-    return weights_manifest.load_weights_manifest(path=path, weights_dir=WEIGHTS_DIR)
+    target = Path(path) if path is not None else Path(WEIGHTS_DIR) / MANIFEST_FILENAME
+    return weights_manifest.load_weights_manifest(path=target)
 
 
 def _sha256_file(path: Path) -> str:
@@ -78,6 +77,19 @@ def _is_bundled_weight_path(src: Path) -> bool:
         return False
 
 
+def _find_manifest_artifact(manifest: dict[str, Any] | None, filename: str) -> dict[str, Any] | None:
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    if not isinstance(artifacts, dict):
+        return None
+    candidate = artifacts.get(filename)
+    if isinstance(candidate, dict):
+        return candidate
+    for item in artifacts.values():
+        if isinstance(item, dict) and item.get("filename") == filename:
+            return item
+    return None
+
+
 def _should_verify_weight_hash(
     src: Path,
     path_arg: str | Path | None,
@@ -88,26 +100,25 @@ def _should_verify_weight_hash(
         return bool(verify_hash)
     if entry is not None:
         return (
-            entry.get("storage", "bundled") == "bundled"
+            str(entry.get("storage") or "bundled") == "bundled"
             and isinstance(entry.get("sha256"), str)
             and bool(entry["sha256"].strip())
         )
     if not _is_bundled_weight_path(src):
         return False
-    manifest_path = WEIGHTS_DIR / MANIFEST_FILENAME
+    manifest_path = Path(WEIGHTS_DIR) / MANIFEST_FILENAME
     if not manifest_path.is_file():
         return False
     try:
         manifest = load_weights_manifest(manifest_path)
-        artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-        candidate = artifacts.get(src.name) if isinstance(artifacts, dict) else None
+        candidate = _find_manifest_artifact(manifest, src.name)
         return (
             isinstance(candidate, dict)
-            and candidate.get("storage") == "bundled"
+            and str(candidate.get("storage") or "bundled") == "bundled"
             and isinstance(candidate.get("sha256"), str)
             and bool(candidate["sha256"].strip())
         )
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -116,16 +127,7 @@ def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> Non
     meta = entry
     if meta is None:
         manifest = load_weights_manifest()
-        artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-        if isinstance(artifacts, dict):
-            candidate = artifacts.get(src.name)
-            if isinstance(candidate, dict):
-                meta = candidate
-            else:
-                for item in artifacts.values():
-                    if isinstance(item, dict) and item.get("filename") == src.name:
-                        meta = item
-                        break
+        meta = _find_manifest_artifact(manifest, src.name)
     expected_sha = meta.get("sha256") if isinstance(meta, dict) else None
     weights_manifest.verify_file_sha256(src, expected_sha or "")
 

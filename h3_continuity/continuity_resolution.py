@@ -21,7 +21,8 @@ from typing import Any
 
 from . import timing, weights_manifest
 
-WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
+_INITIAL_WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
+WEIGHTS_DIR = _INITIAL_WEIGHTS_DIR
 SEAM_LORA_FILENAME = weights_manifest.SEAM_LORA_FILENAME
 SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
 VAE_CALIBRATOR_FILENAME = weights_manifest.VAE_CALIBRATOR_FILENAME
@@ -303,13 +304,15 @@ def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
 
     lc = sys.modules.get("h3_continuity.learned_continuity")
 
-    weights_dir = default_dir
+    weights_dir: Path | None = None
     if lc is not None and hasattr(lc, "WEIGHTS_DIR"):
         lc_dir = Path(lc.WEIGHTS_DIR)
-        if lc_dir != default_dir:
+        if lc_dir != _INITIAL_WEIGHTS_DIR:
             weights_dir = lc_dir
-    if weights_dir == default_dir and Path(WEIGHTS_DIR) != default_dir:
+    if weights_dir is None and Path(WEIGHTS_DIR) != _INITIAL_WEIGHTS_DIR:
         weights_dir = Path(WEIGHTS_DIR)
+    if weights_dir is None:
+        weights_dir = Path(default_dir)
 
     patched_filename: str | None = None
     if lc is not None and hasattr(lc, spec.filename_attr):

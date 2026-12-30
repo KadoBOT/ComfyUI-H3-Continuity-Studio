@@ -2814,6 +2814,50 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                     self.assertIn(new_name, gen["fingerprints"])
                     self.assertIn(w_dir / new_name, fingerprinted_paths)
 
+    def test_should_verify_weight_hash_and_manifest_filename_edge_cases(self) -> None:
+        import hashlib
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            weight_path = w_dir / "aliased_weight.safetensors"
+            payload = b"aliased-bundled-bytes"
+            weight_path.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+
+            # 1. Manifest key differs from entry["filename"] and storage is omitted/empty
+            alt_manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "logical_key": {
+                        "filename": "aliased_weight.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "",
+                        "sha256": digest,
+                    }
+                },
+            }
+            (w_dir / "custom_manifest.json").write_text(json.dumps(alt_manifest), encoding="utf-8")
+
+            with (
+                mock.patch.object(lc, "WEIGHTS_DIR", w_dir),
+                mock.patch.object(lc, "MANIFEST_FILENAME", "custom_manifest.json"),
+            ):
+                loaded = lc.load_weights_manifest()
+                self.assertIn("logical_key", loaded["artifacts"])
+                self.assertTrue(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
+                lc._verify_weight_sha256(weight_path, entry=None)
+
+                # 2. Corrupt manifest JSON returns False from _should_verify_weight_hash instead of raising ValueError
+                (w_dir / "custom_manifest.json").write_text("{not-valid-json", encoding="utf-8")
+                weights_manifest.clear_caches()
+                self.assertFalse(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
+
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
     def test_all_smoke_specs_resolve_weights_in_manifest_and_configs(self) -> None:

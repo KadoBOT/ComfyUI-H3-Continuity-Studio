@@ -474,6 +474,73 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
                 self.assertEqual(continuity_resolution.seam_lora_filename(), "override_lora.safetensors")
                 self.assertEqual(continuity_resolution.seam_lora_path(), root / "override_lora.safetensors")
 
+    def test_resolve_bundled_weight_returns_deepcopy_without_poisoning_cache(self):
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "seam_v2.safetensors": {
+                        "filename": "seam_v2.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "bundled",
+                        "sha256": "abc123",
+                        "nested": {"tag": "orig"},
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            _, _, entry1 = weights_manifest.resolve_bundled_weight("seam_lora", weights_dir=root)
+            self.assertIsNotNone(entry1)
+            entry1["sha256"] = "poisoned"
+            entry1["nested"]["tag"] = "mutated"
+
+            _, _, entry2 = weights_manifest.resolve_bundled_weight("seam_lora", weights_dir=root)
+            self.assertEqual(entry2["sha256"], "abc123")
+            self.assertEqual(entry2["nested"]["tag"], "orig")
+
+    def test_default_weights_dir_monkeypatch_respected_by_resolution_and_listing(self):
+        from h3_continuity import continuity_resolution
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fname = "h3_seam_continuity_lora_v9.safetensors"
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    fname: {
+                        "filename": fname,
+                        "kind": "dit_lora",
+                        "version": "v9",
+                        "storage": "bundled",
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (root / fname).write_bytes(b"v9-weights")
+
+            fake_lc = types.SimpleNamespace(
+                WEIGHTS_DIR=continuity_resolution._INITIAL_WEIGHTS_DIR,
+                SEAM_LORA_FILENAME=weights_manifest.SEAM_LORA_FILENAME,
+            )
+            with (
+                mock.patch.object(weights_manifest, "DEFAULT_WEIGHTS_DIR", root),
+                mock.patch.dict(sys.modules, {"h3_continuity.learned_continuity": fake_lc}),
+            ):
+                self.assertEqual(continuity_resolution.seam_lora_filename(), fname)
+                self.assertEqual(continuity_resolution.seam_lora_path(), root / fname)
+                listed = weights_manifest.list_continuity_weights()
+                self.assertEqual(len(listed), 1)
+                self.assertEqual(listed[0]["filename"], fname)
+                self.assertTrue(listed[0]["available"])
+
 
 if __name__ == "__main__":
     unittest.main()
