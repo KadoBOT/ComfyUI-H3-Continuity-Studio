@@ -11,6 +11,14 @@ import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { formatUserError } from './h3c_copy.mjs?v=d89bc6b31170';
+import {
+  castAssetMediaUrl,
+  fetchCastAssets,
+  formatCastAssetMediaSummary,
+  formatImportSummary,
+  importCastAssets,
+  saveCastAsset,
+} from './h3c_cast_library.mjs?v=8e7f59dee8f4';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -37,6 +45,26 @@ const CSS = `
 .h3cc-meta { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; font-size: 12px; color: var(--h3b-muted); }
 .h3cc-detail { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius);
   background: rgba(0, 0, 0, .15); }
+.h3cc-library-picker { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--h3c-border-strong, var(--h3c-border));
+  border-radius: var(--h3c-control-radius); background: var(--h3c-surface-low, rgba(0, 0, 0, .2)); }
+.h3cc-library-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.h3cc-library-title { font-size: 13px; font-weight: 600; color: var(--h3c-text-strong, inherit); }
+.h3cc-library-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cc-library-controls .h3ct-text { flex: 1 1 160px; min-width: 120px; }
+.h3cc-library-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
+.h3cc-library-item { display: grid; grid-template-columns: auto 36px minmax(0, 1fr); gap: 8px; align-items: center;
+  padding: 6px 8px; border: 1px solid var(--h3c-border); border-radius: var(--h3c-control-radius);
+  background: var(--h3c-surface-recessed, rgba(0, 0, 0, .18)); cursor: pointer; }
+.h3cc-library-item.is-selected { border-color: var(--h3b-accent); background: var(--h3b-pressed); }
+.h3cc-library-thumb { width: 36px; height: 36px; border-radius: 4px; object-fit: cover; background: var(--h3c-surface-low); }
+.h3cc-library-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.h3cc-library-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cc-library-kind { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3c-border); color: var(--h3b-muted); text-transform: capitalize; }
+.h3cc-library-desc { font-size: 12px; color: var(--h3b-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cc-library-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.h3cc-library-tag { font-size: 11px; padding: 0 5px; border-radius: 4px; background: var(--h3c-surface-elevated, rgba(255,255,255,.06)); color: var(--h3b-muted); }
+.h3cc-library-empty { margin: 0; padding: 12px 6px; text-align: center; font-size: 12px; color: var(--h3b-muted); }
+.h3cc-library-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .h3cc-fields, .h3cc-pictures, .h3cc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3cc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .h3cc-fields .h3cc-field:first-child { flex: 1 1 180px; }
@@ -1024,6 +1052,15 @@ export class CastPage {
     this.timer = null;
     this.asked = 0;
     this.activePopover = null;
+    this.importPickerOpen = false;
+    this.importAssets = [];
+    this.importLoading = false;
+    this.importError = '';
+    this.importQuery = '';
+    this.importKind = '';
+    this.importSelected = new Set();
+    this.importSearchTimer = null;
+    this.importLoadSeq = 0;
     this.castAssist = new CastFieldAssist(this);
     this.root = el('div', 'h3cc-cast');
     this.aiBar = this._createAiBar();
@@ -2002,20 +2039,43 @@ export class CastPage {
     const parts = [];
     const addActions = el('div', 'h3cc-actions');
     addActions.append(button('+ Add entity', 'Add a character, place, or prop to Cast', () => this.addEntity(), 'h3ct-primary'));
+    const importBtn = button(
+      this.importPickerOpen ? 'Close Library' : 'Import from Library',
+      'Import saved characters, places, or props from the workspace Cast library',
+      () => (this.importPickerOpen ? this.closeImportPicker() : this.openImportPicker()),
+    );
+    importBtn.dataset.key = 'import-from-library';
+    importBtn.setAttribute('aria-expanded', String(Boolean(this.importPickerOpen)));
+    addActions.append(importBtn);
     if (!bible || !(bible.entities ?? []).length) {
       parts.push(el('p', 'h3cc-intro', EMPTY_CAST));
       parts.push(this.styleRow(bible ?? {entities: [], next: 1}));
       parts.push(addActions);
+      if (this.importPickerOpen) parts.push(this.importPicker());
     } else {
       const entities = bible.entities ?? [];
       if (!entities.some((item) => item.id === this.selectedId)) this.selectedId = entities[0]?.id ?? null;
       const selected = entities.find((item) => item.id === this.selectedId);
-      parts.push(this.styleRow(bible), addActions, this.list(bible));
+      parts.push(this.styleRow(bible), addActions);
+      if (this.importPickerOpen) parts.push(this.importPicker());
+      parts.push(this.list(bible));
       if (selected) parts.push(this.detail(selected, bible));
     }
     // The controls' listeners hold the state they were drawn from; while it is the same, equal markup keeps them.
     const stashedBarParent = this.castAssist?.stashBarForDiff() ?? null;
-    const drawn = parts.filter(Boolean), from = [this.editor.state, bible, this.view];
+    const drawn = parts.filter(Boolean);
+    const from = [
+      this.editor.state,
+      bible,
+      this.view,
+      this.importPickerOpen,
+      this.importLoading,
+      this.importError,
+      this.importQuery,
+      this.importKind,
+      this.importAssets,
+      this.importSelected.size,
+    ];
     if (from.every((item, index) => item === this.drawnFrom?.[index]) && drawsSame(this.fieldset, drawn)) {
       this.castAssist?.restoreStashedBar(stashedBarParent);
       this.editor.renderCastChips();
@@ -2517,10 +2577,270 @@ export class CastPage {
     merge.disabled = !others.length;
     merge.addEventListener('change', () => { if (merge.value) this.merge(entity, merge.value); });
     const actions = el('div', 'h3cc-actions');
-    actions.append(merge, button('Delete entity', `Delete ${entity.name}; its subjects become unlinked and no prompt changes`,
+    const saveToLib = button(
+      'Save to Library',
+      `Save ${entity.name}, its reference pictures, and voice clip to the workspace Cast library`,
+      () => this.saveEntityToLibrary(entity),
+    );
+    saveToLib.dataset.key = 'save-to-library';
+    actions.append(saveToLib, merge, button('Delete entity', `Delete ${entity.name}; its subjects become unlinked and no prompt changes`,
       () => this.remove(entity)));
     parts.push(actions);
     section.append(...parts);
     return section;
+  }
+
+  _castLibraryFetch() {
+    return this.editor.host?.castLibraryFetch ?? this.editor.host?.fetch ?? globalThis.fetch;
+  }
+
+  async saveEntityToLibrary(entity) {
+    if (!entity || this.busy || this.aiBusy || this.editor.readOnly?.length) return false;
+    this.busy = true;
+    this.note = `Saving “${entity.name}” to Workspace Cast Library…`;
+    this.render();
+    try {
+      const sourceProjectId = typeof this.editor.host?.projectId === 'function'
+        ? (this.editor.host.projectId() ?? '')
+        : (this.editor.host?.projectId ?? '');
+      const res = await saveCastAsset(this._castLibraryFetch(), {
+        timeline: this.editor.state,
+        entity_id: entity.id,
+        source_project_id: String(sourceProjectId || ''),
+      });
+      const summary = formatCastAssetMediaSummary(res?.asset);
+      this.note = `Saved “${res?.asset?.name || entity.name}” to Workspace Cast Library (${summary}).`;
+      return true;
+    } catch (error) {
+      this.note = formatUserError(error, 'Could not save Cast entity to workspace library.');
+      return false;
+    } finally {
+      this.busy = false;
+      this.render();
+    }
+  }
+
+  async openImportPicker() {
+    if (this.busy || this.aiBusy || this.editor.readOnly?.length) return;
+    this.importPickerOpen = true;
+    this.importSelected = new Set();
+    this.importError = '';
+    this.render();
+    this.root.querySelector?.('[data-key="cast-library-search"]')?.focus?.();
+    await this.loadImportAssets();
+  }
+
+  closeImportPicker({restoreFocus = false} = {}) {
+    if (this.importSearchTimer) {
+      clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = null;
+    }
+    this.importLoadSeq += 1;
+    this.importPickerOpen = false;
+    this.importSelected = new Set();
+    this.importError = '';
+    this.importLoading = false;
+    this.render();
+    if (restoreFocus) {
+      this.root.querySelector?.('[data-key="import-from-library"]')?.focus?.();
+    }
+  }
+
+  async loadImportAssets() {
+    if (this.importSearchTimer) {
+      clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = null;
+    }
+    const seq = ++this.importLoadSeq;
+    this.importLoading = true;
+    this.importError = '';
+    this.render();
+    try {
+      const data = await fetchCastAssets(this._castLibraryFetch(), {
+        q: this.importQuery,
+        kind: this.importKind,
+      });
+      if (seq !== this.importLoadSeq) return;
+      this.importAssets = Array.isArray(data?.assets) ? data.assets : [];
+      const visibleIds = new Set(this.importAssets.map((a) => a.id));
+      for (const id of [...this.importSelected]) {
+        if (!visibleIds.has(id)) this.importSelected.delete(id);
+      }
+    } catch (error) {
+      if (seq !== this.importLoadSeq) return;
+      this.importError = formatUserError(error, 'Could not load workspace Cast library.');
+      this.importAssets = [];
+    } finally {
+      if (seq === this.importLoadSeq) {
+        this.importLoading = false;
+        this.render();
+      }
+    }
+  }
+
+  async importSelectedAssets(explicitIds = null) {
+    const ids = Array.isArray(explicitIds) ? explicitIds : [...this.importSelected];
+    if (!ids.length || this.busy || this.aiBusy || this.editor.readOnly?.length) return false;
+    const before = this.editor.state;
+    this.busy = true;
+    this.note = `Importing ${ids.length === 1 ? 'Cast asset' : `${ids.length} Cast assets`} from Workspace Library…`;
+    this.render();
+    try {
+      const res = await importCastAssets(this._castLibraryFetch(), {
+        assetIds: ids,
+        timeline: before,
+      });
+      const now = this.editor.state;
+      if (now !== before) {
+        this.note = STALE;
+        return false;
+      }
+      if (res?.bible) now.bible = res.bible;
+      if (Array.isArray(res?.pictures)) now.pictures = res.pictures;
+      if (Array.isArray(res?.voice_clips)) now.voice_clips = res.voice_clips;
+      this.viewSignature = null;
+      this.importPickerOpen = false;
+      this.importSelected = new Set();
+      if (res?.imported?.[0]?.entity_id) this.selectedId = res.imported[0].entity_id;
+      this.note = formatImportSummary(res?.imported);
+      this.editor.commit();
+      this.editor.renderRefmods?.();
+      this.editor.host?.undoStep?.();
+      return true;
+    } catch (error) {
+      this.note = formatUserError(error, 'Could not import Cast assets from workspace library.');
+      return false;
+    } finally {
+      this.busy = false;
+      this.render();
+    }
+  }
+
+  importPicker() {
+    const panel = el('section', 'h3cc-library-picker');
+    panel.setAttribute('aria-label', 'Import from Workspace Cast Library');
+    panel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeImportPicker({restoreFocus: true});
+      }
+    });
+
+    const head = el('div', 'h3cc-library-head');
+    head.append(el('span', 'h3cc-library-title', 'Import from Workspace Cast Library'));
+    const closeBtn = button('Cancel', 'Close workspace Cast library picker', () => this.closeImportPicker({restoreFocus: true}));
+    closeBtn.dataset.key = 'cast-library-cancel';
+    head.append(closeBtn);
+
+    const controls = el('div', 'h3cc-library-controls');
+    const search = el('input', 'h3ct-text');
+    search.type = 'search';
+    search.dataset.key = 'cast-library-search';
+    search.placeholder = 'Search saved characters, places, props…';
+    search.setAttribute('aria-label', 'Search workspace Cast library');
+    search.value = this.importQuery;
+    search.addEventListener('input', () => {
+      this.importQuery = search.value;
+      if (this.importSearchTimer) clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = setTimeout(() => {
+        this.importSearchTimer = null;
+        this.loadImportAssets();
+      }, 160);
+    });
+    const kindSelect = el('select', 'h3ct-select');
+    kindSelect.dataset.key = 'cast-library-kind';
+    kindSelect.setAttribute('aria-label', 'Filter workspace Cast library by kind');
+    kindSelect.append(
+      option('', 'All kinds'),
+      option('character', 'Characters'),
+      option('place', 'Places'),
+      option('prop', 'Props'),
+    );
+    kindSelect.value = this.importKind;
+    kindSelect.addEventListener('change', () => {
+      this.importKind = kindSelect.value;
+      this.loadImportAssets();
+    });
+    controls.append(search, kindSelect);
+    panel.append(head, controls);
+
+    if (this.importError) {
+      panel.append(el('p', 'h3cc-library-empty', this.importError));
+      return panel;
+    }
+    if (this.importLoading) {
+      panel.append(el('p', 'h3cc-library-empty', 'Loading workspace Cast assets…'));
+      return panel;
+    }
+    if (!this.importAssets.length) {
+      panel.append(el('p', 'h3cc-library-empty',
+        this.importQuery || this.importKind
+          ? 'No saved Cast assets match this filter.'
+          : 'No saved Cast assets yet. Save any character, place, or prop with “Save to Library”.'));
+      return panel;
+    }
+
+    const list = el('div', 'h3cc-library-list');
+    for (const asset of this.importAssets) {
+      const checked = this.importSelected.has(asset.id);
+      const row = el('label', `h3cc-library-item${checked ? ' is-selected' : ''}`);
+      row.dataset.assetId = asset.id;
+      const checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = checked;
+      checkbox.dataset.key = `cast-library-select:${asset.id}`;
+      checkbox.setAttribute('aria-label', `Select ${asset.name}`);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) this.importSelected.add(asset.id);
+        else this.importSelected.delete(asset.id);
+        this.render();
+      });
+
+      const firstPic = Array.isArray(asset.pictures) ? asset.pictures[0] : null;
+      const thumbUrl = firstPic?.media_url || (firstPic?.filename ? castAssetMediaUrl(asset.id, firstPic.filename) : '');
+      let thumb;
+      if (thumbUrl) {
+        thumb = el('img', 'h3cc-library-thumb');
+        thumb.src = thumbUrl;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+      } else {
+        thumb = el('span', 'h3cc-mark', '◇');
+      }
+
+      const info = el('div', 'h3cc-library-info');
+      const nameRow = el('div', 'h3cc-library-name-row');
+      nameRow.append(
+        el('span', 'h3cc-name', asset.name),
+        el('span', 'h3cc-library-kind', asset.kind || 'character'),
+        el('span', 'h3cc-meta', formatCastAssetMediaSummary(asset)),
+      );
+      info.append(nameRow);
+      if (asset.description) info.append(el('span', 'h3cc-library-desc', asset.description));
+      if (Array.isArray(asset.tags) && asset.tags.length) {
+        const tagsWrap = el('div', 'h3cc-library-tags');
+        for (const tag of asset.tags) tagsWrap.append(el('span', 'h3cc-library-tag', tag));
+        info.append(tagsWrap);
+      }
+      row.append(checkbox, thumb, info);
+      list.append(row);
+    }
+
+    const foot = el('div', 'h3cc-library-foot');
+    const count = this.importSelected.size;
+    foot.append(el('span', 'h3cc-meta', count ? `${count} selected` : 'Select one or more assets to import'));
+    const confirmBtn = button(
+      count > 1 ? `Import ${count} assets` : 'Import selected',
+      'Copy selected Cast assets into this project with fresh IDs and unused media slots',
+      () => this.importSelectedAssets(),
+      'h3ct-primary',
+    );
+    confirmBtn.dataset.key = 'cast-library-import-confirm';
+    confirmBtn.disabled = count === 0;
+    foot.append(confirmBtn);
+
+    panel.append(list, foot);
+    return panel;
   }
 }
