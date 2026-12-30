@@ -326,6 +326,7 @@ def _entry_layer_id(entry: dict[str, Any]) -> Any:
 
 
 def _entry_latent_is_full_clip(entry: dict[str, Any]) -> bool:
+    """Return True if the entry's saved latent covers the full clip, inferring partial status for legacy entries."""
     explicit = entry.get("latent_is_full_clip")
     if isinstance(explicit, bool):
         return explicit

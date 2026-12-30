@@ -246,8 +246,8 @@ class ContextAVDecodeTest(unittest.TestCase):
         self.assertIn("prev_lookback=0", info_off)
         self.assertLess(float(aud_off["waveform"].abs().max()), 1e-5)
 
-    def test_vae_calibrator_calibrates_carried_prefix_and_matches_new_frames_only(self):
-        from h3_continuity import continuous_decode, learned_continuity
+    def test_vae_calibrator_strength_is_deprecated_noop_for_full_clip_and_new_frames_only(self):
+        from h3_continuity import continuous_decode
 
         gen = torch.Generator().manual_seed(606)
         total_frames = 124
@@ -270,31 +270,27 @@ class ContextAVDecodeTest(unittest.TestCase):
         raw_full, _, _ = continuous_decode.decode_context_av(
             samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=0.0
         )
-        cal_full, _, _ = continuous_decode.decode_context_av(
-            samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=1.0
+        raw_new, _, _ = continuous_decode.decode_context_av(
+            samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=0.0
         )
-        cal_new, _, _ = continuous_decode.decode_context_av(
-            samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=1.0
-        )
+        with self.assertLogs("h3_continuity.continuous_decode", level="WARNING") as cm:
+            cal_full, _, _ = continuous_decode.decode_context_av(
+                samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=1.0
+            )
+            cal_new, _, _ = continuous_decode.decode_context_av(
+                samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=1.0
+            )
+        self.assertTrue(any("deprecated" in msg.lower() for msg in cm.output))
 
-        # Reference: calibrate entire video tensor with preserve_prefix_tokens=0
-        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
-        with torch.no_grad():
-            expected_z = calibrator(cur_v, strength=1.0, preserve_prefix_tokens=0)
-        expected_full = vae.first_stage_model.decode_temporal(expected_z)[0].permute(1, 2, 3, 0)[:total_frames]
-
-        # Carried prefix frames [:ctx_frames] must be calibrated (not left raw)
-        self.assertGreater(float((cal_full[:ctx_frames] - raw_full[:ctx_frames]).abs().max()), 1e-4)
-        self.assertLess(float((cal_full - expected_full).abs().max()), 1e-6)
-        # new_frames_only must match full_clip[ctx_frames:] exactly (same SE global pooling)
+        # Native decode is bit-identical whether vae_calibrator_strength is 0.0 or 1.0
+        self.assertTrue(torch.equal(cal_full, raw_full))
+        self.assertTrue(torch.equal(cal_new, raw_new))
         self.assertEqual(cal_new.shape[0], total_frames - ctx_frames)
-        self.assertLess(float((cal_new - cal_full[ctx_frames:]).abs().max()), 1e-6)
-        # Input tensors remain unmutated
         self.assertTrue(torch.equal(cur_v, cur_v_orig))
         self.assertTrue(torch.equal(prev_v, prev_v_orig))
 
-    def test_vae_calibrator_5token_warmup_calibrates_pre_v_and_matches_new_frames_only(self):
-        from h3_continuity import continuous_decode, learned_continuity
+    def test_vae_calibrator_5token_warmup_is_deprecated_noop(self):
+        from h3_continuity import continuous_decode
 
         gen = torch.Generator().manual_seed(707)
         total_frames = 73
@@ -314,39 +310,27 @@ class ContextAVDecodeTest(unittest.TestCase):
         samples = {"samples": comfy.nested_tensor.NestedTensor((cur_v, cur_a))}
 
         vae = _MockTemporalVAE()
-        raw_full, _, _ = continuous_decode.decode_context_av(
+        raw_full, _, info_full = continuous_decode.decode_context_av(
             samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=0.0
         )
-        cal_full, _, info_full = continuous_decode.decode_context_av(
+        raw_new, _, info_new = continuous_decode.decode_context_av(
+            samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=0.0
+        )
+        cal_full, _, _ = continuous_decode.decode_context_av(
             samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=1.0
         )
-        cal_new, _, info_new = continuous_decode.decode_context_av(
+        cal_new, _, _ = continuous_decode.decode_context_av(
             samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=1.0
         )
         self.assertIn("5-token seam warm-up", info_full)
         self.assertIn("5-token prev warm-up", info_new)
-
-        # Reference: concatenate 5-token pre_v + cur_v, then calibrate entire tensor with preserve_prefix_tokens=0
-        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
-        pre_v = prev_v[:1, :, -7:-2]
-        with torch.no_grad():
-            expected_warmed = calibrator(torch.cat([pre_v, cur_v], dim=2), strength=1.0, preserve_prefix_tokens=0)
-            # Also verify calibrating pre_v + cur_v differs from prepending raw pre_v after calibrating cur_v
-            uncalibrated_pre_warmed = torch.cat([pre_v, calibrator(cur_v, strength=1.0, preserve_prefix_tokens=0)], dim=2)
-        expected_full = vae.first_stage_model.decode_temporal(expected_warmed)[0].permute(1, 2, 3, 0)[17 : 17 + total_frames]
-        wrong_full = vae.first_stage_model.decode_temporal(uncalibrated_pre_warmed)[0].permute(1, 2, 3, 0)[17 : 17 + total_frames]
-
-        self.assertGreater(float((cal_full[:ctx_frames] - raw_full[:ctx_frames]).abs().max()), 1e-4)
-        self.assertGreater(float((cal_full[:ctx_frames] - wrong_full[:ctx_frames]).abs().max()), 1e-4)
-        self.assertLess(float((cal_full - expected_full).abs().max()), 1e-6)
-        self.assertEqual(cal_new.shape[0], total_frames - ctx_frames)
-        self.assertLess(float((cal_new - cal_full[ctx_frames:]).abs().max()), 1e-6)
-        # Input tensors remain unmutated
+        self.assertTrue(torch.equal(cal_full, raw_full))
+        self.assertTrue(torch.equal(cal_new, raw_new))
         self.assertTrue(torch.equal(cur_v, cur_v_orig))
         self.assertTrue(torch.equal(prev_v, prev_v_orig))
 
-    def test_vae_calibrator_5token_warmup_fallbacks_calibrate_video_alone(self):
-        from h3_continuity import continuous_decode, learned_continuity
+    def test_vae_calibrator_5token_warmup_fallbacks_are_deprecated_noop(self):
+        from h3_continuity import continuous_decode
 
         gen = torch.Generator().manual_seed(808)
         total_frames = 73
@@ -355,11 +339,6 @@ class ContextAVDecodeTest(unittest.TestCase):
         cur_a = torch.randn((1, 32, 2, timing.ticks_for_frames(total_frames)), generator=gen) * 0.4
         samples = {"samples": comfy.nested_tensor.NestedTensor((cur_v, cur_a))}
         vae = _MockTemporalVAE()
-
-        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
-        with torch.no_grad():
-            expected_z = calibrator(cur_v, strength=1.0, preserve_prefix_tokens=0)
-        expected_full = vae.first_stage_model.decode_temporal(expected_z)[0].permute(1, 2, 3, 0)[:total_frames]
 
         fallback_cases = (
             ("missing_prev", None),
@@ -370,14 +349,20 @@ class ContextAVDecodeTest(unittest.TestCase):
             with self.subTest(case=label):
                 seq = nodes.SequenceRef("seq", "/tmp/seq", 2, {"index": 1, "frames": total_frames}, bad_prev, None)
                 seg = nodes.SegmentPlan(seq, ctx_frames, 0, total_frames, (3, 4), None, None)
+                raw_full, _, _ = continuous_decode.decode_context_av(
+                    samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=0.0
+                )
+                raw_new, _, _ = continuous_decode.decode_context_av(
+                    samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=0.0
+                )
                 cal_full, _, _ = continuous_decode.decode_context_av(
                     samples, vae, audio_vae=None, segment=seg, video_output="full_clip", vae_calibrator_strength=1.0
                 )
                 cal_new, _, _ = continuous_decode.decode_context_av(
                     samples, vae, audio_vae=None, segment=seg, video_output="new_frames_only", vae_calibrator_strength=1.0
                 )
-                self.assertLess(float((cal_full - expected_full).abs().max()), 1e-6)
-                self.assertLess(float((cal_new - cal_full[ctx_frames:]).abs().max()), 1e-6)
+                self.assertTrue(torch.equal(cal_full, raw_full))
+                self.assertTrue(torch.equal(cal_new, raw_new))
 
 
 if __name__ == "__main__":

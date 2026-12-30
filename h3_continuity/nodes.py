@@ -1414,8 +1414,9 @@ class H3C_SaveSegment(io.ComfyNode):
                 save_video, save_audio = video, audio_latent
                 entry_context = segment.context_frames
                 entry_origin = 0
-                latent_is_full_clip = False
-                if isinstance(patch_window, dict) and not patch_window.get("is_full_clip", True):
+                is_full_window = not isinstance(patch_window, dict) or bool(patch_window.get("is_full_clip", True))
+                latent_is_full_clip = is_full_window
+                if not is_full_window:
                     out_start_l = int(patch_window.get("output_start_l") or 0)
                     base_ctx = int(patch_window.get("context_frames") or 0)
                     entry_context = max(0, base_ctx - out_start_l)
@@ -1459,6 +1460,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     "frames": frames,
                     "context_frames": entry_context,
                     "base_take": base_take,
+                    "latent_is_full_clip": bool(latent_is_full_clip),
                     "latent_width": width,
                     "latent_height": height,
                     "video": None,
@@ -1471,14 +1473,11 @@ class H3C_SaveSegment(io.ComfyNode):
                     entry["patch_window"] = copy.deepcopy(patch_window)
                 if entry_origin:
                     entry["patch_origin_frame"] = entry_origin
-                if latent_is_full_clip:
-                    entry["latent_is_full_clip"] = True
                 if "played" in record:
                     entry["played"] = record["played"]
                 base_played = record.get("base_played")
                 if base_played is None and isinstance(segment.patch_meta, dict):
                     base_played = segment.patch_meta.get("base_played")
-                is_full_window = not isinstance(patch_window, dict) or patch_window.get("is_full_clip", True)
                 if base_played is not None and is_full_window and int(base_played) > 0:
                     entry["played"] = int(base_played)
                 if images is not None:

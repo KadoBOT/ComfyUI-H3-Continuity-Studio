@@ -1442,7 +1442,8 @@ def memory_sources(timeline, index):
                     box_start(timeline,candidates[0])*FPS + item["frame"] >= box_start(timeline,index)*FPS):
                 raise _error(f"box {index + 1} memory must refer to a unique earlier box; choose its source again")
             source = candidates[0]
-            played = played_frames(timeline, source)
+            source_retimed = clip_speed(timeline, source) != DEFAULT_CLIP_SPEED or clip_reverse(timeline, source)
+            played = visible_frames(timeline, source) if source_retimed else played_frames(timeline, source)
             if item["frame"] >= played:
                 # A remembered moment depends on its source; it never sets that box's length.
                 raise _error(f"box {index + 1} remembers frame {item['frame']} of box {source + 1}, which plays "
@@ -1460,7 +1461,11 @@ def memory_sources(timeline, index):
     elif previous is not None and box.cut and not box.new_scene:
         before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
         trimmed = result[:budget]
-        if not any(item[:2] == before[:2] for item in trimmed):
+        prev_retimed = (
+            box.memory == "selected"
+            and (clip_speed(timeline, previous) != DEFAULT_CLIP_SPEED or clip_reverse(timeline, previous))
+        )
+        if prev_retimed or not any(item[:2] == before[:2] for item in trimmed):
             final = trimmed[:budget - 1] + [before]
         else:
             final = trimmed
