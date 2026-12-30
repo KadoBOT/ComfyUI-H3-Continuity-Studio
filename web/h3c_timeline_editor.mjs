@@ -7271,7 +7271,8 @@ export class TimelineEditor {
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const visible = Math.max(1, model.visibleFrames(this.state, index));
-    const widthFrames = (hasLayers && !model.isClipRetimed(box) && tIn === 0 && tOut === rendered) ? box.frames : visible;
+    const isRetimed = model.isClipRetimed(box);
+    const widthFrames = (hasLayers && !isRetimed && tIn === 0 && tOut === rendered) ? box.frames : visible;
     const status = this.statusOf(box);
     const images = cache?.connected?.images ?? this.host.connected().images;
     const isTray = hasPatches;
@@ -7308,7 +7309,10 @@ export class TimelineEditor {
             if (preview.target?.kind !== 'shot' || !preview.guide || !Number.isFinite(preview.frame)) continue;
             if (preview.frame < tIn || preview.frame > tOut) continue;
             const tick = el('span', 'h3ct-shot-tick');
-            tick.style.left = percent((preview.frame - tIn) / widthFrames);
+            const tickOffset = isRetimed
+              ? model.sourceFrameToTimelineOffset(this.state, index, preview.frame)
+              : (preview.frame - tIn);
+            tick.style.left = percent(tickOffset / widthFrames);
             tick.title = `${video.label} Shot ${preview.target.shot} guide at frame ${preview.frame}`;
             row.append(tick);
           }
@@ -7318,14 +7322,24 @@ export class TimelineEditor {
           const sOut = Math.min(tOut, bar.end);
           if (sOut <= sIn) continue;
           const on = el('span', 'h3ct-onscreen');
-          on.style.left = percent((sIn - tIn) / widthFrames);
-          on.style.width = percent((sOut - sIn) / widthFrames);
+          if (isRetimed) {
+            const onRange = model.sourceSpanToTimelineRange(this.state, index, sIn, sOut);
+            if (!onRange) continue;
+            on.style.left = percent(onRange.startOffset / widthFrames);
+            on.style.width = percent((onRange.endOffset - onRange.startOffset) / widthFrames);
+          } else {
+            on.style.left = percent((sIn - tIn) / widthFrames);
+            on.style.width = percent((sOut - sIn) / widthFrames);
+          }
           on.style.background = `rgb(${VIDEO_COLORS[number]})`;
           row.append(on);
         }
         box.switch.cuts.forEach((cut, n) => {
           if (cut.to === video.id && cut.at >= tIn && cut.at <= tOut) {
-            row.append(this.swapHandle(box, cut, n, tIn, widthFrames));
+            const swapOffset = isRetimed
+              ? model.sourceFrameToTimelineOffset(this.state, index, cut.at)
+              : (cut.at - tIn);
+            row.append(this.swapHandle(box, cut, n, tIn, widthFrames, swapOffset));
           }
         });
         rows.append(row);
@@ -7579,10 +7593,11 @@ export class TimelineEditor {
     return tile;
   }
 
-  swapHandle(box, cut, number, tIn = 0, widthFrames = box.frames) {
+  swapHandle(box, cut, number, tIn = 0, widthFrames = box.frames, offsetFrames = null) {
     const handle = el('div', 'h3ct-swap');
     handle.dataset.cut = String(number);
-    handle.style.left = percent((cut.at - tIn) / Math.max(1, widthFrames));
+    const offset = Number.isFinite(offsetFrames) ? offsetFrames : (cut.at - tIn);
+    handle.style.left = percent(offset / Math.max(1, widthFrames));
     handle.title = 'Drag to move the swap; it snaps to beats like clip edges (Shift drags freely)';
     handle.append(el('span', 'h3ct-swap-chip', `${cut.at} · fade ${box.switch.fade}`));
     handle.addEventListener('pointerdown', (event) => this.swapStart(event, number));
@@ -7598,14 +7613,25 @@ export class TimelineEditor {
     const rendered = model.renderedFrames(this.state, index);
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-    const widthFrames = (tIn === 0 && tOut === rendered) ? box.frames : Math.max(1, tOut - tIn);
+    const isRetimed = model.isClipRetimed(box);
+    const widthFrames = isRetimed
+      ? Math.max(1, model.visibleFrames(this.state, index))
+      : ((tIn === 0 && tOut === rendered) ? box.frames : Math.max(1, tOut - tIn));
     const rect = this.stackRows.getBoundingClientRect();
     const perPixel = widthFrames / (rect.width || 1);
-    const start = tracks.startFrame(this.state, box.id);
+    const start = tracks.startFrame(this.state, box.id, (item, i) => model.visibleFrames(this.state, i));
     this.capture(event, (move) => {
-      let frame = tIn + (move.clientX - rect.left) * perPixel;
-      const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
-      if (beat != null) frame = tIn + (beat - start);
+      let frame;
+      if (isRetimed) {
+        let visOffset = (move.clientX - rect.left) * perPixel;
+        const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + visOffset, 12 * perPixel) : null;
+        if (beat != null) visOffset = beat - start;
+        frame = model.timelineOffsetToSourceFrame(this.state, index, visOffset);
+      } else {
+        frame = tIn + (move.clientX - rect.left) * perPixel;
+        const beat = this.audioLanes.snapping && !isSnapBypass(move) ? this.nearestBeat(start + (frame - tIn), 12 * perPixel) : null;
+        if (beat != null) frame = tIn + (beat - start);
+      }
       const before = box.switch.cuts[cut].at;
       videoLayers.setSwap(this.state, index, cut, frame);
       if (box.switch.cuts[cut].at !== before) this.renderTrack();

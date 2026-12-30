@@ -428,8 +428,23 @@ function nextAvailableMaskKeyframeFrame(patch, preferredFrame = null) {
 function clipLocalPlayhead(inspector, editor, boxIndex) {
   const box = editor?.state?.boxes?.[boxIndex];
   if (!box) return null;
-  const globalFrame = inspector?.studio?.currentPlayheadFrame?.() ?? editor.playheadFrame;
+  const studio = inspector?.studio;
+  const globalFrame = studio?.currentPlayheadFrame?.() ?? editor.playheadFrame;
   if (!Number.isFinite(globalFrame)) return null;
+  const video = studio?.activeVideo?.();
+  const isChosenNonClip = video?.dataset?.view === 'chosen' && (studio?.chosen?.bridge || studio?.chosen?.patch);
+  if (video && video.dataset?.box === box.id
+    && ['take', 'chosen'].includes(video.dataset?.view)
+    && !isChosenNonClip
+    && video.dataset?.stacked !== '1') {
+    const videoTimelineFrame = studio?.timelineFrameOf?.(video);
+    if (Number.isFinite(videoTimelineFrame) && Math.round(videoTimelineFrame) === Math.round(globalFrame)) {
+      if (typeof studio?.clipLocalFrameFor === 'function') {
+        return studio.clipLocalFrameFor(box.id);
+      }
+      return Math.max(0, Math.round((Number(video.currentTime) || 0) * model.FPS));
+    }
+  }
   const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => model.visibleFrames(editor.state, i));
   return model.timelineOffsetToSourceFrame(editor.state, boxIndex, globalFrame - clipStart, { inclusive: true });
 }

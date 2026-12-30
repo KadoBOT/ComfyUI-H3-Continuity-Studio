@@ -1946,3 +1946,179 @@ test('Retimed clips: PatchInspector keyframe/guide playhead, Studio seek & Stage
   assert.ok(Math.abs(rawVideo.currentTime - 30 / 24) < 1e-6, 'unstacked raw take seeks raw video seconds directly');
 });
 
+test('Retimed clips: PatchInspector clipLocalPlayhead uses raw video frame on unstacked raw takes without off-by-1 shift', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    prompt: '',
+    boxes: [
+      {
+        id: 'b_rev_raw',
+        frames: 48,
+        exact: true,
+        trim_in: 10,
+        trim_out: 40,
+        reverse: true, // visible = 30, start = 0
+        seed: 1,
+        prompt: 'Reversed raw take clip',
+        patches: [
+          {
+            id: 'p_rev_raw',
+            kind: 'keyframe_chunk',
+            in_frame: 15,
+            out_frame: 38,
+            keyframe_guides: [{ frame: 15, image: null, retouch_prompt: '' }],
+            spatial_mask: {
+              file: { filename: 'mask_rev_raw.png', subfolder: 'h3c/masks', type: 'output' },
+              feather_px: 4,
+              invert: false,
+              keyframes: [{ frame: 15, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 }],
+            },
+            prompt: 'Reversed raw take patch',
+          },
+        ],
+      },
+    ],
+  };
+
+  const { studio, editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'b_rev_raw', status: 'done', video: { file: { filename: 'seg_rev_raw.mp4' }, frames: 48, fps: 24 } },
+      ],
+    },
+  });
+
+  const pi = studio.patchInspector;
+  editor.select(0);
+  studio.inspect({ kind: 'patch', boxId: 'b_rev_raw', patchId: 'p_rev_raw' });
+  await tick();
+
+  // Mount an unstacked raw take at source frame 30; boundary-space timeline sync places playhead at tOut - 30 = 10.
+  const rawVideo = document.createElement('video');
+  rawVideo.videoWidth = 640;
+  rawVideo.videoHeight = 360;
+  rawVideo.dataset.view = 'take';
+  rawVideo.dataset.box = 'b_rev_raw';
+  rawVideo.dataset.stacked = '';
+  rawVideo.currentTime = 30 / 24;
+  studio.view = 'take';
+  studio.screen.replaceChildren(rawVideo);
+  editor.playheadFrame = 10;
+  studio.currentPlayheadFrame = () => 10;
+
+  assert.equal(pi.addGuideAnchor(), 30, 'unstacked raw take addGuideAnchor uses exact raw frame 30 (not 29)');
+  assert.equal(pi.addMaskKeyframe(), 30, 'unstacked raw take addMaskKeyframe uses exact raw frame 30 (not 29)');
+
+  // Moving the active guide to the playhead at raw source frame 26 (timeline offset 14) must land on 26, not 25.
+  rawVideo.currentTime = 26 / 24;
+  editor.playheadFrame = 14;
+  studio.currentPlayheadFrame = () => 14;
+  pi.setGuideFrameFromPlayhead();
+  const guides = editor.state.boxes[0].patches[0].keyframe_guides;
+  assert.ok(guides.some((g) => g.frame === 26), 'setGuideFrameFromPlayhead lands on exact raw frame 26');
+  assert.ok(!guides.some((g) => g.frame === 25), 'setGuideFrameFromPlayhead does not shift off-by-1 to 25');
+
+  // Stacked take still projects playhead through timelineOffsetToSourceFrame(..., { inclusive: true }): offset 10 -> 39 - 10 = 29.
+  rawVideo.dataset.stacked = '1';
+  editor.playheadFrame = 10;
+  studio.currentPlayheadFrame = () => 10;
+  assert.equal(pi.addGuideAnchor(), 29, 'stacked take maps timeline offset 10 to inclusive reversed source frame 29');
+});
+
+test('Retimed clips: layered renderStack projects on-screen bars, shot ticks, and swap handles in retimed timeline coordinates', async () => {
+  const makeLayeredBox = (id, extra, cutAt, previewFrame) => ({
+    id,
+    frames: 48,
+    exact: true,
+    seed: 1,
+    prompt: `Layered ${id}`,
+    layers: [
+      {
+        id: `${id}_l1`,
+        seed: 2,
+        previews: [
+          { target: { kind: 'shot', shot: 1 }, guide: true, frame: previewFrame },
+        ],
+      },
+    ],
+    switch: {
+      fade: 4,
+      cuts: [{ at: cutAt, to: `${id}_l1` }],
+    },
+    ...extra,
+  });
+
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    prompt: '',
+    boxes: [
+      makeLayeredBox('b_layer_slow', { speed: 0.5 }, 24, 12), // visible 96
+      makeLayeredBox('b_layer_fast', { cut: true, speed: 2.0 }, 24, 36), // visible 24
+      makeLayeredBox('b_layer_rev', { cut: true, reverse: true }, 12, 36), // visible 48
+    ],
+  };
+
+  const { editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'b_layer_slow', status: 'done', video: { file: { filename: 'l_slow.mp4' }, frames: 48, fps: 24 } },
+        { id: 'b_layer_fast', status: 'done', video: { file: { filename: 'l_fast.mp4' }, frames: 48, fps: 24 } },
+        { id: 'b_layer_rev', status: 'done', video: { file: { filename: 'l_rev.mp4' }, frames: 48, fps: 24 } },
+      ],
+    },
+  });
+
+  // 1. Slow 0.5x (48 source -> 96 visible): cut at 24 -> 50%, preview at 12 -> 25%
+  editor.select(0);
+  editor.renderTrack();
+  const slowRows = byClass(editor.stackEl, 'h3ct-stack-row');
+  assert.equal(slowRows.length, 2);
+  const slowMainOn = byClass(slowRows[0], 'h3ct-onscreen')[0];
+  const slowLayerOn = byClass(slowRows[1], 'h3ct-onscreen')[0];
+  const slowSwap = byClass(slowRows[1], 'h3ct-swap')[0];
+  const slowTick = byClass(slowRows[1], 'h3ct-shot-tick')[0];
+  assert.equal(slowMainOn.style.left, '0.000%');
+  assert.equal(slowMainOn.style.width, '50.000%');
+  assert.equal(slowLayerOn.style.left, '50.000%');
+  assert.equal(slowLayerOn.style.width, '50.000%');
+  assert.equal(slowSwap.style.left, '50.000%');
+  assert.equal(slowTick.style.left, '25.000%');
+
+  // 2. Fast 2.0x (48 source -> 24 visible): cut at 24 -> 50%, preview at 36 -> 75% (no >100% overflow)
+  editor.select(1);
+  editor.renderTrack();
+  const fastRows = byClass(editor.stackEl, 'h3ct-stack-row');
+  assert.equal(fastRows.length, 2);
+  const fastMainOn = byClass(fastRows[0], 'h3ct-onscreen')[0];
+  const fastLayerOn = byClass(fastRows[1], 'h3ct-onscreen')[0];
+  const fastSwap = byClass(fastRows[1], 'h3ct-swap')[0];
+  const fastTick = byClass(fastRows[1], 'h3ct-shot-tick')[0];
+  assert.equal(fastMainOn.style.left, '0.000%');
+  assert.equal(fastMainOn.style.width, '50.000%');
+  assert.equal(fastLayerOn.style.left, '50.000%');
+  assert.equal(fastLayerOn.style.width, '50.000%');
+  assert.equal(fastSwap.style.left, '50.000%');
+  assert.equal(fastTick.style.left, '75.000%');
+
+  // 3. Reversed (48 source -> 48 visible): main [0, 12) -> [36, 48) (left 75%, width 25%),
+  //    layer [12, 48) -> [0, 36) (left 0%, width 75%), swap at 12 -> 75%, preview at 36 -> 25%
+  editor.select(2);
+  editor.renderTrack();
+  const revRows = byClass(editor.stackEl, 'h3ct-stack-row');
+  assert.equal(revRows.length, 2);
+  const revMainOn = byClass(revRows[0], 'h3ct-onscreen')[0];
+  const revLayerOn = byClass(revRows[1], 'h3ct-onscreen')[0];
+  const revSwap = byClass(revRows[1], 'h3ct-swap')[0];
+  const revTick = byClass(revRows[1], 'h3ct-shot-tick')[0];
+  assert.equal(revMainOn.style.left, '75.000%');
+  assert.equal(revMainOn.style.width, '25.000%');
+  assert.equal(revLayerOn.style.left, '0.000%');
+  assert.equal(revLayerOn.style.width, '75.000%');
+  assert.equal(revSwap.style.left, '75.000%');
+  assert.equal(revTick.style.left, '25.000%');
+});
+
