@@ -7,6 +7,7 @@ import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=fa258adf9ad9';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1178,8 +1179,10 @@ export class BulkInspector {
         scWrap: el('label', 'h3ct-lora-field'),
         scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
         scInput: el('input', 'h3ct-lora-strength'),
+        weightBadge: el('span', 'h3ct-lora-weight-badge'),
         removeBtn: null,
       };
+      item.weightBadge.hidden = true;
       const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
       item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
@@ -1238,7 +1241,7 @@ export class BulkInspector {
         next.splice(item.index, 1);
         this._applyLoras(next);
       });
-      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      item.row.append(item.toggle, item.select, item.weightBadge, item.smWrap, item.scWrap, item.removeBtn);
       this._loraRowPool.push(item);
     }
     return this._loraRowPool[index];
@@ -1377,6 +1380,9 @@ export class BulkInspector {
       this.loraActionsRow.hidden = false;
       const common = summary.lora_overrides.value;
       const choices = editor.loraChoices ?? [];
+      const weights = typeof editor.continuityWeights === 'function'
+        ? editor.continuityWeights()
+        : (typeof editor.host?.continuityWeights === 'function' ? editor.host.continuityWeights() : null);
       if (common.length) editor.ensureLorasLoaded?.();
       const rows = [];
       for (let i = 0; i < common.length; i += 1) {
@@ -1400,6 +1406,17 @@ export class BulkInspector {
           item.select.replaceChildren(...(names.length ? names.map((n) => opt(n, n)) : [opt('', 'No LoRAs found')]));
         }
         item.select.value = entry.name;
+        const matchedWeight = findContinuityWeight(weights, entry.name);
+        const badgeInfo = describeContinuityLoraBadge(matchedWeight);
+        if (badgeInfo) {
+          item.weightBadge.hidden = false;
+          const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;
+          if (item.weightBadge.className !== badgeClass) item.weightBadge.className = badgeClass;
+          setText(item.weightBadge, badgeInfo.label);
+          if (item.weightBadge.title !== badgeInfo.title) item.weightBadge.title = badgeInfo.title;
+        } else {
+          item.weightBadge.hidden = true;
+        }
         item.smInput.disabled = blocked || noLoraEligible;
         item.smInput.value = String(entry.strength_model ?? 1.0);
         item.scInput.disabled = blocked || noLoraEligible;

@@ -568,3 +568,99 @@ test('wireClipLoraRouterGraph falls back safely on nested or ambiguous graphs wi
   }, '5'), true);
 });
 
+test('Studio LoRA picker renders continuity weight readiness and router compatibility badges and updates ChainSettings', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [{
+      id: 'b1',
+      frames: 48,
+      seed: 1,
+      prompt: 'Wide.',
+      lora_overrides: [
+        {name: 'h3_antiburn_universal_v1.safetensors', strength_model: 0.4, enabled: true},
+        {name: 'style.safetensors', strength_model: 0.6, enabled: true},
+      ],
+    }],
+  };
+  let catalog = null;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    continuityWeights: () => catalog,
+    listLoras: async () => {
+      catalog = Object.freeze([
+        Object.freeze({
+          filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+          kind: 'vae_calibrator',
+          storage: 'bundled',
+          available: true,
+          size_bytes: 75304,
+          sha256_verified: true,
+          compatible_nodes: Object.freeze(['H3C_ContextAVDecode', 'H3C_Timeline']),
+        }),
+        Object.freeze({
+          filename: 'h3_seam_continuity_lora_v1.safetensors',
+          kind: 'dit_lora',
+          storage: 'bundled',
+          available: true,
+          size_bytes: 2528872,
+          sha256_verified: true,
+          compatible_nodes: Object.freeze(['H3C_ContinuationModel', 'H3C_ClipLoraRouter']),
+        }),
+        Object.freeze({
+          filename: 'h3_antiburn_universal_v1.safetensors',
+          kind: 'dit_lora',
+          storage: 'external',
+          external_status: 'local_installed',
+          available: true,
+          size_bytes: 9437184,
+          sha256: null,
+          sha256_verified: false,
+          local_sha256: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+          compatible_nodes: Object.freeze(['H3C_ContinuationModel', 'H3C_ClipLoraRouter']),
+        }),
+      ]);
+      return ['h3_antiburn_universal_v1.safetensors', 'style.safetensors'];
+    },
+    hasClipLoraRouter: () => true,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await new Promise((r) => setTimeout(r, 0));
+
+  // ChainSettings was refreshed with the verified VAE calibrator badge.
+  assert.equal(editor.chain.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(editor.chain.vaeCalibratorStatusEl.textContent, 'Verified');
+
+  // Row 0 (antiburn LoRA) shows Local · Router badge; Row 1 (regular LoRA) keeps badge hidden.
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 2);
+  const badge0 = findAll(rows[0], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  const badge1 = findAll(rows[1], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge0.hidden, false);
+  assert.equal(badge0.textContent, 'Local · Router');
+  assert.match(badge0.className, /is-local/);
+  assert.match(badge0.title, /local SHA-256 abcdef012345/);
+  assert.equal(badge1.hidden, true);
+
+  // Continuity weights catalog strip shows both dit_lora entries.
+  const catalogEl = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-catalog'))[0];
+  assert.ok(catalogEl, 'Continuity weights catalog strip should render');
+  assert.match(catalogEl.textContent, /Seam LoRA: Verified · Router/);
+  assert.match(catalogEl.textContent, /Anti-burn LoRA: Local · Router/);
+});
+
+test('h3c_timeline.js preserves continuity_weights in loadLoras and exposes read-only host getter', () => {
+  const src = fs.readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  assert.match(src, /continuityWeights:\s*\(\)\s*=>\s*this\.continuityWeights\s*\?\?\s*null/);
+  assert.match(src, /result\?\.continuity_weights/);
+  assert.match(src, /this\.editor\?\.chain\?\.render\?\.\(\)/);
+  assert.match(src, /this\.editor\?\.renderClipLorasSection\?\.\(\)/);
+});
+

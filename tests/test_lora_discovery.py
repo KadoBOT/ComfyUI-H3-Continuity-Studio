@@ -214,8 +214,59 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
             self.assertIsNone(by_name["mixed_nodes.safetensors"]["sha256"])
             self.assertFalse(by_name["bad\x00name.safetensors"]["available"])
             self.assertEqual(by_name["bad\x00name.safetensors"]["compatible_nodes"], [])
-            self.assertTrue(by_name["ext_bad.safetensors"]["available"])
+            self.assertEqual(by_name["ext_bad.safetensors"]["available"], True)
             self.assertFalse(by_name["ext_bad.safetensors"]["sha256_verified"])
+            self.assertEqual(by_name["ext_bad.safetensors"]["external_status"], "local_installed")
+
+    def test_antiburn_manifest_and_recipe_declare_clip_lora_router_compatibility(self):
+        manifest = json.loads((ROOT / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+        antiburn = manifest["artifacts"]["h3_antiburn_universal_v1.safetensors"]
+        self.assertEqual(antiburn["storage"], "external")
+        self.assertIn("H3C_ContinuationModel", antiburn["compatible_nodes"])
+        self.assertIn("H3C_ClipLoraRouter", antiburn["compatible_nodes"])
+
+        recipe_text = (ROOT / "configs" / "training" / "antiburn_universal_lora.yaml").read_text(encoding="utf-8")
+        self.assertIn("- H3C_ContinuationModel", recipe_text)
+        self.assertIn("- H3C_ClipLoraRouter", recipe_text)
+
+    def test_locally_installed_external_weight_without_manifest_sha256_reports_local_installed_and_local_sha256(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_bytes = b"locally-trained-antiburn-weights-v1"
+            expected_local_sha = hashlib.sha256(local_bytes).hexdigest()
+            local_path = root / "models_loras" / "h3_antiburn_universal_v1.safetensors"
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            local_path.write_bytes(local_bytes)
+
+            manifest = json.loads((ROOT / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            items = weights_manifest.list_continuity_weights(
+                weights_dir=root,
+                installed_loras=["h3_antiburn_universal_v1.safetensors"],
+                lora_path_resolver=lambda name: str(local_path) if name == "h3_antiburn_universal_v1.safetensors" else None,
+            )
+            by_name = {item["filename"]: item for item in items}
+            antiburn = by_name["h3_antiburn_universal_v1.safetensors"]
+            self.assertTrue(antiburn["available"])
+            self.assertEqual(antiburn["external_status"], "local_installed")
+            self.assertEqual(antiburn["size_bytes"], len(local_bytes))
+            self.assertIsNone(antiburn["sha256"])
+            self.assertFalse(antiburn["sha256_verified"])
+            self.assertEqual(antiburn["local_sha256"], expected_local_sha)
+            self.assertIn("H3C_ClipLoraRouter", antiburn["compatible_nodes"])
+            self.assertIn("H3C_ContinuationModel", antiburn["compatible_nodes"])
+
+            # When not installed, remains unpublished without local_sha256.
+            uninstalled = {
+                item["filename"]: item
+                for item in weights_manifest.list_continuity_weights(weights_dir=root, installed_loras=[])
+            }["h3_antiburn_universal_v1.safetensors"]
+            self.assertFalse(uninstalled["available"])
+            self.assertEqual(uninstalled["external_status"], "unpublished")
+            self.assertIsNone(uninstalled["size_bytes"])
+            self.assertFalse(uninstalled["sha256_verified"])
+            self.assertNotIn("local_sha256", uninstalled)
 
     def test_routes_installed_loras_preserves_loras_when_manifest_reader_raises(self):
         fake_fp = types.ModuleType("folder_paths")

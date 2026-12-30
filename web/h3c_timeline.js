@@ -39,7 +39,7 @@ import { studio } from './h3c_studio.mjs?v=dba655cfec99';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=709f26d71ee5';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9240ef9b1c14';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7429317db686';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=63a367caf033';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=37bbd423bd27';
 import { pictureRefs } from './h3c_pictures.mjs?v=4a229a509376';
@@ -458,6 +458,7 @@ export class TimelineHost {
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       listLoras: () => this.loadLoras(),
+      continuityWeights: () => this.continuityWeights ?? null,
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       isManaged: () => Boolean(this.project),
       feeding: () => this.feeding(),
@@ -3792,6 +3793,21 @@ export class TimelineHost {
         ? result.entries.map((item) => item?.name).filter((item) => typeof item === 'string' && item)
         : [];
     this.loraChoices = list;
+    if (Array.isArray(result?.continuity_weights)) {
+      this.continuityWeights = Object.freeze(
+        result.continuity_weights
+          .filter((item) => item && typeof item === 'object' && typeof item.filename === 'string' && item.filename.trim())
+          .map((item) => Object.freeze({
+            ...item,
+            compatible_nodes: Array.isArray(item.compatible_nodes)
+              ? Object.freeze(item.compatible_nodes.filter((n) => typeof n === 'string' && n))
+              : Object.freeze([]),
+          })),
+      );
+    }
+    this.editor?.chain?.render?.();
+    this.editor?.renderClipLorasSection?.();
+    this.editor?.bulkInspector?.render?.();
     return list;
   }
 

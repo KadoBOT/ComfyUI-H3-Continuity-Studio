@@ -134,3 +134,66 @@ test('vae calibrator strength round-trips in (0, 1] and omits 0 or empty', () =>
     if (saved === undefined) assert.equal('vae_calibrator_strength' in target.saved(), false, typed);
   }
 });
+
+test('vae calibrator health badge renders verified, unverified, and missing states from continuity_weights', () => {
+  let weights = null;
+  let loadCalls = 0;
+  const target = editor();
+  target.host.continuityWeights = () => weights;
+  target.ensureLorasLoaded = () => { loadCalls += 1; };
+  const panel = new ChainSettings(target);
+
+  // Unloaded and closed: badge stays hidden and does not eagerly fetch.
+  panel.render();
+  assert.equal(panel.vaeCalibratorStatusEl.hidden, true);
+  assert.equal(loadCalls, 0);
+
+  // Opening ChainSettings triggers lazy LoRA / continuity weights load.
+  panel.root.open = true;
+  panel.root.fire('toggle');
+  assert.equal(loadCalls, 1);
+
+  // Verified bundled weight.
+  weights = [{
+    filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+    kind: 'vae_calibrator',
+    storage: 'bundled',
+    available: true,
+    size_bytes: 75304,
+    sha256_verified: true,
+    compatible_nodes: ['H3C_ContextAVDecode', 'H3C_Timeline'],
+  }];
+  panel.render();
+  assert.equal(panel.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(panel.vaeCalibratorStatusEl.textContent, 'Verified');
+  assert.match(panel.vaeCalibratorStatusEl.className, /is-verified/);
+  assert.match(panel.vaeCalibratorStatusEl.title, /SHA-256 verified/);
+
+  // Present on disk but unverified.
+  weights = [{
+    filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+    kind: 'vae_calibrator',
+    storage: 'bundled',
+    available: true,
+    size_bytes: 75304,
+    sha256_verified: false,
+  }];
+  panel.render();
+  assert.equal(panel.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(panel.vaeCalibratorStatusEl.textContent, 'Unverified');
+  assert.match(panel.vaeCalibratorStatusEl.className, /is-warn/);
+
+  // Missing bundled weight.
+  weights = [{
+    filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+    kind: 'vae_calibrator',
+    storage: 'bundled',
+    available: false,
+    size_bytes: 75304,
+    sha256_verified: false,
+  }];
+  panel.render();
+  assert.equal(panel.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(panel.vaeCalibratorStatusEl.textContent, 'Missing');
+  assert.match(panel.vaeCalibratorStatusEl.className, /is-missing/);
+});
