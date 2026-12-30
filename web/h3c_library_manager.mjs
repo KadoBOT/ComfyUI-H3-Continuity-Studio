@@ -923,9 +923,10 @@ export class LibraryManager {
 
   async open() {
     if (this._destroyed) return null;
-    this._sessionSeq += 1;
+    const sessionSeq = ++this._sessionSeq;
     if (this.mount && !this.dialog.parentNode) this.mount.append(this.dialog);
-    this.expandedFolder = null;
+    const activeFolder = String(this.adapter.currentFolder?.() ?? '').trim();
+    this.expandedFolder = this.isFolderFirstMode() && activeFolder ? activeFolder : null;
     this.folder = '';
     this.folderLoading = null;
     this.folders = [];
@@ -965,7 +966,32 @@ export class LibraryManager {
     } else {
       this.searchInput.focus?.();
     }
-    return this.refresh();
+    const refreshPromise = this.refresh();
+    const refreshSeq = this.requestSeq;
+    const data = await refreshPromise;
+    if (
+      !this._destroyed
+      && sessionSeq === this._sessionSeq
+      && refreshSeq === this.requestSeq
+      && data
+      && !this.loadError
+      && this.isFolderFirstMode()
+      && this.expandedFolder === null
+    ) {
+      const showEmptyFolders = this.view === 'active' || this.view === 'all';
+      const visibleFolders = (this.folders ?? []).filter((folder) =>
+        showEmptyFolders || folder.count == null || folder.count > 0);
+      if (visibleFolders.length === 1) {
+        const soleFolder = visibleFolders[0];
+        const soleName = String(typeof soleFolder === 'string' ? soleFolder : soleFolder?.name ?? '').trim();
+        const soleHasProjects = typeof soleFolder === 'string' || soleFolder.count == null || soleFolder.count > 0;
+        if (soleName && soleHasProjects) {
+          this.expandedFolder = soleName;
+          return this.refresh();
+        }
+      }
+    }
+    return data;
   }
 
   _cleanupState() {
