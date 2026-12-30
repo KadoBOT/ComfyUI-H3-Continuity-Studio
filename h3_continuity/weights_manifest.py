@@ -289,14 +289,19 @@ def list_continuity_weights(
                 available = True
                 file_path = candidate
 
+        local_sha256: str | None = None
         if file_path is not None:
             try:
-                size_bytes = file_path.stat().st_size
+                measured_size = file_path.stat().st_size
                 if expected_sha256:
                     sha256_verified = _file_sha256(file_path).lower() == expected_sha256.lower()
+                elif storage == "external":
+                    local_sha256 = _file_sha256(file_path)
+                size_bytes = measured_size
             except OSError:
                 available = False
                 sha256_verified = False
+                local_sha256 = None
 
         record: dict[str, Any] = {
             "filename": filename,
@@ -310,6 +315,11 @@ def list_continuity_weights(
             "sha256_verified": sha256_verified,
         }
         if storage == "external" or "external_status" in entry:
-            record["external_status"] = entry.get("external_status")
+            external_status = entry.get("external_status")
+            if storage == "external" and available and not expected_sha256:
+                external_status = "local_installed"
+            record["external_status"] = external_status
+        if local_sha256 is not None:
+            record["local_sha256"] = local_sha256
         results.append(record)
     return results

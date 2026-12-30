@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=b60c2a53bad4';
-import {hasCheckIssue} from './h3c_check.mjs?v=b60a1510e7ca';
-import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
-import * as model from './h3c_timeline_model.mjs?v=9b5515e3e882';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=9b5515e3e882';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=65013166261e';
+import {hasCheckIssue} from './h3c_check.mjs?v=528409be3b65';
+import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
+import * as model from './h3c_timeline_model.mjs?v=8938b58ef0e8';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=8938b58ef0e8';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=1936a6eb6bd9';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=126d28ffd826';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=d678d5d8cabe';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=a829fe5306b5';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {

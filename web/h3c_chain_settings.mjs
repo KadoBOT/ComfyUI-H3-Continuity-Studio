@@ -2,6 +2,7 @@
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
 import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
+import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));
@@ -69,6 +70,12 @@ export class ChainSettings {
       this.vaeCalibratorInput.value = String(strength);
       this.set('vae_calibrator_strength', strength > 0 ? strength : undefined);
     });
+    this.vaeCalibratorInput.addEventListener('focus', () => this.editor.ensureLorasLoaded?.());
+    this.vaeCalibratorStatusEl = el('span', 'h3ct-weight-badge');
+    this.vaeCalibratorStatusEl.hidden = true;
+    this.root.addEventListener('toggle', () => {
+      if (this.root.open) this.editor.ensureLorasLoaded?.();
+    });
     this.slicesEl = el('div');
     this.root.append(el('summary', null, 'Long continuing chains'),
       el('p', 'h3ct-hint', 'These apply to every continuing clip; a split video, to every clip that mentions it. '
@@ -86,7 +93,7 @@ export class ChainSettings {
         + 'free. 0 keeps all carried audio frozen (freeze mode only).', this.featherInput, el('span', 'h3ct-hint', 'ticks of 25 ms, 0–16')),
       field('VAE round-trip calibrator', 'Applies the trained inverse round-trip calibrator (0.0–1.0) to pixel re-encodes '
         + '(composited tails, bridges, flatten, imported clips) and Studio continuous export. 0 disables it.',
-      this.vaeCalibratorInput, el('span', 'h3ct-hint', '0–1, default 0')),
+      this.vaeCalibratorInput, el('span', 'h3ct-hint', '0–1, default 0'), this.vaeCalibratorStatusEl),
       this.slicesEl);
   }
 
@@ -111,6 +118,20 @@ export class ChainSettings {
     this.featherInput.disabled = state.audio_continuation === 'guide';
     if (document.activeElement !== this.featherInput) this.featherInput.value = String(state.audio_feather ?? 0);
     if (document.activeElement !== this.vaeCalibratorInput) this.vaeCalibratorInput.value = String(state.vae_calibrator_strength ?? 0);
+    const weights = typeof this.editor.continuityWeights === 'function'
+      ? this.editor.continuityWeights()
+      : (typeof this.editor.host?.continuityWeights === 'function' ? this.editor.host.continuityWeights() : null);
+    const calibratorStatus = describeVaeCalibratorStatus(weights);
+    if (calibratorStatus) {
+      this.vaeCalibratorStatusEl.hidden = false;
+      const nextClass = `h3ct-weight-badge is-${calibratorStatus.tone}`;
+      if (this.vaeCalibratorStatusEl.className !== nextClass) this.vaeCalibratorStatusEl.className = nextClass;
+      if (this.vaeCalibratorStatusEl.textContent !== calibratorStatus.label) this.vaeCalibratorStatusEl.textContent = calibratorStatus.label;
+      if (this.vaeCalibratorStatusEl.title !== calibratorStatus.title) this.vaeCalibratorStatusEl.title = calibratorStatus.title;
+    } else {
+      this.vaeCalibratorStatusEl.hidden = true;
+      if (this.root.open) this.editor.ensureLorasLoaded?.();
+    }
     const listed = state.video_slices ?? [];
     const connected = (this.editor.host.connected().videos ?? []).filter((ref) => !ref.problem).map((ref) => ref.name);
     const slots = [...new Set([...connected, ...listed])].sort((a, b) => slotNumber(a) - slotNumber(b));
