@@ -27,7 +27,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=1402227d224f';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=cccf3328d312';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=59657733fc7d';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=e1b4f605d7d9';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=e4deb759eb53';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=62cded0fcb19';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=1ed23dab5d12';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=7ba3b1408055';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -44,7 +44,7 @@ import { TimelineIndex } from './h3c_timeline_index.mjs?v=99d6a5b85678';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=41399190c476';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
-import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=fa258adf9ad9';
+import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
   createLoraRouterBanner,
@@ -107,7 +107,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=e8ad0510d6b4';
+} from './h3c_bulk_inspector.mjs?v=c1113d1135e1';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -7975,8 +7975,8 @@ export class TimelineEditor {
       item.select.classList.toggle('is-missing', resolved.isMissing);
       item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
 
-      const matchedWeight = findContinuityWeight(weights, entry.name);
-      const badgeInfo = describeContinuityLoraBadge(matchedWeight);
+      const matchedWeight = findContinuityWeight(weights, entry.name, { kind: 'dit_lora' });
+      const badgeInfo = describeContinuityLoraBadge(matchedWeight, { isMissingFromLoras: resolved.isMissing });
       if (badgeInfo) {
         item.weightBadge.hidden = false;
         const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;

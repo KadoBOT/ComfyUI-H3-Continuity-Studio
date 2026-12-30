@@ -2,7 +2,7 @@
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
 import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
-import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=fa258adf9ad9';
+import {describeVaeCalibratorStatus} from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));

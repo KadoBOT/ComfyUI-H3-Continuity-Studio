@@ -14,6 +14,7 @@ import {
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import {
@@ -49,7 +50,7 @@ import { studio } from './h3c_studio.mjs?v=617d9f74ddf1';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=ad595d6495a0';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=33409d10a235';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=5f86c63758ff';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c9d189ab90bd';
 import { pictureRefs } from './h3c_pictures.mjs?v=20729202edbb';
@@ -3865,24 +3866,15 @@ export class TimelineHost {
         ? result.entries.map((item) => item?.name).filter((item) => typeof item === 'string' && item)
         : [];
     this.loraChoices = list;
-    if (Array.isArray(result?.continuity_weights)) {
-      this.continuityWeights = Object.freeze(
-        result.continuity_weights
-          .filter((item) => item && typeof item === 'object' && typeof item.filename === 'string' && item.filename.trim())
-          .map((item) => Object.freeze({
-            ...item,
-            compatible_nodes: Array.isArray(item.compatible_nodes)
-              ? Object.freeze(item.compatible_nodes.filter((n) => typeof n === 'string' && n))
-              : Object.freeze([]),
-          })),
-      );
-    }
-    if (typeof this.editor?._refreshLoraInspectors === 'function') {
-      this.editor._refreshLoraInspectors();
-    } else if (!this.editor?._destroyed) {
-      this.editor?.chain?.render?.();
-      this.editor?.renderClipLorasSection?.();
-      if (this.editor?.selectedIds?.size > 1) this.editor?.bulkInspector?.render?.();
+    this.continuityWeights = freezeContinuityWeights(result?.continuity_weights);
+    if (!this.editor?._loraLoadPromise) {
+      if (typeof this.editor?._refreshLoraInspectors === 'function') {
+        this.editor._refreshLoraInspectors();
+      } else if (!this.editor?._destroyed) {
+        this.editor?.chain?.render?.();
+        this.editor?.renderClipLorasSection?.();
+        if (this.editor?.selectedIds?.size > 1) this.editor?.bulkInspector?.render?.();
+      }
     }
     return list;
   }

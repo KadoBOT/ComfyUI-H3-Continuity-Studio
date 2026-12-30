@@ -7,7 +7,7 @@ import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6
 import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
-import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=fa258adf9ad9';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
   createLoraRouterBanner,
@@ -1535,8 +1535,8 @@ export class BulkInspector {
         item.row.classList.toggle('is-missing', resolved.isMissing);
         item.select.classList.toggle('is-missing', resolved.isMissing);
         item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
-        const matchedWeight = findContinuityWeight(weights, entry.name);
-        const badgeInfo = describeContinuityLoraBadge(matchedWeight);
+        const matchedWeight = findContinuityWeight(weights, entry.name, { kind: 'dit_lora' });
+        const badgeInfo = describeContinuityLoraBadge(matchedWeight, { isMissingFromLoras: resolved.isMissing });
         if (badgeInfo) {
           item.weightBadge.hidden = false;
           const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;

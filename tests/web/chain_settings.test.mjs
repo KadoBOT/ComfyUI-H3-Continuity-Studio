@@ -196,4 +196,29 @@ test('vae calibrator health badge renders verified, unverified, and missing stat
   assert.equal(panel.vaeCalibratorStatusEl.hidden, false);
   assert.equal(panel.vaeCalibratorStatusEl.textContent, 'Missing');
   assert.match(panel.vaeCalibratorStatusEl.className, /is-missing/);
+
+  // Manifest bumped to v2 resolves by kind === 'vae_calibrator' (preferring bundled) and interpolates filename.
+  weights = [
+    {
+      filename: 'h3_vae_roundtrip_calibrator_ext.safetensors',
+      kind: 'vae_calibrator',
+      storage: 'external',
+      available: false,
+      size_bytes: null,
+      sha256_verified: false,
+    },
+    {
+      filename: 'h3_vae_roundtrip_calibrator_v2.safetensors',
+      kind: 'vae_calibrator',
+      storage: 'bundled',
+      available: true,
+      size_bytes: 80000,
+      sha256_verified: true,
+    },
+  ];
+  panel.render();
+  assert.equal(panel.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(panel.vaeCalibratorStatusEl.textContent, 'Verified');
+  assert.match(panel.vaeCalibratorStatusEl.className, /is-verified/);
+  assert.match(panel.vaeCalibratorStatusEl.title, /h3_vae_roundtrip_calibrator_v2\.safetensors/);
 });

@@ -257,6 +257,18 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
             self.assertIn("H3C_ClipLoraRouter", antiburn["compatible_nodes"])
             self.assertIn("H3C_ContinuationModel", antiburn["compatible_nodes"])
 
+            # If hashing raises OSError after stat(), size_bytes must stay at manifest entry value (None).
+            with mock.patch.object(weights_manifest, "_file_sha256", side_effect=OSError("read failed")):
+                errored = weights_manifest.list_continuity_weights(
+                    weights_dir=root,
+                    installed_loras=["h3_antiburn_universal_v1.safetensors"],
+                    lora_path_resolver=lambda name: str(local_path) if name == "h3_antiburn_universal_v1.safetensors" else None,
+                )
+            errored_antiburn = {item["filename"]: item for item in errored}["h3_antiburn_universal_v1.safetensors"]
+            self.assertFalse(errored_antiburn["available"])
+            self.assertIsNone(errored_antiburn["size_bytes"])
+            self.assertNotIn("local_sha256", errored_antiburn)
+
             # When not installed, remains unpublished without local_sha256.
             uninstalled = {
                 item["filename"]: item

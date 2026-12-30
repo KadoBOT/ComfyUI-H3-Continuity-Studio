@@ -292,11 +292,12 @@ def list_continuity_weights(
         local_sha256: str | None = None
         if file_path is not None:
             try:
-                size_bytes = file_path.stat().st_size
+                measured_size = file_path.stat().st_size
                 if expected_sha256:
                     sha256_verified = _file_sha256(file_path).lower() == expected_sha256.lower()
                 elif storage == "external":
                     local_sha256 = _file_sha256(file_path)
+                size_bytes = measured_size
             except OSError:
                 available = False
                 sha256_verified = False

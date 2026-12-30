@@ -40,12 +40,13 @@ export function freezeContinuityWeights(raw) {
   return Object.freeze(items);
 }
 
-export function findContinuityWeight(weights, filename) {
+export function findContinuityWeight(weights, filename, { kind } = {}) {
   if (!Array.isArray(weights) || !filename) return null;
   const target = normalizeWeightName(filename);
   const targetBase = basenameOf(target);
   if (!targetBase) return null;
   return weights.find((item) => {
+    if (kind && item?.kind !== kind) return false;
     const candidate = normalizeWeightName(item?.filename);
     return candidate === target || basenameOf(candidate) === targetBase;
   }) ?? null;
@@ -57,31 +58,35 @@ export function isRouterCompatible(weight) {
 
 export function describeVaeCalibratorStatus(weights) {
   if (!Array.isArray(weights)) return null;
-  const entry = findContinuityWeight(weights, VAE_CALIBRATOR_FILENAME);
+  const entry = findContinuityWeight(weights, VAE_CALIBRATOR_FILENAME, { kind: 'vae_calibrator' })
+    ?? weights.find((item) => item?.kind === 'vae_calibrator' && item?.storage === 'bundled')
+    ?? weights.find((item) => item?.kind === 'vae_calibrator')
+    ?? null;
+  const filename = entry?.filename || VAE_CALIBRATOR_FILENAME;
   const size = formatWeightBytes(entry?.size_bytes);
   const sizeSuffix = size ? ` (${size})` : '';
   if (entry?.available && entry?.sha256_verified) {
     return {
       tone: 'verified',
       label: 'Verified',
-      title: `${VAE_CALIBRATOR_FILENAME}${sizeSuffix} is installed and SHA-256 verified.`,
+      title: `${filename}${sizeSuffix} is installed and SHA-256 verified.`,
     };
   }
   if (entry?.available) {
     return {
       tone: 'warn',
       label: 'Unverified',
-      title: `${VAE_CALIBRATOR_FILENAME}${sizeSuffix} is present on disk, but SHA-256 verification did not match manifest.json.`,
+      title: `${filename}${sizeSuffix} is present on disk, but SHA-256 verification did not match manifest.json.`,
     };
   }
   return {
     tone: 'missing',
     label: 'Missing',
-    title: `Bundled ${VAE_CALIBRATOR_FILENAME} is missing from h3_continuity/weights/.`,
+    title: `Bundled ${filename} is missing from h3_continuity/weights/.`,
   };
 }
 
-export function describeContinuityLoraBadge(weight) {
+export function describeContinuityLoraBadge(weight, { isMissingFromLoras = false } = {}) {
   if (!weight || typeof weight !== 'object') return null;
   const filename = String(weight.filename ?? '');
   const routerOk = isRouterCompatible(weight);
@@ -96,6 +101,23 @@ export function describeContinuityLoraBadge(weight) {
       ? `, SHA-256 ${weight.sha256.slice(0, 12)}…`
       : '');
   const compatSuffix = routerOk ? 'Router' : 'Continuation only';
+
+  if (isMissingFromLoras && weight.available) {
+    if (weight.storage === 'bundled') {
+      return {
+        tone: 'warn',
+        label: 'Bundled · Not in models/loras',
+        title: `${filename}: bundled weight is available in h3_continuity/weights/${sizePart}${shaPrefix}, but is not installed in models/loras/ for per-clip lora_overrides. Bundled Seam LoRA is driven by seam_lora_strength unless copied to models/loras/. Compatible nodes: ${nodes}.`,
+        routerCompatible: routerOk,
+      };
+    }
+    return {
+      tone: 'warn',
+      label: 'Not in models/loras',
+      title: `${filename}: not found in models/loras/ for per-clip lora_overrides${sizePart}${shaPrefix}. Compatible nodes: ${nodes}.`,
+      routerCompatible: routerOk,
+    };
+  }
 
   if (weight.available && weight.sha256_verified) {
     return {
@@ -122,10 +144,16 @@ export function describeContinuityLoraBadge(weight) {
     };
   }
   if (weight.storage === 'external') {
+    const recipe = typeof weight.recipe === 'string' && weight.recipe.trim()
+      ? weight.recipe.trim()
+      : (basenameOf(filename) === ANTIBURN_LORA_FILENAME ? 'configs/training/antiburn_universal_lora.yaml' : '');
+    const installHint = recipe
+      ? `Train locally with ${recipe} or install into models/loras/.`
+      : 'Install into models/loras/.';
     return {
       tone: 'warn',
       label: `External · Not installed`,
-      title: `${filename}: external weight (${weight.external_status || 'unpublished'}) not installed in models/loras. Train locally with configs/training/antiburn_universal_lora.yaml or install into models/loras/. Compatible nodes: ${nodes}.`,
+      title: `${filename}: external weight (${weight.external_status || 'unpublished'}) not installed in models/loras. ${installHint} Compatible nodes: ${nodes}.`,
       routerCompatible: routerOk,
     };
   }

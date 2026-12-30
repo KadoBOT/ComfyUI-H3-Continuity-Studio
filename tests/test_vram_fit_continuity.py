@@ -192,6 +192,89 @@ class VramFitContinuityWeightsTest(unittest.TestCase):
             self.assertTrue(est_on.is_video)
             self.assertEqual(est_on.peak_stage_bytes, 10 * GIB + seam_size)
 
+    def test_non_finite_seam_lora_strength_fails_closed(self):
+        sizes = {"vid_unet.safetensors": 10 * GIB}
+        p_fp, p_size = _patch_fake_loras(sizes)
+        with p_fp, p_size:
+            for bad_strength in (float("nan"), float("inf"), float("-inf"), "nan", "inf", "-inf"):
+                with self.subTest(seam_lora_strength=bad_strength):
+                    graph = {
+                        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                        "2": {
+                            "class_type": "H3C_ContinuationModel",
+                            "inputs": {
+                                "model": ["1", 0],
+                                "seam_lora_strength": bad_strength,
+                            },
+                        },
+                    }
+                    est = vram_fit.estimate_prompt_vram(graph)
+                    self.assertTrue(est.unknown)
+                    self.assertIn("invalid seam_lora_strength", est.reason or "")
+
+    def test_inline_lora_stack_dict_with_none_name_falls_back_to_lora_key(self):
+        sizes = {
+            "vid_unet.safetensors": 10 * GIB,
+            "fallback_lora.safetensors": 64 * MIB,
+        }
+        p_fp, p_size = _patch_fake_loras(sizes)
+        with p_fp, p_size:
+            graph = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                "2": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "lora_stack": [
+                            {"name": None, "lora": "fallback_lora.safetensors", "strength_model": 0.5},
+                        ],
+                        "seam_lora_strength": 0.0,
+                    },
+                },
+            }
+            est = vram_fit.estimate_prompt_vram(graph)
+            self.assertFalse(est.unknown)
+            self.assertEqual(est.peak_stage_bytes, 10 * GIB + 64 * MIB)
+
+    def test_bundled_seam_lora_resolves_via_manifest_override(self):
+        import tempfile
+        from h3_continuity import weights_manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            v2_bytes = b"v2-seam-lora-payload" * 1024
+            (root / "h3_seam_continuity_lora_v2.safetensors").write_bytes(v2_bytes)
+            manifest = {
+                "version": 1,
+                "artifacts": {
+                    "h3_seam_continuity_lora_v2.safetensors": {
+                        "filename": "h3_seam_continuity_lora_v2.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v2",
+                        "storage": "bundled",
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            sizes = {"vid_unet.safetensors": 10 * GIB}
+            p_fp, p_size = _patch_fake_loras(sizes)
+            with p_fp, p_size, mock.patch.object(weights_manifest, "DEFAULT_WEIGHTS_DIR", root):
+                weights_manifest.clear_caches()
+                graph = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                    "2": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "seam_lora_strength": 0.5,
+                        },
+                    },
+                }
+                est = vram_fit.estimate_prompt_vram(graph)
+                self.assertFalse(est.unknown)
+                self.assertEqual(est.peak_stage_bytes, 10 * GIB + len(v2_bytes))
+            weights_manifest.clear_caches()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,8 @@ import math
 import os
 import re
 
+from . import weights_manifest
+
 _log = logging.getLogger(__name__)
 
 GIB = 1024 ** 3
@@ -730,18 +732,15 @@ def _resolve_lora_stack(prompt: dict, link_val, visited=None) -> tuple[int, str 
     return total, None, visited
 
 
-_BUNDLED_SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
-
-
-def _resolve_bundled_seam_lora_size() -> int | None:
-    weights_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "weights", _BUNDLED_SEAM_LORA_FILENAME)
+def _resolve_bundled_seam_lora_size() -> tuple[int | None, str]:
+    filename, weights_path, _entry = weights_manifest.resolve_bundled_weight("seam_lora")
     try:
         size = os.path.getsize(weights_path)
         if size >= 0:
-            return int(size)
+            return int(size), filename
     except OSError:
         pass
-    return _resolve_model_size(_BUNDLED_SEAM_LORA_FILENAME, ("loras",))
+    return _resolve_model_size(filename, ("loras",)), filename
 
 
 def _resolve_seam_lora_bytes(inputs: dict, class_type: str) -> tuple[int, str | None]:
@@ -754,21 +753,25 @@ def _resolve_seam_lora_bytes(inputs: dict, class_type: str) -> tuple[int, str | 
     elif isinstance(raw_strength, bool):
         return 0, f"invalid seam_lora_strength on {class_type}"
     elif isinstance(raw_strength, (int, float)):
-        active = not math.isnan(raw_strength) and raw_strength > 0
+        if not math.isfinite(raw_strength):
+            return 0, f"invalid seam_lora_strength on {class_type}"
+        active = raw_strength > 0
     elif isinstance(raw_strength, str):
         try:
             parsed = float(raw_strength)
         except ValueError:
             return 0, f"invalid seam_lora_strength on {class_type}"
-        active = not math.isnan(parsed) and parsed > 0
+        if not math.isfinite(parsed):
+            return 0, f"invalid seam_lora_strength on {class_type}"
+        active = parsed > 0
     else:
         return 0, f"invalid seam_lora_strength on {class_type}"
 
     if not active:
         return 0, None
-    size = _resolve_bundled_seam_lora_size()
+    size, filename = _resolve_bundled_seam_lora_size()
     if size is None:
-        return 0, f"unresolved bundled seam lora {_BUNDLED_SEAM_LORA_FILENAME}"
+        return 0, f"unresolved bundled seam lora {filename}"
     return size, None
 
 
@@ -797,7 +800,7 @@ def _resolve_inline_lora_stack(raw_stack) -> tuple[int, str | None]:
         elif isinstance(item, dict):
             if item.get("enabled", True) is False or item.get("on", True) is False:
                 continue
-            name = item.get("name", item.get("lora"))
+            name = item.get("name") if item.get("name") is not None else item.get("lora")
             if isinstance(name, (list, tuple)):
                 return 0, "linked lora name in inline lora_stack"
             if not isinstance(name, str) or name.strip() in ("", "None"):
