@@ -699,13 +699,22 @@ def _same_spatial_mask_file(a, b) -> bool:
     return a.get("filename") == b.get("filename") and a_sub == b_sub and a_type == b_type
 
 
-def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
+def rebase_spatial_mask_keyframes(
+    patch_copy: dict,
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+    *,
+    map_frame=None,
+    reverse: bool = False,
+) -> None:
     """Rebase `patch_copy["spatial_mask"]["keyframes"]` onto `[keep_in, keep_out)` shifted by `-shift`.
 
     Matches `rebaseSpatialMaskKeyframes` in `web/h3c_timeline_model.mjs`: filters valid integer
     keyframes, interpolates boundary keyframes at `keep_in` and `keep_out - 1` when keyframes
-    existed outside the kept window, preserves override `file` hold-forward semantics, shifts
-    remaining frame indices by `-shift`, and drops `keyframes` when empty.
+    existed outside the kept window, preserves override `file` hold-forward semantics (inverting
+    transitions when `reverse` is True or `map_frame` reverses frame order), shifts remaining
+    frame indices by `-shift` (or `map_frame`), and drops `keyframes` when empty.
     """
     if not isinstance(patch_copy, dict):
         return
@@ -729,6 +738,9 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
         return
 
     last_keep_frame = keep_out - 1
+    is_reversed = bool(reverse) or (
+        map_frame is not None and last_keep_frame > keep_in and map_frame(keep_in) > map_frame(last_keep_frame)
+    )
     has_before = any(kf["frame"] < keep_in for kf in orig_kfs)
     has_after = any(kf["frame"] >= keep_out for kf in orig_kfs)
 
@@ -785,10 +797,50 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
             end_entry["file"] = copy.deepcopy(resolved_end_file)
         kept_by_frame[last_keep_frame] = end_entry
 
-    rebased = [
-        {**kf, "frame": kf["frame"] - shift}
-        for kf in sorted(kept_by_frame.values(), key=lambda kf: kf["frame"])
-    ]
+    if is_reversed and can_resolve:
+        src_kfs = sorted(kept_by_frame.values(), key=lambda kf: kf["frame"])
+        src_files = [resolve_spatial_mask_at_frame(resolved_mask, kf["frame"]).get("file") for kf in src_kfs]
+        rev_entries: dict[int, tuple[dict, dict | None]] = {}
+        for kf, active_file in zip(src_kfs, src_files):
+            clean_kf = {k: v for k, v in kf.items() if k != "file"}
+            rev_entries[kf["frame"]] = (clean_kf, active_file)
+        for idx in range(1, len(src_kfs)):
+            if not _same_spatial_mask_file(src_files[idx], src_files[idx - 1]):
+                trans_frame = src_kfs[idx]["frame"] - 1
+                if trans_frame >= keep_in and trans_frame not in rev_entries:
+                    res = resolve_spatial_mask_at_frame(resolved_mask, trans_frame)
+                    trans_kf = {
+                        "frame": trans_frame,
+                        "tx": res["tx"],
+                        "ty": res["ty"],
+                        "sx": res["sx"],
+                        "sy": res["sy"],
+                        "rot_deg": res["rot_deg"],
+                    }
+                    rev_entries[trans_frame] = (trans_kf, src_files[idx - 1])
+        by_mapped_rev: dict[int, tuple[dict, dict | None]] = {}
+        for src_frame in sorted(rev_entries, reverse=True):
+            kf_base, active_file = rev_entries[src_frame]
+            next_frame = map_frame(src_frame) if map_frame is not None else src_frame - shift
+            if next_frame not in by_mapped_rev:
+                by_mapped_rev[next_frame] = ({**kf_base, "frame": next_frame}, active_file)
+        rebased: list[dict] = []
+        prev_file = base_file
+        for next_frame in sorted(by_mapped_rev):
+            kf_out, active_file = by_mapped_rev[next_frame]
+            if isinstance(active_file, dict) and not _same_spatial_mask_file(active_file, prev_file):
+                kf_out["file"] = copy.deepcopy(active_file)
+                prev_file = active_file
+            rebased.append(kf_out)
+    else:
+        by_mapped: dict[int, dict] = {}
+        ordered_src = sorted(kept_by_frame.values(), key=lambda kf: kf["frame"], reverse=is_reversed)
+        for kf in ordered_src:
+            next_frame = map_frame(kf["frame"]) if map_frame is not None else kf["frame"] - shift
+            if next_frame not in by_mapped:
+                by_mapped[next_frame] = {**kf, "frame": next_frame}
+        rebased = sorted(by_mapped.values(), key=lambda kf: kf["frame"])
+
     if rebased:
         next_mask["keyframes"] = rebased
     else:
@@ -796,8 +848,16 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
     patch_copy["spatial_mask"] = next_mask
 
 
-def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
-    """Rebase `patch_copy["visual_boxes"]` onto `[keep_in, keep_out)` shifted by `-shift`."""
+def rebase_visual_boxes(
+    patch_copy: dict,
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+    *,
+    map_frame=None,
+    reverse: bool = False,
+) -> None:
+    """Rebase `patch_copy["visual_boxes"]` onto `[keep_in, keep_out)` shifted by `-shift` (or `map_frame`)."""
     if not isinstance(patch_copy, dict):
         return
     raw_boxes = patch_copy.get("visual_boxes")
@@ -806,7 +866,7 @@ def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: in
     if not _is_int(keep_in) or not _is_int(keep_out) or keep_out <= keep_in:
         return
     rebased = visual_boxes.rebase_visual_boxes_for_range(
-        raw_boxes, keep_in, keep_out, shift=shift
+        raw_boxes, keep_in, keep_out, shift=shift, map_frame=map_frame, reverse=reverse
     )
     patch_copy["visual_boxes"] = rebased
     has_change = isinstance(rebased, list) and any(
@@ -1070,7 +1130,9 @@ def patch_channels(patch: dict) -> frozenset[str]:
 
 
 def validate_non_overlapping(patches: list[dict]) -> None:
-    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans per channel.
+    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans per channel,
+    except on the `video` channel where two patches with non-null `spatial_mask` values may overlap and composite in
+    `box.patches` order.
 
     Video writers (`ai_chunk`, `keyframe_chunk`, `take`) and audio writers (`audio_patch` or normalized
     `audio_mode == "regenerate"`) are validated independently, so an active video-only patch (`keep_original`)
@@ -1081,12 +1143,28 @@ def validate_non_overlapping(patches: list[dict]) -> None:
     for channel in ("video", "audio"):
         lane = [p for p in active if channel in patch_channels(p)]
         lane.sort(key=lambda p: (p["in_frame"], p["out_frame"]))
-        for prev, curr in zip(lane, lane[1:]):
-            if curr["in_frame"] < prev["out_frame"]:
-                raise ValueError(
-                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
-                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
-                )
+        if channel == "video":
+            max_any: dict | None = None
+            max_unmasked: dict | None = None
+            for curr in lane:
+                curr_masked = curr.get("kind") in ("ai_chunk", "keyframe_chunk", None) and curr.get("spatial_mask") is not None
+                conflict_prev = max_unmasked if curr_masked else max_any
+                if conflict_prev is not None and curr["in_frame"] < conflict_prev["out_frame"]:
+                    raise ValueError(
+                        f"Active patches {conflict_prev.get('id')!r} [{conflict_prev['in_frame']}, {conflict_prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
+                    )
+                if max_any is None or curr["out_frame"] > max_any["out_frame"]:
+                    max_any = curr
+                if not curr_masked and (max_unmasked is None or curr["out_frame"] > max_unmasked["out_frame"]):
+                    max_unmasked = curr
+        else:
+            for prev, curr in zip(lane, lane[1:]):
+                if curr["in_frame"] < prev["out_frame"]:
+                    raise ValueError(
+                        f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
+                    )
 
 
 def is_stale_ai_patch(
@@ -1232,6 +1310,7 @@ def check_flatten_eligibility(
         trim_in,
         active,
         freeze=freeze,
+        retimed=stacks._is_retimed(timeline, box_index),
         switch=stacks._switch(timeline, box_index, None),
         clip_id=timeline.boxes[box_index].id,
         require_base_latents=bool(folder),
@@ -1283,25 +1362,7 @@ def _check_flatten_eligibility_core(
     has_audio_override = not audio_override_missing and (audio_entry is not base_entry or audio_dir != base_dir)
     is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
 
-    box_id = timeline.boxes[box_index].id
-    if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
-        return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
-
-    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
-    if freeze is not None:
-        return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
-
-    if stacks._is_retimed(timeline, box_index):
-        return FlattenEligibility("gpu", "Retimed or reversed clip requires GPU VAE flatten.", True)
-
-    context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
     active_base_created = base_entry.get("created") if base_entry else source_take
-    rendered = rules.played_frames(timeline, box_index)
-    if base_entry is not None and _is_int(base_entry.get("frames")):
-        saved_total_l = int(base_entry["frames"])
-    else:
-        saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
-
     box_patches = timeline.patches[box_index] if box_index < len(getattr(timeline, "patches", [])) else []
     active = []
     unrendered = []
@@ -1332,6 +1393,24 @@ def _check_flatten_eligibility_core(
             True,
             blocked=True,
         )
+
+    box_id = timeline.boxes[box_index].id
+    if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
+        return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
+
+    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
+    if freeze is not None:
+        return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
+
+    if stacks._is_retimed(timeline, box_index):
+        return FlattenEligibility("gpu", "Retimed or reversed clip requires GPU VAE flatten.", True)
+
+    context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
+    rendered = rules.played_frames(timeline, box_index)
+    if base_entry is not None and _is_int(base_entry.get("frames")):
+        saved_total_l = int(base_entry["frames"])
+    else:
+        saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
 
     if any(
         stacks.normalize_audio_mode(p.get("audio_mode")) in ("mute", "duck") or p.get("gain_db") is not None

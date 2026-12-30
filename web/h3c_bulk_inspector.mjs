@@ -1,12 +1,22 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
-import * as videoLayers from './h3c_layers.mjs?v=6bd4ca68a9ef';
-import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import * as model from './h3c_timeline_model.mjs?v=5650d7e769b3';
+import * as videoLayers from './h3c_layers.mjs?v=5650d7e769b3';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
+import {
+  buildLoraChoiceSet,
+  createLoraRouterBanner,
+  formatMissingLorasMessage,
+  pickNextLoraName,
+  resolveLoraOptions,
+  syncLoraSelectOptions,
+} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -275,9 +285,11 @@ export function summarizeBulkSelection(state, indices) {
   const framesEligible = nonImported.filter((idx) => isEditableFreezeClip(state, idx) || (!state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx)));
   const exactEligible = nonImported.filter((idx) => !state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx));
   const protectedLengthCount = nonImported.length - framesEligible.length;
-  const duration = (_, i) => model.visibleFrames(state, i);
-  const joinEligible = valid.filter((idx) => tracks.previousIndex(state, idx, false, duration) !== null);
-  const continueEligible = valid.filter((idx) => tracks.previousIndex(state, idx, true, duration) !== null);
+  const trackIndex = valid.length && state?.boxes?.length
+    ? tracks.buildIndex(state, (_, i, ti) => model.visibleFrames(state, i, ti))
+    : null;
+  const joinEligible = valid.filter((idx) => tracks.previousIndex(state, idx, false, trackIndex) !== null);
+  const continueEligible = valid.filter((idx) => tracks.previousIndex(state, idx, true, trackIndex) !== null);
   const trackStartCount = valid.length - joinEligible.length;
   const gapPrecededCount = joinEligible.length - continueEligible.length;
   const includesFirstClip = trackStartCount > 0;
@@ -287,7 +299,7 @@ export function summarizeBulkSelection(state, indices) {
   });
   const loraIneligibleCount = valid.length - loraEligible.length;
 
-  const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx)));
+  const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx, trackIndex)));
   const exactSummary = commonOrMixed(exactEligible.map((idx) => Boolean(state.boxes[idx].exact)));
   const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
@@ -332,8 +344,12 @@ export function summarizeBulkSelection(state, indices) {
 
 function finalizeMultiTrackIfNeeded(state, context) {
   if (tracks.enabled(state)) {
-    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => model.visibleFrames(state, i) });
-    model.clearNonLastLoop(state);
+    const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+    const trackIndex = tracks.buildIndex(state, duration);
+    tracks.reconcileOverlapSwitches(state, { duration, trackIndex });
+    model.clearNonLastLoop(state, trackIndex);
+    model.normalize(state, context, { trackIndex });
+    return;
   }
   model.normalize(state, context);
 }
@@ -355,7 +371,9 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
   let skippedProtected = 0;
   let updatedFreeze = 0;
   const isTracks = tracks.enabled(state);
-  const duration = (_, i) => model.visibleFrames(state, i);
+  const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+  const trackIndex = isTracks ? tracks.buildIndex(state, duration) : null;
+  const grewTracks = new Set();
   model.withSuppressedMarkerReconcile(state, () => {
     for (const idx of indices) {
       const box = state.boxes[idx];
@@ -371,13 +389,13 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
         }
         const nextHold = Math.min(model.IMPORTED_MAX_FRAMES, Math.max(1, Math.round(num)));
         const prevHold = box.freeze.frames;
-        const prevVisible = isTracks ? model.visibleFrames(state, idx) : 0;
+        const prevVisible = isTracks ? model.visibleFrames(state, idx, trackIndex) : 0;
         if (nextHold !== prevHold) {
           box.freeze.frames = nextHold;
           changed = true;
           updatedFreeze += 1;
-          if (isTracks && model.visibleFrames(state, idx) > prevVisible) {
-            tracks.resolveOverlaps(state, { trackId: box.track, duration });
+          if (isTracks && box.track && model.visibleFrames(state, idx, trackIndex) > prevVisible) {
+            grewTracks.add(box.track);
           }
         }
         continue;
@@ -387,13 +405,22 @@ export function applyBulkFrames(state, indices, rawFrames, context) {
         continue;
       }
       const prev = box.frames;
-      const prevVisible = model.visibleFrames(state, idx);
-      model.setFrames(state, idx, num, context);
-      if (state.boxes[idx].frames !== prev || model.visibleFrames(state, idx) !== prevVisible) {
+      const prevVisible = model.visibleFrames(state, idx, trackIndex);
+      model.setFrames(state, idx, num, context, { deferReconcile: true, trackIndex });
+      const nextVisible = model.visibleFrames(state, idx, trackIndex);
+      if (state.boxes[idx].frames !== prev || nextVisible !== prevVisible) {
         changed = true;
+        if (isTracks && box.track && nextVisible > prevVisible) {
+          grewTracks.add(box.track);
+        }
       }
     }
-    if (changed) finalizeMultiTrackIfNeeded(state, context);
+    if (changed) {
+      if (isTracks && grewTracks.size > 0) {
+        tracks.resolveOverlaps(state, { trackIds: grewTracks, duration, trackIndex, reconcileSwitches: false });
+      }
+      finalizeMultiTrackIfNeeded(state, context);
+    }
   });
   if (changed && beforeMarkers) {
     model.reconcileMarkers(state, beforeMarkers);
@@ -410,6 +437,10 @@ export function applyBulkExact(state, indices, exact, context) {
   let skippedImported = 0;
   let skippedFreeze = 0;
   let skippedProtected = 0;
+  const isTracks = tracks.enabled(state);
+  const duration = (_, i, ti) => model.visibleFrames(state, i, ti);
+  const trackIndex = isTracks ? tracks.buildIndex(state, duration) : null;
+  const grewTracks = new Set();
   model.withSuppressedMarkerReconcile(state, () => {
     for (const idx of indices) {
       const box = state.boxes[idx];
@@ -429,17 +460,26 @@ export function applyBulkExact(state, indices, exact, context) {
       }
       const prev = Boolean(box.exact);
       const prevFrames = box.frames;
-      const prevVisible = model.visibleFrames(state, idx);
-      model.setExact(state, idx, flag, context);
+      const prevVisible = model.visibleFrames(state, idx, trackIndex);
+      model.setExact(state, idx, flag, context, { deferReconcile: true, trackIndex });
+      const nextVisible = model.visibleFrames(state, idx, trackIndex);
       if (
         Boolean(state.boxes[idx].exact) !== prev
         || state.boxes[idx].frames !== prevFrames
-        || model.visibleFrames(state, idx) !== prevVisible
+        || nextVisible !== prevVisible
       ) {
         changed = true;
+        if (isTracks && box.track && nextVisible > prevVisible) {
+          grewTracks.add(box.track);
+        }
       }
     }
-    if (changed) finalizeMultiTrackIfNeeded(state, context);
+    if (changed) {
+      if (isTracks && grewTracks.size > 0) {
+        tracks.resolveOverlaps(state, { trackIds: grewTracks, duration, trackIndex, reconcileSwitches: false });
+      }
+      finalizeMultiTrackIfNeeded(state, context);
+    }
   });
   if (changed && beforeMarkers) {
     model.reconcileMarkers(state, beforeMarkers);
@@ -1080,7 +1120,6 @@ export class BulkInspector {
     this.enabledInput = el('input');
     this.enabledInput.type = 'checkbox';
     this.enabledInput.checked = true;
-    this.enabledInput.setAttribute('aria-label', 'Enable selected clips');
     this.enabledInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       const wantDisabled = !this.enabledInput.checked;
@@ -1092,13 +1131,22 @@ export class BulkInspector {
     const enabledField = el('label', 'h3ct-bulk-field');
     enabledField.title = 'Enable or disable all selected clips non-destructively (shortcut: D)';
     enabledField.append(this.enabledInput, el('span', null, 'Clips enabled'));
+    bindLabeledControl({
+      label: enabledField,
+      control: this.enabledInput,
+      description: enabledField.title,
+    });
 
     contRow.append(memoryField, flfField, enabledField);
     contSec.append(contRow);
 
     // 5. Clip LoRAs
+    this._loraAddPending = false;
     const loraSec = el('section', 'h3ct-bulk-section');
     loraSec.append(el('div', 'h3ct-bulk-section-title', 'Clip LoRAs'));
+    this.loraErrorEl = el('p', 'h3ct-hint problem');
+    this.loraErrorEl.setAttribute('role', 'alert');
+    this.loraErrorEl.hidden = true;
     this.loraMixedRow = el('div', 'h3ct-bulk-lora-mixed');
     this.loraMixedRow.hidden = true;
     this.loraMixedLabel = el('span', null, 'Mixed LoRA overrides across selected clips.');
@@ -1113,6 +1161,9 @@ export class BulkInspector {
     this.loraMixedRow.append(this.loraMixedLabel, this.loraReplaceBtn, this.loraClearMixedBtn);
 
     this.loraListEl = el('div', 'h3ct-bulk-lora-list');
+    this.loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
+    this.loraMissingEl.setAttribute('aria-live', 'polite');
+    this.loraMissingEl.hidden = true;
     this.loraActionsRow = el('div', 'h3ct-bulk-row');
     this.loraAddBtn = btn('+ Add LoRA', 'Add a LoRA override to all eligible selected clips', () => {
       if (this._isBlocked()) return;
@@ -1127,7 +1178,20 @@ export class BulkInspector {
     this.loraActionsRow.append(this.loraAddBtn, this.loraClearBtn);
     this.loraHint = el('p', 'h3ct-bulk-hint');
     this.loraHint.hidden = true;
-    loraSec.append(this.loraMixedRow, this.loraListEl, this.loraActionsRow, this.loraHint);
+    this.loraRouterWrap = el('div', 'h3ct-lora-body');
+    this.loraRouterWrap.hidden = true;
+    this._loraRouterBanner = createLoraRouterBanner({
+      onWire: () => this.editor.wireClipLoraRouterFromUi?.(),
+    });
+    loraSec.append(
+      this.loraErrorEl,
+      this.loraMixedRow,
+      this.loraListEl,
+      this.loraMissingEl,
+      this.loraActionsRow,
+      this.loraHint,
+      this.loraRouterWrap,
+    );
 
     grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
 
@@ -1138,7 +1202,9 @@ export class BulkInspector {
   }
 
   _isBlocked() {
-    return (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    return Boolean(this.editor._destroyed)
+      || (this.editor.readOnly?.length ?? 0) > 0
+      || this.editor.promptDraftsReady?.() === false;
   }
 
   setNotice(text, warn = false) {
@@ -1171,15 +1237,60 @@ export class BulkInspector {
     });
   }
 
-  _addSharedLora() {
-    this.editor.ensureLorasLoaded?.();
+  async _addSharedLora() {
+    if (this._isBlocked() || this._loraAddPending) return;
+    const initialIds = new Set(this.editor.selectedIds ?? []);
+    if (initialIds.size <= 1) return;
+
+    const needsLoad = this.editor.loraChoices === null && typeof this.editor.ensureLorasLoaded === 'function';
+    if (needsLoad) {
+      this._loraAddPending = true;
+      try {
+        const loadPromise = this.editor.ensureLorasLoaded({ force: true });
+        this.render();
+        await loadPromise;
+      } finally {
+        this._loraAddPending = false;
+      }
+    }
+
+    if (this.editor._destroyed) return;
+    if (this._isBlocked()) {
+      this.render();
+      return;
+    }
+    const currentIds = this.editor.selectedIds;
+    const selectionUnchanged = Boolean(currentIds)
+      && currentIds.size > 1
+      && currentIds.size === initialIds.size
+      && [...initialIds].every((id) => currentIds.has(id));
+    if (!selectionUnchanged) {
+      if (currentIds && currentIds.size > 1) this.render();
+      return;
+    }
+
     const indices = selectedBoxIndices(this.editor.state, this.editor.selectedIds);
     const summary = summarizeBulkSelection(this.editor.state, indices);
+    if (summary.loraEligible.length === 0) {
+      this.render();
+      return;
+    }
     const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
+    if (this.editor.loraChoices === null && this.editor.loraError) {
+      this.setNotice(this.editor.loraError, true);
+      this.render();
+      return;
+    }
     const choices = this.editor.loraChoices ?? [];
-    const picked = choices.find((name) => !base.some((o) => o.name === name)) ?? choices[0] ?? '';
+    const picked = pickNextLoraName(choices, base);
     if (!picked) {
-      this.setNotice('No installed LoRAs found in models/loras.', true);
+      this.setNotice(
+        this.editor.loraChoices === null && this.editor.loraError
+          ? this.editor.loraError
+          : 'No installed LoRAs found in models/loras.',
+        true,
+      );
+      this.render();
       return;
     }
     base.push({ name: picked, strength_model: 1.0, enabled: true });
@@ -1201,8 +1312,10 @@ export class BulkInspector {
         scWrap: el('label', 'h3ct-lora-field'),
         scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
         scInput: el('input', 'h3ct-lora-strength'),
+        weightBadge: el('span', 'h3ct-lora-weight-badge'),
         removeBtn: null,
       };
+      item.weightBadge.hidden = true;
       const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
       item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
@@ -1261,7 +1374,7 @@ export class BulkInspector {
         next.splice(item.index, 1);
         this._applyLoras(next);
       });
-      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      item.row.append(item.toggle, item.select, item.weightBadge, item.smWrap, item.scWrap, item.removeBtn);
       this._loraRowPool.push(item);
     }
     return this._loraRowPool[index];
@@ -1393,19 +1506,47 @@ export class BulkInspector {
 
     // Clip LoRAs
     const noLoraEligible = summary.loraEligible.length === 0;
+    const commonLoras = summary.lora_overrides.mixed ? [] : summary.lora_overrides.value;
+    if (commonLoras.length) editor.ensureLorasLoaded?.();
+    const loraBusy = Boolean(this._loraAddPending || editor.loraLoading);
+    if (editor.loraError) {
+      this.loraErrorEl.hidden = false;
+      setText(this.loraErrorEl, editor.loraError);
+    } else {
+      this.loraErrorEl.hidden = true;
+    }
+    setText(this.loraAddBtn, loraBusy ? 'Loading LoRAs…' : '+ Add LoRA');
+    setText(this.loraReplaceBtn, loraBusy ? 'Loading LoRAs…' : 'Add shared LoRA');
+    if (loraBusy) {
+      this.loraAddBtn.setAttribute('aria-busy', 'true');
+      this.loraReplaceBtn.setAttribute('aria-busy', 'true');
+    } else {
+      this.loraAddBtn.removeAttribute('aria-busy');
+      this.loraReplaceBtn.removeAttribute('aria-busy');
+    }
+    let hasAnyLoras = false;
     if (summary.lora_overrides.mixed) {
+      hasAnyLoras = true;
       this.loraMixedRow.hidden = false;
       this.loraListEl.hidden = true;
+      this.loraMissingEl.hidden = true;
       this.loraActionsRow.hidden = true;
-      this.loraReplaceBtn.disabled = blocked || noLoraEligible;
+      this.loraReplaceBtn.disabled = blocked || noLoraEligible || loraBusy;
       this.loraClearMixedBtn.disabled = blocked || noLoraEligible;
     } else {
       this.loraMixedRow.hidden = true;
       this.loraListEl.hidden = false;
       this.loraActionsRow.hidden = false;
-      const common = summary.lora_overrides.value;
+      const common = commonLoras;
+      hasAnyLoras = common.length > 0;
       const choices = editor.loraChoices ?? [];
-      if (common.length) editor.ensureLorasLoaded?.();
+      const weights = typeof editor.continuityWeights === 'function'
+        ? editor.continuityWeights()
+        : (typeof editor.host?.continuityWeights === 'function' ? editor.host.continuityWeights() : null);
+      const choicesLoaded = Array.isArray(editor.loraChoices) && !editor.loraLoading;
+      const normalizedChoices = buildLoraChoiceSet(choices);
+      const missingNames = [];
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       const rows = [];
       for (let i = 0; i < common.length; i += 1) {
         const entry = common[i];
@@ -1420,23 +1561,43 @@ export class BulkInspector {
         item.toggle.checked = entry.enabled !== false;
         item.toggle.disabled = blocked || noLoraEligible;
         item.select.disabled = blocked || noLoraEligible;
-        const names = [...choices];
-        if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
-        const sig = `${names.join('\0')}`;
-        if (item.optSig !== sig) {
-          item.optSig = sig;
-          item.select.replaceChildren(...(names.length ? names.map((n) => opt(n, n)) : [opt('', 'No LoRAs found')]));
+        const resolved = resolveLoraOptions(entry.name, choices, {
+          loading: Boolean(editor.loraLoading),
+          loaded: choicesLoaded,
+          normalizedChoices,
+        });
+        if (resolved.isMissing && !missingNames.includes(entry.name)) missingNames.push(entry.name);
+        item.row.classList.toggle('is-missing', resolved.isMissing);
+        item.select.classList.toggle('is-missing', resolved.isMissing);
+        item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
+        const matchedWeight = findContinuityWeight(weights, entry.name, { kind: 'dit_lora' });
+        const badgeInfo = describeContinuityLoraBadge(matchedWeight, { isMissingFromLoras: resolved.isMissing });
+        if (badgeInfo) {
+          item.weightBadge.hidden = false;
+          const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;
+          if (item.weightBadge.className !== badgeClass) item.weightBadge.className = badgeClass;
+          setText(item.weightBadge, badgeInfo.label);
+          if (item.weightBadge.title !== badgeInfo.title) item.weightBadge.title = badgeInfo.title;
+        } else {
+          item.weightBadge.hidden = true;
         }
-        item.select.value = entry.name;
+        const desiredSm = String(entry.strength_model ?? 1.0);
         item.smInput.disabled = blocked || noLoraEligible;
-        item.smInput.value = String(entry.strength_model ?? 1.0);
+        if (activeEl !== item.smInput && item.smInput.value !== desiredSm) item.smInput.value = desiredSm;
+        const desiredSc = entry.strength_clip !== undefined ? String(entry.strength_clip) : '';
         item.scInput.disabled = blocked || noLoraEligible;
-        item.scInput.value = entry.strength_clip !== undefined ? String(entry.strength_clip) : '';
+        if (activeEl !== item.scInput && item.scInput.value !== desiredSc) item.scInput.value = desiredSc;
         item.removeBtn.disabled = blocked || noLoraEligible;
         rows.push(item.row);
       }
       syncChildren(this.loraListEl, rows);
-      this.loraAddBtn.disabled = blocked || noLoraEligible;
+      if (missingNames.length) {
+        this.loraMissingEl.hidden = false;
+        setText(this.loraMissingEl, formatMissingLorasMessage(missingNames));
+      } else {
+        this.loraMissingEl.hidden = true;
+      }
+      this.loraAddBtn.disabled = blocked || noLoraEligible || loraBusy;
       this.loraClearBtn.disabled = blocked || noLoraEligible || common.length === 0;
     }
     if (summary.loraIneligibleCount > 0) {
@@ -1444,6 +1605,21 @@ export class BulkInspector {
       setText(this.loraHint, `${summary.loraIneligibleCount} imported/freeze clip${summary.loraIneligibleCount === 1 ? '' : 's'} will be skipped for LoRA edits.`);
     } else {
       this.loraHint.hidden = true;
+    }
+    if (hasAnyLoras) {
+      const hasRouter = typeof editor.host?.hasClipLoraRouter === 'function' ? Boolean(editor.host.hasClipLoraRouter()) : null;
+      if (hasRouter === true) editor.loraRouterNotice = '';
+      const routerNodes = this._loraRouterBanner.update({
+        hasRouter,
+        canWire: typeof editor.host?.wireClipLoraRouter === 'function',
+        disabled: blocked,
+        routerNotice: editor.loraRouterNotice,
+      });
+      this.loraRouterWrap.hidden = routerNodes.length === 0;
+      syncChildren(this.loraRouterWrap, routerNodes);
+    } else {
+      this.loraRouterWrap.hidden = true;
+      syncChildren(this.loraRouterWrap, []);
     }
   }
 }

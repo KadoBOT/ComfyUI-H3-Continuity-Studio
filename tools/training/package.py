@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import re
@@ -13,6 +12,13 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+from h3_continuity.weights_manifest import (
+    SHA256_HEX_RE as SHA256_HEX_RE,
+    VALID_EXTERNAL_STATUS,
+    sha256_file,
+    verify_bundled_weight_entry,
+    verify_external_weight_entry,
+)
 from tools.training import MANIFEST_PATH, REPO_ROOT, WEIGHTS_DIR
 from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
 from tools.training.gates import evaluate_regression_gate, find_non_finite_metric_items
@@ -20,20 +26,6 @@ from tools.training.gates import evaluate_regression_gate, find_non_finite_metri
 COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
 )
-SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
-
-
-def sha256_file(path: str | Path) -> str:
-    """Compute hex SHA-256 digest of a file using 1 MiB streaming chunks."""
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def format_comfyui_lora_state_dict(
@@ -125,7 +117,7 @@ def load_manifest(manifest_path: str | Path = MANIFEST_PATH) -> dict[str, Any]:
 def save_manifest(manifest: dict[str, Any], manifest_path: str | Path = MANIFEST_PATH) -> Path:
     path = Path(manifest_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return path
 
 
@@ -280,6 +272,7 @@ def extract_metrics_payload(
     *,
     expected_recipe: str | None = None,
     expected_sha256: str | None = None,
+    expected_kind: str | None = None,
 ) -> dict[str, Any]:
     """Normalize and validate a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics`` or dataset ``summary``), or a ``train.py`` results JSON."""
     if payload is None:
@@ -291,7 +284,7 @@ def extract_metrics_payload(
         key in payload
         for key in ("manifest_metrics", "invariants_passed", "passed", "sequence_benchmark", "dataset_evaluation")
     )
-    is_train_results = not is_eval_report and "metrics" in payload and "recipe" in payload
+    is_train_results = not is_eval_report and "metrics" in payload
 
     if is_eval_report or is_train_results:
         gate_overridden = False
@@ -335,6 +328,36 @@ def extract_metrics_payload(
                         "Refusing to package: evaluation report 'dataset_evaluation' must be a JSON object "
                         f"(got {type(ds_eval).__name__})"
                     )
+                if expected_kind is not None and "kind" in ds_eval:
+                    raw_ds_kind = ds_eval["kind"]
+                    if not isinstance(raw_ds_kind, str) or raw_ds_kind.strip() != expected_kind:
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation kind mismatch: "
+                            f"expected {expected_kind!r}, got {raw_ds_kind!r}"
+                        )
+                if expected_recipe is not None and "recipe" in ds_eval:
+                    raw_ds_recipe = ds_eval["recipe"]
+                    if not isinstance(raw_ds_recipe, str) or raw_ds_recipe.strip() != expected_recipe:
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation recipe mismatch: "
+                            f"expected {expected_recipe!r}, got {raw_ds_recipe!r}"
+                        )
+                if expected_sha256 is not None and "sha256" in ds_eval:
+                    raw_ds_sha = ds_eval["sha256"]
+                    if (
+                        not isinstance(raw_ds_sha, str)
+                        or raw_ds_sha.strip().lower() != expected_sha256.strip().lower()
+                    ):
+                        raise ValueError(
+                            "Evaluation report dataset_evaluation sha256 mismatch: "
+                            f"expected {expected_sha256}, got {raw_ds_sha!r}"
+                        )
+                ds_gate_overridden = False
+                if "regression_gate" in ds_eval:
+                    ds_gate_overridden = _validate_regression_gate_field(
+                        ds_eval["regression_gate"],
+                        source_label="evaluation report dataset_evaluation",
+                    )
                 raw_summary = ds_eval.get("summary")
                 if raw_summary is not None and not isinstance(raw_summary, dict):
                     raise ValueError(
@@ -352,7 +375,7 @@ def extract_metrics_payload(
                 _enforce_metrics_non_finite_and_gate(
                     summary_dict,
                     source_label="evaluation report dataset_evaluation.summary",
-                    allow_regression=gate_overridden,
+                    allow_regression=gate_overridden or ds_gate_overridden,
                     used_train_split_fallback=used_fallback,
                 )
             if "metrics" in payload and "manifest_metrics" not in payload:
@@ -376,28 +399,33 @@ def extract_metrics_payload(
                 allow_regression=gate_overridden,
             )
 
-        if expected_recipe is not None:
-            if "recipe" in payload:
-                raw_recipe = payload["recipe"]
-                if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
-                    raise ValueError(
-                        f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
-                    )
-            elif is_eval_report:
+        payload_label = "Evaluation report" if is_eval_report else "Training results"
+        if expected_kind is not None and "kind" in payload:
+            raw_kind = payload["kind"]
+            if not isinstance(raw_kind, str) or raw_kind.strip() != expected_kind:
                 raise ValueError(
-                    f"Evaluation report missing 'recipe' provenance field (expected {expected_recipe!r})"
+                    f"{payload_label} kind mismatch: expected {expected_kind!r}, got {raw_kind!r}"
+                )
+        if expected_recipe is not None:
+            if "recipe" not in payload:
+                raise ValueError(
+                    f"{payload_label} missing 'recipe' provenance field (expected {expected_recipe!r})"
+                )
+            raw_recipe = payload["recipe"]
+            if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
+                raise ValueError(
+                    f"{payload_label} recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
                 )
 
         if expected_sha256 is not None:
-            if "sha256" in payload:
-                raw_sha = payload["sha256"]
-                if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
-                    raise ValueError(
-                        f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
-                    )
-            elif is_eval_report:
+            if "sha256" not in payload:
                 raise ValueError(
-                    f"Evaluation report missing 'sha256' provenance field (expected {expected_sha256})"
+                    f"{payload_label} missing 'sha256' provenance field (expected {expected_sha256})"
+                )
+            raw_sha = payload["sha256"]
+            if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
+                raise ValueError(
+                    f"{payload_label} sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
                 )
 
         if "manifest_metrics" in payload:
@@ -422,18 +450,44 @@ def extract_metrics_payload(
             return dict(payload["metrics"])
         return {}
 
-    if "summary" in payload and isinstance(payload["summary"], dict) and "kind" in payload and "dataset" in payload:
-        if expected_recipe is not None and "recipe" in payload:
+    is_dataset_summary = any(
+        key in payload for key in ("summary", "kind", "dataset", "evaluation_config")
+    )
+    if is_dataset_summary:
+        if "summary" not in payload or not isinstance(payload["summary"], dict):
+            raise ValueError(
+                "Refusing to package: dataset evaluation payload must contain a JSON object 'summary' "
+                f"(got {type(payload.get('summary')).__name__ if 'summary' in payload else 'missing'})"
+            )
+        if expected_kind is not None:
+            if "kind" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'kind' provenance field (expected {expected_kind!r})"
+                )
+            raw_kind = payload["kind"]
+            if not isinstance(raw_kind, str) or raw_kind.strip() != expected_kind:
+                raise ValueError(
+                    f"Dataset evaluation summary kind mismatch: expected {expected_kind!r}, got {raw_kind!r}"
+                )
+        if expected_recipe is not None:
+            if "recipe" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'recipe' provenance field (expected {expected_recipe!r})"
+                )
             raw_recipe = payload["recipe"]
             if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
                 raise ValueError(
-                    f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
+                    f"Dataset evaluation summary recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
                 )
-        if expected_sha256 is not None and "sha256" in payload:
+        if expected_sha256 is not None:
+            if "sha256" not in payload:
+                raise ValueError(
+                    f"Dataset evaluation summary missing 'sha256' provenance field (expected {expected_sha256})"
+                )
             raw_sha = payload["sha256"]
             if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
                 raise ValueError(
-                    f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
+                    f"Dataset evaluation summary sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
                 )
         gate_overridden = False
         if "regression_gate" in payload:
@@ -460,11 +514,32 @@ def extract_metrics_payload(
             if isinstance(v, (int, float, bool)) and not (isinstance(v, float) and not math.isfinite(v))
         }
 
-    stray_provenance = [k for k in ("recipe", "sha256") if k in payload]
-    if stray_provenance:
+    stray_envelope_keys = [
+        k
+        for k in (
+            "recipe",
+            "sha256",
+            "kind",
+            "dataset",
+            "summary",
+            "metrics",
+            "regression_gate",
+            "evaluation_config",
+        )
+        if k in payload
+    ]
+    if stray_envelope_keys:
         raise ValueError(
-            f"Unexpected provenance key(s) {stray_provenance} in flat metrics payload; "
-            "pass a full evaluation report or training results JSON, or omit provenance keys from flat metrics"
+            f"Unexpected provenance/envelope key(s) {stray_envelope_keys} in flat metrics payload; "
+            "pass a full evaluation report, training results JSON, or dataset evaluation summary, "
+            "or omit envelope keys from flat metrics"
+        )
+
+    non_finite_items = find_non_finite_metric_items(payload)
+    if non_finite_items:
+        details = "; ".join(f"{path}={val}" for path, val in non_finite_items)
+        raise ValueError(
+            f"Refusing to package: flat metrics payload contains non-finite values: {details}"
         )
 
     return dict(payload)
@@ -610,6 +685,7 @@ def package_artifact(
         metrics,
         expected_recipe=recipe.name,
         expected_sha256=digest,
+        expected_kind=recipe.kind,
     )
     if not resolved_metrics:
         msg = (
@@ -763,85 +839,33 @@ def verify_manifest(
 
         storage = entry.get("storage")
         if storage == "bundled":
-            fp = w_dir / filename
-            if fp.is_symlink():
-                raise ValueError(f"Bundled artifact must not be a symlink: {fp}")
-            if not fp.is_file():
-                raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
-            if resolved_w_dir is not None and not fp.resolve().is_relative_to(resolved_w_dir):
-                raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
-            actual_size = fp.stat().st_size
-            expected_size = entry.get("size_bytes")
-            if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size < 0:
-                raise ValueError(f"Invalid size_bytes for bundled artifact {filename!r}: {expected_size!r}")
-            if actual_size != expected_size:
-                raise ValueError(f"Size mismatch for {filename}: expected {expected_size}, got {actual_size}")
-            actual_sha = sha256_file(fp)
-            expected_sha = entry.get("sha256")
-            if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                raise ValueError(f"Invalid sha256 for bundled artifact {filename!r}: {expected_sha!r}")
-            if actual_sha.lower() != expected_sha.lower():
-                raise ValueError(f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual_sha}")
-            bundled_total += actual_size
+            bundled_result = verify_bundled_weight_entry(
+                filename,
+                entry,
+                weights_dir=w_dir,
+                resolved_weights_dir=resolved_w_dir,
+            )
+            bundled_total += int(bundled_result["size_bytes"])
             bundled_verified.append(filename)
         elif storage == "external":
-            ext_status = entry.get("external_status")
-            if ext_status not in VALID_EXTERNAL_STATUS:
-                raise ValueError(
-                    f"External artifact {filename!r} has invalid or missing external_status: {ext_status!r}"
-                )
-            expected_size = entry.get("size_bytes")
-            expected_sha = entry.get("sha256")
-            download_url = entry.get("download_url")
-
-            if ext_status == "published":
-                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires positive integer size_bytes, got {expected_size!r}"
-                    )
-                if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires 64-char hex sha256, got {expected_sha!r}"
-                    )
-                if not isinstance(download_url, str) or not download_url.strip():
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires a non-empty download_url"
-                    )
-            elif strict_external:
-                raise ValueError(f"External artifact {filename!r} is unpublished (strict external verification enabled)")
-
-            locally_verified = False
-            if ext_dir is not None:
-                ext_fp = ext_dir / filename
-                if ext_fp.is_file():
-                    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                        raise ValueError(
-                            f"Local external artifact {filename!r} cannot be verified: manifest size_bytes is missing"
-                        )
-                    if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                        raise ValueError(
-                            f"Local external artifact {filename!r} cannot be verified: manifest sha256 is missing or invalid"
-                        )
-                    actual_size = ext_fp.stat().st_size
-                    if actual_size != expected_size:
-                        raise ValueError(
-                            f"Size mismatch for external artifact {filename}: expected {expected_size}, got {actual_size}"
-                        )
-                    actual_sha = sha256_file(ext_fp)
-                    if actual_sha.lower() != expected_sha.lower():
-                        raise ValueError(
-                            f"SHA-256 mismatch for external artifact {filename}: expected {expected_sha}, got {actual_sha}"
-                        )
-                    locally_verified = True
-                    external_locally_verified.append(filename)
-                elif ext_status == "published":
-                    raise FileNotFoundError(
-                        f"Published external artifact {filename!r} missing from external_dir: {ext_fp}"
-                    )
-
-            if ext_status == "published":
+            local_ext_fp = (ext_dir / filename) if ext_dir is not None else None
+            ext_result = verify_external_weight_entry(
+                filename,
+                entry,
+                local_path=local_ext_fp if (local_ext_fp is not None and local_ext_fp.is_file()) else None,
+                external_dir=ext_dir,
+                recipe_rel=recipe_rel,
+                allow_unpublished=not strict_external,
+                strict_external=strict_external,
+                default_unpublished=False,
+                require_manifest_hash_for_local=True,
+                raise_on_missing_published=True,
+            )
+            if ext_result["local_verified"]:
+                external_locally_verified.append(filename)
+            if ext_result["external_status"] == "published":
                 external_verified.append(filename)
-                if not locally_verified:
+                if not ext_result["local_verified"]:
                     external_metadata_only.append(filename)
             else:
                 external_unpublished.append(filename)

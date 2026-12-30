@@ -4,6 +4,7 @@ import copy
 import math
 import os
 import threading
+import weakref
 from dataclasses import is_dataclass, replace
 from typing import NamedTuple
 
@@ -170,6 +171,11 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
     return override
 
 
+def _is_prefixless_patch(segment):
+    info = getattr(segment, 'protection_source', None) or {}
+    return info.get('mode') == 'patch_prefixless' or info.get('has_prefix_pin') is False
+
+
 def effective_protection_source(segment):
     return anchor_bank.resolve_segment_protection_source(segment)
 
@@ -196,10 +202,12 @@ def passthrough_reason(segment):
         if info.get('status') == 'skip' or not info:
             return info.get('reason') or 'Bridge, replacement or layer: no protected continuing chain.'
         return None
-    if getattr(segment, 'carried_video', False) is None and info.get('mode') != 'cut_memory':
-        return 'Fresh clip: no carried chain.'
     if info.get('status') == 'skip':
         return info.get('reason') or 'No protected continuing chain.'
+    if (getattr(segment, 'carried_video', False) is None
+            and info.get('mode') != 'cut_memory'
+            and not _is_prefixless_patch(segment)):
+        return 'Fresh clip: no carried chain.'
     return None
 
 
@@ -408,8 +416,8 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
                       has_suffix_pin=False, has_spatial_mask=False):
     """Build `protection_source` for a chunk patch rooted directly at its host clip's own `seg_NNNN` latent."""
     import os
-    if not has_prefix_pin:
-        return dict(status='skip', reason='Near-start chunk patch has no frozen prefix.')
+    if not has_prefix_pin and not has_suffix_pin and not has_spatial_mask:
+        return dict(status='skip', reason='Near-start chunk patch has no frozen prefix, suffix, or spatial mask.')
     if not isinstance(base_entry, dict):
         return dict(status='error', reason='The base clip needs rendering before protection can run.')
     check_dir = base_dir if base_dir is not None else folder
@@ -417,9 +425,17 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
             or base_entry.get('has_latents') is False
             or (check_dir is not None and not store.has_segment_latents(check_dir, base_entry))):
         return dict(status='skip', reason='Imported clip has no native H3 latents; protection skipped.')
-    reason = 'Chunk patch holds the ending.' if has_suffix_pin else ''
-    info = dict(status='ready', mode='continuation', same_shot=True, source=copy.deepcopy(base_entry),
+    if has_suffix_pin:
+        reason = 'Chunk patch holds the ending.'
+    elif not has_prefix_pin and has_spatial_mask:
+        reason = 'Spatial-mask chunk patch owns the layout.'
+    else:
+        reason = ''
+    mode = 'continuation' if has_prefix_pin else 'patch_prefixless'
+    info = dict(status='ready', mode=mode, same_shot=True, source=copy.deepcopy(base_entry),
                 context_noise=False, capstone_suppressed=reason)
+    if not has_prefix_pin:
+        info['has_prefix_pin'] = False
     if has_spatial_mask:
         info['has_spatial_mask'] = True
     if base_dir is not None and (
@@ -660,6 +676,8 @@ def load_anchors(segment):
     elif has_trim_meta:
         descriptor['trim_in'] = trim_in
         descriptor['trim_end'] = trim_end
+    if _is_prefixless_patch(segment):
+        descriptor['has_prefix_pin'] = False
     if is_reversed:
         descriptor['reverse'] = True
     if _has_spatial_mask(segment):
@@ -680,11 +698,15 @@ def _is_spatially_flat_rgb8(rgb8):
     return float(rgb8.std(dim=(-2, -1), unbiased=False).max().item()) < 1e-3
 
 
-def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=None, prefer_start=False):
+def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=None,
+                           prefer_start=False, tiebreak_rel=None):
     """Return best starting relative offset inside `full_anc` matching `carried_video`'s seam framing."""
     total = int(full_anc.shape[2])
     tail_rel = max(0, total - tail_tokens)
-    default_rel = 0 if prefer_start else tail_rel
+    if tiebreak_rel is not None:
+        default_rel = max(0, min(tail_rel, int(tiebreak_rel)))
+    else:
+        default_rel = 0 if prefer_start else tail_rel
     if total <= tail_tokens:
         return default_rel
     if seam_map is None:
@@ -705,6 +727,8 @@ def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=Non
     candidates = list(range(0, tail_rel + 1, 5))
     if tail_rel not in candidates:
         candidates.append(tail_rel)
+    if default_rel not in candidates:
+        candidates.append(default_rel)
     best_rel = default_rel
     best_score = -1e9
     for rel in candidates:
@@ -764,19 +788,33 @@ def load_anchor_clip(segment, descriptor=None):
         tail_tokens = min(end_tok - anc_start, TAIL_ANCHOR_TOKENS)
         tail_start = anc_start if is_reversed else (end_tok - tail_tokens)
         carried = getattr(segment, 'carried_video', None)
-        can_match = (end_tok - anc_start > tail_tokens and carried is not None
-                     and carried.ndim == 5 and int(carried.shape[1]) == 24 and int(carried.shape[2]) > 0)
-        seam_map = _framing_signature_rgb8(carried[:1, :, -1:]) if can_match else None
-        if seam_map is not None and not _is_spatially_flat_rgb8(seam_map):
-            full_anc = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
-            if full_anc.ndim != 5 or full_anc.shape[:2] != (1, 24) or tuple(full_anc.shape[3:]) != segment.latent_size:
-                raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
-            best_rel = _select_framing_window(
-                full_anc, carried, tail_tokens, seam_map=seam_map, prefer_start=is_reversed
-            )
-            return full_anc[:, :, best_rel:best_rel + tail_tokens], anc_start + best_rel
-        anc_start = tail_start
-        end_tok = tail_start + tail_tokens
+        is_prefixless = carried is None and _is_prefixless_patch(segment)
+        if is_prefixless:
+            ending = getattr(segment, 'ending_video', None)
+            can_match = (end_tok - anc_start > tail_tokens and ending is not None
+                         and ending.ndim == 5 and int(ending.shape[1]) == 24 and int(ending.shape[2]) > 0)
+            seam_map = _framing_signature_rgb8(ending[:1, :, :1]) if can_match else None
+            if seam_map is not None and not _is_spatially_flat_rgb8(seam_map):
+                full_anc = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
+                if full_anc.ndim != 5 or full_anc.shape[:2] != (1, 24) or tuple(full_anc.shape[3:]) != segment.latent_size:
+                    raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
+                best_rel = _select_framing_window(full_anc, ending, tail_tokens, seam_map=seam_map, tiebreak_rel=0)
+                return full_anc[:, :, best_rel:best_rel + tail_tokens], anc_start + best_rel
+            end_tok = anc_start + tail_tokens
+        else:
+            can_match = (end_tok - anc_start > tail_tokens and carried is not None
+                         and carried.ndim == 5 and int(carried.shape[1]) == 24 and int(carried.shape[2]) > 0)
+            seam_map = _framing_signature_rgb8(carried[:1, :, -1:]) if can_match else None
+            if seam_map is not None and not _is_spatially_flat_rgb8(seam_map):
+                full_anc = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
+                if full_anc.ndim != 5 or full_anc.shape[:2] != (1, 24) or tuple(full_anc.shape[3:]) != segment.latent_size:
+                    raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
+                best_rel = _select_framing_window(
+                    full_anc, carried, tail_tokens, seam_map=seam_map, prefer_start=is_reversed
+                )
+                return full_anc[:, :, best_rel:best_rel + tail_tokens], anc_start + best_rel
+            anc_start = tail_start
+            end_tok = tail_start + tail_tokens
     anc_video = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
     if anc_video.ndim != 5 or anc_video.shape[:2] != (1, 24) or tuple(anc_video.shape[3:]) != segment.latent_size:
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
@@ -795,40 +833,44 @@ def prepare_latent(latent, segment, front=None):
         raise ValueError(f'{WHO}: anchor shape does not match this latent.')
 
     from comfy.nested_tensor import NestedTensor
+    prefixless = False
     if segment.carried_video is None:
-        if (segment.protection_source or {}).get('mode') != 'cut_memory':
-            raise ValueError(f'{WHO}: carried video does not match the native segment.')
-        masks = latent.get('noise_mask')
-        if masks is not None:
-            if not getattr(masks, 'is_nested', False) or len(masks.tensors) != 2:
-                raise ValueError(f'{WHO}: expected the native Timeline AV noise mask.')
-            vm, am = masks.tensors
-            end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
-            end_start = video.shape[2] - end_tok
-            if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0]
-                    or vm.shape[1] not in (1, 24) or not bool((vm[:, :, :end_start] == 1).all())
-                    or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
-                raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
-            if segment.ending_video is not None:
-                try:
-                    matches_end = torch.equal(
-                        video[:, :, -end_tok:],
-                        segment.ending_video.to(video).expand_as(video[:, :, -end_tok:]),
-                    )
-                except RuntimeError:
-                    matches_end = False
-                if not matches_end:
-                    raise ValueError(f'{WHO}: ending video does not match the native segment.')
-            prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())),
-                            noise_mask=NestedTensor((vm.clone(), am.clone())))
+        if (segment.protection_source or {}).get('mode') == 'cut_memory':
+            masks = latent.get('noise_mask')
+            if masks is not None:
+                if not getattr(masks, 'is_nested', False) or len(masks.tensors) != 2:
+                    raise ValueError(f'{WHO}: expected the native Timeline AV noise mask.')
+                vm, am = masks.tensors
+                end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
+                end_start = video.shape[2] - end_tok
+                if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0]
+                        or vm.shape[1] not in (1, 24) or not bool((vm[:, :, :end_start] == 1).all())
+                        or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
+                    raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
+                if segment.ending_video is not None:
+                    try:
+                        matches_end = torch.equal(
+                            video[:, :, -end_tok:],
+                            segment.ending_video.to(video).expand_as(video[:, :, -end_tok:]),
+                        )
+                    except RuntimeError:
+                        matches_end = False
+                    if not matches_end:
+                        raise ValueError(f'{WHO}: ending video does not match the native segment.')
+                prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())),
+                                noise_mask=NestedTensor((vm.clone(), am.clone())))
+                return prepared, None
+            prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())))
             return prepared, None
-        prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())))
-        return prepared, None
-
-    is_patch = 'patch' in (getattr(segment, 'timeline', None) or {})
-    count = segment.carried_video.shape[2] if is_patch else timing.tokens_for_frames(segment.context_frames)
-    if count <= 0 or count >= video.shape[2]:
-        raise ValueError(f'{WHO}: carried length does not match this latent.')
+        if not _is_prefixless_patch(segment):
+            raise ValueError(f'{WHO}: carried video does not match the native segment.')
+        prefixless = True
+        count = 0
+    else:
+        is_patch = 'patch' in (getattr(segment, 'timeline', None) or {})
+        count = segment.carried_video.shape[2] if is_patch else timing.tokens_for_frames(segment.context_frames)
+        if count <= 0 or count >= video.shape[2]:
+            raise ValueError(f'{WHO}: carried length does not match this latent.')
 
     def same(actual, expected, label):
         try:
@@ -845,17 +887,22 @@ def prepare_latent(latent, segment, front=None):
     soft_active = soft_cfg is not None and (soft_sigma > 0.0 or soft_micro_reg > 0.0) and 0 < soft_eff_tail <= count
     clean_prefix_end = count - soft_eff_tail if soft_active else count
 
-    if soft_active and soft_micro_reg > 0.0:
-        if clean_prefix_end > 0:
-            same(video[:, :, :clean_prefix_end], segment.carried_video[:, :, :clean_prefix_end], 'carried video')
-    else:
-        same(video[:, :, :count], segment.carried_video, 'carried video')
+    if not prefixless:
+        if soft_active and soft_micro_reg > 0.0:
+            if clean_prefix_end > 0:
+                same(video[:, :, :clean_prefix_end], segment.carried_video[:, :, :clean_prefix_end], 'carried video')
+        else:
+            same(video[:, :, :count], segment.carried_video, 'carried video')
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
         same(audio[..., start:start + segment.carried_audio.shape[-1]], segment.carried_audio, 'carried audio')
     if segment.ending_video is not None:
+        if segment.ending_video.ndim != 5 or not (0 < segment.ending_video.shape[2] < video.shape[2] - count):
+            raise ValueError(f'{WHO}: ending length does not match this latent.')
         same(video[:, :, -segment.ending_video.shape[2]:], segment.ending_video, 'ending video')
     if segment.ending_audio is not None:
+        if segment.ending_video is None:
+            raise ValueError(f'{WHO}: ending audio requires ending video.')
         start = timing.audio_tail_start(segment.frames, audio.shape[-1],
                                         timing.frames_for_tokens(segment.ending_video.shape[2]))
         same(audio[..., start:start + segment.ending_audio.shape[-1]], segment.ending_audio, 'ending audio')
@@ -874,12 +921,14 @@ def prepare_latent(latent, segment, front=None):
         tail_vm = vm[:, :, clean_prefix_end:count]
         prefix_mask_ok = clean_mask_ok and bool(((tail_vm > 0.0) & (tail_vm <= soft_sigma + 1e-6)).all())
     else:
-        prefix_mask_ok = bool((vm[:, :, :count] == 0).all())
+        prefix_mask_ok = (count == 0) or bool((vm[:, :, :count] == 0).all())
     if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0] or vm.shape[1] not in (1, 24)
             or not prefix_mask_ok or not edit_mask_ok
             or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
         raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
-    if soft_active and soft_micro_reg > 0.0:
+    if count == 0:
+        originals = None
+    elif soft_active and soft_micro_reg > 0.0:
         originals = segment.carried_video.to(video).expand_as(video[:, :, :count]).clone()
     else:
         originals = video[:, :, :count].clone()
@@ -1824,6 +1873,10 @@ def cache_descriptor(
         'anchor_offset': int(anchor_offset),
         'anchor_clip_digest': disk_cache.content_digest(anchor_video).hex() if anchor_video is not None else None,
     }
+    if str(context_windows_state) == 'windowed_multi_window':
+        desc_out['windowed_x0_stabilization'] = bool(strength > 0.0)
+    if _is_prefixless_patch(owned):
+        desc_out['has_prefix_pin'] = False
     if soft_desc is not None:
         desc_out['soft_prefix'] = soft_desc
     return _json_canonical(desc_out)
@@ -2212,7 +2265,7 @@ def _restored(value, shapes, segment, originals, core, *, internal=False,
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
         audio[..., start:start + segment.carried_audio.shape[-1]] = converted(segment.carried_audio, audio, sound=True)
-    if segment.ending_audio is not None:
+    if segment.ending_audio is not None and segment.ending_video is not None:
         start = timing.audio_tail_start(segment.frames, audio.shape[-1],
                                         timing.frames_for_tokens(segment.ending_video.shape[2]))
         audio[..., start:start + segment.ending_audio.shape[-1]] = converted(segment.ending_audio, audio, sound=True)
@@ -2397,10 +2450,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         end_in = core.latent_format.process_in(segment.ending_video[:1].float())
         end_offset = int(prepared['samples'].tensors[0].shape[2]) - int(segment.ending_video.shape[2])
         end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
+    expected_video_t = int(prepared['samples'].tensors[0].shape[2])
     spatial_base_edit_in = None
     spatial_anc_stats = None
     spatial_photo_targets = None
-    if (not windowed and spatial_video_mask is not None and spatial_base_video is not None
+    if (spatial_video_mask is not None and spatial_base_video is not None
             and spatial_edit_has_active and _ctx_tok < _gen_end):
         spatial_base_edit_in = core.latent_format.process_in(
             spatial_base_video[:1, :, _ctx_tok:_gen_end].float()
@@ -2539,15 +2593,30 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         return packed
 
     def post_cfg(args):
-        if receipt.schedule is None or receipt.windowed:
-            return args['denoised']
+        denoised = args['denoised']
+        if receipt.schedule is None:
+            return denoised
         sigma_val = args.get('sigma')
         if sigma_val is None:
-            return args['denoised']
-        sigma = float(sigma_val.detach().float().flatten()[0])
+            return denoised
         shapes = active_shapes[0] or getattr(args.get('model'), 'latent_shapes', None)
+        if getattr(denoised, 'is_nested', False):
+            tensors = getattr(denoised, 'tensors', None)
+            if (not tensors or len(tensors) != 2 or not torch.is_tensor(tensors[0])
+                    or tensors[0].ndim < 3 or int(tensors[0].shape[2]) != expected_video_t):
+                return denoised
+        else:
+            if not torch.is_tensor(denoised) or denoised.ndim < 1:
+                return denoised
+            if (shapes is None or len(shapes) != 2 or len(shapes[0]) < 3
+                    or int(shapes[0][2]) != expected_video_t):
+                return denoised
+            expected_per_batch = sum(math.prod(int(d) for d in s[1:]) for s in shapes)
+            if math.prod(int(d) for d in denoised.shape[1:]) != expected_per_batch:
+                return denoised
+        sigma = float(sigma_val.detach().float().flatten()[0])
         receipt.post_cfg_calls += 1
-        return _stabilize_packed(args['denoised'], sigma, shapes)
+        return _stabilize_packed(denoised, sigma, shapes)
 
     def evaluate(apply_model, args):
         c = args['c']
@@ -2566,7 +2635,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         conditions = dict(c, transformer_options=dict(c_options))
 
         has_anc = (wavelet_anc_stats is not None) if wavelet_mode else (anc_stats is not None)
-        if (not receipt.windowed and has_anc and strength > 0 and spatial_edit_has_active
+        if (has_anc and strength > 0 and spatial_edit_has_active
                 and 'minimax_payload' in conditions):
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
@@ -2579,14 +2648,18 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 video_indices = [kf_count + i for i, r in enumerate(ref_entries)
                                  if r.get('h3c_memory') and r.get('kind') in ('video', 'video_audio')]
                 if video_indices:
-                    cache_key = tuple((idx, id(cond_lats[idx]), tuple(cond_lats[idx].shape)) for idx in video_indices)
-                    if cache_key not in ref_cache:
-                        new_cond_lats = list(cond_lats)
-                        eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
-                        short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
-                        for idx in video_indices:
-                            ref_t = new_cond_lats[idx]
-                            if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                    new_cond_lats = list(cond_lats)
+                    eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
+                    short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
+                    changed = False
+                    for idx in video_indices:
+                        ref_t = new_cond_lats[idx]
+                        if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                            ref_key = (id(ref_t), tuple(ref_t.shape), str(ref_t.device), ref_t.dtype)
+                            cached_entry = ref_cache.get(ref_key)
+                            if cached_entry is not None and cached_entry[0]() is ref_t:
+                                stab_out = cached_entry[1]
+                            else:
                                 ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
                                 ref_in = core.latent_format.process_in(ref_t.float())
                                 if wavelet_mode:
@@ -2604,13 +2677,19 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                         phase1_std_headroom=PHASE1_STD_HEADROOM,
                                         photometric=photometric,
                                     )
-                                new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
-                        if len(ref_cache) >= 16:
-                            ref_cache.clear()
-                        ref_cache[cache_key] = new_cond_lats
-                    new_payload = dict(payload)
-                    new_payload['cond_video_latents'] = ref_cache[cache_key]
-                    conditions['minimax_payload'] = new_payload
+                                stab_out = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
+                                if len(ref_cache) >= 16:
+                                    for dead_k in [k for k, (wref, _) in ref_cache.items() if wref() is None]:
+                                        ref_cache.pop(dead_k, None)
+                                    if len(ref_cache) >= 16:
+                                        ref_cache.clear()
+                                ref_cache[ref_key] = (weakref.ref(ref_t), stab_out)
+                            new_cond_lats[idx] = stab_out
+                            changed = True
+                    if changed:
+                        new_payload = dict(payload)
+                        new_payload['cond_video_latents'] = new_cond_lats
+                        conditions['minimax_payload'] = new_payload
 
         packed = call_model(apply_model, dict(args, c=conditions))
 
@@ -2746,7 +2825,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             is_windowed = bool(receipt.windowed)
             final_descriptor = dict(
                 descriptor,
-                strength=0.0 if is_windowed else strength,
+                strength=strength,
                 protection_mode=mode,
                 anchor_offset=int(anchor_offset),
                 sampling_steps=len(schedule) - 1,
@@ -2764,7 +2843,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 final_descriptor['spatial_mask'] = True
                 if not spatial_edit_has_active:
                     final_descriptor['spatial_mask_empty'] = True
-                elif not is_windowed and spatial_anc_stats is not None:
+                elif spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
             if soft_cfg is not None:
                 final_descriptor['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
@@ -2853,9 +2932,11 @@ def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
     if is_windowed:
         if prep.get('cw_policy') != 'auto':
             raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
-        if prep.get('windowed_at_prepare') and not continuity_resolution.segment_has_windowed_protection_work(segment):
+        if prep.get('windowed_at_prepare') and not continuity_resolution.segment_has_windowed_protection_work(
+            segment, strength=prep.get('strength', 0.0)
+        ):
             raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
-    expected_strength = 0.0 if is_windowed else prep['strength']
+    expected_strength = prep['strength']
     expected_balance = None if is_windowed else prep['configured_attention_balance']
     expected_blocks = None if is_windowed else prep['configured_attention_blocks']
     desc_strength = desc.get('strength')
@@ -3039,9 +3120,10 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                 tooltip="Policy when Context Windows are attached (upstream or "
                                                         "downstream): 'auto' (default) strips unused context windows "
                                                         "on single-window clips so full protection runs and switches "
-                                                        "to windowed protection (feature_guard, tail_noise_aug, "
-                                                        "seam_adapter, exact restoration) on multi-window clips; "
-                                                        "'error' raises ValueError.")],
+                                                        "to windowed protection (full-tensor x0 and visual-memory "
+                                                        "reference stabilization, feature_guard, tail_noise_aug, "
+                                                        "seam_adapter, exact restoration; attention_balance skipped) "
+                                                        "on multi-window clips; 'error' raises ValueError.")],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
@@ -3106,21 +3188,17 @@ class H3C_ContinuityProtection(io.ComfyNode):
                 model = _strip_context_windows(model)
                 stripped_windows = True
             else:
-                has_windowed_work = (
-                    segment.carried_video is not None
-                    or segment.carried_audio is not None
-                    or segment.ending_video is not None
-                    or segment.ending_audio is not None
-                    or _has_spatial_mask(segment)
+                has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(
+                    segment, strength=strength
                 )
                 if not has_windowed_work:
                     frames = getattr(segment, 'frames', None)
                     return io.NodeOutput(
                         model, latent, segment,
                         f'{WHO}: passed through with warning — Context Windows active on a multi-window '
-                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames); '
-                        f'full-clip x0 stabilization is skipped and no carried/ending/spatial-mask regions '
-                        f'require restoration. Disk sampling cache preserved.',
+                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames) '
+                        f'with strength=0.0 and no carried/ending/spatial-mask regions requiring restoration. '
+                        f'Disk sampling cache preserved.',
                     )
                 windowed_mode = True
         blocks = parse_blocks(attention_blocks)
@@ -3144,26 +3222,35 @@ class H3C_ContinuityProtection(io.ComfyNode):
             on_context_windows=policy, windowed=windowed_mode)
         prepared[RECEIPT_KEY] = owned.protection_receipt
         record = owned.timeline or {}
+        desc_mode = descriptor.get('mode')
         if 'bridge' in record:
             mode_note = 'cross-scene bridge' if (owned.protection_source or {}).get('cross_scene') else 'bridge'
         elif 'layer' in record:
             mode_note = 'video layer'
+        elif desc_mode == 'cut_memory':
+            mode_note = 'cut memory'
+        elif desc_mode == 'patch_prefixless' or _is_prefixless_patch(owned):
+            mode_note = 'prefixless patch'
         else:
-            mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
+            mode_note = 'continuation'
         source_label = descriptor.get('source_index')
         if source_label is None:
             source_label = descriptor.get('source_box') or 'anchor'
         if windowed_mode:
             frames = getattr(owned, 'frames', None)
-            active_note = (
-                'window-aware prefix hooks and exact restoration active.'
-                if originals is not None else
-                'exact ending/spatial-mask restoration active.'
-            )
+            active_parts = []
+            if float(strength) > 0.0:
+                active_parts.append('full-tensor x0 & reference stabilization')
+            if originals is not None:
+                active_parts.append('window-aware prefix hooks and exact restoration')
+            elif (owned.carried_audio is not None or owned.ending_video is not None
+                  or owned.ending_audio is not None or _has_spatial_mask(owned)):
+                active_parts.append('exact ending/spatial-mask restoration')
+            active_note = (', '.join(active_parts) + ' active.') if active_parts else 'active.'
             message = (f'{WHO}: prepared windowed protection ({mode_note}, anchor box {source_label}, '
+                       f'mode {eff_mode}, strength {float(strength):.2f}, '
                        f'{frames}-frame clip, {cw_windows} windows of {cw_length} frames); '
-                       f'full-clip x0 stabilization and attention balance skipped, '
-                       f'{active_note} '
+                       f'attention balance skipped, {active_note} '
                        f'Disk sampling cache supported.')
         else:
             message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '

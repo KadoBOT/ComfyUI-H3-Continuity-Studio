@@ -487,13 +487,13 @@ class GraphHasher:
                     resolved_values[key] = val
         return resolved_values
 
-    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy):
+    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy, *, strength=0.0):
         """Determine whether upstream Context Windows affect an active H3C_ContinuityProtection node."""
         from . import continuity_resolution
         protection = _protection_module()
         cur_link = start_inputs.get("model")
         seen = {str(start_node_id)}
-        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment, strength=strength)
         while is_link(cur_link):
             nid, slot = str(cur_link[0]), int(cur_link[1])
             if nid in seen:
@@ -577,6 +577,68 @@ class GraphHasher:
             cur_link = ninputs.get("model")
         return "none"
 
+    def _upstream_active_protection_windowed_stabilization(self, start_node_id, start_inputs):
+        """Return bool(strength > 0.0) if an active upstream H3C_ContinuityProtection feeds this Context Windows node, else None."""
+        from . import continuity_resolution
+        protection = _protection_module()
+        cur_link = start_inputs.get("model")
+        seen = {str(start_node_id)}
+        while is_link(cur_link):
+            nid = str(cur_link[0])
+            if nid in seen:
+                break
+            seen.add(nid)
+            if not self.dynprompt.has_node(nid):
+                break
+            node = self.dynprompt.get_node(nid)
+            ctype = node.get("class_type", "")
+            ninputs = node.get("inputs", {})
+            if ctype == "H3C_ContinuityProtection":
+                try:
+                    enabled_val = self._resolve_scalar_input(ninputs, "enabled", True, label="continuity protection")
+                except Uncacheable:
+                    return None
+                if enabled_val is False or not isinstance(enabled_val, bool):
+                    return None
+                segment_link = ninputs.get("segment")
+                if not is_link(segment_link):
+                    return None
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    return None
+                if protection.passthrough_reason(segment):
+                    return None
+                try:
+                    strength = self._resolve_scalar_input(
+                        ninputs,
+                        "strength",
+                        getattr(protection, "DEFAULT_STRENGTH", 0.70),
+                        label="continuity protection",
+                    )
+                except Uncacheable:
+                    return None
+                if isinstance(strength, bool):
+                    return None
+                try:
+                    strength_f = float(strength)
+                except (TypeError, ValueError):
+                    return None
+                if not math.isfinite(strength_f) or not 0.0 <= strength_f <= 1.0:
+                    return None
+                return bool(strength_f > 0.0)
+            if ctype in continuity_resolution.MODEL_BRANCH_NODES:
+                try:
+                    branch_seg = self._resolve_segment_input(nid, ninputs)
+                except Uncacheable:
+                    break
+                active_key = continuity_resolution.active_model_input(
+                    ninputs, branch_seg.carried_video is not None
+                )
+                cur_link = ninputs.get(active_key)
+                continue
+            cur_link = ninputs.get("model")
+        return None
+
     def node(self, node_id):
         if node_id in self.memo:
             return self.memo[node_id]
@@ -617,15 +679,25 @@ class GraphHasher:
                     )
                     if policy not in cw_policies:
                         raise Uncacheable(f"continuity protection unsupported on_context_windows policy {policy!r}")
-                    cw_state = self._resolve_protection_context_windows(node_id, inputs, segment, policy)
+                    strength = self._resolve_scalar_input(
+                        inputs, "strength", getattr(protection, "DEFAULT_STRENGTH", 0.70), label="continuity protection"
+                    )
+                    if isinstance(strength, bool):
+                        raise Uncacheable("continuity protection strength must be a number, not bool")
+                    try:
+                        strength_f = float(strength)
+                    except (TypeError, ValueError):
+                        raise Uncacheable("continuity protection strength must be numeric") from None
+                    if not math.isfinite(strength_f) or not 0.0 <= strength_f <= 1.0:
+                        raise Uncacheable("continuity protection strength must be between 0 and 1")
+                    cw_state = self._resolve_protection_context_windows(
+                        node_id, inputs, segment, policy, strength=strength_f
+                    )
                     if cw_state == "passthrough_multi_window":
                         inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
                     else:
                         if not hasattr(protection, "cache_descriptor"):
                             raise Uncacheable("continuity protection cache descriptor is unavailable")
-                        strength = self._resolve_scalar_input(
-                            inputs, "strength", protection.DEFAULT_STRENGTH, label="continuity protection"
-                        )
                         prot_mode = self._resolve_scalar_input(
                             inputs, "mode", "full", label="continuity protection"
                         )
@@ -829,6 +901,7 @@ class GraphHasher:
                                      'enable_audio_stabilizer', 'audio_stabilizer_strength')}
             skip_is_changed = True
         elif class_type == "H3C_ContextWindows":
+            orig_inputs = inputs
             segment_link = inputs.get("segment")
             resolved_values = self._resolve_ran_inputs(
                 inputs, ("context_length", "context_overlap", "min_frames")
@@ -845,6 +918,14 @@ class GraphHasher:
                 segment_frames,
                 resolved_values=resolved_values,
             )
+            if not inputs.get("__context_windows_skipped__"):
+                win_stab = self._upstream_active_protection_windowed_stabilization(node_id, orig_inputs)
+                if win_stab is not None:
+                    extra_desc = {"windowed_x0_stabilization": win_stab}
+        elif class_type in ("MiniMaxH3ContextWindows", "MiniMaxH3ContextWindowsNode") or "ContextWindows" in class_type:
+            win_stab = self._upstream_active_protection_windowed_stabilization(node_id, inputs)
+            if win_stab is not None:
+                extra_desc = {"windowed_x0_stabilization": win_stab}
         elif class_type == "H3C_SigmasTail":
             segment_link = inputs.get("segment")
             if is_link(segment_link):
@@ -1297,7 +1378,24 @@ def _validate_spec(spec, available_keys):
         return
     if "protection_receipt" in spec:
         from . import protection
-        protection.deserialize_receipt(spec["protection_receipt"])
+        rec = protection.deserialize_receipt(spec["protection_receipt"])
+        if bool(rec.descriptor.get("windowed_protection", False)):
+            desc_strength = rec.descriptor.get("strength")
+            prep_strength = rec.prepared.get("strength")
+            if (
+                desc_strength is None
+                or prep_strength is None
+                or isinstance(desc_strength, bool)
+                or isinstance(prep_strength, bool)
+            ):
+                raise ValueError("legacy or invalid windowed protection receipt strength")
+            try:
+                desc_val = float(desc_strength)
+                prep_val = float(prep_strength)
+            except (TypeError, ValueError) as err:
+                raise ValueError(f"invalid windowed protection receipt strength: {err}") from None
+            if not math.isfinite(desc_val) or not math.isfinite(prep_val) or round(desc_val, 6) != round(prep_val, 6):
+                raise ValueError("legacy windowed protection receipt strength mismatch")
         return
     raise ValueError("unknown disk cache spec entry")
 

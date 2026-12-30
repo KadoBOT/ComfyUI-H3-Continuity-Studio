@@ -1,9 +1,9 @@
 // Synchronized A/B dual-video stage player supporting Split Wipe and Side by Side modes.
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
+import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;

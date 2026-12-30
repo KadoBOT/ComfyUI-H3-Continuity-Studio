@@ -8,14 +8,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=1ed23dab5d12';
-import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+} from './h3c_timeline_model.mjs?v=5650d7e769b3';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=5f9287431b42';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=0160371ceeb5';
+import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=868310e1583c';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -534,6 +534,55 @@ export function computeTrackMixGain(track, tracksList, outputTimeSec, options = 
   return baseGain * env;
 }
 
+const AUDIO_VALUE_EPSILON = 1e-4;
+
+/**
+ * Finds the first window in a sorted, non-overlapping `windows` array satisfying
+ * `timeSec >= w.outputStartSec - leadTolerance && timeSec < w.outputEndSec + tailTolerance`.
+ * Accepts an optional `{index}` hint object (or Map + slot) for O(1) monotonic forward playback,
+ * falling back to O(log N) binary search while preserving exact Array.prototype.find semantics.
+ */
+export function findAudioWindow(windows, timeSec, leadTolerance = 0, tailTolerance = 0, hintMap = null, hintKey = null) {
+  const len = Array.isArray(windows) ? windows.length : 0;
+  if (!len) return null;
+
+  let idx = -1;
+  if (hintMap && hintKey != null) {
+    const rawHint = hintMap.get(hintKey);
+    if (rawHint !== undefined && rawHint >= 0 && rawHint < len) {
+      if (timeSec < windows[rawHint].outputEndSec + tailTolerance) {
+        if (rawHint === 0 || timeSec >= windows[rawHint - 1].outputEndSec + tailTolerance) {
+          idx = rawHint;
+        }
+      } else {
+        const next = rawHint + 1;
+        if (next < len && timeSec < windows[next].outputEndSec + tailTolerance) {
+          idx = next;
+        }
+      }
+    }
+  }
+
+  if (idx < 0) {
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (timeSec < windows[mid].outputEndSec + tailTolerance) hi = mid;
+      else lo = mid + 1;
+    }
+    idx = lo;
+  }
+
+  if (hintMap && hintKey != null) {
+    hintMap.set(hintKey, idx < len ? idx : len - 1);
+  }
+  if (idx < len && timeSec >= windows[idx].outputStartSec - leadTolerance) {
+    return windows[idx];
+  }
+  return null;
+}
+
 function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
   if (!spanProjected.length) return {spanStartSec: 0, spanEndSec: 0};
   let firstW = spanProjected[0];
@@ -589,14 +638,14 @@ function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
   };
 }
 
-function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration) {
+function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration, isTimelineParts = false) {
   const marked = [...(state.audio_clips ?? [])]
     .filter((clip) => clip && clip.in_full_video === true)
     .sort((a, b) => slotNumber(a.slot) - slotNumber(b.slot));
   if (!marked.length) return {audioTracks: [], replacesClipAudio: false};
 
   const boxSpans = buildAudioBoxSpans(state, trackIndex);
-  const fullParts = !tracks.enabled(state) ? timelineAudioParts(state) : null;
+  const fullParts = !tracks.enabled(state) ? (isTimelineParts ? parts : timelineAudioParts(state)) : null;
   const audioTracks = [];
   for (const clip of marked) {
     const file = resolveSoundtrackFile(state, status, clip);
@@ -605,7 +654,9 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
     const projected = coalesceWindows(outputWindows(clip, resolved, parts));
-    const fullProjected = fullParts ? coalesceWindows(outputWindows(clip, resolved, fullParts)) : null;
+    const fullProjected = fullParts
+      ? (fullParts === parts ? projected : coalesceWindows(outputWindows(clip, resolved, fullParts)))
+      : null;
     const useFull = Boolean(fullProjected && fullProjected.length > 0);
     const {spanStartSec, spanEndSec} = computeUnslicedSpanSec(
       clip,
@@ -686,10 +737,11 @@ export function hasPlayableSequence(state, status) {
   }
   if (!anyFile) return false;
 
-  const rawSpans = tracks.visibleSpans(state, (box, index) => visibleFrames(state, index));
+  const trackIndex = tracks.buildIndex(state, (box, index, ti) => visibleFrames(state, index, ti));
+  const rawSpans = tracks.visibleSpans(state, trackIndex);
   for (const span of rawSpans) {
     if (span.end <= span.start || span.id == null) continue;
-    const idx = boxes.findIndex((b) => b.id === span.id);
+    const idx = trackIndex.indexById.get(span.id) ?? -1;
     return idx >= 0 && Boolean(extractBoxFile(findBoxStatus(statusBoxes, boxes[idx], idx)));
   }
   return false;
@@ -725,7 +777,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     if (item && typeof item === 'object' && item.box) bridgeStatusByBoxId.set(item.box, item);
   }
 
-  const durationFn = (box, index) => visibleFrames(state, index);
+  const durationFn = (box, index, partialIndex) => visibleFrames(state, index, partialIndex);
   const trackIndex = tracks.buildIndex(state, durationFn);
   const rawSpans = tracks.visibleSpans(state, trackIndex);
 
@@ -823,101 +875,107 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   insertBridges.sort((a, b) => a.seamFrame - b.seamFrame || a.clipNumber - b.clipNumber);
 
   // 3. Splice rendered edit bridges into prefixSpans (trimming preceding clip by left & advancing following clip by right).
-  const editBridgesByBoxId = new Map();
-  for (const eb of editBridges) {
-    let beforeList = editBridgesByBoxId.get(eb.beforeId);
-    if (!beforeList) {
-      beforeList = [];
-      editBridgesByBoxId.set(eb.beforeId, beforeList);
-    }
-    beforeList.push(eb);
-    if (eb.afterId !== eb.beforeId) {
-      let afterList = editBridgesByBoxId.get(eb.afterId);
-      if (!afterList) {
-        afterList = [];
-        editBridgesByBoxId.set(eb.afterId, afterList);
+  let mergedPieces = prefixSpans;
+  if (editBridges.length > 0) {
+    const editBridgesByBoxId = new Map();
+    for (const eb of editBridges) {
+      let beforeList = editBridgesByBoxId.get(eb.beforeId);
+      if (!beforeList) {
+        beforeList = [];
+        editBridgesByBoxId.set(eb.beforeId, beforeList);
       }
-      afterList.push(eb);
-    }
-  }
-  const splicedPieces = [];
-  for (const span of prefixSpans) {
-    if (span.kind !== 'box' || !editBridgesByBoxId.size) {
-      splicedPieces.push(span);
-      continue;
-    }
-    const candidates = editBridgesByBoxId.get(span.boxId);
-    if (!candidates) {
-      splicedPieces.push(span);
-      continue;
-    }
-    const matching = candidates
-      .filter((eb) => eb.ebStart < span.end && eb.ebEnd > span.start)
-      .sort((a, b) => a.ebStart - b.ebStart);
-    if (!matching.length) {
-      splicedPieces.push(span);
-      continue;
-    }
-    let cursor = span.start;
-    for (const eb of matching) {
-      const ovStart = Math.max(cursor, eb.ebStart);
-      const ovEnd = Math.min(span.end, eb.ebEnd);
-      if (ovStart > cursor) {
-        splicedPieces.push({kind: 'box', start: cursor, end: ovStart, boxId: span.boxId});
-      }
-      if (ovEnd > ovStart) {
-        splicedPieces.push({
-          kind: 'edit_bridge',
-          start: ovStart,
-          end: ovEnd,
-          boxId: eb.afterId,
-          clipNumber: eb.clipNumber,
-          url: eb.url,
-          sourceStartFrames: ovStart - eb.ebStart,
-          eb,
-        });
-        cursor = ovEnd;
+      beforeList.push(eb);
+      if (eb.afterId !== eb.beforeId) {
+        let afterList = editBridgesByBoxId.get(eb.afterId);
+        if (!afterList) {
+          afterList = [];
+          editBridgesByBoxId.set(eb.afterId, afterList);
+        }
+        afterList.push(eb);
       }
     }
-    if (cursor < span.end) {
-      splicedPieces.push({kind: 'box', start: cursor, end: span.end, boxId: span.boxId});
+    const splicedPieces = [];
+    for (const span of prefixSpans) {
+      if (span.kind !== 'box') {
+        splicedPieces.push(span);
+        continue;
+      }
+      const candidates = editBridgesByBoxId.get(span.boxId);
+      if (!candidates) {
+        splicedPieces.push(span);
+        continue;
+      }
+      const matching = candidates
+        .filter((eb) => eb.ebStart < span.end && eb.ebEnd > span.start)
+        .sort((a, b) => a.ebStart - b.ebStart);
+      if (!matching.length) {
+        splicedPieces.push(span);
+        continue;
+      }
+      let cursor = span.start;
+      for (const eb of matching) {
+        const ovStart = Math.max(cursor, eb.ebStart);
+        const ovEnd = Math.min(span.end, eb.ebEnd);
+        if (ovStart > cursor) {
+          splicedPieces.push({kind: 'box', start: cursor, end: ovStart, boxId: span.boxId});
+        }
+        if (ovEnd > ovStart) {
+          splicedPieces.push({
+            kind: 'edit_bridge',
+            start: ovStart,
+            end: ovEnd,
+            boxId: eb.afterId,
+            clipNumber: eb.clipNumber,
+            url: eb.url,
+            sourceStartFrames: ovStart - eb.ebStart,
+            eb,
+          });
+          cursor = ovEnd;
+        }
+      }
+      if (cursor < span.end) {
+        splicedPieces.push({kind: 'box', start: cursor, end: span.end, boxId: span.boxId});
+      }
     }
-  }
 
-  // Coalesce contiguous edit_bridge slices belonging to the same edit bridge.
-  const mergedPieces = [];
-  for (const piece of splicedPieces) {
-    const prev = mergedPieces.length ? mergedPieces[mergedPieces.length - 1] : null;
-    if (prev && prev.kind === 'edit_bridge' && piece.kind === 'edit_bridge'
-      && prev.eb === piece.eb && prev.end === piece.start
-      && prev.sourceStartFrames + (prev.end - prev.start) === piece.sourceStartFrames) {
-      prev.end = piece.end;
-    } else {
-      mergedPieces.push({...piece});
+    // Coalesce contiguous edit_bridge slices belonging to the same edit bridge.
+    mergedPieces = [];
+    for (const piece of splicedPieces) {
+      const prev = mergedPieces.length ? mergedPieces[mergedPieces.length - 1] : null;
+      if (prev && prev.kind === 'edit_bridge' && piece.kind === 'edit_bridge'
+        && prev.eb === piece.eb && prev.end === piece.start
+        && prev.sourceStartFrames + (prev.end - prev.start) === piece.sourceStartFrames) {
+        prev.end = piece.end;
+      } else {
+        mergedPieces.push({...piece});
+      }
     }
   }
 
   // 4. Interleave insertion bridges at their exact seamFrame (splitting any spanning piece if needed).
-  const orderedPieces = [];
-  let bridgeCursor = 0;
-  for (const piece of mergedPieces) {
-    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame <= piece.start) {
-      orderedPieces.push({kind: 'insert_bridge', bridge: insertBridges[bridgeCursor++]});
-    }
-    let cur = piece;
-    while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame < cur.end) {
-      const ib = insertBridges[bridgeCursor++];
-      const splitAt = ib.seamFrame;
-      if (splitAt > cur.start) {
-        orderedPieces.push({...cur, end: splitAt});
+  let orderedPieces = mergedPieces;
+  if (insertBridges.length > 0) {
+    orderedPieces = [];
+    let bridgeCursor = 0;
+    for (const piece of mergedPieces) {
+      while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame <= piece.start) {
+        orderedPieces.push({kind: 'insert_bridge', bridge: insertBridges[bridgeCursor++]});
       }
-      orderedPieces.push({kind: 'insert_bridge', bridge: ib});
-      const delta = splitAt - cur.start;
-      cur = cur.kind === 'edit_bridge'
-        ? {...cur, start: splitAt, sourceStartFrames: cur.sourceStartFrames + delta}
-        : {...cur, start: splitAt};
+      let cur = piece;
+      while (bridgeCursor < insertBridges.length && insertBridges[bridgeCursor].seamFrame < cur.end) {
+        const ib = insertBridges[bridgeCursor++];
+        const splitAt = ib.seamFrame;
+        if (splitAt > cur.start) {
+          orderedPieces.push({...cur, end: splitAt});
+        }
+        orderedPieces.push({kind: 'insert_bridge', bridge: ib});
+        const delta = splitAt - cur.start;
+        cur = cur.kind === 'edit_bridge'
+          ? {...cur, start: splitAt, sourceStartFrames: cur.sourceStartFrames + delta}
+          : {...cur, start: splitAt};
+      }
+      if (cur.end > cur.start) orderedPieces.push(cur);
     }
-    if (cur.end > cur.start) orderedPieces.push(cur);
   }
 
   // Count box spans per boxId so unsplit clips always keep clean "box:<id>" IDs.
@@ -1045,7 +1103,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       const seenCount = boxEmitSeen.get(piece.boxId) ?? 0;
       boxEmitSeen.set(piece.boxId, seenCount + 1);
       const multiSpan = (boxSpanCounts.get(piece.boxId) ?? 1) > 1;
-      segments.push({
+      const seg = {
         id: multiSpan && seenCount > 0 ? `box:${piece.boxId}@${spanOffset}` : `box:${piece.boxId}`,
         kind: 'box',
         boxId: piece.boxId,
@@ -1059,10 +1117,11 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         timelineStartFrame: piece.start,
         timelineFrames: frames,
         movesTimeline: true,
-        ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
-        ...(!stacked && rev ? { reverse: true } : {}),
-        ...(!stacked && !box.freeze && !pitchPreserve ? { audioPitchPreserve: false } : {}),
-      });
+      };
+      if (!stacked && spd !== 1.0) seg.playbackRate = spd;
+      if (!stacked && rev) seg.reverse = true;
+      if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
+      segments.push(seg);
       segmentMeta.push({
         isFirstSpan: spanOffset === 0 && seenCount === 0,
         headHandleFrames,
@@ -1258,32 +1317,66 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   }
 
   // 8. Resolve in_full_video soundtracks & output playback windows.
+  const hasMarkedAudio = Array.isArray(state.audio_clips)
+    && state.audio_clips.some((clip) => clip && clip.in_full_video === true);
   const canUseTimelineParts = !tracks.enabled(state) && mode === 'full' && enabledBoxCount === boxes.length
     && !hasPendingBridge && editBridges.length === 0 && !loopTrimApplied;
-  const audioParts = canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
-  const {audioTracks, replacesClipAudio} = buildAudioTracks(
-    state, status, toUrl, trackIndex, audioParts, totalDuration,
-  );
+  const audioParts = hasMarkedAudio && canUseTimelineParts ? timelineAudioParts(state) : segmentAudioParts;
+  const {audioTracks, replacesClipAudio} = hasMarkedAudio
+    ? buildAudioTracks(state, status, toUrl, trackIndex, audioParts, totalDuration, canUseTimelineParts)
+    : {audioTracks: [], replacesClipAudio: false};
 
   // 9. Deterministic signature for live updatePlaylist() diffing.
-  const segSig = segments.map((s) => (
-    `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
-    + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`
-  )).join(';');
-  const audioSig = audioTracks.map((t) => (
-    `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
-    + `${(t.volumeKeyframes ?? []).map((kf) => `${kf.tSec.toFixed(4)}:${kf.gainDb.toFixed(3)}`).join(',')}|`
-    + `${(t.spanStartSec ?? 0).toFixed(4)}:${(t.spanEndSec ?? 0).toFixed(4)}|`
-    + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|${t.windows.map((w) => (
-      `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
-    )).join(',')}`
-  )).join(';');
-  const cutSig = cutTransitions.map((ct) => (
-    `${ct.boundaryIndex}|${ct.before}|${ct.audioOffsetFrames}|${ct.audioCrossfadeFrames}|`
-    + `${ct.shiftSec.toFixed(5)}|${ct.fadeStartSec.toFixed(5)}:${ct.fadeEndSec.toFixed(5)}`
-  )).join(';');
-  const key = `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|${segSig}||${audioSig}||${cutSig}`;
+  const keyParts = [
+    `${mode}|${replacesClipAudio ? 1 : 0}|${hasOverlapApprox ? 1 : 0}|${hasPendingBridge ? 1 : 0}|`,
+  ];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (i > 0) keyParts.push(';');
+    keyParts.push(
+      `${s.id}|${s.kind}|${s.url ?? ''}|${Math.round(s.sourceStartSec * 10000)}|${Math.round(s.sourceEndSec * 10000)}|`
+      + `${Math.round(s.outputStartSec * 10000)}|${Math.round(s.outputEndSec * 10000)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
+      + `${Math.round((Number(s.playbackRate) || 1) * 10000)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`,
+    );
+  }
+  keyParts.push('||');
+  for (let i = 0; i < audioTracks.length; i++) {
+    const t = audioTracks[i];
+    if (i > 0) keyParts.push(';');
+    keyParts.push(
+      `${t.slot}|${t.url}|${Math.round((t.gainDb ?? 0) * 1000)}|${Math.round((t.fadeInSec ?? 0) * 10000)}|${Math.round((t.fadeOutSec ?? 0) * 10000)}|`,
+    );
+    const kfs = t.volumeKeyframes;
+    if (kfs && kfs.length) {
+      for (let j = 0; j < kfs.length; j++) {
+        const kf = kfs[j];
+        if (j > 0) keyParts.push(',');
+        keyParts.push(`${Math.round(kf.tSec * 10000)}:${Math.round(kf.gainDb * 1000)}`);
+      }
+    }
+    keyParts.push(
+      `|${Math.round((t.spanStartSec ?? 0) * 10000)}:${Math.round((t.spanEndSec ?? 0) * 10000)}|`
+      + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|`,
+    );
+    const wins = t.windows;
+    for (let j = 0; j < wins.length; j++) {
+      const w = wins[j];
+      if (j > 0) keyParts.push(',');
+      keyParts.push(
+        `${Math.round(w.outputStartSec * 10000)}:${Math.round(w.outputEndSec * 10000)}:${Math.round(w.sourceStartSec * 10000)}`,
+      );
+    }
+  }
+  keyParts.push('||');
+  for (let i = 0; i < cutTransitions.length; i++) {
+    const ct = cutTransitions[i];
+    if (i > 0) keyParts.push(';');
+    keyParts.push(
+      `${ct.boundaryIndex}|${ct.before}|${ct.audioOffsetFrames}|${ct.audioCrossfadeFrames}|`
+      + `${Math.round(ct.shiftSec * 100000)}|${Math.round(ct.fadeStartSec * 100000)}:${Math.round(ct.fadeEndSec * 100000)}`,
+    );
+  }
+  const key = keyParts.join('');
 
   return {
     mode,
@@ -1412,6 +1505,15 @@ export class SequencePlayer {
     this._audioElements = new Map();
     this._audioNodes = new Map();
     this._videoNodes = new Map();
+    this._cachedAudioTracks = [];
+    this._cachedAudioTracksBySlot = new Map();
+    this._anyAudioSolo = false;
+    this._hasActiveAudioFades = false;
+    this._audioMixDirty = true;
+    this._audioLastApplied = new Map();
+    this._lastGainValues = new WeakMap();
+    this._masterWindowHints = new Map();
+    this._syncWindowHints = new Map();
     this._audioCtx = null;
     this._mixBus = null;
     this._masterGain = null;
@@ -1673,6 +1775,7 @@ export class SequencePlayer {
         this._revAnchorPerfMs = now;
       }
     }
+    this._invalidateAudioMixCache();
     if (prevRate !== this._playbackRate) {
       this._cancelVideoEnvelopes();
     }
@@ -1688,6 +1791,7 @@ export class SequencePlayer {
   get muted() { return this._muted; }
   set muted(value) {
     this._muted = Boolean(value);
+    this._invalidateAudioMixCache();
     this._applyAudioSettings();
     this._syncControls();
   }
@@ -1697,6 +1801,7 @@ export class SequencePlayer {
     const num = Number(value);
     if (!Number.isFinite(num)) return;
     this._volume = clamp(num, 0, 1);
+    this._invalidateAudioMixCache();
     this._applyAudioSettings();
   }
 
@@ -1776,6 +1881,7 @@ export class SequencePlayer {
           this._analysers = [left, right];
           const size = Math.max(256, Number(left.fftSize) || 1024);
           this._meterBuffers = [new Float32Array(size), new Float32Array(size)];
+          this._invalidateAudioMixCache();
           this._setGainValue(masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
         } catch {
           try { left?.disconnect?.(); } catch { /* ignore */ }
@@ -1811,6 +1917,8 @@ export class SequencePlayer {
       gainNode.connect(this._mixBus ?? ctx.destination);
       const chain = {source, gainNode};
       this._audioNodes.set(slot, chain);
+      this._audioLastApplied.delete(slot);
+      this._audioMixDirty = true;
       return chain;
     } catch {
       try { source?.disconnect?.(); } catch { /* ignore */ }
@@ -1847,11 +1955,24 @@ export class SequencePlayer {
     if (!chain) return;
     try { chain.source?.disconnect?.(); } catch { /* ignore */ }
     try { chain.gainNode?.disconnect?.(); } catch { /* ignore */ }
+    if (chain.gainNode) this._lastGainValues.delete(chain.gainNode);
     this._audioNodes.delete(slot);
+    this._audioLastApplied.delete(slot);
+    this._audioMixDirty = true;
   }
 
   _setGainValue(gainNode, targetGain, {cancelScheduled = false} = {}) {
     if (!gainNode?.gain) return;
+    if (!cancelScheduled) {
+      const prev = this._lastGainValues.get(gainNode);
+      if (
+        prev !== undefined
+        && (targetGain === 0) === (prev === 0)
+        && Math.abs(prev - targetGain) < AUDIO_VALUE_EPSILON
+      ) {
+        return;
+      }
+    }
     const now = this._audioCtx?.currentTime ?? 0;
     try {
       if (cancelScheduled && typeof gainNode.gain.cancelScheduledValues === 'function') {
@@ -1862,6 +1983,7 @@ export class SequencePlayer {
       }
     } catch { /* ignore */ }
     gainNode.gain.value = targetGain;
+    this._lastGainValues.set(gainNode, targetGain);
   }
 
   _scheduleTrackGainAutomation(gainNode, track, tracksList, outputTimeSec, scale) {
@@ -1916,6 +2038,7 @@ export class SequencePlayer {
         if (Math.abs(rightGain - leftGain) > 1e-6 && typeof gainNode.gain.setValueAtTime === 'function') {
           gainNode.gain.setValueAtTime(rightGain, ctxTime);
         }
+        this._lastGainValues.delete(gainNode);
       } catch { /* ignore */ }
     }
   }
@@ -1923,6 +2046,7 @@ export class SequencePlayer {
   _cancelVideoEnvelopes() {
     for (const slot of this._slots) {
       const chain = this._videoNodes.get(slot);
+      if (chain?.gainNode) this._lastGainValues.delete(chain.gainNode);
       if (chain?.gainNode?.gain && typeof chain.gainNode.gain.cancelScheduledValues === 'function') {
         try {
           chain.gainNode.gain.cancelScheduledValues(0);
@@ -2050,6 +2174,7 @@ export class SequencePlayer {
         ? clampedGain
         : ((replaces || this._muted) ? 0 : clamp(this._volume * clampedGain, 0, 1));
       if (cancel && typeof chain.gainNode.gain.cancelScheduledValues === 'function') {
+        this._lastGainValues.delete(chain.gainNode);
         try {
           chain.gainNode.gain.cancelScheduledValues(0);
         } catch { /* ignore */ }
@@ -2109,6 +2234,8 @@ export class SequencePlayer {
       try {
         activeChain.gainNode.gain.setValueCurveAtTime(activeCurve, now, remDur);
         standbyChain.gainNode.gain.setValueCurveAtTime(standbyCurve, now, remDur);
+        this._lastGainValues.delete(activeChain.gainNode);
+        this._lastGainValues.delete(standbyChain.gainNode);
         this._scheduledEnvelopeKey = envKey;
         return;
       } catch {
@@ -2230,30 +2357,133 @@ export class SequencePlayer {
     this.onAudioLevel(createSilentAudioLevel());
   }
 
-  _applyAudioMixAt(outputTimeSec = this._outputTime, {reschedule = true} = {}) {
+  _invalidateAudioMixCache() {
+    this._audioMixDirty = true;
+    this._audioLastApplied.clear();
+    this._lastGainValues = new WeakMap();
+  }
+
+  _rebuildAudioTrackCache() {
     const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
-    const tracksBySlot = new Map(tracksList.map((t) => [t.slot, t]));
+    const anySolo = tracksList.some((t) => t && t.solo === true);
+    const bySlot = new Map();
+    let hasActiveFades = false;
+    for (const track of tracksList) {
+      if (!track) continue;
+      const audible = track.muted !== true && track.disabled !== true && (!anySolo || track.solo === true);
+      const kfs = Array.isArray(track.volumeKeyframes) && track.volumeKeyframes.length > 0
+        ? track.volumeKeyframes
+        : null;
+      const baseGain = audible
+        ? (kfs && kfs.length === 1 ? kfs[0].gain : dbToLinear(track.gainDb ?? 0))
+        : 0;
+      const volumeKeyframes = kfs && kfs.length > 1 ? kfs : null;
+      const windows = Array.isArray(track.windows) ? track.windows : [];
+      const spanStart = Number.isFinite(Number(track.spanStartSec))
+        ? Number(track.spanStartSec)
+        : (windows[0]?.outputStartSec ?? 0);
+      const spanEnd = Number.isFinite(Number(track.spanEndSec))
+        ? Number(track.spanEndSec)
+        : (windows[windows.length - 1]?.outputEndSec ?? spanStart);
+      const dur = Math.max(0, spanEnd - spanStart);
+      const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
+      const hasFade = audible && (fadeInSec > 1e-9 || fadeOutSec > 1e-9);
+      if (hasFade || (audible && volumeKeyframes !== null)) hasActiveFades = true;
+      bySlot.set(track.slot, {
+        track,
+        audible,
+        baseGain,
+        volumeKeyframes,
+        spanStart,
+        spanEnd,
+        fadeInSec,
+        fadeOutSec,
+        fadeInEnd: spanStart + fadeInSec,
+        fadeOutStart: spanEnd - fadeOutSec,
+        hasFade,
+      });
+    }
+    this._cachedAudioTracks = tracksList;
+    this._cachedAudioTracksBySlot = bySlot;
+    this._anyAudioSolo = anySolo;
+    this._hasActiveAudioFades = hasActiveFades;
+    this._masterWindowHints.clear();
+    this._syncWindowHints.clear();
+    this._invalidateAudioMixCache();
+  }
+
+  _computeCachedTrackGain(meta, outputTimeSec, options = {}) {
+    if (!meta) return 1;
+    if (!meta.audible) return 0;
+    if (!meta.hasFade && !meta.volumeKeyframes) return meta.baseGain;
+    const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : meta.spanStart;
+    const baseGain = meta.volumeKeyframes
+      ? evaluateVolumeKeyframesGain(meta.volumeKeyframes, t - meta.spanStart, options)
+      : meta.baseGain;
+    if (!meta.hasFade) return baseGain;
+    let env = 1;
+    if (meta.fadeInSec > 1e-9 && t < meta.fadeInEnd) {
+      env *= clamp((t - meta.spanStart) / meta.fadeInSec, 0, 1);
+    }
+    if (meta.fadeOutSec > 1e-9 && t > meta.fadeOutStart) {
+      env *= clamp((meta.spanEnd - t) / meta.fadeOutSec, 0, 1);
+    }
+    return baseGain * env;
+  }
+
+  _applyAudioMixAt(outputTimeSec = this._outputTime, {reschedule = true} = {}) {
+    const tracksList = this._cachedAudioTracks;
+    const tracksBySlot = this._cachedAudioTracksBySlot;
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
+    const rate = this._playbackRate;
     for (const [slot, audio] of this._audioElements.entries()) {
-      const track = tracksBySlot.get(slot);
-      audio.playbackRate = this._playbackRate;
-      const audible = track ? isAudioTrackAudible(track, tracksList) : true;
-      const trackGain = track ? computeTrackMixGain(track, tracksList, outputTimeSec) : 1;
+      const meta = tracksBySlot.get(slot);
+      const track = meta?.track ?? null;
       const chain = this._audioNodes.get(slot) ?? (this._webAudioArmed ? this._ensureAudioChain(slot, audio) : null);
+      let last = this._audioLastApplied.get(slot);
+      if (!last) {
+        last = {playbackRate: NaN, muted: null, volume: NaN};
+        this._audioLastApplied.set(slot, last);
+      }
+      if (!Number.isFinite(last.playbackRate) || Math.abs(last.playbackRate - rate) >= AUDIO_VALUE_EPSILON) {
+        audio.playbackRate = rate;
+        last.playbackRate = rate;
+      }
+      const audible = meta ? meta.audible : true;
+      const trackGain = meta ? this._computeCachedTrackGain(meta, outputTimeSec) : 1;
       if (chain?.gainNode?.gain) {
         const scale = hasPreFaderBus ? 1 : (this._muted ? 0 : Math.max(0, this._volume));
-        audio.muted = false;
-        audio.volume = 1;
+        if (last.muted !== false) {
+          audio.muted = false;
+          last.muted = false;
+        }
+        if (!Number.isFinite(last.volume) || Math.abs(last.volume - 1) >= AUDIO_VALUE_EPSILON) {
+          audio.volume = 1;
+          last.volume = 1;
+        }
         if (track && (reschedule || !this._playing)) {
           this._scheduleTrackGainAutomation(chain.gainNode, track, tracksList, outputTimeSec, scale);
-        } else if (!track) {
+        } else if (!track || typeof chain.gainNode.gain.linearRampToValueAtTime !== 'function') {
           this._setGainValue(chain.gainNode, Math.max(0, scale * trackGain), {cancelScheduled: reschedule});
         }
       } else {
-        audio.muted = this._muted || !audible;
-        audio.volume = clamp(this._volume * trackGain, 0, 1);
+        const targetMuted = this._muted || !audible;
+        const targetVolume = clamp(this._volume * trackGain, 0, 1);
+        if (last.muted !== targetMuted) {
+          audio.muted = targetMuted;
+          last.muted = targetMuted;
+        }
+        if (
+          !Number.isFinite(last.volume)
+          || (targetVolume === 0) !== (last.volume === 0)
+          || Math.abs(last.volume - targetVolume) >= AUDIO_VALUE_EPSILON
+        ) {
+          audio.volume = targetVolume;
+          last.volume = targetVolume;
+        }
       }
     }
+    this._audioMixDirty = false;
   }
 
   _segRate(seg) {
@@ -2298,16 +2528,20 @@ export class SequencePlayer {
   }
 
   _syncAudioElements() {
-    const desired = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
-    const desiredBySlot = new Map(desired.map((t) => [t.slot, t]));
+    this._rebuildAudioTrackCache();
+    const desired = this._cachedAudioTracks;
+    const desiredBySlot = this._cachedAudioTracksBySlot;
 
     for (const [slot, el] of [...this._audioElements.entries()]) {
-      const next = desiredBySlot.get(slot);
+      const next = desiredBySlot.get(slot)?.track;
       if (!next) {
         this._disconnectAudioChain(slot);
         releaseMediaElement(el);
         el.remove?.();
         this._audioElements.delete(slot);
+        this._audioLastApplied.delete(slot);
+        this._masterWindowHints.delete(slot);
+        this._syncWindowHints.delete(slot);
       } else if (el.getAttribute('src') !== next.url) {
         el.pause?.();
         setMediaSrc(el, next.url);
@@ -2375,13 +2609,13 @@ export class SequencePlayer {
 
   _masterAudioOutputTime() {
     if (!this._playing || !this._audioElements.size) return null;
-    const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
+    const tracksList = this._cachedAudioTracks;
     const t = this._outputTime;
     for (const track of tracksList) {
       const audio = this._audioElements.get(track.slot);
       if (!audio || audio.paused !== false || audio.seeking || audio.ended) continue;
       if ((audio.readyState ?? 0) < 2) continue;
-      const win = track.windows.find((w) => t >= w.outputStartSec - 0.05 && t < w.outputEndSec + 0.15);
+      const win = findAudioWindow(track.windows, t, 0.05, 0.15, this._masterWindowHints, track.slot);
       if (!win) continue;
       const audioOut = win.outputStartSec + ((Number(audio.currentTime) || 0) - win.sourceStartSec);
       if (Number.isFinite(audioOut) && Math.abs(audioOut - t) <= AUDIO_HARD_DRIFT_SEC) return audioOut;
@@ -2392,15 +2626,18 @@ export class SequencePlayer {
   _syncAudio(force = false, {bypassThrottle = false} = {}) {
     if (!this._audioElements.size) return;
     const t = this._outputTime;
-    this._applyAudioMixAt(t, {reschedule: force || !this._playing});
+    const reschedule = force || !this._playing;
+    if (reschedule || this._audioMixDirty || this._hasActiveAudioFades) {
+      this._applyAudioMixAt(t, {reschedule: reschedule || this._audioMixDirty});
+    }
     const now = performance.now();
     if (!force && !bypassThrottle && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
     this._lastAudioSyncMs = now;
-    const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
+    const tracksList = this._cachedAudioTracks;
     for (const track of tracksList) {
       const audio = this._audioElements.get(track.slot);
       if (!audio) continue;
-      const win = track.windows.find((w) => t >= w.outputStartSec - 0.005 && t < w.outputEndSec - 0.005);
+      const win = findAudioWindow(track.windows, t, 0.005, -0.005, this._syncWindowHints, track.slot);
       if (win && this._playing) {
         const expected = Math.max(0, win.sourceStartSec + Math.max(0, t - win.outputStartSec));
         const cur = Number(audio.currentTime) || 0;
@@ -2431,13 +2668,18 @@ export class SequencePlayer {
 
   _findSegmentIndex(outputSec) {
     const segments = this.playlist?.segments ?? [];
-    if (!segments.length) return -1;
+    const len = segments.length;
+    if (!len) return -1;
     const clamped = clamp(outputSec, 0, this.duration);
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
-      if (clamped >= seg.outputStartSec && clamped < seg.outputEndSec) return i;
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (clamped < segments[mid].outputEndSec) hi = mid;
+      else lo = mid + 1;
     }
-    return segments.length - 1;
+    if (lo < len && clamped >= segments[lo].outputStartSec) return lo;
+    return len - 1;
   }
 
   _nextPreloadIndex() {
@@ -2763,7 +3005,9 @@ export class SequencePlayer {
     if (this._destroyed) return Promise.resolve();
     const segments = this.playlist?.segments ?? [];
     if (!segments.length) return Promise.resolve();
+    const wasWebAudioArmed = this._webAudioArmed;
     this._webAudioArmed = true;
+    if (!wasWebAudioArmed) this._invalidateAudioMixCache();
     const ctx = this._ensureAudioContext();
     if ((this.playlist?.audioTracks?.length ?? 0) > 0 && this._audioElements.size === 0) {
       this._syncAudioElements();
@@ -3208,6 +3452,9 @@ export class SequencePlayer {
       audio.remove?.();
     }
     this._audioElements.clear();
+    this._masterWindowHints.clear();
+    this._syncWindowHints.clear();
+    this._invalidateAudioMixCache();
     this._emitSilentAudioLevel();
     this._syncControls();
     if (wasPlaying) this.onPlayStateChange?.(false);

@@ -1,8 +1,8 @@
 // Zero-GPU AI Rough-Cut Pacing Analyzer, Dead-Air / Frozen-Seam Trim Advisor & 1-Click Undoable Tighten Engine.
 // Pure rules aligned 1:1 with `h3_continuity/pacing_rough_cut.py`; zero top-level DOM side effects.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
+import * as model from './h3c_timeline_model.mjs?v=5650d7e769b3';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 
 export const STYLE_ID = 'h3c-rough-cut-advisor-style';

@@ -1149,30 +1149,63 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             return g
 
         with mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}):
-            # Pure multi-window cut_memory clip with on_context_windows='auto' passes through and ignores unused widgets.
-            h_multi_a = self._hash_node(graph(strength=0.7, mode="full"), "prot", {"tl": (None, None, None, [cut_multi])})
+            # Pure multi-window cut_memory clip with strength=0.0 and on_context_windows='auto' passes through & ignores unused widgets.
+            h_multi_a = self._hash_node(graph(strength=0.0, mode="full"), "prot", {"tl": (None, None, None, [cut_multi])})
             h_multi_b = self._hash_node(
-                graph(strength=0.2, mode="photometric"), "prot", {"tl": (None, None, None, [cut_multi])}
+                graph(strength=0.0, mode="photometric"), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertEqual(h_multi_a, h_multi_b)
 
             # Changing active upstream ContextWindows settings changes the hash.
             h_multi_cw_changed = self._hash_node(
-                graph(context_length=141), "prot", {"tl": (None, None, None, [cut_multi])}
+                graph(strength=0.0, context_length=141), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertNotEqual(h_multi_a, h_multi_cw_changed)
 
             # Works through intermediate model nodes and when H3C_ContextWindows has no segment linked.
             h_indirect = self._hash_node(
-                graph(indirect_shift=True), "prot", {"tl": (None, None, None, [cut_multi])}
+                graph(strength=0.0, indirect_shift=True), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertIsInstance(h_indirect, str)
             h_unlinked_cw = self._hash_node(
-                graph(cw_segment=False), "prot", {"tl": (None, None, None, [cut_multi])}
+                graph(strength=0.0, cw_segment=False), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertIsInstance(h_unlinked_cw, str)
 
-            # Multi-window clips WITH carried/ending/spatial-mask work require windowed protection -> Uncacheable.
+            # Multi-window cut_memory clip with strength > 0 requires windowed protection -> Uncacheable without cache_descriptor.
+            with self.assertRaises(disk_cache.Uncacheable):
+                self._hash_node(graph(strength=0.7, mode="full"), "prot", {"tl": (None, None, None, [cut_multi])})
+
+            # Direct helper checks for segment_has_windowed_protection_work and protection_skips_for_context_windows.
+            self.assertTrue(continuity_resolution.segment_has_windowed_protection_work(cut_multi, strength=0.7))
+            self.assertFalse(continuity_resolution.segment_has_windowed_protection_work(cut_multi, strength=0.0))
+            self.assertFalse(continuity_resolution.segment_has_windowed_protection_work(cut_multi))
+            self.assertFalse(
+                continuity_resolution.protection_skips_for_context_windows(
+                    {"on_context_windows": "auto", "strength": 0.7},
+                    209,
+                    (124, 39),
+                    has_windowed_work=False,
+                )
+            )
+            self.assertFalse(
+                continuity_resolution.protection_skips_for_context_windows(
+                    {"on_context_windows": "auto", "strength": -0.5},
+                    209,
+                    (124, 39),
+                    has_windowed_work=False,
+                )
+            )
+            self.assertTrue(
+                continuity_resolution.protection_skips_for_context_windows(
+                    {"on_context_windows": "auto", "strength": 0.0},
+                    209,
+                    (124, 39),
+                    has_windowed_work=False,
+                )
+            )
+
+            # Multi-window clips WITH carried/ending/spatial-mask work require windowed protection even at strength=0.0.
             for windowed_seg in (
                 types.SimpleNamespace(carried_video="v", frames=209),
                 types.SimpleNamespace(
@@ -1197,37 +1230,37 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 ),
             ):
                 with self.assertRaises(disk_cache.Uncacheable):
-                    self._hash_node(graph(), "prot", {"tl": (None, None, None, [windowed_seg])})
+                    self._hash_node(graph(strength=0.0), "prot", {"tl": (None, None, None, [windowed_seg])})
 
             # Native MiniMaxH3ContextWindows stops upstream traversal cleanly -> Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(native_cw_after=True), "prot", {"tl": (None, None, None, [cut_multi])})
+                self._hash_node(graph(strength=0.0, native_cw_after=True), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # Single-window cut_memory clips remain Uncacheable (both with and without segment on H3C_ContextWindows).
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(cw_segment=True), "prot", {"tl": (None, None, None, [cut_single])})
+                self._hash_node(graph(strength=0.0, cw_segment=True), "prot", {"tl": (None, None, None, [cut_single])})
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(cw_segment=False), "prot", {"tl": (None, None, None, [cut_single])})
+                self._hash_node(graph(strength=0.0, cw_segment=False), "prot", {"tl": (None, None, None, [cut_single])})
 
             # Multi-window clip where H3C_ContextWindows skips via min_frames remains Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(min_frames=250), "prot", {"tl": (None, None, None, [cut_multi])})
+                self._hash_node(graph(strength=0.0, min_frames=250), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # on_context_windows='error' remains Uncacheable even on multi-window clips.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(on_context_windows="error"), "prot", {"tl": (None, None, None, [cut_multi])})
+                self._hash_node(graph(strength=0.0, on_context_windows="error"), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # No upstream H3C_ContextWindows remains Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(include_cw=False), "prot", {"tl": (None, None, None, [cut_multi])})
+                self._hash_node(graph(strength=0.0, include_cw=False), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # Unavailable linked on_context_windows or upstream context_length remains Uncacheable.
-            g_dyn_policy = graph(on_context_windows=["dyn", 0])
+            g_dyn_policy = graph(strength=0.0, on_context_windows=["dyn", 0])
             g_dyn_policy["dyn"] = {"class_type": "StringLiteral", "inputs": {"value": "auto"}}
             with self.assertRaises(disk_cache.Uncacheable):
                 self._hash_node(g_dyn_policy, "prot", {"tl": (None, None, None, [cut_multi])})
 
-            g_dyn_cw = graph(context_length=["dyn_len", 0])
+            g_dyn_cw = graph(strength=0.0, context_length=["dyn_len", 0])
             g_dyn_cw["dyn_len"] = {"class_type": "IntLiteral", "inputs": {"value": 124}}
             with self.assertRaises(disk_cache.Uncacheable):
                 self._hash_node(g_dyn_cw, "prot", {"tl": (None, None, None, [cut_multi])})
@@ -1397,14 +1430,19 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotEqual(k_cont_multi_off, k_cont_multi_tail_active)
 
-            # 5. Pure multi-window cut_memory clip (no carried/ending/spatial-mask work):
-            # ContextWindows active -> ContinuityProtection auto-passes through and ignores unused widgets.
-            k_cut_multi = describe(base_prompt, cut_multi)
-            k_cut_multi_prot_unused = describe(
-                build_prompt(overrides={"H3C_ContinuityProtection": {"strength": 0.25, "mode": "contrast_only"}}),
+            # 5. Multi-window cut_memory clip: active windowed protection when strength > 0 (-> Uncacheable without
+            # cache_descriptor); when strength=0.0, auto-passes through and ignores unused widgets.
+            with self.assertRaises(disk_cache.Uncacheable):
+                describe(base_prompt, cut_multi)
+            k_cut_multi_zero = describe(
+                build_prompt(overrides={"H3C_ContinuityProtection": {"strength": 0.0, "mode": "full"}}),
                 cut_multi,
             )
-            self.assertEqual(k_cut_multi, k_cut_multi_prot_unused)
+            k_cut_multi_zero_unused = describe(
+                build_prompt(overrides={"H3C_ContinuityProtection": {"strength": 0.0, "mode": "contrast_only"}}),
+                cut_multi,
+            )
+            self.assertEqual(k_cut_multi_zero, k_cut_multi_zero_unused)
 
     def test_file_stat_key_includes_ctime_and_ino_and_falls_back_on_oserror(self):
         p = self._write_file("stat_key/lora.safetensors", b"same-size-v1")
