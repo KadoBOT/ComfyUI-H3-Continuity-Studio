@@ -263,10 +263,14 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             "ps-pf11-bf16base",
             "ps-s1-base",
             "ps-s1-noguide",
+            "noguide",
         )
         dataset_src = (REPO_ROOT / "tools" / "training" / "dataset.py").read_text(encoding="utf-8")
         for token in forbidden:
             self.assertNotIn(token, dataset_src, f"Hardcoded sequence {token!r} found in tools/training/dataset.py")
+        evaluate_src = (REPO_ROOT / "tools" / "training" / "evaluate.py").read_text(encoding="utf-8")
+        for token in forbidden:
+            self.assertNotIn(token, evaluate_src, f"Hardcoded sequence {token!r} found in tools/training/evaluate.py")
         self.assertFalse(hasattr(train_ds, "DEFAULT_SEQUENCES"))
         self.assertFalse(hasattr(train_ds, "DEFAULT_HELD_OUT_SEQUENCES"))
 
@@ -3741,7 +3745,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "seam_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal.assert_called_once_with(path=custom_cal)
+                spy_cal.assert_called_once_with(path=custom_cal, use_cache=False)
 
             # 3) Verify train_dit_lora calls load_vae_roundtrip_calibrator(path=custom_cal)
             class _TinyAttn(torch.nn.Module):
@@ -3814,7 +3818,196 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "dit_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal_dit.assert_called_once_with(path=custom_cal)
+                spy_cal_dit.assert_called_once_with(path=custom_cal, use_cache=False)
+
+    def test_training_loops_use_isolated_frozen_projector_without_mutating_cpu_cache(self) -> None:
+        from h3_continuity import learned_continuity as lc
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # Pre-populate the shared CPU calibrator singleton cache.
+        cached_proj, cached_cal = lc.load_vae_roundtrip_calibrator()
+        self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[1], cached_cal)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 1) Direct helper check: moving isolated projector to a non-CPU device ('meta')
+        #    must leave _CACHED_CALIBRATOR_PAIR strictly on CPU and freeze all parameters.
+        meta_proj = train_mod._load_frozen_projector(None, torch.device("meta"))
+        self.assertIsNot(meta_proj, cached_proj)
+        self.assertFalse(meta_proj.training)
+        meta_params = list(meta_proj.parameters())
+        self.assertGreater(len(meta_params), 0)
+        for p in meta_params:
+            self.assertEqual(p.device, torch.device("meta"))
+            self.assertFalse(p.requires_grad)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 2) Verify train_seam_adapter(calibrator_path=None) uses an isolated frozen projector,
+        #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
+            base_seam = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            fast_seam = train_cfg.TrainingRecipe(
+                schema_version=base_seam.schema_version,
+                name=base_seam.name,
+                description=base_seam.description,
+                kind=base_seam.kind,
+                artifact=dict(base_seam.artifact),
+                base_checkpoints=dict(base_seam.base_checkpoints),
+                dataset=dict(base_seam.dataset),
+                runtime=dict(base_seam.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={"steps": 2, "batch_size": 1},
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan_seam = train_cfg.resolve_runtime_plan(fast_seam, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_seam_projectors: list[torch.nn.Module] = []
+            orig_helper = train_mod._load_frozen_projector
+
+            def _capture_seam_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_seam_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_seam_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                train_mod.train_seam_adapter(
+                    fast_seam,
+                    plan_seam,
+                    ds_path,
+                    Path(tmp) / "seam_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_seam_projectors), 1)
+            seam_proj = captured_seam_projectors[0]
+            self.assertIsNot(seam_proj, cached_proj)
+            self.assertFalse(seam_proj.training)
+            seam_proj_params = list(seam_proj.parameters())
+            self.assertGreater(len(seam_proj_params), 0)
+            for p in seam_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 3) Verify train_dit_lora(calibrator_path=None) uses an isolated frozen projector,
+            #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+            class _TinyAttn(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.qkv_proj = torch.nn.Linear(24, 24)
+                    self.out_proj = torch.nn.Linear(24, 24)
+
+            class _TinyBlock(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.attn = _TinyAttn()
+
+            class _TinyDiT(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.blocks = torch.nn.ModuleList([_TinyBlock()])
+                    self.grad_from_block = 0
+                    self.use_checkpointing = False
+
+                def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                    x = z_noisy.permute(0, 2, 3, 4, 1)
+                    x = self.blocks[0].attn.out_proj(self.blocks[0].attn.qkv_proj(x))
+                    return x.permute(0, 4, 1, 2, 3)
+
+            dit_recipe = train_cfg.TrainingRecipe(
+                schema_version=1,
+                name="tiny_lora_proj_freeze",
+                description="tiny test lora for projector freeze",
+                kind="dit_lora",
+                artifact={"filename": "tiny_lora_proj_freeze.safetensors", "storage": "external"},
+                base_checkpoints={"dit": "org/repo:dit.safetensors", "vae": "org/repo:vae.safetensors"},
+                dataset={},
+                runtime={"precision": "fp32"},
+                model={
+                    "lora_rank": 2,
+                    "lora_alpha": 2.0,
+                    "target_blocks": [0],
+                    "target_projections": ["qkv_proj", "out_proj"],
+                },
+                training={"steps": 2, "steps_16gb": 2, "ctx_tokens": [7], "photometric_loss_weight": 0.5},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 1, "max_eval_windows_16gb": 1},
+            )
+            plan_dit = train_cfg.resolve_runtime_plan(dit_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            ds_dit = Path(tmp) / "ds_dit.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "tr", "split": "train", "video": torch.randn(1, 24, 12, 12, 12)},
+                        {"seq": "te", "split": "test", "video": torch.randn(1, 24, 12, 12, 12)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_dit),
+            )
+            captured_dit_projectors: list[torch.nn.Module] = []
+
+            def _capture_dit_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_dit_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_dit_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/dit.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    return_value=_TinyDiT(),
+                ),
+            ):
+                train_mod.train_dit_lora(
+                    dit_recipe,
+                    plan_dit,
+                    ds_dit,
+                    Path(tmp) / "dit_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_dit_projectors), 1)
+            dit_proj = captured_dit_projectors[0]
+            self.assertIsNot(dit_proj, cached_proj)
+            self.assertFalse(dit_proj.training)
+            dit_proj_params = list(dit_proj.parameters())
+            self.assertGreater(len(dit_proj_params), 0)
+            for p in dit_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 4) Verify autograd still flows through frozen projector.project_srgb01 into upstream inputs
+            #    while projector parameters keep grad=None.
+            z_in = torch.randn(1, 24, 4, 4, 4, requires_grad=True)
+            rgb_out = dit_proj.project_srgb01(z_in, abs_offset=0, linear_only=True)
+            rgb_out.sum().backward()
+            self.assertIsNotNone(z_in.grad)
+            self.assertGreater(float(z_in.grad.abs().sum().item()), 0.0)
+            for p in dit_proj.parameters():
+                self.assertIsNone(p.grad)
 
     def test_evaluate_cli_cpu_default_and_optional_dataset_mode(self) -> None:
         from tools.training import h3_standalone_models
@@ -5543,11 +5736,199 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 },
                 str(fallback_pt),
             )
-            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            fb_latents, fb_pairs, fb_summary = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
             self.assertEqual(len(fb_latents), 1)
             self.assertEqual(len(fb_pairs), 1)
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
+            self.assertIs(fb_summary["used_train_clips_fallback"], False)
+            self.assertIs(fb_summary["used_train_pairs_fallback"], True)
+
+    def test_evaluate_seam_adapter_excludes_noguide_train_pairs_and_tracks_pair_fallback(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(123)
+        test_latents = [torch.randn(1, 24, 15, 4, 4)]
+        test_pair = {
+            "seq": "heldout_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        noguide_train_pair = {
+            "seq": "seq_noguide_train",
+            "split": "train",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+
+        # 1) When held-out test pairs exist, train pairs containing "noguide" must NOT be evaluated.
+        details_heldout: dict = {}
+        vae_heldout = _MockVideoVAE()
+        metrics_heldout = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_heldout,
+            test_latents,
+            [test_pair, noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_heldout,
+        )
+        self.assertEqual(details_heldout["real_pairs_evaluated"], 1)
+        self.assertIs(details_heldout["used_train_pair_fallback"], False)
+        # 1 clip * 3 decodes + 1 real pair * 2 decodes = 5 decode_01 calls
+        self.assertEqual(vae_heldout.decode_calls, 5)
+        self.assertIsNotNone(metrics_heldout["real_pairs_seam_pop_ratio_after"])
+
+        # 2) When only non-test pairs exist, fallback evaluates them and records used_train_pair_fallback=True.
+        details_fallback: dict = {}
+        vae_fallback = _MockVideoVAE()
+        metrics_fallback = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_fallback,
+            test_latents,
+            [noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_fallback,
+        )
+        self.assertEqual(details_fallback["real_pairs_evaluated"], 1)
+        self.assertIs(details_fallback["used_train_pair_fallback"], True)
+        self.assertIsNotNone(metrics_fallback["real_pairs_seam_pop_ratio_after"])
+
+        # 3) When cont_pairs is empty, real-pair metrics stay None and used_train_pair_fallback stays False.
+        details_empty: dict = {}
+        metrics_empty = train_eval.evaluate_seam_adapter(
+            adapter,
+            _MockVideoVAE(),
+            test_latents,
+            [],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_empty,
+        )
+        self.assertEqual(details_empty["real_pairs_evaluated"], 0)
+        self.assertIs(details_empty["used_train_pair_fallback"], False)
+        for real_key in (
+            "real_pairs_seam_pop_ratio_before",
+            "real_pairs_seam_pop_ratio_after",
+            "real_pairs_luma_step_u8_before",
+            "real_pairs_luma_step_u8_after",
+        ):
+            self.assertIsNone(metrics_empty[real_key])
+
+    def test_calibrator_and_seam_dataset_evaluators_report_used_train_split_fallback(self) -> None:
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        cpu_plan_cal = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        cpu_plan_seam = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+
+        torch.manual_seed(77)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Held-out bundle: both test_clips and lineage-verified test_pairs exist -> False for both
+            heldout_pt = tmp_dir / "heldout.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(heldout_pt),
+            )
+            cal_heldout = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, heldout_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_heldout = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, heldout_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_heldout["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_heldout["evaluation_config"]["used_train_split_fallback"], False)
+
+            # 2) Train-only fallback bundle: no test_clips or test_pairs -> True for both
+            train_only_pt = tmp_dir / "train_only.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(train_only_pt),
+            )
+            cal_train_only = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, train_only_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_train_only = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, train_only_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_train_only["evaluation_config"]["used_train_split_fallback"], True)
+            self.assertIs(seam_train_only["evaluation_config"]["used_train_split_fallback"], True)
+
+            # 3) Partial fallback bundle: test_clips exist, but test_pairs has no lineage-verified entries
+            #    while train_pairs does -> False for calibrator (clips only), True for seam adapter.
+            pair_fallback_pt = tmp_dir / "pair_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(pair_fallback_pt),
+            )
+            cal_pair_fb = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, pair_fallback_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_pair_fb = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, pair_fallback_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_pair_fb["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_pair_fb["evaluation_config"]["used_train_split_fallback"], True)
 
     def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
         from safetensors import safe_open
