@@ -299,6 +299,23 @@ CREATE TABLE IF NOT EXISTS prompt_presets (
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_presets_updated ON prompt_presets(updated DESC, title ASC);
 
+CREATE TABLE IF NOT EXISTS cast_assets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'character',
+    description TEXT NOT NULL DEFAULT '',
+    voice TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    pictures_json TEXT NOT NULL DEFAULT '[]',
+    voice_clip_json TEXT,
+    source_project_id TEXT NOT NULL DEFAULT '',
+    source_entity_id TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cast_assets_updated ON cast_assets(updated DESC, name ASC);
+CREATE INDEX IF NOT EXISTS idx_cast_assets_kind ON cast_assets(kind, updated DESC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     project_key UNINDEXED,
     title,
@@ -1895,6 +1912,194 @@ def prompt_preset_upsert(
 def prompt_preset_delete(preset_id: str, *, path: str | None = None) -> bool:
     with transaction(path) as db:
         cursor = db.execute("DELETE FROM prompt_presets WHERE id = ?", (preset_id,))
+        return cursor.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Workspace Cast assets (characters, places, props + shared media metadata)
+# ---------------------------------------------------------------------------
+
+def _cast_asset_row(row: sqlite3.Row) -> dict[str, Any]:
+    tags_raw = json.loads(row["tags_json"] or "[]")
+    pictures_raw = json.loads(row["pictures_json"] or "[]")
+    voice_clip_raw = json.loads(row["voice_clip_json"]) if row["voice_clip_json"] else None
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "kind": row["kind"],
+        "description": row["description"],
+        "voice": row["voice"],
+        "tags": tags_raw if isinstance(tags_raw, list) else [],
+        "pictures": pictures_raw if isinstance(pictures_raw, list) else [],
+        "voice_clip": voice_clip_raw if isinstance(voice_clip_raw, dict) else None,
+        "source_project_id": row["source_project_id"] or "",
+        "source_entity_id": row["source_entity_id"] or "",
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def cast_asset_list(*, path: str | None = None) -> list[dict[str, Any]]:
+    with connect(path) as db:
+        rows = db.execute(
+            """
+            SELECT id, name, kind, description, voice, tags_json, pictures_json,
+                   voice_clip_json, source_project_id, source_entity_id, created, updated
+            FROM cast_assets
+            ORDER BY updated DESC, name ASC, id ASC
+            """
+        ).fetchall()
+        return [_cast_asset_row(row) for row in rows]
+
+
+def cast_asset_get(asset_id: str, *, path: str | None = None) -> dict[str, Any] | None:
+    with connect(path) as db:
+        row = db.execute(
+            """
+            SELECT id, name, kind, description, voice, tags_json, pictures_json,
+                   voice_clip_json, source_project_id, source_entity_id, created, updated
+            FROM cast_assets
+            WHERE id = ?
+            """,
+            (asset_id,),
+        ).fetchone()
+        return _cast_asset_row(row) if row is not None else None
+
+
+def cast_asset_insert(
+    asset_id: str,
+    *,
+    name: str,
+    kind: str,
+    description: str,
+    voice: str,
+    tags: list[str],
+    pictures: list[dict[str, Any]],
+    voice_clip: dict[str, Any] | None,
+    source_project_id: str = "",
+    source_entity_id: str = "",
+    created: float | None = None,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ts_updated = float(now if updated is None else updated)
+    ts_created = float(ts_updated if created is None else created)
+    tags_json = _encode_json(tags)
+    pictures_json = _encode_json(pictures)
+    voice_clip_json = _encode_json(voice_clip) if voice_clip is not None else None
+    with transaction(path) as db:
+        try:
+            db.execute(
+                """
+                INSERT INTO cast_assets (
+                    id, name, kind, description, voice, tags_json, pictures_json,
+                    voice_clip_json, source_project_id, source_entity_id, created, updated
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    asset_id,
+                    name,
+                    kind,
+                    description,
+                    voice,
+                    tags_json,
+                    pictures_json,
+                    voice_clip_json,
+                    source_project_id or "",
+                    source_entity_id or "",
+                    ts_created,
+                    ts_updated,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise FileExistsError(f"Cast asset already exists: {asset_id}") from exc
+    return {
+        "id": asset_id,
+        "name": name,
+        "kind": kind,
+        "description": description,
+        "voice": voice,
+        "tags": json.loads(tags_json),
+        "pictures": json.loads(pictures_json),
+        "voice_clip": json.loads(voice_clip_json) if voice_clip_json else None,
+        "source_project_id": source_project_id or "",
+        "source_entity_id": source_entity_id or "",
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def cast_asset_update(
+    asset_id: str,
+    updater,
+    *,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    ts_updated = float(time.time() if updated is None else updated)
+    with transaction(path) as db:
+        row = db.execute(
+            """
+            SELECT id, name, kind, description, voice, tags_json, pictures_json,
+                   voice_clip_json, source_project_id, source_entity_id, created, updated
+            FROM cast_assets
+            WHERE id = ?
+            """,
+            (asset_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Cast asset not found: {asset_id}")
+        existing = _cast_asset_row(row)
+        merged = updater(existing)
+        name = merged["name"]
+        kind = merged["kind"]
+        description = merged["description"]
+        voice = merged["voice"]
+        tags_json = _encode_json(merged["tags"])
+        pictures_json = _encode_json(merged["pictures"])
+        voice_clip_val = merged.get("voice_clip")
+        voice_clip_json = _encode_json(voice_clip_val) if voice_clip_val is not None else None
+        ts_created = float(existing["created"])
+        db.execute(
+            """
+            UPDATE cast_assets
+            SET name = ?, kind = ?, description = ?, voice = ?, tags_json = ?,
+                pictures_json = ?, voice_clip_json = ?, updated = ?
+            WHERE id = ?
+            """,
+            (
+                name,
+                kind,
+                description,
+                voice,
+                tags_json,
+                pictures_json,
+                voice_clip_json,
+                ts_updated,
+                asset_id,
+            ),
+        )
+    return {
+        "id": asset_id,
+        "name": name,
+        "kind": kind,
+        "description": description,
+        "voice": voice,
+        "tags": json.loads(tags_json),
+        "pictures": json.loads(pictures_json),
+        "voice_clip": json.loads(voice_clip_json) if voice_clip_json else None,
+        "source_project_id": existing["source_project_id"],
+        "source_entity_id": existing["source_entity_id"],
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def cast_asset_delete(asset_id: str, *, path: str | None = None) -> bool:
+    with transaction(path) as db:
+        cursor = db.execute("DELETE FROM cast_assets WHERE id = ?", (asset_id,))
         return cursor.rowcount > 0
 
 

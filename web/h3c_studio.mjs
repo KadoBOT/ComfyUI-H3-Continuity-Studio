@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e6198f96ea1a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=7646d5e51904';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -3508,6 +3508,14 @@ export class Studio {
         },
         canOpen: () => true,
         supportsDeleteMediaOption: () => true,
+        importCastAsset: async (asset) => {
+          const castPage = this.host?.editor?.castPage ?? this.editor?.castPage ?? null;
+          if (!castPage || typeof castPage.importSelectedAssets !== 'function') {
+            throw new Error('Open a project timeline to import Cast assets.');
+          }
+          const ok = await castPage.importSelectedAssets([asset.id]);
+          if (!ok) throw new Error(castPage.note || 'Could not import Cast asset.');
+        },
         openProject: async (proj) => {
           await this.host?.switchProject?.(proj.id);
           if (this.host && typeof proj?.folder === 'string' && proj.folder.trim()) {
