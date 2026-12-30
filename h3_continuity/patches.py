@@ -1213,6 +1213,7 @@ def check_flatten_eligibility(
         trim_in,
         active,
         freeze=freeze,
+        retimed=stacks._is_retimed(timeline, box_index),
         switch=stacks._switch(timeline, box_index, None),
         clip_id=timeline.boxes[box_index].id,
         require_base_latents=bool(folder),
@@ -1264,25 +1265,7 @@ def _check_flatten_eligibility_core(
     has_audio_override = not audio_override_missing and (audio_entry is not base_entry or audio_dir != base_dir)
     is_imported = rules.is_imported(timeline, box_index) or bool(base_entry and base_entry.get("imported"))
 
-    box_id = timeline.boxes[box_index].id
-    if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
-        return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
-
-    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
-    if freeze is not None:
-        return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
-
-    if stacks._is_retimed(timeline, box_index):
-        return FlattenEligibility("gpu", "Retimed or reversed clip requires GPU VAE flatten.", True)
-
-    context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
     active_base_created = base_entry.get("created") if base_entry else source_take
-    rendered = rules.played_frames(timeline, box_index)
-    if base_entry is not None and _is_int(base_entry.get("frames")):
-        saved_total_l = int(base_entry["frames"])
-    else:
-        saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
-
     box_patches = timeline.patches[box_index] if box_index < len(getattr(timeline, "patches", [])) else []
     active = []
     unrendered = []
@@ -1313,6 +1296,24 @@ def _check_flatten_eligibility_core(
             True,
             blocked=True,
         )
+
+    box_id = timeline.boxes[box_index].id
+    if box_id in getattr(timeline, "layers", {}) and timeline.layers[box_id]:
+        return FlattenEligibility("gpu", "Clip has legacy video layers; requires GPU VAE flatten.", True)
+
+    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
+    if freeze is not None:
+        return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
+
+    if stacks._is_retimed(timeline, box_index):
+        return FlattenEligibility("gpu", "Retimed or reversed clip requires GPU VAE flatten.", True)
+
+    context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
+    rendered = rules.played_frames(timeline, box_index)
+    if base_entry is not None and _is_int(base_entry.get("frames")):
+        saved_total_l = int(base_entry["frames"])
+    else:
+        saved_total_l = context_frames + rendered + rules.dropped_frames(timeline, box_index)
 
     if any(
         stacks.normalize_audio_mode(p.get("audio_mode")) in ("mute", "duck") or p.get("gain_db") is not None
