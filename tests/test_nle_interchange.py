@@ -2606,5 +2606,389 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             self.assertNotIn("role", aud_clip.attrib)
 
 
+class RetimedFCPXMLAndEDLTests(unittest.TestCase):
+    @staticmethod
+    def _tc_to_frames(tc: str, fps: int = 24) -> int:
+        hh, mm, ss, ff = (int(p) for p in tc.split(":"))
+        return ((hh * 3600) + (mm * 60) + ss) * fps + ff
+
+    @staticmethod
+    def _make_two_clip_fixture(
+        tmp: Path,
+        *,
+        frames=(48, 60),
+        trim_in=(0, 0),
+        trim_out=(None, None),
+        speed=(1.0, 1.0),
+        reverse=(False, False),
+        cut_transitions=None,
+    ):
+        f1 = _touch_media(tmp, "ret_a.mp4")
+        f2 = _touch_media(tmp, "ret_b.mp4")
+        parsed = types.SimpleNamespace(
+            boxes=[
+                types.SimpleNamespace(id="a", frames=frames[0], name="Clip A"),
+                types.SimpleNamespace(id="b", frames=frames[1], name="Clip B"),
+            ],
+            tracks=None,
+            placements={},
+            all_bridges=[],
+            bridges=[],
+            overlap_switches=[],
+            cut_transitions=cut_transitions or [],
+            trim_in=list(trim_in),
+            trim_out=list(trim_out),
+            speed=list(speed),
+            reverse=list(reverse),
+            audio_clips=[],
+        )
+        manifest = {
+            "segments": [
+                {
+                    "timeline": {"box": "a"},
+                    "frames": frames[0],
+                    "video": {"file": f1, "fps": 24, "width": 1280, "height": 720},
+                    "audio_sample_rate": 48000,
+                },
+                {
+                    "timeline": {"box": "b"},
+                    "frames": frames[1],
+                    "video": {"file": f2, "fps": 24, "width": 1280, "height": 720},
+                    "audio_sample_rate": 48000,
+                },
+            ],
+            "bridges": [],
+        }
+        return parsed, manifest
+
+    def test_fcpxml_retimed_2x_j_cut_scales_audio_offsets_to_source_frames(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Clip B: 60 source frames, trim_in=12 -> source_duration=48, @ 2.0x -> duration=24.
+            # J-cut -6f shifts audioStart by -12 source frames (12 -> 0) and spans 60 source frames.
+            parsed, manifest = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 60),
+                trim_in=(0, 12),
+                trim_out=(48, 60),
+                speed=(1.0, 2.0),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": -6, "audio_crossfade": 4}],
+            )
+            xml_text, _ = nle_interchange.build_fcpxml(str(tmp), "retime_2x_jcut", parsed, manifest)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            clips = root.findall(".//spine/asset-clip")
+            self.assertEqual(len(clips), 2)
+            cb = clips[1]
+            self.assertEqual(cb.attrib["start"], "1200/2400s")
+            self.assertEqual(cb.attrib["duration"], "2400/2400s")
+            self.assertEqual(cb.attrib["audioStart"], "0s")
+            self.assertEqual(cb.attrib["audioDuration"], "6000/2400s")
+            tm = cb.find("timeMap")
+            self.assertIsNotNone(tm)
+            pts = tm.findall("timept")
+            self.assertEqual((pts[0].attrib["time"], pts[0].attrib["value"]), ("0s", "1200/2400s"))
+            self.assertEqual((pts[1].attrib["time"], pts[1].attrib["value"]), ("2400/2400s", "6000/2400s"))
+
+    def test_fcpxml_retimed_half_speed_l_cut_scales_and_clamps_to_source_frames(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Case 1: Clip A @ 0.5x with tail handle (source_frames=60, trim_out=48 -> 12f handle)
+            # +8f L-cut extends source audio by +4f -> audioDuration=52f.
+            parsed, manifest = self._make_two_clip_fixture(
+                tmp,
+                frames=(60, 48),
+                trim_in=(0, 0),
+                trim_out=(48, 48),
+                speed=(0.5, 1.0),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": 8}],
+            )
+            xml_text, _ = nle_interchange.build_fcpxml(str(tmp), "retime_half_lcut", parsed, manifest)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            ca = root.findall(".//spine/asset-clip")[0]
+            self.assertEqual(ca.attrib["duration"], "9600/2400s")
+            self.assertEqual(ca.attrib["audioStart"], "0s")
+            self.assertEqual(ca.attrib["audioDuration"], "5200/2400s")
+
+            # Case 2: Clip A @ 0.5x without tail handle (source_frames=48, trim_out=48) -> clamped to 48f.
+            parsed_clamped, manifest_clamped = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 48),
+                trim_in=(0, 0),
+                trim_out=(48, 48),
+                speed=(0.5, 1.0),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": 8}],
+            )
+            xml_clamped, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retime_half_lcut_clamped", parsed_clamped, manifest_clamped
+            )
+            root_clamped = ET.fromstring(xml_clamped.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            ca_clamped = root_clamped.findall(".//spine/asset-clip")[0]
+            self.assertEqual(ca_clamped.attrib["audioStart"], "0s")
+            self.assertEqual(ca_clamped.attrib["audioDuration"], "4800/2400s")
+
+    def test_fcpxml_reversed_jl_splits_invert_boundaries_clamp_and_mute_on_eclipse(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Clip A: reversed 1.0x, source_frames=72, [12, 60) (src_dur=48); L-cut +8f extends tail into [4, 60) -> 56f.
+            # Clip B: reversed 2.0x, source_frames=72, [12, 60) (src_dur=48, dur=24); J-cut -4f extends head into [12, 68) -> 56f.
+            parsed_l, manifest_l = self._make_two_clip_fixture(
+                tmp,
+                frames=(72, 72),
+                trim_in=(12, 12),
+                trim_out=(60, 60),
+                speed=(1.0, 2.0),
+                reverse=(True, True),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": 8}],
+            )
+            xml_l, _ = nle_interchange.build_fcpxml(str(tmp), "rev_lcut", parsed_l, manifest_l)
+            root_l = ET.fromstring(xml_l.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            ca_l, cb_l = root_l.findall(".//spine/asset-clip")
+            # Clip A (reversed 1.0x, ao_out=+8): lower boundary 12 - 8 = 4, upper = 60 -> dur 56
+            self.assertEqual(ca_l.attrib["audioStart"], "400/2400s")
+            self.assertEqual(ca_l.attrib["audioDuration"], "5600/2400s")
+            # Clip B (reversed 2.0x, ao_in=+8 -> +16 src): lower = 12, upper = 60 - 16 = 44 -> dur 32
+            self.assertEqual(cb_l.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(cb_l.attrib["audioDuration"], "3200/2400s")
+
+            # J-cut -4f on reversed 2.0x Clip B (ao_in=-4 -> -8 src): upper = 60 - (-8) = 68, lower = 12 -> dur 56
+            parsed_j, manifest_j = self._make_two_clip_fixture(
+                tmp,
+                frames=(72, 72),
+                trim_in=(12, 12),
+                trim_out=(60, 60),
+                speed=(1.0, 2.0),
+                reverse=(True, True),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": -4}],
+            )
+            xml_j, _ = nle_interchange.build_fcpxml(str(tmp), "rev_jcut", parsed_j, manifest_j)
+            root_j = ET.fromstring(xml_j.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            ca_j, cb_j = root_j.findall(".//spine/asset-clip")
+            # Clip A (reversed 1.0x, ao_out=-4): lower = 12 - (-4) = 16, upper = 60 -> dur 44
+            self.assertEqual(ca_j.attrib["audioStart"], "1600/2400s")
+            self.assertEqual(ca_j.attrib["audioDuration"], "4400/2400s")
+            # Clip B (reversed 2.0x, ao_in=-4 -> -8 src): lower = 12, upper = 68 -> dur 56
+            self.assertEqual(cb_j.attrib["audioStart"], "1200/2400s")
+            self.assertEqual(cb_j.attrib["audioDuration"], "5600/2400s")
+
+            # Eclipse case: reversed 2.0x Clip B (src_dur=48, dur=24) with L-cut +24f (+48 src) collapses audio span to 0
+            parsed_ec, manifest_ec = self._make_two_clip_fixture(
+                tmp,
+                frames=(72, 72),
+                trim_in=(12, 12),
+                trim_out=(60, 60),
+                speed=(1.0, 2.0),
+                reverse=(False, True),
+                cut_transitions=[{"before": "b", "type": "cut", "frames": 0, "audio_offset": 24, "audio_crossfade": 4}],
+            )
+            xml_ec, _ = nle_interchange.build_fcpxml(str(tmp), "rev_eclipse", parsed_ec, manifest_ec)
+            root_ec = ET.fromstring(xml_ec.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            cb_ec = root_ec.findall(".//spine/asset-clip")[1]
+            self.assertNotIn("audioStart", cb_ec.attrib)
+            self.assertNotIn("audioDuration", cb_ec.attrib)
+            vol = cb_ec.find("adjust-volume")
+            self.assertIsNotNone(vol)
+            self.assertEqual(vol.attrib["amount"], "-96dB")
+            # FCPXML 1.11 DTD order: <note> before <timeMap> before <adjust-volume>
+            tags = [ch.tag for ch in list(cb_ec)]
+            self.assertLess(tags.index("note"), tags.index("timeMap"))
+            self.assertLess(tags.index("timeMap"), tags.index("adjust-volume"))
+
+    def test_edl_retimed_forward_dissolve_scales_handles_clamps_and_syncs_m2(self):
+        import re
+
+        event_re = re.compile(
+            r"^\d{3}\s+(\S+)\s+V\s+(C|D)\s+(?:(\d{3})\s+)?(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})$"
+        )
+        m2_re = re.compile(r"^M2\s+(\S+)\s+([+-]?\d+\.\d)\s+(\d{2}:\d{2}:\d{2}:\d{2})$")
+
+        def _parse_events(edl_text: str):
+            evs = []
+            m2s = []
+            for line in edl_text.splitlines():
+                s = line.strip()
+                m = event_re.match(s)
+                if m:
+                    reel, kind, d_dur, s_in, s_out, r_in, r_out = m.groups()
+                    evs.append((reel, kind, int(d_dur) if d_dur else 0, s_in, s_out, r_in, r_out))
+                    continue
+                mm = m2_re.match(s)
+                if mm:
+                    m2s.append(mm.groups())
+            return evs, m2s
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. 2.0x clip with 12f dissolve (left=6), trim_in=18, source_duration=48 -> d_src_in = 18 - 12 = 6, M2 matches 6.
+            parsed, manifest = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 66),
+                trim_in=(0, 18),
+                trim_out=(48, 66),
+                speed=(1.0, 2.0),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_text, stats = nle_interchange.build_edl(str(tmp), "edl_2x_dissolve", parsed, manifest)
+            evs, m2s = _parse_events(edl_text)
+            self.assertEqual(stats["transitions"], 1)
+            self.assertEqual(len(evs), 2)
+            reel_b, kind, d_dur, s_in, s_out, r_in, r_out = evs[1]
+            self.assertEqual(kind, "D")
+            self.assertEqual(d_dur, 12)
+            self.assertEqual(self._tc_to_frames(s_in), 6)   # 18 - 12
+            self.assertEqual(self._tc_to_frames(s_out), 66)  # 18 + 48
+            self.assertEqual(self._tc_to_frames(r_in), 42)   # 48 - 6
+            self.assertEqual(self._tc_to_frames(r_out), 72)  # 48 + 24
+            self.assertEqual(len(m2s), 1)
+            self.assertEqual(m2s[0][0], reel_b)
+            self.assertEqual(m2s[0][1], "048.0")
+            self.assertEqual(m2s[0][2], s_in)
+
+            # 2. 0.5x clip with 12f dissolve (left=6), trim_in=10 -> src_left=3, d_src_in=7, M2 matches 7.
+            parsed_half, manifest_half = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 58),
+                trim_in=(0, 10),
+                trim_out=(48, 58),
+                speed=(1.0, 0.5),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_half, _ = nle_interchange.build_edl(str(tmp), "edl_half_dissolve", parsed_half, manifest_half)
+            evs_h, m2s_h = _parse_events(edl_half)
+            _, kind_h, d_dur_h, s_in_h, s_out_h, r_in_h, _ = evs_h[1]
+            self.assertEqual((kind_h, d_dur_h), ("D", 12))
+            self.assertEqual(self._tc_to_frames(s_in_h), 7)   # 10 - 3
+            self.assertEqual(self._tc_to_frames(s_out_h), 58)  # 10 + 48
+            self.assertEqual(self._tc_to_frames(r_in_h), 42)   # 48 - 6
+            self.assertEqual(m2s_h[0][2], s_in_h)
+
+            # 3. Insufficient source head on 2.0x clip (trim_in=5, left=6):
+            # max_tl_from_src = floor(5 / 2.0) = 2 -> actual_left=2, src_left=4, d_src_in=1 >= 0, M2 matches 1.
+            parsed_clamp, manifest_clamp = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 53),
+                trim_in=(0, 5),
+                trim_out=(48, 53),
+                speed=(1.0, 2.0),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_clamp, _ = nle_interchange.build_edl(str(tmp), "edl_2x_clamp", parsed_clamp, manifest_clamp)
+            evs_c, m2s_c = _parse_events(edl_clamp)
+            _, kind_c, _, s_in_c, s_out_c, r_in_c, _ = evs_c[1]
+            self.assertEqual(kind_c, "D")
+            self.assertEqual(self._tc_to_frames(s_in_c), 1)   # 5 - 4 >= 0
+            self.assertEqual(self._tc_to_frames(s_out_c), 53)
+            self.assertEqual(self._tc_to_frames(r_in_c), 46)  # 48 - 2
+            self.assertEqual(m2s_c[0][2], s_in_c)
+
+            # 4. Fallback to C event when dissolve_dur clamps to 0 on retimed clip -> M2 uses src_in_f.
+            f1 = _touch_media(tmp, "z_a.mp4")
+            f2 = _touch_media(tmp, "z_b.mp4")
+            zero_model = {
+                "name": "retimed_zero_dissolve",
+                "fps": 24.0,
+                "width": 1280,
+                "height": 720,
+                "total_tl_frames": 48,
+                "assets": [],
+                "spine": [
+                    {"kind": "clip", "id": "a", "box_id": "a", "asset_id": "r2", "name": "A", "path": str(tmp / f1), "timeline_start": 0, "duration": 24, "source_start": 0, "source_duration": 24, "source_frames": 24, "speed": 1.0, "reverse": False},
+                    {"kind": "clip", "id": "b", "box_id": "b", "asset_id": "r3", "name": "B", "path": str(tmp / f2), "timeline_start": 24, "duration": 24, "source_start": 12, "source_duration": 48, "source_frames": 60, "speed": 2.0, "reverse": False},
+                ],
+                "connected_video": [],
+                "connected_audio": [],
+                "transitions": [{"before": "b", "after_index": 0, "type": "cross_dissolve", "frames": 0, "left": 6, "right": 0, "timeline_offset": 18}],
+                "overlap_switches": [],
+                "markers": [],
+                "track_count": 1,
+            }
+            orig_collect = nle_interchange._collect_interchange_model
+            nle_interchange._collect_interchange_model = lambda *a, **kw: zero_model
+            try:
+                edl_zero, stats_zero = nle_interchange.build_edl(str(tmp), "retimed_zero_dissolve", None, {})
+            finally:
+                nle_interchange._collect_interchange_model = orig_collect
+            evs_z, m2s_z = _parse_events(edl_zero)
+            self.assertEqual(stats_zero["transitions"], 0)
+            self.assertEqual(evs_z[1][1], "C")
+            self.assertEqual(self._tc_to_frames(evs_z[1][3]), 12)
+            self.assertEqual(m2s_z[0][2], evs_z[1][3])
+
+    def test_edl_reversed_dissolve_extends_source_tail_and_clamps_to_source_frames(self):
+        import re
+
+        event_re = re.compile(
+            r"^\d{3}\s+(\S+)\s+V\s+(C|D)\s+(?:(\d{3})\s+)?(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})$"
+        )
+        m2_re = re.compile(r"^M2\s+(\S+)\s+([+-]?\d+\.\d)\s+(\d{2}:\d{2}:\d{2}:\d{2})$")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. Reversed 2.0x clip: source_frames=60, trim_in=0, trim_out=48 (avail_tail=12), dissolve left=6.
+            # Extends d_src_out from 48 -> 60 instead of subtracting from src_in_f=0.
+            parsed, manifest = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 60),
+                trim_in=(0, 0),
+                trim_out=(48, 48),
+                speed=(1.0, 2.0),
+                reverse=(False, True),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_text, stats = nle_interchange.build_edl(str(tmp), "edl_rev_2x", parsed, manifest)
+            self.assertEqual(stats["transitions"], 1)
+            evs = [event_re.match(l.strip()).groups() for l in edl_text.splitlines() if event_re.match(l.strip())]
+            m2s = [m2_re.match(l.strip()).groups() for l in edl_text.splitlines() if m2_re.match(l.strip())]
+            _, kind, d_dur, s_in, s_out, r_in, r_out = evs[1]
+            self.assertEqual((kind, int(d_dur)), ("D", 12))
+            self.assertEqual(self._tc_to_frames(s_in), 0)
+            self.assertEqual(self._tc_to_frames(s_out), 60)  # 48 + 12
+            self.assertEqual(self._tc_to_frames(r_in), 42)   # 48 - 6
+            self.assertEqual(self._tc_to_frames(r_out), 72)
+            self.assertEqual(m2s[0][1], "-48.0")
+            self.assertEqual(m2s[0][2], s_in)
+
+            # 2. Reversed 1.0x clip: source_frames=60, trim_in=0, trim_out=48 (avail_tail=12), dissolve left=6.
+            parsed_1x, manifest_1x = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 60),
+                trim_in=(0, 0),
+                trim_out=(48, 48),
+                speed=(1.0, 1.0),
+                reverse=(False, True),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_1x, _ = nle_interchange.build_edl(str(tmp), "edl_rev_1x", parsed_1x, manifest_1x)
+            evs_1x = [event_re.match(l.strip()).groups() for l in edl_1x.splitlines() if event_re.match(l.strip())]
+            m2s_1x = [m2_re.match(l.strip()).groups() for l in edl_1x.splitlines() if m2_re.match(l.strip())]
+            _, kind_1x, d_dur_1x, s_in_1x, s_out_1x, r_in_1x, _ = evs_1x[1]
+            self.assertEqual((kind_1x, int(d_dur_1x)), ("D", 12))
+            self.assertEqual(self._tc_to_frames(s_in_1x), 0)
+            self.assertEqual(self._tc_to_frames(s_out_1x), 54)  # 48 + 6
+            self.assertEqual(self._tc_to_frames(r_in_1x), 42)   # 48 - 6
+            self.assertEqual(m2s_1x[0][1], "-24.0")
+            self.assertEqual(m2s_1x[0][2], s_in_1x)
+
+            # 3. Reversed 2.0x clip with insufficient tail (source_frames=54, trim_out=48 -> avail_tail=6):
+            # actual_left clamps to floor(6 / 2.0) = 3, d_src_out clamps at 54, d_src_in stays 0.
+            parsed_short, manifest_short = self._make_two_clip_fixture(
+                tmp,
+                frames=(48, 54),
+                trim_in=(0, 0),
+                trim_out=(48, 48),
+                speed=(1.0, 2.0),
+                reverse=(False, True),
+                cut_transitions=[{"before": "b", "type": "cross_dissolve", "frames": 12}],
+            )
+            edl_short, _ = nle_interchange.build_edl(str(tmp), "edl_rev_2x_clamp", parsed_short, manifest_short)
+            evs_s = [event_re.match(l.strip()).groups() for l in edl_short.splitlines() if event_re.match(l.strip())]
+            m2s_s = [m2_re.match(l.strip()).groups() for l in edl_short.splitlines() if m2_re.match(l.strip())]
+            _, kind_s, _, s_in_s, s_out_s, r_in_s, _ = evs_s[1]
+            self.assertEqual(kind_s, "D")
+            self.assertEqual(self._tc_to_frames(s_in_s), 0)
+            self.assertEqual(self._tc_to_frames(s_out_s), 54)  # clamped to source_frames
+            self.assertEqual(self._tc_to_frames(r_in_s), 45)   # 48 - 3
+            self.assertEqual(m2s_s[0][2], s_in_s)
+
+
 if __name__ == "__main__":
     unittest.main()
