@@ -4,9 +4,10 @@ import {
   FPS,
   visibleFrames,
   isLoopTrimActive,
+  AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=1bb3f8d5c3c5';
+} from './h3c_timeline_model.mjs?v=783714641219';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -433,9 +434,62 @@ export function isAudioTrackAudible(track, tracksList = []) {
   return true;
 }
 
-export function computeTrackMixGain(track, tracksList, outputTimeSec) {
+export function normalizeTrackVolumeKeyframes(raw, durationSec = null) {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const hasDur = durationSec !== null && durationSec !== undefined && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0;
+  const dur = hasDur ? Number(durationSec) : null;
+  const pts = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.t_sec === 'boolean' || typeof item.gain_db === 'boolean') continue;
+    const rawT = Number(item.t_sec ?? item.tSec);
+    const rawDb = Number(item.gain_db ?? item.gainDb);
+    if (!Number.isFinite(rawT) || !Number.isFinite(rawDb)) continue;
+    const tSec = dur !== null ? clamp(rawT, 0, dur) : Math.max(0, rawT);
+    const gainDb = clamp(rawDb, -60, 24);
+    pts.push({tSec, gainDb, gain: dbToLinear(gainDb)});
+  }
+  pts.sort((a, b) => a.tSec - b.tSec);
+  return pts.length > AUDIO_VOLUME_KEYFRAMES_MAX ? pts.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : pts;
+}
+
+export function evaluateVolumeKeyframesGain(kfs, localTimeSec, {side = 'right'} = {}) {
+  if (!Array.isArray(kfs) || kfs.length === 0) return null;
+  const t = Number.isFinite(Number(localTimeSec)) ? Number(localTimeSec) : 0;
+  if (side === 'left') {
+    if (kfs.length === 1 || t <= kfs[0].tSec) return kfs[0].gain;
+    if (t > kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
+    let lo = 0;
+    let hi = kfs.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (kfs[mid].tSec < t) lo = mid;
+      else hi = mid;
+    }
+    const p0 = kfs[lo];
+    const p1 = kfs[hi];
+    const dt = p1.tSec - p0.tSec;
+    if (dt <= 1e-12) return p0.gain;
+    return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
+  }
+  if (kfs.length === 1 || t < kfs[0].tSec) return kfs[0].gain;
+  if (t >= kfs[kfs.length - 1].tSec) return kfs[kfs.length - 1].gain;
+  let lo = 0;
+  let hi = kfs.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kfs[mid].tSec <= t) lo = mid;
+    else hi = mid;
+  }
+  const p0 = kfs[lo];
+  const p1 = kfs[hi];
+  const dt = p1.tSec - p0.tSec;
+  if (dt <= 1e-12) return p1.gain;
+  return p0.gain + (p1.gain - p0.gain) * ((t - p0.tSec) / dt);
+}
+
+export function computeTrackMixGain(track, tracksList, outputTimeSec, options = {}) {
   if (!isAudioTrackAudible(track, tracksList)) return 0;
-  const baseGain = dbToLinear(track.gainDb ?? 0);
   const spanStart = Number.isFinite(Number(track.spanStartSec))
     ? Number(track.spanStartSec)
     : (track.windows?.[0]?.outputStartSec ?? 0);
@@ -443,9 +497,15 @@ export function computeTrackMixGain(track, tracksList, outputTimeSec) {
     ? Number(track.spanEndSec)
     : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
   const dur = Math.max(0, spanEnd - spanStart);
+  const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
+  const kfs = Array.isArray(track.volumeKeyframes) && track.volumeKeyframes.length > 0
+    ? track.volumeKeyframes
+    : null;
+  const baseGain = kfs
+    ? evaluateVolumeKeyframesGain(kfs, t - spanStart, options)
+    : dbToLinear(track.gainDb ?? 0);
   const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
   if (fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return baseGain;
-  const t = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : spanStart;
   let env = 1;
   if (fadeInSec > 1e-9 && t < spanStart + fadeInSec) {
     env *= clamp((t - spanStart) / fadeInSec, 0, 1);
@@ -549,6 +609,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     const gainDb = Number.isFinite(Number(clip.gain_db)) ? clamp(Number(clip.gain_db), -60, 24) : 0;
     const fadeInSec = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
     const fadeOutSec = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
+    const volumeKeyframes = normalizeTrackVolumeKeyframes(clip.volume_keyframes, Math.max(0, spanEndSec - spanStartSec));
     audioTracks.push({
       slot: clip.slot,
       url,
@@ -558,6 +619,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       gainDb,
       fadeInSec,
       fadeOutSec,
+      volumeKeyframes,
       muted: clip.muted === true,
       solo: clip.solo === true,
     });
@@ -1178,6 +1240,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
+    + `${(t.volumeKeyframes ?? []).map((kf) => `${kf.tSec.toFixed(4)}:${kf.gainDb.toFixed(3)}`).join(',')}|`
     + `${(t.spanStartSec ?? 0).toFixed(4)}:${(t.spanEndSec ?? 0).toFixed(4)}|`
     + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|${t.windows.map((w) => (
       `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
@@ -1740,14 +1803,74 @@ export class SequencePlayer {
     this._audioNodes.delete(slot);
   }
 
-  _setGainValue(gainNode, targetGain) {
+  _setGainValue(gainNode, targetGain, {cancelScheduled = false} = {}) {
     if (!gainNode?.gain) return;
+    const now = this._audioCtx?.currentTime ?? 0;
     try {
+      if (cancelScheduled && typeof gainNode.gain.cancelScheduledValues === 'function') {
+        gainNode.gain.cancelScheduledValues(now);
+      }
       if (typeof gainNode.gain.setValueAtTime === 'function') {
-        gainNode.gain.setValueAtTime(targetGain, this._audioCtx?.currentTime ?? 0);
+        gainNode.gain.setValueAtTime(targetGain, now);
       }
     } catch { /* ignore */ }
     gainNode.gain.value = targetGain;
+  }
+
+  _scheduleTrackGainAutomation(gainNode, track, tracksList, outputTimeSec, scale) {
+    if (!gainNode?.gain) return;
+    const now = this._audioCtx?.currentTime ?? 0;
+    const t0 = Number.isFinite(Number(outputTimeSec)) ? Number(outputTimeSec) : 0;
+    const currentGain = Math.max(0, computeTrackMixGain(track, tracksList, t0) * scale);
+    this._setGainValue(gainNode, currentGain, {cancelScheduled: true});
+    if (!this._playing || scale <= 0 || !isAudioTrackAudible(track, tracksList)) return;
+    if (typeof gainNode.gain.linearRampToValueAtTime !== 'function') return;
+    const spanStart = Number.isFinite(Number(track.spanStartSec))
+      ? Number(track.spanStartSec)
+      : (track.windows?.[0]?.outputStartSec ?? 0);
+    const spanEnd = Number.isFinite(Number(track.spanEndSec))
+      ? Number(track.spanEndSec)
+      : (track.windows?.[track.windows.length - 1]?.outputEndSec ?? spanStart);
+    const dur = Math.max(0, spanEnd - spanStart);
+    const {fadeInSec, fadeOutSec} = clampFadeDurations(track.fadeInSec ?? 0, track.fadeOutSec ?? 0, dur);
+    const kfs = Array.isArray(track.volumeKeyframes) ? track.volumeKeyframes : [];
+    if (kfs.length === 0 && fadeInSec <= 1e-9 && fadeOutSec <= 1e-9) return;
+    const horizon = this._region ? Math.min(this._region.end, spanEnd) : Math.min(this.duration || spanEnd, spanEnd);
+    if (horizon <= t0 + 1e-4) return;
+    const rate = Math.max(0.0625, Number(this._playbackRate) || 1);
+    const eventTimes = [];
+    const pushTime = (val) => {
+      if (Number.isFinite(val) && val > t0 + 1e-4 && val <= horizon + 1e-6) {
+        eventTimes.push(Math.min(val, horizon));
+      }
+    };
+    if (fadeInSec > 1e-9) {
+      pushTime(spanStart);
+      pushTime(spanStart + fadeInSec);
+    }
+    if (fadeOutSec > 1e-9) {
+      pushTime(spanEnd - fadeOutSec);
+      pushTime(spanEnd);
+    }
+    for (const kf of kfs) {
+      pushTime(spanStart + kf.tSec);
+    }
+    pushTime(horizon);
+    eventTimes.sort((a, b) => a - b);
+    let lastScheduled = t0;
+    for (const evT of eventTimes) {
+      if (evT - lastScheduled < 1e-4) continue;
+      lastScheduled = evT;
+      const ctxTime = now + (evT - t0) / rate;
+      const leftGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'left'}) * scale);
+      const rightGain = Math.max(0, computeTrackMixGain(track, tracksList, evT, {side: 'right'}) * scale);
+      try {
+        gainNode.gain.linearRampToValueAtTime(leftGain, ctxTime);
+        if (Math.abs(rightGain - leftGain) > 1e-6 && typeof gainNode.gain.setValueAtTime === 'function') {
+          gainNode.gain.setValueAtTime(rightGain, ctxTime);
+        }
+      } catch { /* ignore */ }
+    }
   }
 
   _cancelVideoEnvelopes() {
@@ -2059,7 +2182,7 @@ export class SequencePlayer {
     this.onAudioLevel(createSilentAudioLevel());
   }
 
-  _applyAudioMixAt(outputTimeSec = this._outputTime) {
+  _applyAudioMixAt(outputTimeSec = this._outputTime, {reschedule = true} = {}) {
     const tracksList = (this.playlist?.audioTracks ?? []).slice(0, MAX_AUDIO_ELEMENTS);
     const tracksBySlot = new Map(tracksList.map((t) => [t.slot, t]));
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
@@ -2070,12 +2193,14 @@ export class SequencePlayer {
       const trackGain = track ? computeTrackMixGain(track, tracksList, outputTimeSec) : 1;
       const chain = this._audioNodes.get(slot) ?? (this._webAudioArmed ? this._ensureAudioChain(slot, audio) : null);
       if (chain?.gainNode?.gain) {
-        const targetGain = hasPreFaderBus
-          ? Math.max(0, trackGain)
-          : (this._muted ? 0 : Math.max(0, this._volume * trackGain));
+        const scale = hasPreFaderBus ? 1 : (this._muted ? 0 : Math.max(0, this._volume));
         audio.muted = false;
         audio.volume = 1;
-        this._setGainValue(chain.gainNode, targetGain);
+        if (track && (reschedule || !this._playing)) {
+          this._scheduleTrackGainAutomation(chain.gainNode, track, tracksList, outputTimeSec, scale);
+        } else if (!track) {
+          this._setGainValue(chain.gainNode, Math.max(0, scale * trackGain), {cancelScheduled: reschedule});
+        }
       } else {
         audio.muted = this._muted || !audible;
         audio.volume = clamp(this._volume * trackGain, 0, 1);
@@ -2213,7 +2338,7 @@ export class SequencePlayer {
   _syncAudio(force = false, {bypassThrottle = false} = {}) {
     if (!this._audioElements.size) return;
     const t = this._outputTime;
-    this._applyAudioMixAt(t);
+    this._applyAudioMixAt(t, {reschedule: force || !this._playing});
     const now = performance.now();
     if (!force && !bypassThrottle && now - this._lastAudioSyncMs < AUDIO_SYNC_INTERVAL_MS) return;
     this._lastAudioSyncMs = now;
@@ -2640,6 +2765,7 @@ export class SequencePlayer {
     }
     for (const slot of this._slots) slot.pause?.();
     for (const audio of this._audioElements.values()) audio.pause?.();
+    this._applyAudioMixAt(this._outputTime, {reschedule: true});
     const replaces = Boolean(this.playlist?.replacesClipAudio);
     this._setVideoSlotGain(this._activeSlot(), replaces ? 0 : 1, replaces, {cancel: false});
     this._setVideoSlotGain(this._standbySlot(), 0, replaces, {cancel: false});
@@ -2659,7 +2785,11 @@ export class SequencePlayer {
   }
 
   clearRegion() {
+    const hadRegion = this._region !== null;
     this._region = null;
+    if (hadRegion && this._playing) {
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
+    }
   }
 
   _startTick() {
@@ -2911,6 +3041,7 @@ export class SequencePlayer {
         }
       }
       this._syncAudio(false);
+      this._applyAudioMixAt(this._outputTime, {reschedule: true});
       this._syncControls();
       return;
     }
