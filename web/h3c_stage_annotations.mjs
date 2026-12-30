@@ -1,7 +1,16 @@
 // Shared letterbox-accurate Stage bounding-box visual feedback overlay and pure box model helpers.
 // Mirrors h3_continuity/visual_boxes.py validation, interpolation, occlusion hold-forward, and rebasing 1:1.
-import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { ensureFocusStyle, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { captureFocusOrigin, restoreFocus } from './h3c_focus.mjs?v=6ff91d818c20';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {
+  attachAccessibleSlider,
+  closeHandleStepper,
+  ensureHandleHint,
+  getActiveHandleStepper,
+  preserveHandleFocus,
+} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 
 export const MAX_VISUAL_BOXES = 8;
 export const MAX_BOX_NOTE_CHARS = 200;
@@ -10,8 +19,18 @@ export const VISUAL_BOX_INTENTS = Object.freeze(['change', 'keep']);
 
 const BBOX_UPPER_TOLERANCE = 1e-4;
 const NUDGE_STEP = 0.005;
+const COARSE_STEP = 0.05;
+const SMALL_BOX_EDGE_HANDLE_MIN_PX = 56;
+const RESIZE_DRAG_DEADZONE_PX = 3;
 const STYLE_ID = 'h3c-stage-annotations-style';
+const STAGE_EDGE_HINT_H_ID = 'h3c-handle-hint-stage-edge-h';
+const STAGE_EDGE_HINT_H_TEXT = 'Use Left or Right Arrow to resize box width by 0.5%, Shift with Arrow or Page Up and Page Down for 5%, Home or End for bounds, or click for single-pointer stepper buttons.';
+const STAGE_EDGE_HINT_V_ID = 'h3c-handle-hint-stage-edge-v';
+const STAGE_EDGE_HINT_V_TEXT = 'Use Up or Down Arrow to resize box height by 0.5%, Shift with Arrow or Page Up and Page Down for 5%, Home or End for bounds, or click for single-pointer stepper buttons.';
+const STAGE_CORNER_HINT_ID = 'h3c-handle-hint-stage-corner';
+const STAGE_CORNER_HINT_TEXT = 'Use Arrow keys to resize box corner by 0.5%, or Shift with Arrow, Page Up, or Page Down for 5%.';
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const EDGE_HANDLES = new Set(['n', 's', 'e', 'w']);
 const HANDLE_LABELS = {
   nw: 'Resize top-left corner',
   n: 'Resize top edge',
@@ -143,7 +162,17 @@ const OVERLAY_CSS = `
   background: var(--h3csa-fill, rgba(255, 59, 48, 0.12));
   cursor: move;
   pointer-events: auto;
-  outline: none;
+}
+.h3csa-box:focus-visible,
+.h3csa-handle:focus-visible,
+.h3csa-btn:focus-visible,
+.h3csa-note:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 1px);
+  box-shadow: 0 0 0 3px rgba(16, 18, 24, 0.85);
+}
+.h3csa-handle:focus-visible {
+  z-index: 4;
 }
 .h3csa-box.h3csa-intent-keep {
   --h3csa-color: #22C55E;
@@ -156,6 +185,9 @@ const OVERLAY_CSS = `
 .h3csa-box.h3csa-selected {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85), 0 0 10px rgba(0, 0, 0, 0.45);
   z-index: 2;
+}
+.h3csa-box.h3csa-selected:focus-visible {
+  box-shadow: 0 0 0 3px rgba(16, 18, 24, 0.85), 0 0 10px rgba(0, 0, 0, 0.45);
 }
 .h3csa-box.h3csa-box-ghost {
   border-style: dashed;
@@ -170,7 +202,7 @@ const OVERLAY_CSS = `
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--h3csa-color, #FF3B30);
-  color: #fff;
+  color: #0b0e14;
   font-size: 11px;
   font-weight: 700;
   line-height: 16px;
@@ -196,15 +228,29 @@ const OVERLAY_CSS = `
 }
 .h3csa-handle {
   position: absolute;
+  width: var(--h3c-target-min, 24px);
+  height: var(--h3c-target-min, 24px);
+  margin-left: calc(var(--h3c-target-min, 24px) / -2);
+  margin-top: calc(var(--h3c-target-min, 24px) / -2);
+  border-radius: 4px;
+  background: transparent;
+  border: 0;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+.h3csa-handle::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
   width: 10px;
   height: 10px;
-  margin-left: -5px;
-  margin-top: -5px;
+  transform: translate(-50%, -50%);
   border-radius: 2px;
   background: #fff;
   border: 1.5px solid var(--h3csa-color, #FF3B30);
   box-sizing: border-box;
-  pointer-events: auto;
+  pointer-events: none;
 }
 .h3csa-handle[data-handle="nw"] { left: 0%; top: 0%; cursor: nwse-resize; }
 .h3csa-handle[data-handle="n"]  { left: 50%; top: 0%; cursor: ns-resize; }
@@ -226,9 +272,29 @@ const OVERLAY_CSS = `
   --h3csa-color: #22C55E;
   --h3csa-fill: rgba(34, 197, 94, 0.14);
 }
+@media (forced-colors: active) {
+  .h3csa-box.h3csa-selected {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  .h3csa-box:focus-visible,
+  .h3csa-handle:focus-visible,
+  .h3csa-btn:focus-visible,
+  .h3csa-note:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+  .h3csa-handle::after {
+    background: Canvas;
+    border-color: ButtonBorder;
+  }
+}
 `;
 
 function ensureOverlayStyle() {
+  ensureThemeStyle();
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -629,15 +695,19 @@ export function canHideBoxAtFrame(box, frame) {
 }
 
 /**
- * Rebase `boxes` onto `[keepIn, keepOut)` shifted by `-shift`.
+ * Rebase `boxes` onto `[keepIn, keepOut)` shifted by `-shift` (or mapped via `mapFrame`).
  * Mirrors `h3_continuity/visual_boxes.py:rebase_visual_boxes_for_range` 1:1.
  */
-export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0) {
+export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0, { mapFrame = null, reverse = false } = {}) {
   if (!Array.isArray(boxes) || !boxes.length) return null;
   if (!isInt(keepIn) || !isInt(keepOut) || keepOut <= keepIn) return null;
 
   const shiftVal = isInt(shift) ? shift : 0;
+  const mapFn = typeof mapFrame === 'function' ? mapFrame : null;
   const lastKeep = keepOut - 1;
+  const isReversed = Boolean(reverse) || (
+    mapFn !== null && lastKeep > keepIn && mapFn(keepIn) > mapFn(lastKeep)
+  );
   const rebased = [];
 
   for (const box of boxes) {
@@ -669,27 +739,88 @@ export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0) {
 
     if (hasAfter && !keptByFrame.has(lastKeep)) {
       const evEnd = evaluateBoxAtFrame(evalBox, lastKeep);
-      let lastKeptVis = null;
-      if (keptByFrame.size) {
-        const maxKey = Math.max(...keptByFrame.keys());
-        lastKeptVis = keptByFrame.get(maxKey).visible !== false;
-      }
-      if (evEnd.visible || lastKeptVis === null || lastKeptVis) {
+      if (isReversed) {
         keptByFrame.set(lastKeep, {
           frame: lastKeep,
           bbox: evEnd.bbox,
           visible: evEnd.visible,
         });
+      } else {
+        let lastKeptVis = null;
+        if (keptByFrame.size) {
+          const maxKey = Math.max(...keptByFrame.keys());
+          lastKeptVis = keptByFrame.get(maxKey).visible !== false;
+        }
+        if (evEnd.visible || lastKeptVis === null || lastKeptVis) {
+          keptByFrame.set(lastKeep, {
+            frame: lastKeep,
+            bbox: evEnd.bbox,
+            visible: evEnd.visible,
+          });
+        }
       }
     }
 
-    const shiftedKfs = [...keptByFrame.values()]
-      .sort((a, b) => a.frame - b.frame)
-      .map((kf) => ({
-        frame: kf.frame - shiftVal,
-        bbox: copyBbox(kf),
-        visible: kf.visible !== false,
-      }));
+    let orderedForMap;
+    if (isReversed) {
+      const srcKfs = [...keptByFrame.values()].sort((a, b) => a.frame - b.frame);
+      const revByFrame = new Map();
+      for (const kf of srcKfs) {
+        if (kf.visible !== false) {
+          revByFrame.set(kf.frame, {
+            frame: kf.frame,
+            bbox: copyBbox(kf),
+            visible: true,
+          });
+        }
+      }
+      let idx = 0;
+      const count = srcKfs.length;
+      while (idx < count) {
+        if (srcKfs[idx].visible !== false) {
+          idx += 1;
+          continue;
+        }
+        const runStart = idx === 0 ? keepIn : srcKfs[idx].frame;
+        let endIdx = idx;
+        while (endIdx + 1 < count && srcKfs[endIdx + 1].visible === false) {
+          endIdx += 1;
+        }
+        const runEnd = endIdx === count - 1 ? keepOut : srcKfs[endIdx + 1].frame;
+        revByFrame.set(runEnd - 1, {
+          frame: runEnd - 1,
+          bbox: null,
+          visible: false,
+        });
+        if (runStart > keepIn) {
+          const evPrev = evaluateBoxAtFrame(evalBox, runStart - 1);
+          revByFrame.set(runStart - 1, {
+            frame: runStart - 1,
+            bbox: evPrev.bbox,
+            visible: evPrev.visible,
+          });
+        }
+        idx = endIdx + 1;
+      }
+      orderedForMap = [...revByFrame.values()].sort((a, b) => b.frame - a.frame);
+    } else {
+      orderedForMap = [...keptByFrame.values()].sort((a, b) => a.frame - b.frame);
+    }
+
+    const byMapped = new Map();
+    for (const kf of orderedForMap) {
+      const nextFrame = mapFn ? mapFn(kf.frame) : kf.frame - shiftVal;
+      const vis = kf.visible !== false;
+      const prev = byMapped.get(nextFrame);
+      if (!prev || (!prev.visible && vis)) {
+        byMapped.set(nextFrame, {
+          frame: nextFrame,
+          bbox: copyBbox(kf),
+          visible: vis,
+        });
+      }
+    }
+    const shiftedKfs = [...byMapped.values()].sort((a, b) => a.frame - b.frame);
 
     if (!shiftedKfs.some((kf) => kf.visible)) continue;
 
@@ -916,6 +1047,7 @@ export class StageAnnotationsOverlay {
     if (!this._open) return;
     this._open = false;
     this._drag = null;
+    closeHandleStepper();
 
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
@@ -1025,6 +1157,13 @@ export class StageAnnotationsOverlay {
     });
     keepBtn.btn.dataset.saIntent = 'keep';
 
+    const addBoxBtn = makeButton('h3csa-btn', 'Add box', {
+      iconName: 'plus',
+      title: 'Add a centered bounding box at the current frame',
+      onClick: () => this._addDefaultBox(),
+    });
+    addBoxBtn.btn.dataset.saAction = 'add-box';
+
     const noteInput = document.createElement('input');
     noteInput.type = 'text';
     noteInput.className = 'h3csa-note';
@@ -1079,6 +1218,7 @@ export class StageAnnotationsOverlay {
     toolbar.append(
       changeBtn.btn,
       keepBtn.btn,
+      addBoxBtn.btn,
       noteInput,
       sep1,
       hideBtn.btn,
@@ -1107,6 +1247,7 @@ export class StageAnnotationsOverlay {
     this._controls = {
       changeBtn: changeBtn.btn,
       keepBtn: keepBtn.btn,
+      addBoxBtn: addBoxBtn.btn,
       noteInput,
       hideBtn: hideBtn.btn,
       hideLabel: hideBtn.labelSpan,
@@ -1115,6 +1256,42 @@ export class StageAnnotationsOverlay {
       clearBtn: clearBtn.btn,
       doneBtn: doneBtn.btn,
     };
+  }
+
+  _addDefaultBox() {
+    if (this._readOnly || this._boxes.length >= MAX_VISUAL_BOXES) return null;
+    const id = nextFreeBoxId(this._boxes);
+    if (id == null) return null;
+
+    const w = 0.30;
+    const h = 0.30;
+    let x = 0.35;
+    let y = 0.35;
+    const occupied = this._boxes
+      .map((b) => evaluateBoxAtFrame(b, this._currentFrame))
+      .filter((ev) => ev.visible && Array.isArray(ev.bbox))
+      .map((ev) => ev.bbox);
+    for (let step = 0; step < MAX_VISUAL_BOXES; step += 1) {
+      const conflict = occupied.some(([ox, oy]) => Math.abs(ox - x) < 0.015 && Math.abs(oy - y) < 0.015);
+      if (!conflict) break;
+      x = Math.min(1 - w, 0.35 + ((step + 1) * 0.03) % 0.30);
+      y = Math.min(1 - h, 0.35 + ((step + 1) * 0.03) % 0.30);
+    }
+    const bbox = clampBbox([x, y, w, h]);
+    if (!bbox) return null;
+
+    this._boxes.push({
+      id,
+      intent: this._draftIntent,
+      note: '',
+      keyframes: [{ frame: this._currentFrame, bbox, visible: true }],
+    });
+    this._selectedId = id;
+    this._emitChange();
+
+    const newBoxEl = this._findBoxElement(id);
+    restoreFocus(newBoxEl, this._controls?.addBoxBtn ?? this._controls?.doneBtn);
+    return id;
   }
 
   _selectedBox() {
@@ -1150,6 +1327,41 @@ export class StageAnnotationsOverlay {
     selected.note = clamped;
     this._renderBoxes();
     this._onChange?.(structuredClone(this._boxes));
+  }
+
+  _toolbarFallback() {
+    return this._controls?.addBoxBtn?.disabled
+      ? this._controls?.doneBtn
+      : (this._controls?.addBoxBtn ?? this._controls?.doneBtn);
+  }
+
+  _restoreFocusIfDisabled(btn, activeBefore = captureFocusOrigin()) {
+    if (!btn || !btn.disabled || activeBefore !== btn) return false;
+    const boxTarget = this._selectedId != null ? this._findBoxElement(this._selectedId) : null;
+    return restoreFocus(boxTarget, this._toolbarFallback());
+  }
+
+  _parseStageStepperKey(key) {
+    const m = /^stage-box-(\d+)-(n|s|e|w)$/.exec(String(key || ''));
+    if (!m) return null;
+    return { boxId: Number(m[1]), handle: m[2] };
+  }
+
+  _dismissActiveStageStepper() {
+    const stepper = getActiveHandleStepper();
+    const meta = this._parseStageStepperKey(stepper?.dataset?.forHandle);
+    if (!meta) return false;
+    const handleTarget = this._findHandleElement(meta.boxId, meta.handle);
+    const focusedOnHandle = Boolean(handleTarget && document?.activeElement === handleTarget);
+    closeHandleStepper();
+    if (!focusedOnHandle) {
+      const boxTarget = this._findBoxElement(meta.boxId);
+      const selectedTarget = this._selectedId != null ? this._findBoxElement(this._selectedId) : null;
+      if (!restoreFocus(boxTarget, selectedTarget)) {
+        restoreFocus(this._toolbarFallback());
+      }
+    }
+    return true;
   }
 
   _toggleVisibleAtCurrentFrame() {
@@ -1204,6 +1416,7 @@ export class StageAnnotationsOverlay {
     this._controls.keepBtn.setAttribute('aria-pressed', String(activeIntent === 'keep'));
     this._controls.changeBtn.disabled = this._readOnly;
     this._controls.keepBtn.disabled = this._readOnly;
+    this._controls.addBoxBtn.disabled = this._readOnly || this._boxes.length >= MAX_VISUAL_BOXES;
 
     this._controls.noteInput.disabled = this._readOnly || !selected;
     const targetNote = selected ? (selected.note ?? '') : '';
@@ -1228,8 +1441,142 @@ export class StageAnnotationsOverlay {
     this._controls.clearBtn.disabled = this._readOnly || !this._boxes.length;
   }
 
+  _findBoxElement(boxId) {
+    if (!this._surface || boxId == null) return null;
+    const key = String(boxId);
+    for (const child of this._surface.children ?? []) {
+      if (child.classList?.contains?.('h3csa-box') && child.dataset?.boxId === key) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  _findHandleElement(boxId, handle) {
+    if (!handle) return null;
+    const boxEl = this._findBoxElement(boxId);
+    if (!boxEl) return null;
+    for (const child of boxEl.children ?? []) {
+      if (child.classList?.contains?.('h3csa-handle') && child.dataset?.handle === handle) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  _resizeBox(boxId, handle, dx, dy) {
+    if (this._readOnly) return false;
+    const idx = this._boxes.findIndex((b) => b.id === boxId);
+    if (idx < 0) return false;
+    const box = this._boxes[idx];
+    const ev = evaluateBoxAtFrame(box, this._currentFrame);
+    if (!ev.visible || !ev.bbox) return false;
+    const nextBbox = resizeBbox(ev.bbox, handle, dx, dy);
+    if (!nextBbox) return false;
+    this._boxes[idx] = upsertBoxKeyframe(box, this._currentFrame, {
+      bbox: nextBbox,
+      visible: true,
+    });
+    this._emitChange();
+    return true;
+  }
+
+  _bindEdgeHandleSlider(handleEl, boxId, handle) {
+    const isVertical = handle === 'n' || handle === 's';
+    const handleKey = `stage-box-${boxId}-${handle}`;
+    const getBbox = () => {
+      const b = this._boxes.find((item) => item.id === boxId);
+      if (!b) return null;
+      const ev = evaluateBoxAtFrame(b, this._currentFrame);
+      return ev.visible && ev.bbox ? ev.bbox : null;
+    };
+    const edgeBounds = () => {
+      const bbox = getBbox();
+      if (!bbox) return { min: 0, max: 100, val: 0 };
+      const [bx, by, bw, bh] = bbox;
+      if (handle === 'w') return { min: 0, max: Math.max(0, (bx + bw - MIN_BOX_SIZE) * 100), val: bx * 100 };
+      if (handle === 'e') return { min: Math.min(100, (bx + MIN_BOX_SIZE) * 100), max: 100, val: (bx + bw) * 100 };
+      if (handle === 'n') return { min: 0, max: Math.max(0, (by + bh - MIN_BOX_SIZE) * 100), val: by * 100 };
+      return { min: Math.min(100, (by + MIN_BOX_SIZE) * 100), max: 100, val: (by + bh) * 100 };
+    };
+    attachAccessibleSlider(handleEl, {
+      handleKey,
+      label: `${HANDLE_LABELS[handle]} for box #${boxId}`,
+      orientation: isVertical ? 'vertical' : 'horizontal',
+      hintKind: isVertical ? STAGE_EDGE_HINT_V_ID : STAGE_EDGE_HINT_H_ID,
+      hintText: isVertical ? STAGE_EDGE_HINT_V_TEXT : STAGE_EDGE_HINT_H_TEXT,
+      step: NUDGE_STEP * 100,
+      coarseStep: COARSE_STEP * 100,
+      getMin: () => edgeBounds().min,
+      getMax: () => edgeBounds().max,
+      getValue: () => edgeBounds().val,
+      formatValue: (val) => `${Math.round(Number(val) * 10) / 10}%`,
+      isDisabled: () => this._readOnly || !this._open,
+      onStep: (deltaPct, meta) => {
+        const delta = Number(deltaPct) / 100;
+        if (!Number.isFinite(delta) || delta === 0) return;
+        let dx = 0;
+        let dy = 0;
+        if (isVertical) {
+          if (meta?.key === 'ArrowUp' || meta?.key === 'PageUp') dy = -Math.abs(delta);
+          else if (meta?.key === 'ArrowDown' || meta?.key === 'PageDown') dy = Math.abs(delta);
+          else dy = delta;
+        } else {
+          dx = delta;
+        }
+        this._resizeBox(boxId, handle, dx, dy);
+      },
+    });
+  }
+
+  _bindCornerHandleKeys(handleEl, boxId, handle) {
+    handleEl.setAttribute('role', 'button');
+    handleEl.tabIndex = 0;
+    handleEl.setAttribute('tabindex', '0');
+    handleEl.setAttribute('aria-label', `${HANDLE_LABELS[handle]} for box #${boxId}`);
+    const hintId = ensureHandleHint(STAGE_CORNER_HINT_ID, STAGE_CORNER_HINT_TEXT);
+    if (hintId) handleEl.setAttribute('aria-describedby', hintId);
+    handleEl.addEventListener('keydown', (event) => {
+      const key = event.key;
+      if (key === ' ' || key === 'Spacebar') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
+      if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(key)) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      const step = (event.shiftKey || key === 'PageUp' || key === 'PageDown') ? COARSE_STEP : NUDGE_STEP;
+      let dx = 0;
+      let dy = 0;
+      if (key === 'ArrowLeft') dx = -step;
+      else if (key === 'ArrowRight') dx = step;
+      else if (key === 'ArrowUp') dy = -step;
+      else if (key === 'ArrowDown') dy = step;
+      else if (key === 'PageUp') {
+        dx = handle.includes('w') ? -step : step;
+        dy = handle.includes('n') ? -step : step;
+      } else if (key === 'PageDown') {
+        dx = handle.includes('w') ? step : -step;
+        dy = handle.includes('n') ? step : -step;
+      }
+      this._resizeBox(boxId, handle, dx, dy);
+    });
+  }
+
   _renderBoxes() {
     if (!this._surface) return;
+    const activeOrigin = captureFocusOrigin();
+    const hadSurfaceFocus = Boolean(activeOrigin && this._surface.contains?.(activeOrigin));
+    const focusBoxId = hadSurfaceFocus && activeOrigin.dataset?.boxId != null
+      ? Number(activeOrigin.dataset.boxId)
+      : null;
+    const focusHandle = hadSurfaceFocus ? (activeOrigin.dataset?.handle ?? null) : null;
+    const activeStepper = getActiveHandleStepper();
+    const stepperMeta = this._parseStageStepperKey(activeStepper?.dataset?.forHandle);
+    const hadStepperFocus = Boolean(stepperMeta && activeOrigin && activeStepper.contains?.(activeOrigin));
+    const isDraggingMoved = Boolean(this._drag?.moved);
+
     const children = [];
 
     for (const box of this._boxes) {
@@ -1253,6 +1600,7 @@ export class StageAnnotationsOverlay {
       if (y < 0.06) boxEl.dataset.badgeInside = 'true';
       boxEl.tabIndex = 0;
       boxEl.setAttribute('role', 'button');
+      boxEl.setAttribute('aria-pressed', String(isSelected));
       boxEl.setAttribute(
         'aria-label',
         `Box #${box.id} (${box.intent})${isGhost ? ' hidden at this frame' : ''}${box.note ? `: ${box.note}` : ''}`,
@@ -1276,12 +1624,22 @@ export class StageAnnotationsOverlay {
       }
 
       if (isSelected && !this._readOnly && !isGhost) {
+        const renderedW = this._contentRect.width > 0 ? w * this._contentRect.width : Infinity;
+        const renderedH = this._contentRect.height > 0 ? h * this._contentRect.height : Infinity;
+        const hideEdgeHandles = renderedW < SMALL_BOX_EDGE_HANDLE_MIN_PX || renderedH < SMALL_BOX_EDGE_HANDLE_MIN_PX;
+
         for (const handle of HANDLES) {
+          const isEdge = EDGE_HANDLES.has(handle);
+          if (isEdge && hideEdgeHandles) continue;
           const handleEl = document.createElement('div');
           handleEl.className = 'h3csa-handle';
           handleEl.dataset.handle = handle;
           handleEl.dataset.boxId = String(box.id);
-          handleEl.setAttribute('aria-label', HANDLE_LABELS[handle]);
+          if (isEdge) {
+            this._bindEdgeHandleSlider(handleEl, box.id, handle);
+          } else {
+            this._bindCornerHandleKeys(handleEl, box.id, handle);
+          }
           boxEl.append(handleEl);
         }
       }
@@ -1290,12 +1648,51 @@ export class StageAnnotationsOverlay {
     }
 
     if (this._draftEl) children.push(this._draftEl);
-    this._surface.replaceChildren(...children);
+    if (isDraggingMoved) {
+      if (stepperMeta) closeHandleStepper();
+      this._surface.replaceChildren(...children);
+    } else {
+      preserveHandleFocus(this._surface, () => {
+        this._surface.replaceChildren(...children);
+      });
+    }
+
+    const postStepper = getActiveHandleStepper();
+    const postMeta = this._parseStageStepperKey(postStepper?.dataset?.forHandle);
+    let closedOrphanStepper = false;
+    if (postMeta && (isDraggingMoved || !this._findHandleElement(postMeta.boxId, postMeta.handle))) {
+      closeHandleStepper();
+      closedOrphanStepper = true;
+    }
+
+    if (!isDraggingMoved) {
+      if (hadStepperFocus && closedOrphanStepper) {
+        const sameBoxTarget = postMeta ? this._findBoxElement(postMeta.boxId) : null;
+        const selectedBoxTarget = this._selectedId != null ? this._findBoxElement(this._selectedId) : null;
+        if (!restoreFocus(sameBoxTarget, selectedBoxTarget)) {
+          restoreFocus(this._toolbarFallback());
+        }
+      } else if (hadSurfaceFocus) {
+        const stillInside = document?.activeElement && this._surface.contains?.(document.activeElement);
+        if (!stillInside) {
+          const handleTarget = focusHandle ? this._findHandleElement(focusBoxId, focusHandle) : null;
+          const sameBoxTarget = focusBoxId != null ? this._findBoxElement(focusBoxId) : null;
+          const selectedBoxTarget = this._selectedId != null ? this._findBoxElement(this._selectedId) : null;
+          if (!restoreFocus(handleTarget, sameBoxTarget)) {
+            restoreFocus(selectedBoxTarget, this._toolbarFallback());
+          }
+        }
+      }
+    }
   }
 
   _render() {
+    const activeBefore = captureFocusOrigin();
     this._syncToolbar();
     this._renderBoxes();
+    if (activeBefore && activeBefore.disabled && this._toolbar?.contains?.(activeBefore)) {
+      this._restoreFocusIfDisabled(activeBefore, activeBefore);
+    }
   }
 
   _pointNorm(event) {
@@ -1327,7 +1724,6 @@ export class StageAnnotationsOverlay {
 
   _onSurfacePointerDown(event) {
     if (event.button != null && event.button !== 0) return;
-    event.preventDefault?.();
 
     const target = event.target;
     const handleNode = target?.closest?.('[data-handle]') ?? target;
@@ -1340,29 +1736,33 @@ export class StageAnnotationsOverlay {
     if (handle && Number.isInteger(targetBoxId)) {
       const box = this._boxes.find((b) => b.id === targetBoxId);
       if (!box) return;
+      const selectionChanged = this._selectedId !== box.id;
       this._selectedId = box.id;
       this._draftIntent = box.intent;
-      this._overlay?.focus?.({ preventScroll: true });
       if (this._readOnly) {
-        this._render();
+        if (selectionChanged) this._render();
         return;
       }
       const ev = evaluateBoxAtFrame(box, this._currentFrame);
       const startBbox = ev.bbox ?? fallbackVisibleBbox(box, this._currentFrame);
       if (!startBbox) return;
-      this._capturePointer(event.pointerId);
       this._drag = {
         mode: 'resize',
         pointerId: event.pointerId,
         boxId: box.id,
         handle,
         startPt: pt,
+        startClientX: Number(event.clientX) || 0,
+        startClientY: Number(event.clientY) || 0,
         origBbox: startBbox,
         moved: false,
+        captured: false,
       };
-      this._render();
+      if (selectionChanged) this._render();
       return;
     }
+
+    event.preventDefault?.();
 
     if (Number.isInteger(targetBoxId)) {
       const box = this._boxes.find((b) => b.id === targetBoxId);
@@ -1438,7 +1838,20 @@ export class StageAnnotationsOverlay {
 
     const dx = pt.x - this._drag.startPt.x;
     const dy = pt.y - this._drag.startPt.y;
-    if (!this._drag.moved && Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
+    if (!this._drag.moved) {
+      if (this._drag.mode === 'resize') {
+        const clientDx = (Number(event.clientX) || 0) - this._drag.startClientX;
+        const clientDy = (Number(event.clientY) || 0) - this._drag.startClientY;
+        if (Math.hypot(clientDx, clientDy) <= RESIZE_DRAG_DEADZONE_PX) return;
+        closeHandleStepper();
+        if (!this._drag.captured) {
+          this._capturePointer(this._drag.pointerId);
+          this._drag.captured = true;
+        }
+      } else if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) {
+        return;
+      }
+    }
     this._drag.moved = true;
 
     const idx = this._boxes.findIndex((b) => b.id === this._drag.boxId);
@@ -1541,16 +1954,66 @@ export class StageAnnotationsOverlay {
     if (event.key === 'Escape') {
       event.preventDefault?.();
       event.stopPropagation?.();
+      if (this._dismissActiveStageStepper()) return;
       this.close();
       return;
     }
     if (isTextInputTarget(event.target) || isTextInputTarget(document?.activeElement)) return;
+
+    const targetEl = event.target;
+    if ((event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')
+      && targetEl?.classList?.contains?.('h3csa-box')) {
+      const boxId = targetEl.dataset?.boxId != null ? Number(targetEl.dataset.boxId) : null;
+      if (Number.isInteger(boxId)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.selectBox(boxId);
+        return;
+      }
+    }
 
     if (event.key === 'Delete' || event.key === 'Backspace') {
       if (this._selectedId != null && !this._readOnly) {
         event.preventDefault?.();
         event.stopPropagation?.();
         this._deleteSelectedBox();
+      }
+      return;
+    }
+
+    // Let focused resize handles process their own arrow/PageUp/PageDown keys without bubbling.
+    if (targetEl?.classList?.contains?.('h3csa-handle')) return;
+
+    if (event.key === 'PageUp' || event.key === 'PageDown') {
+      const delta = event.key === 'PageUp' ? COARSE_STEP : -COARSE_STEP;
+      if (this._selectedId != null && this._resizeBox(this._selectedId, 'se', delta, delta)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+      }
+      return;
+    }
+
+    if (event.shiftKey) {
+      if (event.key === 'ArrowLeft') {
+        if (this._selectedId != null && this._resizeBox(this._selectedId, 'e', -NUDGE_STEP, 0)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+        }
+      } else if (event.key === 'ArrowRight') {
+        if (this._selectedId != null && this._resizeBox(this._selectedId, 'e', NUDGE_STEP, 0)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+        }
+      } else if (event.key === 'ArrowUp') {
+        if (this._selectedId != null && this._resizeBox(this._selectedId, 's', 0, -NUDGE_STEP)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+        }
+      } else if (event.key === 'ArrowDown') {
+        if (this._selectedId != null && this._resizeBox(this._selectedId, 's', 0, NUDGE_STEP)) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+        }
       }
       return;
     }
@@ -1581,6 +2044,11 @@ export class StageAnnotationsOverlay {
   _onDocumentKeyDown(event) {
     if (!this._open || event.defaultPrevented) return;
     if (event.key === 'Escape') {
+      if (this._dismissActiveStageStepper()) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
       event.preventDefault?.();
       this.close();
       return;
