@@ -1059,6 +1059,8 @@ export class CastPage {
     this.importQuery = '';
     this.importKind = '';
     this.importSelected = new Set();
+    this.importSearchTimer = null;
+    this.importLoadSeq = 0;
     this.castAssist = new CastFieldAssist(this);
     this.root = el('div', 'h3cc-cast');
     this.aiBar = this._createAiBar();
@@ -2629,9 +2631,15 @@ export class CastPage {
   }
 
   closeImportPicker({restoreFocus = false} = {}) {
+    if (this.importSearchTimer) {
+      clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = null;
+    }
+    this.importLoadSeq += 1;
     this.importPickerOpen = false;
     this.importSelected = new Set();
     this.importError = '';
+    this.importLoading = false;
     this.render();
     if (restoreFocus) {
       this.root.querySelector?.('[data-key="import-from-library"]')?.focus?.();
@@ -2639,6 +2647,11 @@ export class CastPage {
   }
 
   async loadImportAssets() {
+    if (this.importSearchTimer) {
+      clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = null;
+    }
+    const seq = ++this.importLoadSeq;
     this.importLoading = true;
     this.importError = '';
     this.render();
@@ -2647,17 +2660,21 @@ export class CastPage {
         q: this.importQuery,
         kind: this.importKind,
       });
+      if (seq !== this.importLoadSeq) return;
       this.importAssets = Array.isArray(data?.assets) ? data.assets : [];
       const visibleIds = new Set(this.importAssets.map((a) => a.id));
       for (const id of [...this.importSelected]) {
         if (!visibleIds.has(id)) this.importSelected.delete(id);
       }
     } catch (error) {
+      if (seq !== this.importLoadSeq) return;
       this.importError = formatUserError(error, 'Could not load workspace Cast library.');
       this.importAssets = [];
     } finally {
-      this.importLoading = false;
-      this.render();
+      if (seq === this.importLoadSeq) {
+        this.importLoading = false;
+        this.render();
+      }
     }
   }
 
@@ -2725,7 +2742,11 @@ export class CastPage {
     search.value = this.importQuery;
     search.addEventListener('input', () => {
       this.importQuery = search.value;
-      this.loadImportAssets();
+      if (this.importSearchTimer) clearTimeout(this.importSearchTimer);
+      this.importSearchTimer = setTimeout(() => {
+        this.importSearchTimer = null;
+        this.loadImportAssets();
+      }, 160);
     });
     const kindSelect = el('select', 'h3ct-select');
     kindSelect.dataset.key = 'cast-library-kind';

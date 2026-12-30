@@ -42,11 +42,21 @@ MAX_SOURCE_ID = 128
 MEDIA_DIRNAME = "cast_assets"
 IMPORT_SUBFOLDER = "h3c_cast_imports"
 
-_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$")
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
 _ENTITY_ID_RE = re.compile(r"e[1-9]\d*")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,179}[A-Za-z0-9_-])?$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_MENTION_RE = re.compile(r"@(image[1-9]\d*|audio[1-9]\d*)")
+_MENTION_RE = re.compile(r"(?<![\w@])@(image[1-9]\d*|audio[1-9]\d*)(?!\w)", re.IGNORECASE)
 
 _IMAGE_CONTENT_TYPES: dict[str, str] = {
     ".png": "image/png",
@@ -144,12 +154,7 @@ def _validate_asset_id(asset_id: Any) -> str:
     cleaned = asset_id.strip()
     if (
         not _ID_RE.fullmatch(cleaned)
-        or cleaned in (".", "..")
-        or ".." in cleaned
-        or "/" in cleaned
-        or "\\" in cleaned
-        or ":" in cleaned
-        or cleaned.endswith(".")
+        or cleaned.upper() in _WINDOWS_RESERVED_NAMES
     ):
         raise ValueError(f"Invalid cast asset id: {asset_id!r}")
     return cleaned
@@ -590,11 +595,13 @@ def create_asset(
     else:
         aid = f"cast_{uuid.uuid4().hex[:12]}"
 
-    # Fail fast before touching the filesystem if an asset with this ID already exists.
-    if studio_db.cast_asset_get(aid, path=path) is not None:
+    # Fail fast before touching the filesystem if an asset with this ID (case-insensitive) already exists.
+    if studio_db.cast_asset_exists_ci(aid, path=path):
         raise FileExistsError(f"Cast asset already exists: {aid}")
 
     dest_dir = _asset_media_dir(aid, path=path)
+    if os.path.exists(dest_dir):
+        raise FileExistsError(f"Cast asset media directory already exists: {aid}")
     stored_pictures: list[dict[str, Any]] = []
     stored_voice: dict[str, Any] | None = None
     staging_dir: str | None = None
@@ -656,8 +663,15 @@ def create_asset(
 
         if staging_dir is not None:
             if os.path.exists(dest_dir):
-                shutil.rmtree(dest_dir, ignore_errors=True)
-            os.rename(staging_dir, dest_dir)
+                raise FileExistsError(f"Cast asset media directory already exists: {aid}")
+            try:
+                os.rename(staging_dir, dest_dir)
+            except FileExistsError as exc:
+                raise FileExistsError(f"Cast asset media directory already exists: {aid}") from exc
+            except OSError as exc:
+                if os.path.exists(dest_dir):
+                    raise FileExistsError(f"Cast asset media directory already exists: {aid}") from exc
+                raise
             staging_dir = None
     except BaseException:
         if staging_dir is not None and os.path.isdir(staging_dir):
@@ -694,9 +708,19 @@ def update_asset(
     next_voice = None if voice is None else _normalize_voice(voice)
     next_tags = None if tags is None else _normalize_tags(tags)
 
+    orphaned_voice_files: list[str] = []
+
     def _merge(existing: dict[str, Any]) -> dict[str, Any]:
         merged_kind = existing["kind"] if next_kind is None else next_kind
-        merged_voice_clip = existing.get("voice_clip") if merged_kind == "character" else None
+        existing_voice_clip = existing.get("voice_clip")
+        merged_voice_clip = existing_voice_clip if merged_kind == "character" else None
+        if (
+            merged_kind != "character"
+            and isinstance(existing_voice_clip, dict)
+            and isinstance(existing_voice_clip.get("filename"), str)
+            and existing_voice_clip["filename"]
+        ):
+            orphaned_voice_files.append(existing_voice_clip["filename"])
         return {
             "name": existing["name"] if next_name is None else next_name,
             "kind": merged_kind,
@@ -708,6 +732,13 @@ def update_asset(
         }
 
     row = studio_db.cast_asset_update(aid, _merge, path=path)
+    for orphan_name in orphaned_voice_files:
+        orphan_path = resolve_asset_media_path(aid, orphan_name, path=path)
+        if orphan_path is not None:
+            try:
+                os.unlink(orphan_path)
+            except OSError:
+                pass
     return {"ok": True, "asset": _decorate_asset(row)}
 
 
@@ -734,6 +765,13 @@ def _collect_strings(obj: Any, out: list[str]) -> None:
             _collect_strings(item, out)
 
 
+def _add_slot(used: set[str], value: Any) -> None:
+    if isinstance(value, str):
+        norm = value.strip().lstrip("@").lower()
+        if norm:
+            used.add(norm)
+
+
 def _mentioned_slots(timeline: dict[str, Any]) -> set[str]:
     used: set[str] = set()
     texts: list[str] = []
@@ -743,6 +781,16 @@ def _mentioned_slots(timeline: dict[str, Any]) -> set[str]:
             _collect_strings(box.get("prompt"), texts)
             if box.get("prompt_spec") is not None:
                 _collect_strings(box.get("prompt_spec"), texts)
+            for layer in box.get("layers") or []:
+                if isinstance(layer, dict):
+                    _collect_strings(layer.get("prompt"), texts)
+                    if layer.get("prompt_spec") is not None:
+                        _collect_strings(layer.get("prompt_spec"), texts)
+            for patch in box.get("patches") or []:
+                if isinstance(patch, dict):
+                    _collect_strings(patch.get("prompt"), texts)
+                    if patch.get("prompt_spec") is not None:
+                        _collect_strings(patch.get("prompt_spec"), texts)
     for bridge in timeline.get("bridges") or []:
         if isinstance(bridge, dict):
             _collect_strings(bridge.get("prompt"), texts)
@@ -759,48 +807,71 @@ def _mentioned_slots(timeline: dict[str, Any]) -> set[str]:
                         _collect_strings(look.get("description"), texts)
     for text in texts:
         for match in _MENTION_RE.finditer(text):
-            used.add(match.group(1))
+            used.add(match.group(1).lower())
     return used
 
 
 def _remap_mentions(text: str, slot_map: dict[str, str]) -> str:
     if not text or not slot_map:
         return text
-    return _MENTION_RE.sub(lambda m: f"@{slot_map[m.group(1)]}" if m.group(1) in slot_map else m.group(0), text)
+    norm_map = {k.strip().lstrip("@").lower(): v for k, v in slot_map.items() if isinstance(k, str) and k.strip()}
+    if not norm_map:
+        return text
+    return _MENTION_RE.sub(
+        lambda m: f"@{norm_map[m.group(1).lower()]}" if m.group(1).lower() in norm_map else m.group(0),
+        text,
+    )
 
 
 def free_picture_slot(timeline: dict[str, Any], *, extra_used: set[str] | None = None) -> str:
     """Return the first unused Studio picture slot from image17 upward."""
-    used: set[str] = set(extra_used or ())
+    used: set[str] = set()
+    for slot in extra_used or ():
+        _add_slot(used, slot)
     for pic in timeline.get("pictures") or []:
-        if isinstance(pic, dict) and isinstance(pic.get("slot"), str):
-            used.add(pic["slot"])
+        if isinstance(pic, dict):
+            _add_slot(used, pic.get("slot"))
     for slot in timeline.get("disabled_refs") or []:
-        if isinstance(slot, str):
-            used.add(slot)
+        _add_slot(used, slot)
     replacements = timeline.get("reference_replacements")
     if isinstance(replacements, dict):
         for key, val in replacements.items():
-            if isinstance(key, str):
-                used.add(key)
-            if isinstance(val, dict) and isinstance(val.get("source"), str):
-                used.add(val["source"])
+            _add_slot(used, key)
+            if isinstance(val, dict):
+                _add_slot(used, val.get("source"))
+    ref_descs = timeline.get("reference_descriptions")
+    if isinstance(ref_descs, dict):
+        for key in ref_descs:
+            _add_slot(used, key)
     for ref in timeline.get("refmods") or []:
-        if isinstance(ref, dict) and isinstance(ref.get("slot"), str):
-            used.add(ref["slot"])
+        if isinstance(ref, dict):
+            _add_slot(used, ref.get("slot"))
+    for plate in timeline.get("plates") or []:
+        if isinstance(plate, dict):
+            _add_slot(used, plate.get("slot"))
+    for box in timeline.get("boxes") or []:
+        if not isinstance(box, dict):
+            continue
+        _add_slot(used, box.get("first"))
+        _add_slot(used, box.get("last"))
+        for change in box.get("plate_changes") or []:
+            if isinstance(change, dict):
+                _add_slot(used, change.get("slot"))
+        for layer in box.get("layers") or []:
+            if isinstance(layer, dict):
+                _add_slot(used, layer.get("first"))
+                _add_slot(used, layer.get("last"))
     bible = timeline.get("bible")
     if isinstance(bible, dict):
         for entity in bible.get("entities") or []:
             if not isinstance(entity, dict):
                 continue
             for slot in entity.get("pictures") or []:
-                if isinstance(slot, str):
-                    used.add(slot)
+                _add_slot(used, slot)
             for look in entity.get("looks") or []:
                 if isinstance(look, dict):
                     for slot in look.get("pictures") or []:
-                        if isinstance(slot, str):
-                            used.add(slot)
+                        _add_slot(used, slot)
     used |= _mentioned_slots(timeline)
 
     number = STUDIO_PICTURES_FROM
@@ -811,46 +882,50 @@ def free_picture_slot(timeline: dict[str, Any], *, extra_used: set[str] | None =
 
 def free_voice_slot(timeline: dict[str, Any], *, extra_used: set[str] | None = None) -> str:
     """Return the first unused voice clip slot from audio4 upward."""
-    used: set[str] = set(extra_used or ())
+    used: set[str] = set()
+    for slot in extra_used or ():
+        _add_slot(used, slot)
     for clip in timeline.get("audio_clips") or []:
-        if isinstance(clip, dict) and isinstance(clip.get("slot"), str):
-            used.add(clip["slot"])
+        if isinstance(clip, dict):
+            _add_slot(used, clip.get("slot"))
     for clip in timeline.get("voice_clips") or []:
-        if isinstance(clip, dict) and isinstance(clip.get("slot"), str):
-            used.add(clip["slot"])
+        if isinstance(clip, dict):
+            _add_slot(used, clip.get("slot"))
     for slot in timeline.get("disabled_refs") or []:
-        if isinstance(slot, str):
-            used.add(slot)
+        _add_slot(used, slot)
     replacements = timeline.get("reference_replacements")
     if isinstance(replacements, dict):
         for key, val in replacements.items():
-            if isinstance(key, str):
-                used.add(key)
-            if isinstance(val, dict) and isinstance(val.get("source"), str):
-                used.add(val["source"])
+            _add_slot(used, key)
+            if isinstance(val, dict):
+                _add_slot(used, val.get("source"))
+    ref_descs = timeline.get("reference_descriptions")
+    if isinstance(ref_descs, dict):
+        for key in ref_descs:
+            _add_slot(used, key)
     for ref in timeline.get("refmods") or []:
-        if isinstance(ref, dict) and isinstance(ref.get("slot"), str):
-            used.add(ref["slot"])
+        if isinstance(ref, dict):
+            _add_slot(used, ref.get("slot"))
     bible = timeline.get("bible")
     if isinstance(bible, dict):
         for entity in bible.get("entities") or []:
-            if isinstance(entity, dict) and isinstance(entity.get("voice_clip"), str):
-                used.add(entity["voice_clip"])
+            if isinstance(entity, dict):
+                _add_slot(used, entity.get("voice_clip"))
     timed_text = timeline.get("timed_text")
-    if isinstance(timed_text, dict) and isinstance(timed_text.get("audio_slot"), str):
-        used.add(timed_text["audio_slot"])
+    if isinstance(timed_text, dict):
+        _add_slot(used, timed_text.get("audio_slot"))
     for lane in timeline.get("text_lanes") or []:
         if isinstance(lane, dict):
             att = lane.get("attachment")
-            if isinstance(att, dict) and isinstance(att.get("audio_slot"), str):
-                used.add(att["audio_slot"])
+            if isinstance(att, dict):
+                _add_slot(used, att.get("audio_slot"))
     dialogue = timeline.get("dialogue")
     if isinstance(dialogue, dict):
         for cue in dialogue.get("cues") or []:
             if isinstance(cue, dict):
                 rec = cue.get("recording")
-                if isinstance(rec, dict) and isinstance(rec.get("slot"), str):
-                    used.add(rec["slot"])
+                if isinstance(rec, dict):
+                    _add_slot(used, rec.get("slot"))
     used |= _mentioned_slots(timeline)
 
     number = VOICE_CLIPS_FROM

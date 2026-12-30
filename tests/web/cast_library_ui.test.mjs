@@ -129,15 +129,15 @@ test('CastPage Save to Library posts entity to /h3c/cast-assets and Import from 
       });
       tl.pictures = [
         ...(tl.pictures || []),
-        {slot: 'image17', filename: 'h3c_cast_imports/maya_pic_1.png', label: 'Hero portrait', entities: ['e2']},
+        {slot: 'image17', file: {filename: 'maya_pic_1.png', subfolder: 'h3c_cast_imports', type: 'input'}, title: 'Hero portrait'},
       ];
       tl.voice_clips = [
         ...(tl.voice_clips || []),
-        {slot: 'audio4', filename: 'h3c_cast_imports/maya_voice.wav', label: 'Voice ref', entity: 'e2'},
+        {slot: 'audio4', file: {filename: 'maya_voice.wav', subfolder: 'h3c_cast_imports', type: 'input'}},
       ];
       return jsonResponse({
         ok: true,
-        imported: [{asset_id: 'asset_maya', id: 'e2', name: 'Maya Chen', pictures: ['image17'], voice_clip: 'audio4'}],
+        imported: [{asset_id: 'asset_maya', entity_id: 'e2', name: 'Maya Chen', pictures: ['image17'], voice_clip: 'audio4'}],
         bible: tl.bible,
         pictures: tl.pictures,
         voice_clips: tl.voice_clips,
@@ -239,6 +239,7 @@ test('CastPage Save to Library posts entity to /h3c/cast-assets and Import from 
 
     assert.equal(timeline.bible.entities.length, 2);
     assert.equal(timeline.bible.entities[1].id, 'e2');
+    assert.equal(page.selectedId, 'e2');
     assert.equal(timeline.pictures.some((p) => p.slot === 'image17'), true);
     assert.equal(timeline.voice_clips.some((v) => v.slot === 'audio4'), true);
     assert.equal(timeline.boxes[0].prompt, 'Keep this exact clip prompt untouched.');

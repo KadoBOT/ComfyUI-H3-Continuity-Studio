@@ -334,6 +334,32 @@ class CastLibraryTest(unittest.TestCase):
                 path=self.db_file,
             )
 
+        # Case-variant duplicate ID must also fail before touching disk (Windows/macOS safety).
+        with self.assertRaises(FileExistsError):
+            self.cast_library.create_asset(
+                asset_id="Hero_1",
+                name="Hero Case Variant",
+                kind="character",
+                pictures=[{"file": {"filename": "other.png", "subfolder": "", "type": "input"}}],
+                path=self.db_file,
+            )
+
+        # Pre-existing media folder on disk without a DB row must raise conflict and never be deleted.
+        orphan_dir = os.path.join(self.cast_library.media_root(path=self.db_file), "preexisting_dir")
+        os.makedirs(orphan_dir, exist_ok=True)
+        sentinel = os.path.join(orphan_dir, "keep.png")
+        with open(sentinel, "wb") as fh:
+            fh.write(b"\x89PNG-KEEP")
+        with self.assertRaises(FileExistsError):
+            self.cast_library.create_asset(
+                asset_id="preexisting_dir",
+                name="Should Not Wipe",
+                kind="character",
+                pictures=[{"file": {"filename": "other.png", "subfolder": "", "type": "input"}}],
+                path=self.db_file,
+            )
+        self.assertTrue(os.path.isfile(sentinel))
+
         # Original asset and its workspace media files must remain completely intact!
         pic_path = self.cast_library.resolve_asset_media_path("hero_1", orig_pic_name, path=self.db_file)
         voice_path = self.cast_library.resolve_asset_media_path("hero_1", orig_voice_name, path=self.db_file)
@@ -345,7 +371,7 @@ class CastLibraryTest(unittest.TestCase):
             self.assertEqual(fh.read(), b"RIFF-ORIGINAL")
 
     def test_rejects_colon_trailing_dot_and_stored_xss_extensions(self):
-        for bad_id in ("hero:1", "C:evil", "hero.", "hero..1", ".leading"):
+        for bad_id in ("hero:1", "C:evil", "hero.", "hero..1", "hero.1", ".leading", "CON", "nul", "Com1", "lpt9"):
             with self.assertRaises(ValueError, msg=f"Should reject asset_id={bad_id!r}"):
                 self.cast_library.create_asset(asset_id=bad_id, name="Bad", kind="prop", path=self.db_file)
 
@@ -451,6 +477,83 @@ class CastLibraryTest(unittest.TestCase):
 
         after_files = set(os.listdir(imports_dir)) if os.path.isdir(imports_dir) else set()
         self.assertEqual(before_files, after_files, "Failed import_assets must roll back copied files")
+
+    def test_update_kind_away_from_character_unlinks_orphaned_voice_file(self):
+        self._write_file("input", "v.wav", b"RIFF-VOICE")
+        created = self.cast_library.create_asset(
+            name="Speaker",
+            kind="character",
+            voice_clip={"filename": "v.wav", "subfolder": "", "type": "input"},
+            path=self.db_file,
+        )
+        aid = created["asset"]["id"]
+        voice_filename = created["asset"]["voice_clip"]["filename"]
+        voice_path = self.cast_library.resolve_asset_media_path(aid, voice_filename, path=self.db_file)
+        self.assertIsNotNone(voice_path)
+        self.assertTrue(os.path.isfile(voice_path))
+
+        updated = self.cast_library.update_asset(aid, kind="place", path=self.db_file)
+        self.assertEqual(updated["asset"]["kind"], "place")
+        self.assertIsNone(updated["asset"]["voice_clip"])
+        self.assertFalse(os.path.exists(voice_path))
+
+    def test_slot_scanning_covers_case_insensitive_mentions_layers_patches_plates_and_ref_descs(self):
+        self._write_file("input", "p.png", b"\x89PNG-P")
+        self._write_file("input", "v.wav", b"RIFF-V")
+        created = self.cast_library.create_asset(
+            name="Echo",
+            kind="character",
+            description="Uses @IMAGE17 and @Audio4 (not foo@image17 or @image17x).",
+            voice="Tone from @AUDIO4",
+            pictures=[{"slot": "image17", "file": {"filename": "p.png", "subfolder": "", "type": "input"}}],
+            voice_clip={"slot": "audio4", "file": {"filename": "v.wav", "subfolder": "", "type": "input"}},
+            path=self.db_file,
+        )
+        aid = created["asset"]["id"]
+
+        target_tl = {
+            "bible": {"next": 1, "entities": []},
+            "pictures": [],
+            "voice_clips": [],
+            "plates": [{"id": "pl1", "slot": "image17"}],
+            "reference_descriptions": {
+                "image18": {"text": "desc", "source": "user"},
+                "audio4": {"text": "voice desc", "source": "user"},
+            },
+            "boxes": [
+                {
+                    "id": "b1",
+                    "prompt": "Case-insensitive @IMAGE19 and @AUDIO5; ignore email@image99 and @image99z",
+                    "first": "image20",
+                    "last": "@image21",
+                    "plate_changes": [{"frame": 0, "slot": "image22", "revision": "pl1"}],
+                    "layers": [
+                        {
+                            "id": "l1",
+                            "first": "image23",
+                            "last": "image24",
+                            "prompt": "Layer uses @IMAGE25 and @Audio6",
+                            "prompt_spec": {"subject": "Layer spec @image26 and @audio7"},
+                        }
+                    ],
+                    "patches": [
+                        {
+                            "id": "pt1",
+                            "prompt": "Patch uses @Image27 and @AUDIO8",
+                            "prompt_spec": {"detail": "Patch spec @image28 and @audio9"},
+                        }
+                    ],
+                }
+            ],
+        }
+
+        imported = self.cast_library.import_assets(asset_ids=[aid], timeline=target_tl, path=self.db_file)
+        rec = imported["imported"][0]
+        self.assertEqual(rec["pictures"], ["image29"])
+        self.assertEqual(rec["voice_clip"], "audio10")
+        ent = imported["bible"]["entities"][0]
+        self.assertEqual(ent["description"], "Uses @image29 and @audio10 (not foo@image17 or @image17x).")
+        self.assertEqual(ent["voice"], "Tone from @audio10")
 
 
 if __name__ == "__main__":

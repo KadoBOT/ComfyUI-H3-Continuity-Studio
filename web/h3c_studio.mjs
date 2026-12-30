@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=2d0a89b98fc8';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=124f67c6cc5c';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=f50e4bede1a4';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,7 +27,7 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
+import {StageTransport} from './h3c_transport.mjs?v=46632b515213';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0a760a53a170';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
@@ -49,7 +49,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=7a1df042d699';
+} from './h3c_shortcuts.mjs?v=99a18be98e47';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1232,6 +1232,7 @@ export class Studio {
     root.addEventListener('h3c-seek', (event) => this.seekTimeline(event.detail?.frame, {scrubbing: Boolean(event.detail?.scrubbing)}));
     root.addEventListener('h3c-transport-play', () => this.togglePlayback());
     root.addEventListener('h3c-transport-step', (event) => this.stepFrames(event.detail?.frames ?? 1));
+    root.addEventListener('h3c-transport-seek', (event) => this.seekTransportFrame(event.detail?.frame));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
     root.addEventListener('h3c-transport-rate', (event) => this.setPlaybackRate(event.detail?.rate));
     root.addEventListener('h3c-range-set', (event) => {
@@ -2467,6 +2468,9 @@ export class Studio {
     const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
     if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu({ restoreFocus: false });
+    }
+    if (effective) {
+      this.transport?.closeTimecodeInput?.();
     }
     this.root.classList.toggle('h3cx-timeline-hidden', effective);
     this.track.hidden = effective;
@@ -4555,6 +4559,9 @@ export class Studio {
       if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
         this.closeGrabFrameMenu({ restoreFocus: false });
       }
+      if (page !== 'timeline') {
+        this.transport?.closeTimecodeInput?.();
+      }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
@@ -4642,6 +4649,7 @@ export class Studio {
     if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeToolsMenu?.();
+    this.transport?.closeTimecodeInput?.();
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (!this.focusPage || returnTo || (active && !this.focus?.contains?.(active))) {
@@ -7326,6 +7334,7 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
+    this.transport?.closeTimecodeInput?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
     this._clearStageMaskImageCache?.();
@@ -8744,7 +8753,10 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (this._stageAnnotations?.isOpen?.()) {
+      if (this.transport?.isEditingTimecode?.()) {
+        this.transport.closeTimecodeInput({ restoreFocus: true });
+        return;
+      } else if (this._stageAnnotations?.isOpen?.()) {
         this.closeStageBoxOverlay();
         return;
       } else if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
@@ -8900,6 +8912,17 @@ export class Studio {
           event.stopPropagation();
           this.grabCurrentFrame({ mode: 'download' });
           return;
+        }
+        if (matchesCharacterShortcut(event, 'jumpTimecode', shortcutMode)
+          || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && event.key === '=')) {
+          const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+          if (!onHiddenMobileTab && this.transport) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (this.layout?.minimized) this.setTimelineMinimized(false);
+            this.transport.openTimecodeInput?.();
+            return;
+          }
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
@@ -9133,6 +9156,22 @@ export class Studio {
       const cur = Number.isFinite(editor.playheadFrame) ? editor.playheadFrame : 0;
       const maxF = Math.max(0, totalFrames(editor.state));
       editor.setPlayhead(Math.max(0, Math.min(maxF, Math.round(cur + deltaFrames))));
+    }
+    this.syncTransport?.();
+  }
+
+  seekTransportFrame(frame) {
+    const editor = this.host?.editor;
+    if (!editor || !Number.isFinite(frame)) return;
+    this._stopReverseShuttle?.();
+    this._clearRegionPlayback?.();
+    const maxFrame = Math.max(0, totalFrames(editor.state) - 1);
+    const target = Math.max(0, Math.min(maxFrame, Math.round(frame)));
+    this.seekTimeline(target, { scrubbing: false });
+    if (this.isTimelineExpanded?.()) {
+      editor.expandedTimeline?.scrollToFrame?.(target);
+    } else {
+      editor.scrollCompactToFrame?.(target);
     }
     this.syncTransport?.();
   }
@@ -10074,6 +10113,7 @@ export class Studio {
       || Boolean(editor && (!editor.fullLink?.hidden || this.hasSequencePlayable()));
     this.transport.update({
       frame: Number.isFinite(frame) ? frame : (editor?.playheadFrame ?? 0),
+      totalFrames: editor?.state ? totalFrames(editor.state) : 0,
       playing,
       shuttleSpeed: this.shuttleSpeed ?? 0,
       playbackRate: this._effectivePlaybackRate(),

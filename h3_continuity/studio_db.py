@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS cast_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_cast_assets_updated ON cast_assets(updated DESC, name ASC);
 CREATE INDEX IF NOT EXISTS idx_cast_assets_kind ON cast_assets(kind, updated DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cast_assets_id_lower ON cast_assets(LOWER(id));
 
 CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     project_key UNINDEXED,
@@ -1964,6 +1965,15 @@ def cast_asset_get(asset_id: str, *, path: str | None = None) -> dict[str, Any] 
             (asset_id,),
         ).fetchone()
         return _cast_asset_row(row) if row is not None else None
+
+
+def cast_asset_exists_ci(asset_id: str, *, path: str | None = None) -> bool:
+    with connect(path) as db:
+        row = db.execute(
+            "SELECT 1 FROM cast_assets WHERE LOWER(id) = LOWER(?) LIMIT 1",
+            (asset_id,),
+        ).fetchone()
+        return row is not None
 
 
 def cast_asset_insert(
