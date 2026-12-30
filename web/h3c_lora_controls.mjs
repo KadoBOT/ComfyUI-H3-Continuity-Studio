@@ -83,12 +83,13 @@ export function formatMissingLorasMessage(missingNames) {
 
 export function createLoraRouterBanner({ onWire } = {}) {
   const warningEl = el('div', 'h3ct-lora-warning');
+  warningEl.setAttribute('aria-live', 'polite');
   const warningCopy = el('div', 'h3ct-lora-warning-copy');
   const warningTitle = el('div', 'h3ct-lora-warning-title');
   const warningDetail = el('div', 'h3ct-lora-warning-detail');
   warningCopy.append(warningTitle, warningDetail);
 
-  const wireBtn = el('button', 'h3ct-btn h3ct-lora-wire-btn', 'Insert H3 Clip LoRA Router');
+  const wireBtn = el('button', 'h3ct-button h3ct-lora-wire-btn', 'Insert H3 Clip LoRA Router');
   wireBtn.type = 'button';
   wireBtn.title = 'Insert and wire H3 Clip LoRA Router into this workflow (Undoable)';
   wireBtn.addEventListener('click', (event) => {
@@ -104,6 +105,7 @@ export function createLoraRouterBanner({ onWire } = {}) {
   warningEl.append(warningCopy, warningActions);
 
   const noticeEl = el('p', 'h3ct-hint');
+  noticeEl.setAttribute('aria-live', 'polite');
   const staticHintEl = el(
     'p',
     'h3ct-hint',

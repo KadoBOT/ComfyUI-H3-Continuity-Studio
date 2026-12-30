@@ -51,7 +51,7 @@ import {
   pickNextLoraName,
   resolveLoraOptions,
   syncLoraSelectOptions,
-} from './h3c_lora_controls.mjs?v=8c286cb8fb20';
+} from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -106,7 +106,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=c65dde4e0d28';
+} from './h3c_bulk_inspector.mjs?v=88d483a100a2';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2011,12 +2011,15 @@ export class TimelineEditor {
     this.loopSection.titleEl.title = 'Turn the last clip’s final frame into Clip 1’s opening frame for a seamless infinite loop.';
     this.loraChoices = null;
     this.loraLoading = false;
+    this._loraLoadFailed = false;
     this._loraLoadPromise = null;
     this.loraError = '';
     this.loraRouterNotice = '';
     this._loraRowPool = [];
     this._loraErrorEl = el('p', 'h3ct-hint problem');
+    this._loraErrorEl.setAttribute('role', 'alert');
     this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
+    this._loraMissingEl.setAttribute('aria-live', 'polite');
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
     this._loraAddWrap.append(this._loraAddBtn);
@@ -3131,6 +3134,7 @@ export class TimelineEditor {
     this.selectionAnchor = index;
     const box = this.state.boxes[index];
     this.selectedIds = box ? new Set([box.id]) : new Set();
+    if (this._loraOpenForBox && box?.id !== this._loraOpenForBox) this._loraOpenForBox = null;
     this._runExpandedBatch(() => {
       if (!this.syncCompactTrackSelection()) this.renderTrack();
       this.renderPanel();
@@ -3187,6 +3191,9 @@ export class TimelineEditor {
         this.picked = null;
       }
     }
+    if (this._loraOpenForBox && (this.selectedIds.size > 1 || this.state.boxes[this.selected]?.id !== this._loraOpenForBox)) {
+      this._loraOpenForBox = null;
+    }
     this._runExpandedBatch(() => {
       this.renderTrack();
       this.renderPanel();
@@ -3213,6 +3220,9 @@ export class TimelineEditor {
       }
       this.selected = nextPrimary;
       this.selectionAnchor = nextPrimary;
+    }
+    if (this._loraOpenForBox && (this.selectedIds.size > 1 || this.state.boxes[this.selected]?.id !== this._loraOpenForBox)) {
+      this._loraOpenForBox = null;
     }
     this._runExpandedBatch(() => {
       this.renderTrack();
@@ -7679,37 +7689,60 @@ export class TimelineEditor {
   }
 
   _refreshLoraInspectors() {
+    if (this._destroyed) return;
     this.renderClipLorasSection();
     if (this.selectedIds?.size > 1) this.bulkInspector?.render();
   }
 
-  ensureLorasLoaded() {
+  ensureLorasLoaded({ force = false } = {}) {
+    if (this._destroyed) return Promise.resolve(null);
     if (this.loraChoices !== null) return Promise.resolve(this.loraChoices);
     if (this._loraLoadPromise) return this._loraLoadPromise;
+    if (!force && this._loraLoadFailed) return Promise.resolve(null);
     if (typeof this.host?.listLoras !== 'function') return Promise.resolve([]);
     this.loraLoading = true;
+    this._loraLoadFailed = false;
     this.loraError = '';
     const loadPromise = new Promise((resolve) => {
       resolve(this.host.listLoras());
     })
       .then((list) => {
+        if (this._destroyed) {
+          this.loraLoading = false;
+          this._loraLoadPromise = null;
+          return null;
+        }
         this.loraChoices = Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item) : [];
         this.loraLoading = false;
+        this._loraLoadFailed = false;
         this._loraLoadPromise = null;
         let seeded = false;
-        if (this._loraOpenForBox && this.loraChoices.length && !this.readOnly.length) {
-          const openBox = this.state.boxes.find((item) => item?.id === this._loraOpenForBox);
+        if (
+          this._loraOpenForBox
+          && this.loraChoices.length
+          && !this.readOnly.length
+          && !(this.selectedIds?.size > 1)
+          && this.state.boxes[this.selected]?.id === this._loraOpenForBox
+        ) {
+          const openBox = this.state.boxes[this.selected];
           if (openBox && (!Array.isArray(openBox.lora_overrides) || !openBox.lora_overrides.length)) {
             openBox.lora_overrides = [{ name: this.loraChoices[0], strength_model: 1.0, enabled: true }];
             seeded = true;
           }
+          this._loraOpenForBox = null;
         }
         if (seeded) this.commit();
         else this._refreshLoraInspectors();
         return this.loraChoices;
       })
       .catch((error) => {
+        if (this._destroyed) {
+          this.loraLoading = false;
+          this._loraLoadPromise = null;
+          return null;
+        }
         this.loraLoading = false;
+        this._loraLoadFailed = true;
         this._loraLoadPromise = null;
         this.loraError = error?.message || 'Could not load installed LoRAs.';
         this._refreshLoraInspectors();
@@ -7724,11 +7757,11 @@ export class TimelineEditor {
     const box = this.state.boxes[index];
     if (!box) return false;
     if (on) {
-      this.ensureLorasLoaded();
+      this.ensureLorasLoaded({ force: true });
       if (!Array.isArray(box.lora_overrides) || !box.lora_overrides.length) {
         const firstChoice = this.loraChoices?.[0] ?? '';
         box.lora_overrides = firstChoice ? [{ name: firstChoice, strength_model: 1.0, enabled: true }] : [];
-        this._loraOpenForBox = box.id;
+        this._loraOpenForBox = firstChoice ? null : box.id;
       }
     } else {
       if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
@@ -7738,10 +7771,22 @@ export class TimelineEditor {
     return true;
   }
 
-  addClipLoraOverride() {
-    if (this.readOnly.length) return;
-    const box = this.state.boxes[this.selected];
+  async addClipLoraOverride() {
+    if (this._destroyed || this.readOnly.length) return;
+    let box = this.state.boxes[this.selected];
     if (!box) return;
+    if (this.loraChoices === null && typeof this.host?.listLoras === 'function') {
+      const targetBoxId = box.id;
+      const hadOverrides = Array.isArray(box.lora_overrides) && box.lora_overrides.length > 0;
+      const loadPromise = this.ensureLorasLoaded({ force: true });
+      this.renderClipLorasSection();
+      await loadPromise;
+      if (this._destroyed || this.readOnly.length || (this.selectedIds?.size > 1)) return;
+      box = this.state.boxes[this.selected];
+      if (!box || box.id !== targetBoxId) return;
+      if (this.loraChoices === null) return;
+      if (!hadOverrides && Array.isArray(box.lora_overrides) && box.lora_overrides.length > 0) return;
+    }
     const choices = this.loraChoices ?? [];
     const overrides = Array.isArray(box.lora_overrides) ? box.lora_overrides : [];
     const picked = pickNextLoraName(choices, overrides);
@@ -7753,6 +7798,7 @@ export class TimelineEditor {
     this.loraError = '';
     if (!Array.isArray(box.lora_overrides)) box.lora_overrides = [];
     box.lora_overrides.push({ name: picked, strength_model: 1.0, enabled: true });
+    if (this._loraOpenForBox === box.id) this._loraOpenForBox = null;
     this.commit();
   }
 
@@ -7929,6 +7975,8 @@ export class TimelineEditor {
     }
 
     this._loraAddBtn.disabled = locked || this.loraLoading;
+    if (this.loraLoading) this._loraAddBtn.setAttribute('aria-busy', 'true');
+    else this._loraAddBtn.removeAttribute('aria-busy');
     bodyChildren.push(this._loraAddWrap);
 
     const hasRouter = typeof this.host?.hasClipLoraRouter === 'function' ? Boolean(this.host.hasClipLoraRouter()) : null;

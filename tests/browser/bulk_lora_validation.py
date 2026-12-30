@@ -13,6 +13,7 @@ body{margin:0;padding:16px;background:#15171b;color:#ddd;font:14px Arial}*{box-s
 import {TimelineEditor} from '/web/h3c_timeline_editor.mjs';
 
 window.mountScenario = (scenario) => {
+  window.__ctx?.editor?.destroy?.();
   document.body.innerHTML = '';
   let stored = JSON.stringify(scenario.doc);
   let wired = Boolean(scenario.wired);
@@ -66,7 +67,8 @@ window.ready = true;
 
 
 def main():
-    screenshot_dir = Path(os.environ.get('H3C_SCREENSHOT_DIR', '/tmp'))
+    raw_screenshot_dir = os.environ.get('H3C_SCREENSHOT_DIR', '').strip()
+    screenshot_dir = Path(raw_screenshot_dir) if raw_screenshot_dir else None
     with sync_playwright() as p:
         executable = os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE')
         if not executable and Path('/usr/bin/google-chrome').is_file():
@@ -194,9 +196,11 @@ def main():
         assert validation_state['routerTitle'] == 'H3 Clip LoRA Router not connected', validation_state
         assert validation_state['savedNames'] == ['packs\\win_style.safetensors', 'deleted_pack.safetensors'], validation_state
 
-        lora_section = page.locator('.h3ct-bulk-section').last
-        lora_section.scroll_into_view_if_needed()
-        lora_section.screenshot(path=str(screenshot_dir / 'bulk_lora_disconnected.png'))
+        if screenshot_dir is not None:
+            screenshot_dir.mkdir(parents=True, exist_ok=True)
+            lora_section = page.locator('.h3ct-bulk-section').last
+            lora_section.scroll_into_view_if_needed()
+            lora_section.screenshot(path=str(screenshot_dir / 'bulk_lora_disconnected.png'))
 
         # 3. Click Insert H3 Clip LoRA Router button in Bulk Inspector
         page.locator('.h3ct-bulk-panel .h3ct-lora-wire-btn').click()
@@ -214,8 +218,10 @@ def main():
             'routerTitle': 'H3 Clip LoRA Router connected',
         }, wired_state
 
-        lora_section.scroll_into_view_if_needed()
-        lora_section.screenshot(path=str(screenshot_dir / 'bulk_lora_connected.png'))
+        if screenshot_dir is not None:
+            lora_section = page.locator('.h3ct-bulk-section').last
+            lora_section.scroll_into_view_if_needed()
+            lora_section.screenshot(path=str(screenshot_dir / 'bulk_lora_connected.png'))
 
         assert not errors, errors
         print(json.dumps({'ok': True, 'cold': cold_after, 'validation': validation_state, 'wired': wired_state}))

@@ -2081,11 +2081,105 @@ test('Bulk Inspector normalizes Windows backslash LoRA paths, flags missing LoRA
 
   const wireBtn = findAll(warningCard, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Insert H3 Clip LoRA Router'))[0];
   assert.ok(wireBtn, 'Bulk Inspector must render Insert H3 Clip LoRA Router button');
+  assert.equal(wireBtn.classList.contains('h3ct-button'), true, 'Wire button must keep .h3ct-button styling');
+  assert.equal(wireBtn.classList.contains('h3ct-btn'), false);
   wireBtn.click();
 
   assert.equal(wireCalls, 1);
   assert.equal(warningCard.classList.contains('connected'), true);
   assert.match(warningCard.textContent, /H3 Clip LoRA Router connected/);
+});
+
+test('Bulk Inspector fetch failure with saved LoRAs does not loop, keeps alert visible, and retries on + Add LoRA click', async () => {
+  let listCalls = 0;
+  let shouldFail = true;
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'p1', seed: 1, lora_overrides: [{ name: 'saved.safetensors', strength_model: 0.8, enabled: true }] },
+      { id: 'b2', frames: 68, cut: false, prompt: 'p2', seed: 2, lora_overrides: [{ name: 'saved.safetensors', strength_model: 0.8, enabled: true }] },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc, {
+    listLoras: async () => {
+      listCalls += 1;
+      if (shouldFail) throw new Error('HTTP 502 Bad Gateway');
+      return ['saved.safetensors', 'fresh.safetensors'];
+    },
+  });
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b1', 'b2']);
+  await flush();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Must not loop on /h3c/loras; error banner remains visible and + Add LoRA is enabled & not loading.
+  assert.equal(listCalls, 1, 'Failed /h3c/loras fetch must not trigger a Bulk Inspector retry loop');
+  assert.equal(editor.loraLoading, false);
+  assert.equal(editor.bulkInspector.loraErrorEl.hidden, false);
+  assert.equal(editor.bulkInspector.loraErrorEl.getAttribute('role'), 'alert');
+  assert.equal(editor.bulkInspector.loraMissingEl.getAttribute('aria-live'), 'polite');
+  assert.match(editor.bulkInspector.loraErrorEl.textContent, /HTTP 502 Bad Gateway/);
+  assert.equal(editor.bulkInspector.loraAddBtn.disabled, false);
+  assert.equal(editor.bulkInspector.loraAddBtn.textContent, '+ Add LoRA');
+  assert.equal(editor.bulkInspector.loraAddBtn.getAttribute('aria-busy'), null);
+
+  // Passive re-render must stay quiet.
+  editor.bulkInspector.render();
+  await flush();
+  assert.equal(listCalls, 1);
+
+  // Explicit + Add LoRA click retries with { force: true } and succeeds once endpoint recovers.
+  shouldFail = false;
+  editor.bulkInspector.loraAddBtn.click();
+  await flush();
+  assert.equal(listCalls, 2);
+  assert.equal(editor.bulkInspector.loraErrorEl.hidden, true);
+  assert.deepEqual(
+    editor.state.boxes[0].lora_overrides.map((o) => o.name),
+    ['saved.safetensors', 'fresh.safetensors'],
+  );
+  assert.deepEqual(
+    editor.state.boxes[1].lora_overrides.map((o) => o.name),
+    ['saved.safetensors', 'fresh.safetensors'],
+  );
+});
+
+test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed in-flight and does not leak stale loraError on empty list', async () => {
+  // 1. Destroyed while in-flight
+  let resolveFetch = null;
+  let writes = 0;
+  const { editor, host } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: () => new Promise((resolve) => { resolveFetch = resolve; }),
+  });
+  const origWrite = host.write.bind(host);
+  host.write = (text) => { writes += 1; origWrite(text); };
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b4', 'b5']);
+  editor.bulkInspector.loraAddBtn.click();
+  assert.equal(editor.bulkInspector.loraAddBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(editor.bulkInspector._loraAddPending, true);
+
+  const writesBeforeDestroy = writes;
+  editor.destroy();
+  resolveFetch(['style_a.safetensors']);
+  await flush();
+
+  assert.equal(editor.bulkInspector._loraAddPending, false, 'finally block must reset _loraAddPending');
+  assert.equal(writes, writesBeforeDestroy, 'Destroyed editor must not write to host');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(editor.state.boxes[4].lora_overrides, undefined);
+
+  // 2. Empty loraChoices ([]) must show empty-library notice even if a stale loraError is present
+  const { editor: emptyEd } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: async () => [],
+  });
+  emptyEd.loraChoices = [];
+  emptyEd.loraError = 'Stale router warning';
+  emptyEd.setSelectedIds(['b4', 'b5']);
+  emptyEd.bulkInspector.loraAddBtn.click();
+  assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
 });
 
 
