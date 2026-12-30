@@ -178,6 +178,30 @@ class ProjectTools(ToolGroup):
         return dict(project_id=project_id, archive_json=encoded(archive).decode())
 
     @studio_tool(
+        'h3_project_export_archive',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('GET /h3c/projects/{id}/export-archive',),
+    )
+    def h3_project_export_archive(
+        self,
+        project_id: str,
+        destination: str,
+        include_archived_takes: bool = False,
+    ) -> dict[str, Any]:
+        """Stream a self-contained `.h3c-archive.zip` project backup (JSON state, sequence media, audio, stills, scene maps) to a workspace path."""
+        if not project_id.strip():
+            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        if not destination.strip():
+            raise StudioError('destination must be non-empty.', code='invalid_arguments')
+        query = urlencode({'include_archived_takes': '1' if include_archived_takes else '0'})
+        path = '/h3c/projects/' + quote(project_id, safe='') + '/export-archive?' + query
+        saved = self.client.download_raw(path, destination)
+        return dict(project_id=project_id, include_archived_takes=include_archived_takes, **saved)
+
+    @studio_tool(
         'h3_export_dataset',
         read_only=False,
         destructive=True,
@@ -289,6 +313,35 @@ class ProjectTools(ToolGroup):
                 raise StudioError('Folder name must be non-empty when specified.', code='invalid_arguments')
             payload = {**payload, 'folder': folder}
         data = self.post('/h3c/projects/import', payload)
+        new_id = (data.get('project') or {}).get('id')
+        result = dict(data)
+        if isinstance(new_id, str) and new_id:
+            result['target'] = Target(kind='native', project_id=new_id, timeline_node=timeline_node).wire()
+        return result
+
+    @studio_tool(
+        'h3_project_import_archive',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/projects/import-archive',),
+    )
+    def h3_project_import_archive(
+        self,
+        archive_path: str,
+        timeline_node: str = '1',
+        folder: str | None = None,
+    ) -> dict[str, Any]:
+        """Upload and restore a self-contained `.h3c-archive.zip` backup into a new independent native project."""
+        if not archive_path.strip():
+            raise StudioError('archive_path must be non-empty.', code='invalid_arguments')
+        resolved_folder = None
+        if folder is not None:
+            if not folder.strip():
+                raise StudioError('Folder name must be non-empty when specified.', code='invalid_arguments')
+            resolved_folder = folder.strip()
+        data = self.client.import_project_archive(archive_path, folder=resolved_folder)
         new_id = (data.get('project') or {}).get('id')
         result = dict(data)
         if isinstance(new_id, str) and new_id:

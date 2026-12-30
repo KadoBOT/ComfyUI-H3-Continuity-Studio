@@ -256,6 +256,21 @@ class StudioClient:
         except (ValueError, UnicodeError) as error:
             raise StudioError('Video import returned invalid JSON.', code='invalid_response') from error
 
+    def import_project_archive(self, path, *, folder=None):
+        path = self.local_path(path)
+        data = {'folder': folder} if folder else None
+        with path.open('rb') as stream:
+            raw = self._request('/h3c/projects/import-archive', method='POST', data=data,
+                                files={'archive': (path.name, stream, 'application/zip')},
+                                timeout=self.long_timeout)
+        try:
+            result = parse(raw)
+            if not isinstance(result, dict):
+                raise ValueError('JSON object required')
+            return result
+        except (ValueError, UnicodeError) as error:
+            raise StudioError('Project archive import returned invalid JSON.', code='invalid_response') from error
+
     def download(self, descriptor, destination):
         destination = self.local_path(destination)
         checksum, size = descriptor.get('sha256'), descriptor.get('size')

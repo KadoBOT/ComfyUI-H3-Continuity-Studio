@@ -519,7 +519,7 @@ test('pin toggle, mandatory-folder Move/Bulk Move (no empty option), duplicate, 
   assert.equal(moreBtn2().getAttribute('aria-expanded'), 'true');
   const openMenuEl = row2().querySelector('.h3cl-menu');
   assert.equal(openMenuEl?.getAttribute('role'), 'menu');
-  assert.equal(openMenuEl?.querySelectorAll('[role="menuitem"]').length, 3);
+  assert.equal(openMenuEl?.querySelectorAll('[role="menuitem"]').length, 4);
   buttonNamed(row2(), 'Duplicate').click();
   await flush();
   assert.ok(h.calls.some((c) => c.path === '/h3c/library/projects/p2/duplicate'));
@@ -1350,11 +1350,11 @@ test('overflow menu binds role=menu/menuitem, roving tabIndex, arrow/Home/End na
   assert.match(menu.getAttribute('aria-label') ?? '', /^More actions for /);
 
   const items = menu.querySelectorAll('button');
-  assert.equal(items.length, 3);
+  assert.equal(items.length, 4);
   for (const item of items) {
     assert.equal(item.getAttribute('role'), 'menuitem');
   }
-  assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1]);
+  assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1, -1]);
   assert.equal(document.activeElement, items[0], 'first menuitem receives initial focus');
 
   // ArrowDown / ArrowUp / End / Home move roving tabIndex and focus without moving row focusedIndex
@@ -1363,27 +1363,27 @@ test('overflow menu binds role=menu/menuitem, roving tabIndex, arrow/Home/End na
   assert.equal(down1.prevented, true);
   assert.equal(down1.stopped, true);
   assert.equal(document.activeElement, items[1]);
-  assert.deepEqual(items.map((item) => item.tabIndex), [-1, 0, -1]);
+  assert.deepEqual(items.map((item) => item.tabIndex), [-1, 0, -1, -1]);
   assert.equal(h.manager.focusedIndex, 0, 'ArrowDown inside menu must not move row focusedIndex');
 
   const endEv = keyEvent('End', {target: items[1]});
   items[1].dispatchEvent(endEv);
-  assert.equal(document.activeElement, items[2]);
-  assert.deepEqual(items.map((item) => item.tabIndex), [-1, -1, 0]);
+  assert.equal(document.activeElement, items[3]);
+  assert.deepEqual(items.map((item) => item.tabIndex), [-1, -1, -1, 0]);
 
-  const downWrap = keyEvent('ArrowDown', {target: items[2]});
-  items[2].dispatchEvent(downWrap);
+  const downWrap = keyEvent('ArrowDown', {target: items[3]});
+  items[3].dispatchEvent(downWrap);
   assert.equal(document.activeElement, items[0], 'ArrowDown wraps from last to first menuitem');
 
   const upWrap = keyEvent('ArrowUp', {target: items[0]});
   items[0].dispatchEvent(upWrap);
-  assert.equal(document.activeElement, items[2], 'ArrowUp wraps from first to last menuitem');
+  assert.equal(document.activeElement, items[3], 'ArrowUp wraps from first to last menuitem');
   assert.equal(h.manager.focusedIndex, 0, 'ArrowUp inside menu must not move row focusedIndex');
 
-  const homeEv = keyEvent('Home', {target: items[2]});
-  items[2].dispatchEvent(homeEv);
+  const homeEv = keyEvent('Home', {target: items[3]});
+  items[3].dispatchEvent(homeEv);
   assert.equal(document.activeElement, items[0]);
-  assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1]);
+  assert.deepEqual(items.map((item) => item.tabIndex), [0, -1, -1, -1]);
 
   // Escape closes menu in place, keeps dialog open, resets aria-expanded, and restores focus to the same trigger
   const prevMoreBtn = moreBtn2();
@@ -2663,6 +2663,32 @@ test('folder collapse clears aria-busy, folder retry shows Loading…, rename Es
 
     h.manager.destroy();
   });
+});
+
+test('LibraryManager row overflow menu exposes Export archive alongside Duplicate', async () => {
+  const exported = [];
+  const h = createHarness();
+  h.manager.adapter.exportArchive = async (proj, opts) => {
+    exported.push({id: proj.id, sequence: proj.sequence, opts});
+    return {filename: `${proj.sequence}.h3c-archive.zip`};
+  };
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+  const row = findAll(h.manager.dialog, (n) => n.dataset?.id === 'p1')[0];
+  assert.ok(row, 'expected project row p1');
+  const moreBtn = row.querySelector('.h3cl-more-btn');
+  assert.ok(moreBtn, 'expected More actions button');
+  moreBtn.click();
+  const updatedRow = findAll(h.manager.dialog, (n) => n.dataset?.id === 'p1')[0];
+  const exportBtn = buttonNamed(updatedRow, 'Export archive');
+  assert.ok(exportBtn, 'expected Export archive menu item');
+  exportBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(exported.length, 1);
+  assert.equal(exported[0].id, 'p1');
+  assert.equal(exported[0].opts.includeArchivedTakes, false);
+  h.manager.destroy();
 });
 
 

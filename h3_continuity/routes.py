@@ -1990,6 +1990,71 @@ async def project_export(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+def _create_export_archive_temp(stage_dir):
+    os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".export_archive_", suffix=".zip")
+    os.close(fd)
+    return tmp_path
+
+
+async def project_export_archive(request):
+    tmp_path = None
+    prepared = False
+    try:
+        pid = request.match_info["id"]
+        include_archived_takes = str(request.query.get("include_archived_takes", "0")).strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        stage_dir = continuity.sequences_root()
+        tmp_path = await _run(_SEQUENCE_EXECUTOR, _create_export_archive_temp, stage_dir)
+        manifest = await _run(
+            _SEQUENCE_EXECUTOR,
+            project_store.export_archive,
+            pid,
+            tmp_path,
+            include_archived_takes=include_archived_takes,
+        )
+        raw_seq = (manifest.get("metadata") or {}).get("sequence") or pid
+        safe_seq = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw_seq)).strip("._") or "project"
+        download_name = f"{safe_seq}.h3c-archive.zip"
+        file_size = await _run(_FAST_EXECUTOR, os.path.getsize, tmp_path)
+
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "application/zip",
+                "Content-Disposition": f'attachment; filename="{download_name}"',
+                "Content-Length": str(file_size),
+            },
+        )
+        await resp.prepare(request)
+        prepared = True
+        handle = await _run(_SEQUENCE_EXECUTOR, open, tmp_path, "rb")
+        try:
+            while True:
+                chunk = await _run(_SEQUENCE_EXECUTOR, handle.read, 1024 * 1024)
+                if not chunk:
+                    break
+                await resp.write(chunk)
+        finally:
+            await _run(_SEQUENCE_EXECUTOR, handle.close)
+        await resp.write_eof()
+        return resp
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        if prepared:
+            raise
+        return _storage_error_response(error, route="project_export_archive")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        if prepared:
+            raise
+        return web.json_response({"error": str(error)}, status=400)
+    finally:
+        if tmp_path:
+            await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
+
+
 async def project_export_dataset(request):
     try:
         pid = request.match_info["id"]
@@ -2072,6 +2137,73 @@ async def project_import(request):
         return _storage_error_response(error, route="project_import")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_import_archive(request):
+    """Stream a multipart `.h3c-archive.zip` upload to disk and restore it into a new independent project."""
+    tmp_path = None
+    try:
+        if request.content_type != "multipart/form-data":
+            raise ValueError("Project archive import must be multipart/form-data.")
+        reader = await request.multipart()
+        folder = None
+        saw_archive = False
+        total_bytes = 0
+
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "folder":
+                raw_folder = (await field.text()).strip()
+                if raw_folder:
+                    folder = raw_folder
+            elif field.name in ("archive", "file"):
+                if saw_archive:
+                    raise ValueError("Multiple archive fields in project archive import request.")
+                saw_archive = True
+                stage_dir = continuity.sequences_root()
+                out_f, tmp_path = await _run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir)
+                pending_write = None
+                try:
+                    while True:
+                        chunk = await field.read_chunk(1024 * 1024)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
+                        await asyncio.shield(pending_write)
+                        pending_write = None
+                finally:
+                    if pending_write is not None and not pending_write.done():
+                        try:
+                            await asyncio.shield(pending_write)
+                        except BaseException:
+                            pass
+                    await _run(_SEQUENCE_EXECUTOR, out_f.close)
+            else:
+                while True:
+                    chunk = await field.read_chunk(65536)
+                    if not chunk:
+                        break
+
+        if not saw_archive or tmp_path is None or total_bytes <= 0:
+            raise ValueError("Project archive import requires a non-empty archive file.")
+
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            project_store.import_archive,
+            tmp_path,
+            folder=folder,
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_import_archive")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+    finally:
+        if tmp_path:
+            await _run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path)
 
 
 async def projects_migrate_legacy(request):
@@ -2381,6 +2513,7 @@ def register():
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
+    routes.post("/h3c/projects/import-archive")(project_import_archive)
     routes.post("/h3c/projects/migrate-legacy")(projects_migrate_legacy)
     routes.get("/h3c/projects/{id}")(project_load)
     routes.delete("/h3c/projects/{id}")(project_delete)
@@ -2391,6 +2524,7 @@ def register():
     routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
+    routes.get("/h3c/projects/{id}/export-archive")(project_export_archive)
     routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
     routes.post("/h3c/datasets/export")(datasets_export)
     routes.get("/h3c/library/projects")(library_projects_list)
