@@ -918,6 +918,8 @@ def _collect_interchange_model(
             audio_trim_in = ti
             full_src_frames = max(played, ti + trimmed_src)
         has_audio = bool(entry.get("audio_sample_rate")) if entry else False
+        disabled_list = getattr(parsed, "disabled", None) or []
+        is_disabled = bool(disabled_list[idx]) if idx < len(disabled_list) else False
         clip_name = getattr(box, "name", None) or getattr(box, "label", None) or f"Clip {idx + 1} ({box.id})"
         box_assets[box.id] = {
             "asset_id": None,
@@ -932,6 +934,7 @@ def _collect_interchange_model(
             "speed": speed,
             "reverse": reverse,
             "audio_pitch_preserve": pitch,
+            "disabled": is_disabled,
             "has_audio": has_audio,
             "audio_sample_rate": (entry.get("audio_sample_rate") if entry else None) or 48000,
             "index": idx,
@@ -1138,6 +1141,7 @@ def _collect_interchange_model(
                 "speed": speed,
                 "reverse": ba["reverse"],
                 "audio_pitch_preserve": ba["audio_pitch_preserve"],
+                "disabled": ba["disabled"],
                 "has_audio": ba["has_audio"],
                 "lane": 0,
                 "audio_offset_in": 0,
@@ -1332,6 +1336,7 @@ def _collect_interchange_model(
                     "speed": speed,
                     "reverse": ba["reverse"],
                     "audio_pitch_preserve": ba["audio_pitch_preserve"],
+                    "disabled": ba["disabled"],
                     "has_audio": ba["has_audio"],
                     "lane": 0,
                     "audio_offset_in": 0,
@@ -1467,6 +1472,7 @@ def _collect_interchange_model(
                     "speed": speed,
                     "reverse": ba["reverse"],
                     "audio_pitch_preserve": ba["audio_pitch_preserve"],
+                    "disabled": ba["disabled"],
                     "has_audio": ba["has_audio"],
                     "lane": lane,
                     "track_id": p["track"],
@@ -2033,6 +2039,8 @@ def build_fcpxml(
             }
             if item.get("has_audio"):
                 attrs["audioRole"] = "dialogue"
+            if item.get("disabled"):
+                attrs["enabled"] = "0"
             # Apply J/L audio split offsets (FCPXML 1.11 audioStart / audioDuration)
             ao_in = int(item.get("audio_offset_in") or 0)
             ao_out = int(item.get("audio_offset_out") or 0)
@@ -2090,8 +2098,11 @@ def build_fcpxml(
                 c_attrs["audioRole"] = child["role"]
                 if child.get("audible") is False:
                     c_attrs["enabled"] = "0"
-            elif child.get("has_audio"):
-                c_attrs["audioRole"] = "dialogue"
+            else:
+                if child.get("has_audio"):
+                    c_attrs["audioRole"] = "dialogue"
+                if child.get("disabled"):
+                    c_attrs["enabled"] = "0"
             child_el = ET.SubElement(el, "asset-clip", c_attrs)
             if kind_tag == "audio":
                 gain_db = _finite_float(child.get("gain_db"), 0.0)
@@ -2349,10 +2360,17 @@ def build_edl(
             event_num += 1
             continue
 
+        if item["kind"] == "clip" and item.get("disabled"):
+            continue
+
         clip_count += 1
         reel = _reel_name(item["id"], event_num)
         tr = tr_by_before.get(item.get("box_id", "")) if item["kind"] == "clip" else None
-        has_prev_clip = idx > 0 and model["spine"][idx - 1]["kind"] == "clip"
+        has_prev_clip = (
+            idx > 0
+            and model["spine"][idx - 1]["kind"] == "clip"
+            and not model["spine"][idx - 1].get("disabled")
+        )
 
         is_dissolve = False
         if tr is not None and has_prev_clip:

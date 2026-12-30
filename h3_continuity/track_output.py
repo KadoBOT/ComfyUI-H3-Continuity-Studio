@@ -68,6 +68,8 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
         before_idx = rules.previous_index(parsed, after_idx) if after_idx is not None else None
         if after_p is None or before_idx is None:
             continue
+        if rules.clip_disabled(parsed, after_idx) or rules.clip_disabled(parsed, before_idx):
+            continue
         before_id = parsed.boxes[before_idx].id
         cut = after_p['start']
         edit_bridges.append((
@@ -95,7 +97,11 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
                 return
         result.append(row)
 
-    sorted_placements = [p for p in sorted(placements, key=lambda p: priority[p['track']]) if p['end'] > p['start']]
+    sorted_placements = [
+        p for p in sorted(placements, key=lambda p: priority[p['track']])
+        if p['end'] > p['start']
+        and not (p['id'] in box_idx_by_id and rules.clip_disabled(parsed, box_idx_by_id[p['id']]))
+    ]
     n_placements = len(sorted_placements)
     by_start = sorted(range(n_placements), key=lambda i: sorted_placements[i]['start'])
     by_end = sorted(range(n_placements), key=lambda i: sorted_placements[i]['end'])
@@ -377,6 +383,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
                                      speed=getattr(parsed, 'speed', ()),
                                      reverse=getattr(parsed, 'reverse', ()),
                                      audio_pitch_preserve=getattr(parsed, 'audio_pitch_preserve', ()))
+    disabled_flags = [rules.clip_disabled(parsed, i) for i in range(len(parsed.boxes))]
+    if any(disabled_flags):
+        payload['disabled'] = disabled_flags
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:
@@ -521,6 +530,8 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     for row in rows:
         count = row['outputEnd'] - row['outputStart']
         sound_id = row['sound']
+        if sound_id in box_index and rules.clip_disabled(parsed, box_index[sound_id]):
+            sound_id = None
         entry = entries.get(sound_id)
         if entry and entry.get('audio_sample_rate'):
             if sound_id not in waveform_cache:

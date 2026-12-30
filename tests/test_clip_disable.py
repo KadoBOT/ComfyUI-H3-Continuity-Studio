@@ -1,0 +1,337 @@
+"""Tests for non-destructive clip disable (`clip-edits-1`):
+- timeline.py parsing, validation, clip_disabled(), and layout_key() invariance
+- track_output.py edit_list skipping disabled clips, revealing lower tracks, skipping edit bridges,
+  omitting disabled clip audio in _assemble_rows_audio, and changing fingerprint()
+- delivery.py is_audio_clip_audible respecting disabled flag
+- nle_interchange.py FCPXML 1.11 enabled="0" on disabled spine & connected video clips,
+  and CMX 3600 EDL omission of disabled clips
+"""
+
+import dataclasses
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+_SAVED_SYS_MODULES: dict[str, object] | None = None
+_SAVED_PKG_ATTRS: dict[str, object] | None = None
+_MISSING_ATTR = object()
+_USING_FALLBACK_STUBS = False
+
+timeline = None
+track_output = None
+delivery = None
+nle_interchange = None
+
+_FALLBACK_SUBMODULES = (
+    ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
+    ("h3_continuity.timing", "h3_continuity/timing.py"),
+    ("h3_continuity.tracks", "h3_continuity/tracks.py"),
+    ("h3_continuity.audio_windows", "h3_continuity/audio_windows.py"),
+    ("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py"),
+    ("h3_continuity.delivery", "h3_continuity/delivery.py"),
+    ("h3_continuity.timed_text", "h3_continuity/timed_text.py"),
+    ("h3_continuity.layers", "h3_continuity/layers.py"),
+    ("h3_continuity.patches", "h3_continuity/patches.py"),
+    ("h3_continuity.prompt_spec", "h3_continuity/prompt_spec.py"),
+    ("h3_continuity.scene_maps", "h3_continuity/scene_maps.py"),
+    ("h3_continuity.still_scene", "h3_continuity/still_scene.py"),
+    ("h3_continuity.dialogue", "h3_continuity/dialogue.py"),
+    ("h3_continuity.timeline", "h3_continuity/timeline.py"),
+    ("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py"),
+    ("h3_continuity.track_output", "h3_continuity/track_output.py"),
+)
+
+
+def _load_submodule(name: str, rel_path: str):
+    if name in sys.modules:
+        mod = sys.modules[name]
+    else:
+        spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    if name.startswith("h3_continuity.") and "h3_continuity" in sys.modules:
+        setattr(sys.modules["h3_continuity"], name.split(".", 1)[1], mod)
+    return mod
+
+
+def setUpModule():
+    global timeline, track_output, delivery, nle_interchange
+    global _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
+
+    _SAVED_SYS_MODULES = dict(sys.modules)
+    existing_pkg = sys.modules.get("h3_continuity")
+    _SAVED_PKG_ATTRS = dict(existing_pkg.__dict__) if existing_pkg is not None else None
+    _USING_FALLBACK_STUBS = True
+
+    # Provide minimal isolated stubs for heavy optional deps (torch, av, numpy, PIL, store, stacks, etc.)
+    for mod_name in ("torch", "av", "numpy", "PIL", "PIL.Image", "PIL.ImageDraw", "safetensors"):
+        if mod_name not in sys.modules:
+            stub = types.ModuleType(mod_name)
+            if mod_name == "PIL":
+                stub.Image = types.ModuleType("PIL.Image")
+                stub.ImageDraw = types.ModuleType("PIL.ImageDraw")
+            sys.modules[mod_name] = stub
+
+    if "h3_continuity" not in sys.modules:
+        pkg = types.ModuleType("h3_continuity")
+        pkg.__path__ = [str(ROOT / "h3_continuity")]
+        sys.modules["h3_continuity"] = pkg
+
+    # Minimal stubs for modules imported by track_output/timeline that aren't needed for pure logic tests
+    store_stub = types.ModuleType("h3_continuity.store")
+    store_stub.BRIDGE_SOUND = "bridge-v1"
+    store_stub.box_of = lambda entry: entry.get("box") or (entry.get("timeline") or {}).get("box")
+    store_stub.played_frames = lambda entry: int((entry.get("video") or {}).get("frames") or 0)
+    store_stub.load_waveform = lambda folder, entry: ("wave:" + str(entry.get("box")), int(entry.get("audio_sample_rate") or 48000))
+    store_stub.active_take = lambda folder, box_id: None
+    sys.modules["h3_continuity.store"] = store_stub
+    setattr(sys.modules["h3_continuity"], "store", store_stub)
+
+    stacks_stub = types.ModuleType("h3_continuity.stacks")
+    stacks_stub.has_clip_edits = lambda tl, idx: False
+    stacks_stub._active_patches = lambda *a, **kw: []
+    sys.modules["h3_continuity.stacks"] = stacks_stub
+    setattr(sys.modules["h3_continuity"], "stacks", stacks_stub)
+
+    audio_tracks_stub = types.ModuleType("h3_continuity.audio_tracks")
+    audio_tracks_stub.marked = lambda parsed, ref=None: []
+    audio_tracks_stub.soundtrack_sources = lambda st: []
+    audio_tracks_stub.mix = lambda *a, **kw: None
+    sys.modules["h3_continuity.audio_tracks"] = audio_tracks_stub
+    setattr(sys.modules["h3_continuity"], "audio_tracks", audio_tracks_stub)
+
+    bridges_stub = types.ModuleType("h3_continuity.bridges")
+    bridges_stub.layout = lambda parsed, br: "bridge-layout"
+    sys.modules["h3_continuity.bridges"] = bridges_stub
+    setattr(sys.modules["h3_continuity"], "bridges", bridges_stub)
+
+    media_stub = types.ModuleType("h3_continuity.media")
+    media_stub.delivery_fingerprint_key = lambda d: None
+    sys.modules["h3_continuity.media"] = media_stub
+    setattr(sys.modules["h3_continuity"], "media", media_stub)
+
+    color_stub = types.ModuleType("h3_continuity.color")
+    sys.modules["h3_continuity.color"] = color_stub
+    setattr(sys.modules["h3_continuity"], "color", color_stub)
+
+    subtitles_stub = types.ModuleType("h3_continuity.subtitles")
+    subtitles_stub.attach_subtitle_digest = lambda d, *a, **kw: d
+    sys.modules["h3_continuity.subtitles"] = subtitles_stub
+    setattr(sys.modules["h3_continuity"], "subtitles", subtitles_stub)
+
+    ref_assets_stub = types.ModuleType("h3_continuity.reference_assets")
+    ref_assets_stub.validate = lambda x: x
+    ref_assets_stub.native_prompt = lambda tl, idx: ""
+    sys.modules["h3_continuity.reference_assets"] = ref_assets_stub
+    setattr(sys.modules["h3_continuity"], "reference_assets", ref_assets_stub)
+
+    for name, rel in _FALLBACK_SUBMODULES:
+        _load_submodule(name, rel)
+
+    timeline = sys.modules["h3_continuity.timeline"]
+    track_output = sys.modules["h3_continuity.track_output"]
+    delivery = sys.modules["h3_continuity.delivery"]
+    nle_interchange = sys.modules["h3_continuity.nle_interchange"]
+
+
+def tearDownModule():
+    if not _USING_FALLBACK_STUBS or _SAVED_SYS_MODULES is None:
+        return
+    for key in list(sys.modules.keys()):
+        if key not in _SAVED_SYS_MODULES:
+            sys.modules.pop(key, None)
+    for key, val in _SAVED_SYS_MODULES.items():
+        sys.modules[key] = val
+    if _SAVED_PKG_ATTRS is not None and "h3_continuity" in sys.modules:
+        pkg = sys.modules["h3_continuity"]
+        for attr in list(pkg.__dict__.keys()):
+            if attr not in _SAVED_PKG_ATTRS:
+                delattr(pkg, attr)
+        for attr, val in _SAVED_PKG_ATTRS.items():
+            setattr(pkg, attr, val)
+
+
+class ClipDisableBackendTests(unittest.TestCase):
+    def test_timeline_parse_clip_disabled_and_layout_key_invariance(self):
+        # Box dataclass must not include disabled so layout_key stays invariant.
+        box_fields = {f.name for f in dataclasses.fields(timeline.Box)}
+        self.assertNotIn("disabled", box_fields)
+
+        base_doc = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "prompt": "Shared scene",
+            "boxes": [
+                {"id": "c1", "frames": 39, "prompt": "Shot 1", "seed": 11},
+                {"id": "c2", "frames": 34, "prompt": "Shot 2", "seed": 22},
+                {"id": "c3", "frames": 34, "prompt": "Shot 3", "seed": 33},
+            ],
+        }
+        disabled_doc = json.loads(json.dumps(base_doc))
+        disabled_doc["boxes"][1]["disabled"] = True
+
+        tl_base = timeline.parse(json.dumps(base_doc))
+        tl_dis = timeline.parse(json.dumps(disabled_doc))
+
+        self.assertEqual(tl_base.disabled, [False, False, False])
+        self.assertEqual(tl_dis.disabled, [False, True, False])
+        self.assertFalse(timeline.clip_disabled(tl_dis, 0))
+        self.assertTrue(timeline.clip_disabled(tl_dis, 1))
+        self.assertFalse(timeline.clip_disabled(tl_dis, 2))
+        self.assertFalse(timeline.clip_disabled(tl_dis, 99))
+
+        for idx in range(3):
+            self.assertEqual(
+                timeline.layout_key(tl_base, idx),
+                timeline.layout_key(tl_dis, idx),
+                f"layout_key changed for box {idx}",
+            )
+
+        bad_doc = json.loads(json.dumps(base_doc))
+        bad_doc["boxes"][0]["disabled"] = "yes"
+        with self.assertRaises(ValueError):
+            timeline.parse(json.dumps(bad_doc))
+
+    def test_track_output_edit_list_skips_disabled_reveals_lower_track_and_changes_fingerprint(self):
+        doc_enabled = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "prompt": "Multi-track",
+            "tracks": [{"id": "t1", "type": "video", "name": "V1"}, {"id": "t2", "type": "video", "name": "V2"}],
+            "boxes": [
+                {"id": "v1a", "track": "t1", "start": 0, "frames": 73, "prompt": "Main A", "seed": 1},
+                {"id": "v2b", "track": "t2", "start": 20, "frames": 22, "prompt": "Cutaway B", "seed": 2},
+            ],
+        }
+        doc_disabled = json.loads(json.dumps(doc_enabled))
+        doc_disabled["boxes"][1]["disabled"] = True
+
+        tl_en = timeline.parse(json.dumps(doc_enabled))
+        tl_dis = timeline.parse(json.dumps(doc_disabled))
+        manifest = {
+            "segments": [
+                {"box": "v1a", "video": {"file": "v1a.mp4", "frames": 73}},
+                {"box": "v2b", "video": {"file": "v2b.mp4", "frames": 22}},
+            ]
+        }
+
+        rows_en = track_output.edit_list(tl_en, manifest)
+        rows_dis = track_output.edit_list(tl_dis, manifest)
+
+        # Enabled: V2 cutaway overrides frames 20..42
+        self.assertEqual([r["sources"][0]["id"] for r in rows_en], ["v1a", "v2b", "v1a"])
+        # Disabled: V2 cutaway is skipped and V1 plays continuously 0..73
+        self.assertEqual(len(rows_dis), 1)
+        self.assertEqual(rows_dis[0]["start"], 0)
+        self.assertEqual(rows_dis[0]["end"], 73)
+        self.assertEqual(rows_dis[0]["sources"][0]["id"], "v1a")
+        self.assertEqual(rows_dis[0]["sound"], "v1a")
+
+        # Fingerprint must change when disabled is toggled
+        with tempfile.TemporaryDirectory() as tmp:
+            fp_en = track_output.fingerprint(tmp, tl_en, manifest, "auto")
+            fp_dis = track_output.fingerprint(tmp, tl_dis, manifest, "auto")
+            self.assertNotEqual(fp_en, fp_dis)
+
+    def test_track_output_primary_disabled_clip_becomes_silent_black_gap_and_skips_edit_bridge(self):
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1", "join-bridges-1"],
+            "prompt": "Single-track with disabled middle",
+            "tracks": [{"id": "t1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "c1", "track": "t1", "start": 0, "frames": 39, "prompt": "A", "seed": 1},
+                {"id": "c2", "track": "t1", "start": 39, "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                {"id": "c3", "track": "t1", "start": 61, "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "edit", "left": 6, "right": 6, "seed": 99, "prompt": "Bridge"},
+            ],
+        }
+        tl = timeline.parse(json.dumps(doc))
+        manifest = {
+            "segments": [
+                {"box": "c1", "video": {"file": "c1.mp4", "frames": 39}},
+                {"box": "c2", "video": {"file": "c2.mp4", "frames": 22}},
+                {"box": "c3", "video": {"file": "c3.mp4", "frames": 22}},
+            ],
+            "bridges": [
+                {"box": "c2", "video": {"file": "br.mp4", "frames": 12}, "timeline": {"mode": "edit", "left": 6, "right": 6}},
+            ],
+        }
+        rows = track_output.edit_list(tl, manifest)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["sources"][0]["id"], "c1")
+        self.assertEqual(rows[1]["sources"], [])
+        self.assertIsNone(rows[1]["sound"])
+        self.assertEqual((rows[1]["start"], rows[1]["end"]), (39, 61))
+        self.assertEqual(rows[2]["sources"][0]["id"], "c3")
+
+    def test_delivery_is_audio_clip_audible_respects_disabled(self):
+        c1 = {"slot": "audio1", "disabled": True}
+        c2 = {"slot": "audio2"}
+        self.assertFalse(delivery.is_audio_clip_audible(c1, [c1, c2]))
+        self.assertTrue(delivery.is_audio_clip_audible(c2, [c1, c2]))
+
+    def test_fcpxml_emits_enabled_zero_and_edl_omits_disabled_clips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for fname in ("c1.mp4", "c2.mp4", "c3.mp4", "v2.mp4"):
+                (Path(tmp) / fname).write_bytes(b"mp4")
+
+            doc = {
+                "version": 1,
+                "requires": ["timeline-tracks-1", "clip-edits-1", "cut-transitions-1"],
+                "prompt": "Interchange test",
+                "tracks": [{"id": "t1", "type": "video", "name": "V1"}, {"id": "t2", "type": "video", "name": "V2"}],
+                "boxes": [
+                    {"id": "c1", "track": "t1", "start": 0, "frames": 39, "prompt": "A", "seed": 1},
+                    {"id": "c2", "track": "t1", "start": 39, "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                    {"id": "c3", "track": "t1", "start": 61, "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+                    {"id": "v2", "track": "t2", "start": 10, "frames": 22, "prompt": "Overlay", "seed": 4, "disabled": True},
+                ],
+                "cut_transitions": [
+                    {"before": "c3", "type": "cross_dissolve", "frames": 8},
+                ],
+            }
+            tl = timeline.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"box": "c1", "video": {"file": "c1.mp4", "frames": 39, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                    {"box": "c2", "video": {"file": "c2.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                    {"box": "c3", "video": {"file": "c3.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                    {"box": "v2", "video": {"file": "v2.mp4", "frames": 22, "width": 1280, "height": 720, "fps": 24}, "audio_sample_rate": 48000},
+                ]
+            }
+
+            xml_text, _ = nle_interchange.build_fcpxml(tmp, "DisableTest", tl, manifest)
+            root = ET.fromstring(xml_text)
+            clips_by_name = {el.attrib["name"]: el for el in root.findall(".//asset-clip")}
+            self.assertNotIn("enabled", clips_by_name["Clip 1 (c1)"].attrib)
+            self.assertEqual(clips_by_name["Clip 2 (c2)"].attrib.get("enabled"), "0")
+            self.assertNotIn("enabled", clips_by_name["Clip 3 (c3)"].attrib)
+            self.assertEqual(clips_by_name["Clip 4 (v2)"].attrib.get("enabled"), "0")
+
+            edl_text, stats = nle_interchange.build_edl(tmp, "DisableTest", tl, manifest)
+            self.assertEqual(stats["clips"], 2)
+            self.assertEqual(stats["transitions"], 0)
+            self.assertIn("Clip 1 (c1)", edl_text)
+            self.assertNotIn("Clip 2 (c2)", edl_text)
+            self.assertIn("Clip 3 (c3)", edl_text)
+            # No dissolve should attach from skipped disabled Clip 2 onto Clip 3
+            self.assertNotIn("V     D", edl_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

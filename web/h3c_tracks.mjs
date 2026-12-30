@@ -132,12 +132,16 @@ export function endFrame(state, id, durationOrIndex = null) {
   return 0;
 }
 export function visibleSpans(state, durationOrIndex = null) {
-  const spans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
+  const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
+  const disabledIds = new Set(
+    (state?.boxes ?? []).filter((b) => b?.disabled === true).map((b) => b.id),
+  );
+  const spans = disabledIds.size ? allSpans.filter((p) => !disabledIds.has(p.id)) : allSpans;
   const priority = new Map((state.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
   const result = [];
-  const boundaries = [...new Set([0, ...spans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
+  const boundaries = [...new Set([0, ...allSpans.flatMap(p => [p.start, p.end]), ...(state.overlap_switches ?? []).map(s => s.at)])].sort((a, b) => a - b);
   const sorted = [...spans].sort((a, b) => a.start - b.start);
   const active = [];
   let cursor = 0;
