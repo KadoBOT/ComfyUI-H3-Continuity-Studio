@@ -3152,6 +3152,64 @@ def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
     return total_frames, range_boxes, range_spliced, range_replaced
 
 
+def _single_track_range_inputs(
+    folder, parsed, view, count, spliced, replaced, in_frame, out_frame,
+    *, total_frames=None, range_boxes=None, range_spliced=None, range_replaced=None,
+):
+    """Build `(joined, use_spliced, use_replaced)` for a single-track range export.
+
+    Includes all clips/bridges overlapping `[in_frame, out_frame)`, plus any rendered neighbor
+    clips/bridges inside the bounded padded audio window `[pad_in, pad_out)` whose media files
+    exist on disk so `_plan_full_video` can assemble cross-boundary J/L audio without blocking
+    on unrendered out-of-range neighbors.
+    """
+    if range_boxes is None:
+        total_frames, range_boxes, range_spliced, range_replaced = _range_scope(
+            parsed, view, spliced, replaced, in_frame, out_frame
+        )
+    wanted_indices = {i + 1 for i in range_boxes}
+    from . import cut_transitions as _ct
+    pad_fn = getattr(_ct, "audio_range_pad", None)
+    audio_pad = pad_fn(getattr(parsed, "cut_transitions", None)) if callable(pad_fn) else 0
+    if audio_pad > 0 and total_frames:
+        pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+        _, pad_boxes, pad_spliced, pad_replaced = _range_scope(
+            parsed, view, spliced, replaced, pad_in, pad_out
+        )
+        pad_only_indices = {i + 1 for i in pad_boxes} - wanted_indices
+
+        def _entry_media_present(entry):
+            if not isinstance(entry, dict) or not isinstance(entry.get("video"), dict):
+                return False
+            video_file = entry["video"].get("file")
+            if not video_file or not os.path.isfile(os.path.join(folder, video_file)):
+                return False
+            if entry.get("audio_sample_rate"):
+                stem = entry.get("stem")
+                if not stem or not os.path.isfile(os.path.join(folder, stem + ".safetensors")):
+                    return False
+            return True
+
+        segments = [
+            e for e in store.placed(view, count)
+            if e["index"] in wanted_indices or (e["index"] in pad_only_indices and _entry_media_present(e))
+        ]
+        range_spliced_ids = {id(e) for e in range_spliced}
+        use_spliced = [
+            e for e in pad_spliced
+            if id(e) in range_spliced_ids or _entry_media_present(e)
+        ]
+        range_replaced_ids = {id(e) for e in range_replaced}
+        use_replaced = [
+            e for e in pad_replaced
+            if id(e) in range_replaced_ids or _entry_media_present(e)
+        ]
+    else:
+        segments = [e for e in store.placed(view, count) if e["index"] in wanted_indices]
+        use_spliced, use_replaced = range_spliced, range_replaced
+    return {**view, "segments": segments}, use_spliced, use_replaced
+
+
 def expected_video_export(body, manifest, delivery_spec):
     """Return `(track_mode, [(manifest_key, expected_fingerprint), ...])` for a video export request."""
     quality = body.get("quality", "draft")
@@ -3200,9 +3258,9 @@ def expected_video_export(body, manifest, delivery_spec):
         folder, parsed, manifest, set(range(count)), bridge_known, current_takes=current_takes,
     )
     if has_range:
-        _, range_boxes, use_spliced, use_replaced = _range_scope(parsed, view, spliced, replaced, in_frame, out_frame)
-        wanted_indices = {i + 1 for i in range_boxes}
-        joined = {**view, "segments": [e for e in store.placed(view, count) if e["index"] in wanted_indices]}
+        joined, use_spliced, use_replaced = _single_track_range_inputs(
+            folder, parsed, view, count, spliced, replaced, in_frame, out_frame
+        )
     else:
         use_spliced, use_replaced = spliced, replaced
         joined = {**view, "segments": store.placed(view, count)}
@@ -3377,9 +3435,11 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=True)
             if has_range or (complete and not waiting):
                 if has_range:
-                    wanted_indices = {i + 1 for i in range_boxes}
-                    joined = {**view, "segments": [e for e in store.placed(view, count) if e["index"] in wanted_indices]}
-                    use_spliced, use_replaced = range_spliced, range_replaced
+                    joined, use_spliced, use_replaced = _single_track_range_inputs(
+                        folder, parsed, view, count, spliced, replaced, in_frame, out_frame,
+                        total_frames=total_frames, range_boxes=range_boxes,
+                        range_spliced=range_spliced, range_replaced=range_replaced,
+                    )
                 else:
                     joined = {**view, "segments": store.placed(view, count)}
                     use_spliced, use_replaced = spliced, replaced
@@ -3580,9 +3640,23 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 )
                 ordered = continuity._slice_parts_to_range(virtual_parts, in_frame, out_frame)
                 movie_offset = continuity._leading_movie_frames(virtual_parts, in_frame)
+                from . import cut_transitions as _ct
+                audio_pad = _ct.audio_range_pad(getattr(parsed, "cut_transitions", None))
+                if audio_pad > 0:
+                    total_vframes = sum(p[2] for p in virtual_parts)
+                    pad_in, pad_out = _ct.padded_audio_range(in_frame, out_frame, total_vframes, pad=audio_pad)
+                    audio_ordered = continuity._slice_parts_to_range(
+                        virtual_parts, pad_in, pad_out, allow_missing=True
+                    )
+                    audio_trim = (in_frame - pad_in, out_frame - in_frame)
+                else:
+                    audio_ordered = None
+                    audio_trim = None
             else:
                 ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
                 movie_offset = 0
+                audio_ordered = None
+                audio_trim = None
             parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
             if soundtrack and parts_for_st is not None:
                 if has_range:
@@ -3613,6 +3687,8 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 movie_offset=movie_offset,
                 loudness_report=loudness_report,
                 clip_spans=clip_spans,
+                audio_ordered=audio_ordered,
+                audio_trim=audio_trim,
             )
         stems = _delivery.export_audio_stems(
             folder,

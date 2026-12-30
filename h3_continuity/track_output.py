@@ -592,6 +592,32 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         from safetensors import safe_open
         with safe_open(os.path.join(folder, source['audio']), framework='pt') as stream:
             source_sound = (stream.get_tensor('waveform'), int(stream.metadata()['sample_rate']))
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    has_range = in_frame is not None and out_frame is not None
+    pad_fn = getattr(cut_transitions, 'audio_range_pad', None)
+    audio_pad = pad_fn(getattr(parsed, 'cut_transitions', None)) if callable(pad_fn) else 0
+    full_row_list = None
+    audio_trim = None
+    if has_range and audio_pad > 0:
+        full_row_list = edit_list(
+            parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
+        )
+        total_frames = full_row_list[-1]['outputEnd'] if full_row_list else 0
+        pad_in, pad_out = cut_transitions.padded_audio_range(in_frame, out_frame, total_frames, pad=audio_pad)
+        gen_rows = edit_list(
+            parsed,
+            view if view is not None else manifest,
+            loop_trim=loop_trim,
+            active_bridges=active_bridges,
+            in_frame=pad_in,
+            out_frame=pad_out,
+        )
+        audio_trim = (in_frame - pad_in, out_frame - in_frame)
+    else:
+        gen_rows = rows
+    trim_lo = audio_trim[0] if audio_trim is not None else None
+    trim_hi = (audio_trim[0] + audio_trim[1]) if audio_trim is not None else None
     sound_items, own_sound, sound_cut_audio = [], [], []
     prev_sound_id = None
     prev_was_bridge = False
@@ -601,19 +627,36 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         if isinstance(bridge, dict) and bridge.get('bypass') is not True
     }
     waveform_cache = {}
+    missing_wave_errors = {}
     placements_by_id = _placements_by_id(parsed)
-    for row in rows:
+
+    def _load_row_wave(sound_id, entry, allow_missing_file):
+        if not (entry and entry.get('audio_sample_rate')):
+            return None
+        if sound_id in missing_wave_errors:
+            if allow_missing_file:
+                return None
+            raise missing_wave_errors[sound_id]
+        if sound_id not in waveform_cache:
+            try:
+                waveform_cache[sound_id] = store.load_waveform(folder, entry)
+            except (FileNotFoundError, OSError) as exc:
+                missing_wave_errors[sound_id] = exc
+                if allow_missing_file:
+                    return None
+                raise
+        return waveform_cache[sound_id]
+
+    for row in gen_rows:
         count = row['outputEnd'] - row['outputStart']
         sound_id = row['sound']
         if sound_id in box_index and _clip_disabled(parsed, box_index[sound_id]):
             sound_id = None
         entry = entries.get(sound_id)
-        if entry and entry.get('audio_sample_rate'):
-            if sound_id not in waveform_cache:
-                waveform_cache[sound_id] = store.load_waveform(folder, entry)
-            wave = waveform_cache[sound_id]
-        else:
-            wave = None
+        in_pad_margin = (
+            trim_lo is not None and (row['outputEnd'] <= trim_lo or row['outputStart'] >= trim_hi)
+        )
+        wave = _load_row_wave(sound_id, entry, in_pad_margin)
         p = placements_by_id.get(sound_id)
         if p:
             first = _trim_offset(parsed, entries, sound_id) + row['start'] - p['start']
@@ -634,7 +677,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                           and rules.previous_index(parsed, box_index[sound_id]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         ca = None
-        if (not break_seam and not is_bridge_row and not prev_was_bridge
+        if (not is_bridge_row and not prev_was_bridge and not is_source
                 and prev_sound_id in box_index and sound_id in box_index
                 and sound_id not in active_bridge_boxes
                 and rules.previous_index(parsed, box_index[sound_id]) == box_index[prev_sound_id]):
@@ -646,21 +689,38 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                 }
         sound_items.append((None if is_source else entry, first, count, played, wave, rate, break_seam, continues_prev))
         sound_cut_audio.append(ca)
-        # Under a soundtrack, an inserted bridge still plays its own audio.
-        own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
-        prev_sound_id = None if break_seam else sound_id
+        prev_sound_id = None if (is_bridge_sound or is_source) else sound_id
         prev_was_bridge = is_bridge_row
+    for row in rows:
+        count = row['outputEnd'] - row['outputStart']
+        sound_id = row['sound']
+        if sound_id in box_index and _clip_disabled(parsed, box_index[sound_id]):
+            sound_id = None
+        entry = entries.get(sound_id)
+        if row.get('bridgeId') and entry:
+            wave = _load_row_wave(sound_id, entry, False)
+            rate = entry.get('audio_sample_rate') if wave is not None else None
+            p = placements_by_id.get(sound_id)
+            if p:
+                first = _trim_offset(parsed, entries, sound_id) + row['start'] - p['start']
+            elif row['sources'] and row['sources'][0]['id'] == sound_id:
+                first = row['sources'][0]['first']
+            else:
+                first = 0
+            # Under a soundtrack, an inserted bridge still plays its own audio.
+            own_sound.append(media.entry_audio_window(entry, first, count, wave, rate))
+        else:
+            own_sound.append(None)
     generated_sound = media.assemble_entry_audio(
         sound_items,
-        loop_wrap=loop_trim,
+        loop_wrap=bool(loop_trim and not has_range),
         cut_audio=sound_cut_audio if any(sound_cut_audio) else None,
     )
+    if audio_trim is not None:
+        generated_sound = media.slice_audio_frames(generated_sound, audio_trim[0], audio_trim[1])
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     soundtrack_sound = None
     coverage = []
-    in_frame = spec.get('in_frame')
-    out_frame = spec.get('out_frame')
-    has_range = in_frame is not None and out_frame is not None
     movie_offset = 0
     clip_spans = None
     if soundtrack:
@@ -712,9 +772,10 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
 
         coverage = _rows_to_coverage(rows, own_sound)
         if hasattr(audio_tracks, 'clip_spans_on_output'):
-            full_row_list = edit_list(
-                parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
-            )
+            if full_row_list is None:
+                full_row_list = edit_list(
+                    parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
+                )
             full_cov = _rows_to_coverage(full_row_list)
             clip_spans = audio_tracks.clip_spans_on_output(
                 soundtrack, full_cov, output_offset_sec=float(in_frame) / 24.0 if has_range else 0.0
