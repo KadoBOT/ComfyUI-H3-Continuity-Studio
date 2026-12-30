@@ -1063,9 +1063,11 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if not store.has_segment_latents(files or folder, entry):
         return "files", "Its saved latents are missing."
     if ([[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-          item.get("new_scene", False), item.get("layer")] for item in saved]
+          item.get("new_scene", False), item.get("layer"),
+          item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in saved]
             != [[item["box"], item["frame"], item["label"], item.get("tokens", 2), item.get("frames"),
-                 item.get("new_scene", False), item.get("layer")] for item in memories]):
+                 item.get("new_scene", False), item.get("layer"),
+                 item.get("speed"), item.get("reverse", False), item.get("trim_in"), item.get("trim_end")] for item in memories]):
         return "sources", "Its visual memory sources changed."
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
@@ -2595,14 +2597,12 @@ def _resolve_edit_audio_pin(folder, parsed, manifest, bridge, before_idx, after_
         )
         is_retimed = stacks._is_retimed(parsed, c_idx)
         has_audio_take = stacks._box_audio_source_take(parsed, c_idx) is not None
-        no_pitch_preserve = not stacks._box_audio_pitch_preserve(parsed, c_idx)
         has_audio_edits = (
             has_layers
             or has_freeze
             or has_patch_audio
             or is_retimed
             or has_audio_take
-            or no_pitch_preserve
         )
         if has_audio_edits:
             if has_layers or has_freeze:

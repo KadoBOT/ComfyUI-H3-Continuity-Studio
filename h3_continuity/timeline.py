@@ -1442,7 +1442,8 @@ def memory_sources(timeline, index):
                     box_start(timeline,candidates[0])*FPS + item["frame"] >= box_start(timeline,index)*FPS):
                 raise _error(f"box {index + 1} memory must refer to a unique earlier box; choose its source again")
             source = candidates[0]
-            played = played_frames(timeline, source)
+            source_retimed = clip_speed(timeline, source) != DEFAULT_CLIP_SPEED or clip_reverse(timeline, source)
+            played = visible_frames(timeline, source) if source_retimed else played_frames(timeline, source)
             if item["frame"] >= played:
                 # A remembered moment depends on its source; it never sets that box's length.
                 raise _error(f"box {index + 1} remembers frame {item['frame']} of box {source + 1}, which plays "

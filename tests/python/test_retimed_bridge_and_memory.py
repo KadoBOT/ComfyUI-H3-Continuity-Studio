@@ -387,6 +387,170 @@ class VisualMemoryRetimingRecordsTest(unittest.TestCase):
         for key in ("speed", "reverse", "trim_in", "trim_end"):
             self.assertNotIn(key, recs[0])
 
+    def test_v310_outgoing_and_cast_tail_labels_map_to_true_tail_on_retimed_clips(self):
+        # Continuation emits v3.1.0 "outgoing state of the current scene" with frame = played - 5.
+        tl_slow_cont = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box("b2", 68, prompt="Continue.", cut=False, memory="scene"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        entries = {1: _make_entry(1, "b1", 90)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_slow = visual_memory.records(tl_slow_cont, 1, "", entries, lambda _i, _e: True)
+        outgoing = next(r for r in recs_slow if r["label"] == "outgoing state of the current scene")
+        # span(5, 0.5) = 3 -> upper = 90 - 3 = 87 (not mid-clip 43!).
+        self.assertEqual(outgoing["frame"], 87)
+
+        tl_rev_cont = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=12, trim_out=82),
+                box("b2", 68, prompt="Continue.", cut=False, memory="scene"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_rev = visual_memory.records(tl_rev_cont, 1, "", entries, lambda _i, _e: True)
+        outgoing_rev = next(r for r in recs_rev if r["label"] == "outgoing state of the current scene")
+        self.assertEqual(outgoing_rev["frame"], 12)  # trim_in (visible end of reversed clip)
+
+        # Cast memory _near_end ("showing <Subject 1>") on slowed & reversed clip maps to trim_in.
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Kira", "pictures": [], "description": "Coat.", "looks": []},
+                {"id": "e2", "kind": "place", "name": "Hall", "pictures": [], "description": "Marble.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Street", "pictures": [], "description": "Rain.", "looks": []},
+            ]
+        }
+        tl_cast = parse(
+            [
+                box("b1", 90, prompt="Kira in hall.", cut=True, new_scene=True, memory="off",
+                    speed=0.5, reverse=True, trim_in=10, trim_out=80,
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+                box("b2", 68, prompt="Kira on street.", cut=True, new_scene=True, memory="cast",
+                    schedule={"entities": ["e1"], "place": "e3"}, cast={"<Subject 1>": "e1"}),
+            ],
+            requires=["clip-edits-1"],
+            bible=bible,
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            cast_recs = visual_memory.records(tl_cast, 1, "", entries, lambda _i, _e: True)
+        self.assertEqual(len(cast_recs), 1)
+        self.assertEqual(cast_recs[0]["label"], "showing <Subject 1>")
+        self.assertEqual(cast_recs[0]["frame"], 10)  # trim_in
+
+    def test_speed_0_25_and_4_0_boundary_clamping_hits_exact_end_frames(self):
+        entries = {1: _make_entry(1, "b1", 90)}
+        # 0.25x forward tail over [0, 90): span = floor(4*0.25)+1 = 2 -> start=88, indices=[88,88,88,88,89]
+        tl_q_fwd = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=0.25),
+                box("b2", 68, prompt="Next.", cut=True, new_scene=False, memory="scene_tail"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_q_fwd = visual_memory.records(tl_q_fwd, 1, "", entries, lambda _i, _e: True)
+        self.assertEqual(recs_q_fwd[0]["frame"], 88)
+        with mock.patch.object(store, "has_segment_latents", return_value=True):
+            idx_q_fwd, _ = visual_memory._retimed_frame_indices(recs_q_fwd[0], entries[1], "", 5)
+        self.assertEqual(idx_q_fwd, [88, 88, 88, 88, 89])
+
+        # 0.25x reversed head (frame=0): start=88, indices=[89,88,88,88,88]
+        tl_q_rev = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=0.25, reverse=True),
+                box("b2", 68, prompt="Next.", cut=True, new_scene=True, memory="selected",
+                    memories=[{"box": "b1", "frame": 0, "label": "rev head"}]),
+            ],
+            requires=["clip-edits-1"],
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_q_rev = visual_memory.records(tl_q_rev, 1, "", entries, lambda _i, _e: True)
+        self.assertEqual(recs_q_rev[0]["frame"], 88)
+        with mock.patch.object(store, "has_segment_latents", return_value=True):
+            idx_q_rev, _ = visual_memory._retimed_frame_indices(recs_q_rev[0], entries[1], "", 5)
+        self.assertEqual(idx_q_rev, [89, 88, 88, 88, 88])
+
+        # 4.0x forward tail over [0, 90): span = floor(4*4.0)+1 = 17 -> start=73, indices=[73,77,81,85,89]
+        tl_4_fwd = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=4.0),
+                box("b2", 68, prompt="Next.", cut=True, new_scene=False, memory="scene_tail"),
+            ],
+            requires=["clip-edits-1"],
+        )
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs_4_fwd = visual_memory.records(tl_4_fwd, 1, "", entries, lambda _i, _e: True)
+        self.assertEqual(recs_4_fwd[0]["frame"], 73)
+        with mock.patch.object(store, "has_segment_latents", return_value=True):
+            idx_4_fwd, _ = visual_memory._retimed_frame_indices(recs_4_fwd[0], entries[1], "", 5)
+        self.assertEqual(idx_4_fwd, [73, 77, 81, 85, 89])
+
+    def test_selected_bounds_and_layer_selection_use_retimed_coordinates(self):
+        # 0.5x over 90 source frames -> 180 visible frames: frame 150 must be accepted and map to source 75.
+        tl_slow_sel = parse(
+            [
+                box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=0.5),
+                box("b2", 68, prompt="Street.", cut=True, new_scene=True, memory="selected",
+                    memories=[{"box": "b1", "frame": 150, "label": "late slow"}]),
+            ],
+            requires=["clip-edits-1"],
+        )
+        entries = {1: _make_entry(1, "b1", 90)}
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            recs = visual_memory.records(tl_slow_sel, 1, "", entries, lambda _i, _e: True)
+        self.assertEqual(recs[0]["frame"], 75)
+
+        # 2.0x over 90 source frames -> 45 visible frames: frame 60 must be rejected during parse/memory_sources.
+        with self.assertRaisesRegex(ValueError, "plays 45 frames"):
+            parse(
+                [
+                    box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", speed=2.0),
+                    box("b2", 68, prompt="Street.", cut=True, new_scene=True, memory="selected",
+                        memories=[{"box": "b1", "frame": 60, "label": "past visible end"}]),
+                ],
+                requires=["clip-edits-1"],
+            )
+
+        # Reversed stacked clip: layer switches from main "b1" to "b1_alt" at source frame 40.
+        # For whole-clip replay of reversed b1 (trim [10, 80)), visible closing frame is trim_in=10 -> main "b1" (not "b1_alt").
+        tl_rev_layer = parse(
+            [
+                box(
+                    "b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off",
+                    reverse=True, trim_in=10, trim_out=80,
+                    layers=[{"id": "b1_alt", "prompt": "Alt angle."}],
+                    switch={"fade": 0, "cuts": [{"at": 40, "to": "b1_alt"}]},
+                ),
+                box("b2", 68, prompt="Next.", cut=True, new_scene=False, memory="scene"),
+            ],
+            requires=["clip-edits-1", "video-layers-1"],
+        )
+        layer_entries = {
+            "b1_alt": {
+                "index": 1, "stem": "layer@b1_alt", "frames": 90, "context_frames": 0,
+                "latent_width": 32, "latent_height": 32, "created": "2026-12-20T10:00:09",
+                "timeline": {"box": "b1", "layer": "b1_alt", "layout": "layout_alt"},
+            }
+        }
+        with mock.patch.object(store, "has_segment_latents", return_value=True), \
+                mock.patch.object(store, "latent_stamp", return_value=[1, 1]):
+            rev_layer_recs = visual_memory.records(
+                tl_rev_layer, 1, "", entries, lambda _i, _e: True, layer_entries=layer_entries
+            )
+        self.assertEqual(len(rev_layer_recs), 1)
+        self.assertNotIn("layer", rev_layer_recs[0])  # main video "b1" is on screen at trim_in=10
+
 
 class VisualMemoryRetimedLoadingTest(unittest.TestCase):
     """Tests for visual_memory.load() and visual_memory.load_pixels() visible-playback ordering."""
@@ -507,6 +671,121 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
             self.assertEqual(len(vae.encoded_batches), 1)
             enc = vae.encoded_batches[0]
             self.assertGreater(float(enc[0].mean()), float(enc[-1].mean()))
+
+    def test_load_retimed_raises_when_vae_is_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            entry = _make_entry(1, "b1", 90, context=0, played=90, width=32, height=32)
+            total_tok = timing.tokens_for_frames(90)
+            store.save_segment(
+                folder, entry,
+                torch.zeros(1, 24, total_tok, 2, 2),
+                torch.zeros(1, 32, 2, 10),
+                None,
+            )
+            tl = parse(
+                [
+                    box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", reverse=True),
+                    box("b2", 68, prompt="Next.", cut=True, new_scene=False, memory="scene"),
+                ],
+                requires=["clip-edits-1"],
+            )
+            entries = {1: entry}
+            recs = visual_memory.records(tl, 1, folder, entries, lambda _i, _e: True, width=32, height=32)
+            with mock.patch.object(store, "load_video_window", side_effect=AssertionError("must not fall back")):
+                with self.assertRaisesRegex(ValueError, "connect vae to load retimed visual memory from box 1"):
+                    visual_memory.load(folder, entries, recs, vae=None, width=32, height=32)
+
+    def test_load_retimed_prefers_clean_latents_over_post_processed_or_hdr_mp4(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mp4_name = "s001.mp4"
+            _write_ramp_mp4(os.path.join(folder, mp4_name), frame_count=90, width=32, height=32, fps=24)
+            total_tok = timing.tokens_for_frames(90)
+            raw_lat = torch.zeros((1, 24, total_tok, 2, 2), dtype=torch.float32)
+            for t in range(total_tok):
+                raw_lat[:, 2, t, :, :] = (t + 1) / float(total_tok)
+
+            for case_name, video_meta in (
+                (
+                    "post_processed",
+                    {"file": mp4_name, "fps": 48, "width": 32, "height": 32, "frames": 90,
+                     "color_space": "sRGB"},
+                ),
+                (
+                    "hdr",
+                    {"file": mp4_name, "fps": 24, "width": 32, "height": 32, "frames": 90,
+                     "color_space": "HDR PQ"},
+                ),
+            ):
+                with self.subTest(case=case_name):
+                    entry = _make_entry(1, "b1", 90, context=0, played=90, width=32, height=32, video=video_meta)
+                    store.save_segment(folder, entry, raw_lat, torch.zeros(1, 32, 2, 10), None)
+                    tl = parse(
+                        [
+                            box("b1", 90, prompt="Hall.", cut=True, new_scene=True, memory="off", reverse=True),
+                            box("b2", 68, prompt="Next.", cut=True, new_scene=False, memory="scene"),
+                        ],
+                        requires=["clip-edits-1"],
+                    )
+                    entries = {1: entry}
+                    recs = visual_memory.records(tl, 1, folder, entries, lambda _i, _e: True, width=32, height=32)
+                    vae = _OrderRecordingVAE()
+                    with mock.patch.object(
+                        visual_memory, "_load_retimed_video_frames",
+                        side_effect=AssertionError(f"must prefer clean latents over {case_name} MP4"),
+                    ):
+                        windows = visual_memory.load(folder, entries, recs, vae=vae, width=32, height=32)
+                    self.assertEqual(windows[0].shape, (1, 24, recs[0]["tokens"], 2, 2))
+                    self.assertGreater(float(vae.encoded_batches[0][0].mean()), float(vae.encoded_batches[0][-1].mean()))
+
+    def test_load_pixels_retimed_latentless_continuing_clip_handles_context_frames(self):
+        with tempfile.TemporaryDirectory() as folder:
+            mp4_name = "s002.mp4"
+            # Native continuing clip with context_frames=22 and 68 played frames (90 total), latents absent on disk.
+            levels = _write_ramp_mp4(os.path.join(folder, mp4_name), frame_count=68, width=32, height=32, fps=24)
+            entry = _make_entry(
+                2, "b2", 90, context=22, played=68, width=32, height=32,
+                video={"file": mp4_name, "fps": 24, "width": 32, "height": 32, "frames": 68, "color_space": "sRGB"},
+            )
+            tl = parse(
+                [
+                    box("b1", 68, prompt="Start.", cut=True, new_scene=True, memory="off"),
+                    box("b2", 68, prompt="Cont.", cut=False, memory="off", reverse=True, trim_in=5, trim_out=60),
+                    box("b3", 68, prompt="Next.", cut=True, new_scene=False, memory="scene"),
+                ],
+                requires=["clip-edits-1"],
+            )
+            entries = {2: entry}
+            # Latent-less continuing clip record stores clip-local start frame (trim_in=5), not context+5.
+            recs = [{
+                "box": "b2",
+                "index": 2,
+                "frame": 5,
+                "tokens": 7,
+                "frames": 22,
+                "whole": True,
+                "label": "the previous shot before this cut",
+                "speed": 1.0,
+                "reverse": True,
+                "trim_in": 5,
+                "trim_end": 60,
+            }]
+            self.assertFalse(store.has_segment_latents(folder, entry))
+
+            # Tier 1 (_mem.zip) must be queried with context-shifted raw indices [22 + 26, 22 + 5] = [48, 27].
+            seen_tier1_indices = []
+            def _capture_tier1(_dir, _entry, idxs):
+                seen_tier1_indices.append(list(idxs))
+                return None
+
+            with mock.patch.object(store, "load_memory_frames", side_effect=_capture_tier1):
+                pixels = visual_memory.load_pixels(folder, entries, recs)
+            self.assertEqual(seen_tier1_indices, [[22 + 26, 22 + 5]])
+            # Tier 2 (MP4) must read clip-local indices [26, 5] directly (NOT shifted back by 22!).
+            self.assertIsNotNone(pixels[0])
+            sampled, timestamps = pixels[0]
+            self.assertEqual(timestamps, [0.0, 21 / timing.FPS])
+            self.assertAlmostEqual(float(sampled[0].mean()) * 255.0, levels[26], delta=4.0)
+            self.assertAlmostEqual(float(sampled[1].mean()) * 255.0, levels[5], delta=4.0)
 
 
 if __name__ == "__main__":

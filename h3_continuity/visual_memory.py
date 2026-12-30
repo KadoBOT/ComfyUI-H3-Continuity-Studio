@@ -5,7 +5,12 @@ import re
 
 from . import layers, store, timeline as rules, timing
 
-_TAIL_MEMORY_LABELS = ("the moment before this cut", "latest state of the current scene")
+_TAIL_MEMORY_LABELS = (
+    "the moment before this cut",
+    "latest state of the current scene",
+    "outgoing state of the current scene",
+    "matching camera angle in the current scene",
+)
 
 
 def _is_retimed_record(record):
@@ -18,19 +23,34 @@ def _is_retimed_record(record):
     return speed is not None and float(speed) != rules.DEFAULT_CLIP_SPEED
 
 
-def _map_retimed_moment(frame, trim_in, trim_end, base_frames, speed, reverse, label):
-    """Map a visible-playback moment offset into trimmed source coordinates `[trim_in, max(trim_in, trim_end - 5)]`."""
+def _is_tail_memory_moment(frame, base_frames, label, *, is_selected=False):
+    """True when `timeline.memory_sources` or `cast_memory` emitted a source-tail moment (`played - 5`)."""
+    if is_selected:
+        return False
+    if int(frame) < max(0, base_frames - 5):
+        return False
+    return label in _TAIL_MEMORY_LABELS or (isinstance(label, str) and label.startswith("showing "))
+
+
+def _retimed_window_span(delivered, speed):
+    """Source-frame span covered by `delivered` visible frames at `speed`."""
+    return max(1, int(math.floor(max(0, int(delivered) - 1) * float(speed))) + 1)
+
+
+def _map_retimed_moment(frame, trim_in, trim_end, base_frames, speed, reverse, label, *, is_selected=False):
+    """Map a visible-playback moment offset into trimmed source coordinates `[trim_in, max(trim_in, trim_end - span)]`."""
     trimmed_frames = max(1, trim_end - trim_in)
     vis_frames = max(1, rules.retimed_frames(trimmed_frames, speed))
-    if label in _TAIL_MEMORY_LABELS and int(frame) >= max(0, base_frames - 5):
-        vis_offset = max(0, vis_frames - 5)
-    else:
-        vis_offset = max(0, min(int(frame), max(0, vis_frames - 5)))
+    span = _retimed_window_span(5, speed)
+    upper = max(trim_in, trim_end - span)
+    if _is_tail_memory_moment(frame, base_frames, label, is_selected=is_selected):
+        return trim_in if reverse else upper
+    vis_offset = max(0, min(int(frame), max(0, vis_frames - 5)))
     if reverse:
-        mapped = trim_end - int(round((vis_offset + 5) * float(speed)))
+        mapped = trim_end - int(round(vis_offset * float(speed))) - span
     else:
         mapped = trim_in + int(round(vis_offset * float(speed)))
-    return max(trim_in, min(mapped, max(trim_in, trim_end - 5)))
+    return max(trim_in, min(mapped, upper))
 
 
 def _retimed_frame_indices(record, entry, entry_dir, delivered):
@@ -120,9 +140,30 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
         )
     from . import stacks
     result = []
+    is_selected = timeline.boxes[index].memory == "selected"
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
         whole = number == 0 and rules.replays_previous(timeline, index)
-        video = layers.closing(timeline, source) if whole else layers.on_screen(timeline, source, frame)
+        trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
+        speed = rules.clip_speed(timeline, source)
+        reverse = rules.clip_reverse(timeline, source)
+        is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
+        if is_retimed:
+            clamped_frame = _map_retimed_moment(
+                frame, trim_in, trim_end, base_frames, speed, reverse, label, is_selected=is_selected
+            )
+        else:
+            clamped_frame = frame
+            if trim_in > 0 or trim_end < base_frames:
+                clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
+        if whole:
+            if reverse:
+                video = layers.on_screen(timeline, source, trim_in)
+            elif trim_end < base_frames:
+                video = layers.on_screen(timeline, source, max(trim_in, trim_end - 1))
+            else:
+                video = layers.closing(timeline, source)
+        else:
+            video = layers.on_screen(timeline, source, clamped_frame)
         entry_dir = folder
         pinned_source = None
         if video != timeline.boxes[source].id:
@@ -162,21 +203,13 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                 and ((width is not None and entry.get("latent_width") != width)
                      or (height is not None and entry.get("latent_height") != height))):
             raise ValueError(f"H3 Timeline: memory source box {source + 1} has a different resolution; render it again")
-        trim_in, trim_end, base_frames = stacks._box_trim(timeline, source)
-        speed = rules.clip_speed(timeline, source)
-        reverse = rules.clip_reverse(timeline, source)
-        is_retimed = (speed != rules.DEFAULT_CLIP_SPEED or reverse)
         if is_retimed:
-            clamped_frame = _map_retimed_moment(frame, trim_in, trim_end, base_frames, speed, reverse, label)
             if is_imported or not store.has_segment_latents(entry_dir, entry):
                 raw = clamped_frame
             else:
                 context = int(entry.get("context_frames") or 0)
-                raw = min(max(context + trim_in, context + clamped_frame), max(0, entry["frames"] - 5))
+                raw = min(max(context + trim_in, context + clamped_frame), max(0, entry["frames"] - 1))
         else:
-            clamped_frame = frame
-            if trim_in > 0 or trim_end < base_frames:
-                clamped_frame = max(trim_in, min(frame, max(trim_in, trim_end - 5)))
             # Two tokens are five frames. Starting on a full 17-frame cycle preserves H3's temporal phase; the first
             # cycle after the carried frames keeps the window on the source box's own frames.
             raw = window_frame(entry, clamped_frame)
@@ -208,7 +241,7 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                     if reverse:
                         start_frame = own_lo
                     else:
-                        start_frame = max(own_lo, own_hi - max(1, int(round(delivered * speed))))
+                        start_frame = max(own_lo, own_hi - _retimed_window_span(delivered, speed))
                 else:
                     start_frame = max(own_lo, own_hi - MAX_REPLAY_FRAMES)
                     delivered = min(MAX_REPLAY_FRAMES, max(1, own_hi - start_frame))
@@ -223,7 +256,7 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
                 if reverse:
                     start_frame = own_lo
                 else:
-                    start_frame = max(own_lo, own_hi - max(1, int(round(delivered * speed))))
+                    start_frame = max(own_lo, own_hi - _retimed_window_span(delivered, speed))
                 grid_total = (5 if delivered <= 5
                               else timing.GRID_STEP * -(-(delivered - 5) // timing.GRID_STEP) + 5)
                 tokens = timing.tokens_for_frames(grid_total)
@@ -287,8 +320,13 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
             entry = entries[record["index"]]
         is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
         is_retimed = _is_retimed_record(record) and "stack" not in entry
-        if is_retimed and vae is not None:
+        if is_retimed:
+            if vae is None:
+                raise ValueError(
+                    f"H3 Timeline: connect vae to load retimed visual memory from box {record['index']}"
+                )
             import os
+            from . import box_checks, color
             delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
             grid_frames = timing.frames_for_tokens(tokens)
             local_indices, context = _retimed_frame_indices(record, entry, entry_dir, delivered)
@@ -299,12 +337,21 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
             vid = entry.get("video") if isinstance(entry.get("video"), dict) else {}
             video_file = vid.get("file")
             video_path = os.path.join(entry_dir, video_file) if video_file else None
-            if video_path and os.path.isfile(video_path):
+            has_video = bool(video_path and os.path.isfile(video_path))
+            has_latents = store.has_segment_latents(entry_dir, entry)
+            can_decode_latents = has_latents and hasattr(vae, "decode")
+            space = (vid.get("color_space") or "sRGB") if vid else "sRGB"
+            mp4_clean = (
+                has_video
+                and not box_checks.is_post_processed_video(entry)
+                and space not in color.HDR_SPACES
+            )
+            if mp4_clean or (has_video and not can_decode_latents):
                 target_w = int(width or entry.get("latent_width") or vid.get("width") or 0)
                 target_h = int(height or entry.get("latent_height") or vid.get("height") or 0)
                 frames_t = _load_retimed_video_frames(video_path, local_indices, target_w, target_h)
                 video = vae.encode(frames_t)
-            elif store.has_segment_latents(entry_dir, entry) and hasattr(vae, "decode"):
+            elif can_decode_latents:
                 # Reorder/retime in pixel space and re-encode; never reverse raw causal H3 latents.
                 raw_indices = [context + idx for idx in local_indices]
                 lo_raw, hi_raw = min(raw_indices), max(raw_indices)
@@ -403,9 +450,15 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
         full_video = record.get("frames") is not None or tokens > 2
         delivered = int(record["frames"]) if record.get("frames") is not None else timing.frames_for_tokens(tokens)
         rel_indices = conditioning.sample_memory_indices(delivered, full_video)
-        if _is_retimed_record(record) and "stack" not in entry:
-            local_indices, rec_context = _retimed_frame_indices(record, entry, entry_dir, delivered)
-            raw_indices = [rec_context + local_indices[i] for i in rel_indices]
+        is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
+        context = int(entry.get("context_frames") or 0)
+        is_retimed = _is_retimed_record(record) and "stack" not in entry
+        sampled_local = None
+        if is_retimed:
+            local_indices, _ = _retimed_frame_indices(record, entry, entry_dir, delivered)
+            sampled_local = [local_indices[i] for i in rel_indices]
+            mem_context = 0 if is_imported else context
+            raw_indices = [mem_context + idx for idx in sampled_local]
         else:
             raw_indices = [int(record["frame"]) + i for i in rel_indices]
         timestamps = [i / timing.FPS for i in rel_indices]
@@ -418,20 +471,18 @@ def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, 
             continue
 
         # Tier 2: un-post-processed SDR 24 fps native segment MP4 already on disk.
-        is_imported = bool(entry.get("imported") or (entry.get("timeline") or {}).get("imported"))
         video_info = entry.get("video") if isinstance(entry.get("video"), dict) else None
         filename = video_info.get("file") if video_info else None
         space = (video_info.get("color_space") or "sRGB") if video_info else "sRGB"
-        context = int(entry.get("context_frames") or 0)
         played = store.played_frames(entry)
+        mp4_indices = sampled_local if sampled_local is not None else [idx - context for idx in raw_indices]
         if (not is_imported and lw and lh
                 and filename and os.path.basename(filename) == filename
                 and not box_checks.is_post_processed_video(entry)
                 and space not in color.HDR_SPACES
-                and all(context <= idx < context + played for idx in raw_indices)):
+                and all(0 <= idx < played for idx in mp4_indices)):
             video_path = os.path.join(entry_dir, filename)
             if os.path.isfile(video_path):
-                mp4_indices = [idx - context for idx in raw_indices]
                 try:
                     found = media.read_frames(video_path, mp4_indices)
                     stacked = np.stack([found[idx] for idx in mp4_indices], axis=0).astype(np.float32) / 255.0
