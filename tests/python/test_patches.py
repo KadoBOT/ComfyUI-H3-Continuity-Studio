@@ -250,6 +250,57 @@ class PatchesAndWindowTests(unittest.TestCase):
                 ],
             }], requires=[rules.CLIP_EDITS_FEATURE]))
 
+        # Overlapping active spatial-mask video patches are allowed when both define spatial_mask
+        mask_a = {"file": {"filename": "mask_a.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 0, "invert": False}
+        mask_b = {"file": {"filename": "mask_b.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 8, "invert": False}
+        patches.validate_non_overlapping([
+            {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "bypass": False, "spatial_mask": mask_a},
+            {"id": "m2", "kind": "keyframe_chunk", "in_frame": 20, "out_frame": 60, "bypass": False, "spatial_mask": mask_b},
+        ])
+
+        # Overlapping full-frame video patch + masked patch is rejected in either order (including after nested masked patches)
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            patches.validate_non_overlapping([
+                {"id": "full", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "bypass": False, "spatial_mask": None},
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 20, "out_frame": 40, "bypass": False, "spatial_mask": mask_a},
+            ])
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            patches.validate_non_overlapping([
+                {"id": "m_outer", "kind": "ai_chunk", "in_frame": 0, "out_frame": 60, "bypass": False, "spatial_mask": mask_a},
+                {"id": "m_inner", "kind": "ai_chunk", "in_frame": 10, "out_frame": 25, "bypass": False, "spatial_mask": mask_b},
+                {"id": "full_late", "kind": "ai_chunk", "in_frame": 40, "out_frame": 70, "bypass": False, "spatial_mask": None},
+            ])
+
+        # Overlapping masked patches that both write audio (audio_mode='regenerate') still conflict on audio channel
+        with self.assertRaisesRegex(ValueError, "audio channel"):
+            patches.validate_non_overlapping([
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "regenerate", "bypass": False, "spatial_mask": mask_a},
+                {"id": "m2", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "regenerate", "bypass": False, "spatial_mask": mask_b},
+            ])
+
+        # timeline.parse accepts overlapping active spatial_mask patches and rejects overlapping full-frame + masked
+        tl_masked = rules.parse(_doc([{
+            "id": "b1",
+            "frames": 124,
+            "prompt": "Scene.",
+            "patches": [
+                {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "spatial_mask": mask_a},
+                {"id": "m2", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "keep_original", "spatial_mask": mask_b},
+            ],
+        }], requires=[rules.CLIP_EDITS_FEATURE]))
+        self.assertEqual([p["id"] for p in tl_masked.patches[0]], ["m1", "m2"])
+
+        with self.assertRaisesRegex(ValueError, "video channel"):
+            rules.parse(_doc([{
+                "id": "b1",
+                "frames": 124,
+                "prompt": "Scene.",
+                "patches": [
+                    {"id": "m1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 50, "audio_mode": "keep_original", "spatial_mask": mask_a},
+                    {"id": "full", "kind": "ai_chunk", "in_frame": 20, "out_frame": 60, "audio_mode": "keep_original"},
+                ],
+            }], requires=[rules.CLIP_EDITS_FEATURE]))
+
         self.assertTrue(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T1"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, {"base_take": "T2"}, "T2"))
         self.assertFalse(patches.is_stale_ai_patch({"kind": "ai_chunk"}, None, "T2"))

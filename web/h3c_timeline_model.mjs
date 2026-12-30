@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=4d6e5275d510';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=24c22af541de';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=4d6e5275d510';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=24c22af541de';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -4691,17 +4691,23 @@ export function patchChannels(patch) {
   };
 }
 
-function sharedPatchChannels(a, b) {
+function isSpatiallyMaskedVideoPatch(patch) {
+  const kind = patch?.kind ?? 'ai_chunk';
+  return (kind === 'ai_chunk' || kind === 'keyframe_chunk') && patch?.spatial_mask != null;
+}
+
+function conflictingPatchChannels(a, b) {
   const ca = patchChannels(a);
   const cb = patchChannels(b);
-  const shared = [];
-  if (ca.video && cb.video) shared.push('video');
-  if (ca.audio && cb.audio) shared.push('audio');
-  return shared;
+  const conflicts = [];
+  const bothMasked = isSpatiallyMaskedVideoPatch(a) && isSpatiallyMaskedVideoPatch(b);
+  if (ca.video && cb.video && !bothMasked) conflicts.push('video');
+  if (ca.audio && cb.audio) conflicts.push('audio');
+  return conflicts;
 }
 
 function patchesOverlap(a, b) {
-  return a.in_frame < b.out_frame && b.in_frame < a.out_frame && sharedPatchChannels(a, b).length > 0;
+  return a.in_frame < b.out_frame && b.in_frame < a.out_frame && conflictingPatchChannels(a, b).length > 0;
 }
 
 function overlappingActivePatches(box, candidate, excludeId = null) {
@@ -5566,7 +5572,7 @@ export function addPatch(state, boxIndex, patch, options = {}) {
       if (bypassOverlapping) {
         for (const conflict of conflicts) conflict.bypass = true;
       } else {
-        const channels = sharedPatchChannels(candidate, conflicts[0]);
+        const channels = conflictingPatchChannels(candidate, conflicts[0]);
         const err = new Error(
           `Active patch '${id}' [${candidate.in_frame}, ${candidate.out_frame}) overlaps active patch `
           + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}) on the ${channels.join(' and ')} channel.`,
@@ -5683,7 +5689,7 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
       if (bypassOverlapping) {
         for (const conflict of conflicts) conflict.bypass = true;
       } else {
-        const channels = sharedPatchChannels(candidate, conflicts[0]);
+        const channels = conflictingPatchChannels(candidate, conflicts[0]);
         const err = new Error(
           `Active patch '${patchId}' [${candidate.in_frame}, ${candidate.out_frame}) overlaps active patch `
           + `'${conflicts[0].id}' [${conflicts[0].in_frame}, ${conflicts[0].out_frame}) on the ${channels.join(' and ')} channel.`,
@@ -5699,7 +5705,8 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
 }
 
 // Toggle `patch.bypass`. Un-bypassing automatically sets `bypass: true` on any overlapping active patches
-// that share a modified channel (video or audio).
+// that conflict on a modified channel (video or audio); overlapping `spatial_mask` video patches are not
+// auto-bypassed unless they conflict on audio.
 export function togglePatchBypass(state, boxIndex, patchId, forceBypass) {
   const box = state?.boxes?.[boxIndex];
   if (!box) throw new Error(`Clip ${boxIndex + 1} not found.`);
