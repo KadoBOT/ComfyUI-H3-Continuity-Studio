@@ -1191,6 +1191,7 @@ class VisionContinuityTest(unittest.TestCase):
         with story_vram._STATE_LOCK:
             story_vram._RESIDENT = None
             story_vram._ACTIVE_AI_CALLS = 0
+            story_vram._FAST_AI_HANDLES.clear()
             story_vram._AI_IDLE.set()
             story_vram._RELEASE_DONE = None
             story_vram.RELEASES.clear()

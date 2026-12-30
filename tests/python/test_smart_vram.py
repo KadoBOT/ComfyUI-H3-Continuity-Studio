@@ -894,6 +894,85 @@ class TestReleaseForGateAndPerformRelease(unittest.TestCase):
         self.assertEqual(story_vram._FAST_AI_HANDLES, set())
         self.assertTrue(story_vram._AI_IDLE.is_set())
 
+    def test_release_for_gate_interrupt_flag_during_non_raising_unload_cancels_target(self):
+        story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+        self.server.prompt_queue.waiting.append((5, "unload-target", _gpu_prompt(), {}, ["2"], {}))
+        rel_id = self._register_gate(target_id="unload-target", gate_id="gate-unload-flag")
+
+        interrupted = {"flag": False}
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                raise model_management.InterruptProcessingException()
+
+        async def non_raising_unload(base_url, model, key=None):
+            interrupted["flag"] = True
+            return "Ollama unloaded the model."
+
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(story_vram, "_throw_if_interrupted", side_effect=check_interrupt),
+            mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
+            mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+            mock.patch.object(story_vram, "unload", side_effect=non_raising_unload),
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_id))
+
+        self.assertFalse(story_vram.is_releasing())
+        self.assertIn("unload-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+        self.assertIn("gate-unload-flag", self.server.prompt_queue.deleted_history)
+
+    def test_release_for_gate_interrupt_flag_during_server_unloaded_or_early_exit_cancels_target(self):
+        # 1. Interrupt flag set during non-raising is_server_loaded() -> False
+        story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+        self.server.prompt_queue.waiting.append((5, "status-target", _gpu_prompt(), {}, ["2"], {}))
+        rel_status = self._register_gate(target_id="status-target", gate_id="gate-status-flag")
+
+        interrupted = {"flag": False}
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                raise model_management.InterruptProcessingException()
+
+        async def non_raising_is_loaded(resident):
+            interrupted["flag"] = True
+            return False
+
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(story_vram, "_throw_if_interrupted", side_effect=check_interrupt),
+            mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
+            mock.patch.object(story_vram, "is_server_loaded", side_effect=non_raising_is_loaded),
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_status))
+
+        self.assertFalse(story_vram.is_releasing())
+        self.assertIn("status-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+        self.assertIn("gate-status-flag", self.server.prompt_queue.deleted_history)
+
+        # 2. Interrupt flag already set before early return (no resident / should_unload=False)
+        self.server.prompt_queue.waiting.append((6, "early-target", _gpu_prompt(), {}, ["2"], {}))
+        rel_early = self._register_gate(target_id="early-target", gate_id="gate-early-flag")
+
+        with (
+            mock.patch.dict("sys.modules", {"server": self._server_mod}),
+            mock.patch.object(
+                story_vram,
+                "_throw_if_interrupted",
+                side_effect=model_management.InterruptProcessingException(),
+            ),
+        ):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                asyncio.run(story_vram.release_for_gate(rel_early))
+
+        self.assertIn("early-target", self.server.prompt_queue.deleted_queue)
+        self.assertEqual([row[1] for row in self.server.prompt_queue.waiting], [])
+        self.assertIn("gate-early-flag", self.server.prompt_queue.deleted_history)
+
     def test_release_if_needed_busy_guard_skips_aimdo_on_aiohttp(self):
         story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
         busy_comfy = types.SimpleNamespace(busy=lambda: True)

@@ -1260,6 +1260,8 @@ class TestSmartVramIntegration(unittest.TestCase):
                 mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False),
                 mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
                 mock.patch.object(story_vram, "take_turn", side_effect=AssertionError("should use fast path")),
+                mock.patch.object(story_backend, "load_ai_settings", side_effect=story_backend._default_settings),
+                mock.patch.object(story_backend.story_keys, "key_for", return_value=None),
                 mock.patch.object(llm, "complete", side_effect=slow_complete),
             ):
                 ai_task = asyncio.create_task(
@@ -1361,6 +1363,8 @@ class TestSmartVramIntegration(unittest.TestCase):
                 mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False),
                 mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
                 mock.patch.object(story_vram, "take_turn", side_effect=AssertionError("should use fast path")),
+                mock.patch.object(story_backend, "load_ai_settings", side_effect=story_backend._default_settings),
+                mock.patch.object(story_backend.story_keys, "key_for", return_value=None),
                 mock.patch.object(llm, "complete", side_effect=slow_complete),
             ):
                 ai_task = asyncio.create_task(

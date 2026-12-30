@@ -996,6 +996,8 @@ async def release_for_gate(release_id: str) -> None:
             await asyncio.sleep(TURN_POLL_SECONDS)
         waiting_for_ai_idle = False
 
+        _throw_if_interrupted()
+
         if get_resident() is None:
             return
 
@@ -1005,6 +1007,7 @@ async def release_for_gate(release_id: str) -> None:
             return
 
         await _perform_release(reason=reason, interruptible=True)
+        _throw_if_interrupted()
     except interrupt_exc:
         if waiting_for_ai_idle or not _AI_IDLE.is_set():
             aborted = _abort_active_fast_local_ai()
