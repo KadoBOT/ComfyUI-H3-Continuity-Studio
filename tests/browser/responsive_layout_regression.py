@@ -8,9 +8,10 @@ from urllib.parse import urlparse, unquote
 from playwright.sync_api import sync_playwright
 import os
 
-ROOT = Path.cwd().resolve()
-SCREENSHOT_DIR = Path(os.environ.get('H3C_SCREENSHOT_DIR', '/tmp'))
-SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+ROOT = Path(__file__).resolve().parents[2]
+SCREENSHOT_DIR = Path(os.environ['H3C_SCREENSHOT_DIR']) if os.environ.get('H3C_SCREENSHOT_DIR') else None
+if SCREENSHOT_DIR is not None:
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
 
 FIXTURE = r'''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#15171b;color:#ddd;font:14px Arial}*{box-sizing:border-box}</style></head><body><script>window.fixtureApp={registerExtension(){},ui:{settings:{getSettingValue:()=>false}},extensionManager:{dialog:{confirm:async()=>true}}};</script><script type="module">
 import {TimelineEditor} from '/web/h3c_timeline_editor.mjs';
@@ -117,7 +118,7 @@ def attach_routes(page):
             return
         if path.startswith('/web/'):
             target = (ROOT / path.lstrip('/')).resolve()
-            if target.is_file() and str(target).startswith(str(ROOT)):
+            if target.is_file() and ROOT in target.parents:
                 route.fulfill(
                     status=200,
                     content_type=MIME.get(target.suffix, 'application/octet-stream'),
@@ -177,7 +178,7 @@ def verify_desktop_layout(page, label, screenshot_name=None):
     tops = {p['top'] for p in m['paneRects']}
     assert len(tops) == 1, f'{label}: panes wrapped onto multiple grid rows: {m}'
     assert m['stageHeight'] > 200, f'{label}: .h3ccmp-stage collapsed (height={m["stageHeight"]}): {m}'
-    if screenshot_name:
+    if screenshot_name and SCREENSHOT_DIR is not None:
         page.screenshot(path=str(SCREENSHOT_DIR / screenshot_name))
     return m
 
@@ -258,7 +259,8 @@ def main():
         assert bar_metrics['addClipLeft'] >= 0 and bar_metrics['addClipRight'] <= bar_metrics['viewportWidth'], (
             f'1280x720 + Clip clipped outside viewport: {bar_metrics}'
         )
-        page.screenshot(path=str(SCREENSHOT_DIR / 'expanded_timeline_1280x720.png'))
+        if SCREENSHOT_DIR is not None:
+            page.screenshot(path=str(SCREENSHOT_DIR / 'expanded_timeline_1280x720.png'))
 
         # 3. 265-frame (11.04s at 24 fps) ruler ticks: labels through 11s with zero overlapping bounding boxes
         page.evaluate('() => { window.editor.zoom = 4; window.editor.expandedTimeline.render(); }')
@@ -287,7 +289,8 @@ def main():
             f'Expected 0s..11s ticks without 12s, got: {ruler_metrics}'
         )
         assert ruler_metrics['overlaps'] == [], f'Ruler tick labels overlapped: {ruler_metrics}'
-        page.screenshot(path=str(SCREENSHOT_DIR / 'expanded_timeline_ruler_265f.png'))
+        if SCREENSHOT_DIR is not None:
+            page.screenshot(path=str(SCREENSHOT_DIR / 'expanded_timeline_ruler_265f.png'))
 
         assert not page_errors, f'Unexpected page errors: {page_errors}'
         browser.close()

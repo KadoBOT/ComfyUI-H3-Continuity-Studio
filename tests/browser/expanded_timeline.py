@@ -1033,7 +1033,7 @@ def run_mobile_and_narrow_regression(browser):
     page.close()
 
     # 4. Compact & boundary desktop widths (1024px, 1200px, 1280px): Expanded .h3cet-bar stays single-row with 0px overflow,
-    # + Clip is unclipped, .h3cti-toggle ("Index") never overflows or overlaps .h3cet-ctx, and More collapses cleanly below 1260px.
+    # + Clip is unclipped, .h3cti-toggle ("Index") never overflows or overlaps .h3cet-ctx, and More collapses cleanly at <= 1320px.
     page = browser.new_page(viewport={'width': 1024, 'height': 768}, device_scale_factor=1)
     page.set_default_timeout(10000)
     errs, console_errs = [], []

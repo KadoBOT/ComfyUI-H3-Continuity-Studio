@@ -608,6 +608,87 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   assert.equal(document.activeElement, et._ctxMoreBtn);
 });
 
+test('expanded timeline overflow-fallback caches hysteresis floor, ignores no-selection overflow, and preserves _ctxMoreBtn focus across resizes and re-renders', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.select(1);
+
+  // Without selection, scrollWidth > clientWidth must not flip _lastCompactBar = true
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1410;
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._lastCompactBar, false);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  assert.equal(et._compactOverflowWidth, 0);
+
+  // With selection, overflow fallback collapses and caches hysteresis floor (1410 + 16 = 1426)
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._lastCompactBar, true);
+  assert.equal(et.controlBar.classList.contains('is-compact'), true);
+  assert.equal(et._compactOverflowWidth, 1426);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+
+  // Focus More and simulate real-browser blur if hidden is toggled true
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+  let hiddenTrueCount = 0;
+  let moreHidden = et._ctxMoreBtn.hidden;
+  Object.defineProperty(et._ctxMoreBtn, 'hidden', {
+    configurable: true,
+    get() { return moreHidden; },
+    set(v) {
+      moreHidden = Boolean(v);
+      if (moreHidden) {
+        hiddenTrueCount += 1;
+        if (document.activeElement === et._ctxMoreBtn) document.activeElement = document.body;
+      }
+    },
+  });
+
+  // Repeated onViewportResize() within hysteresis floor must not re-render control bar or drop focus
+  let renderBarCalls = 0;
+  const origRenderBar = et._renderControlBar.bind(et);
+  et._renderControlBar = (...args) => {
+    renderBarCalls += 1;
+    return origRenderBar(...args);
+  };
+  for (const w of [1360, 1380, 1410, 1426]) {
+    et.controlBar.clientWidth = w;
+    et.onViewportResize();
+    assert.equal(et.controlBar.classList.contains('is-compact'), true);
+    assert.equal(document.activeElement, et._ctxMoreBtn);
+  }
+  assert.equal(renderBarCalls, 0);
+  assert.equal(hiddenTrueCount, 0);
+
+  // Direct re-render with unchanged clip/takes also stays in compact mode without hiding More or losing focus
+  et.controlBar.clientWidth = 1360;
+  origRenderBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(hiddenTrueCount, 0);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Switching to another clip that still overflows clears the cached floor, toggles hidden before scrollWidth flush,
+  // and restores focus back to _ctxMoreBtn after re-collapsing
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1405;
+  origRenderBar(editor.state, 0, editor.state.boxes[0]);
+  assert.equal(hiddenTrueCount, 1);
+  assert.equal(et._compactOverflowWidth, 1421);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Widening past the hysteresis floor (1422 > 1421) clears the floor, expands inline buttons, and migrates focus
+  et.controlBar.clientWidth = 1430;
+  et.controlBar.scrollWidth = 1430;
+  et.onViewportResize();
+  assert.equal(renderBarCalls, 1);
+  assert.equal(et._compactOverflowWidth, 0);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
 test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1340px collapses cleanly', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
