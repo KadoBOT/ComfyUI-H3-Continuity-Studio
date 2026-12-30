@@ -3278,5 +3278,218 @@ test('Expanded timeline ruler stops whole-second ticks at Math.floor(totalFrames
   editor.destroy();
 });
 
+function installDocumentClickBubbling() {
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.set(type, (docListeners.get(type) ?? []).filter((item) => item !== fn));
+  };
+  // Simulate real browser click dispatch: capture propagation path before handlers run so
+  // synchronous DOM detachment (.replaceChildren) still bubbles through original ancestors + document.
+  const browserClick = (target) => {
+    const path = [];
+    for (let cur = target; cur; cur = cur.parentNode) path.push(cur);
+    path.push(document);
+    let stopped = false;
+    const event = {
+      type: 'click',
+      target,
+      bubbles: true,
+      button: 0,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; },
+      composedPath() { return [...path]; },
+    };
+    for (const node of path) {
+      if (stopped) break;
+      const list = node === document
+        ? [...(docListeners.get('click') ?? [])]
+        : [...(node.listeners?.get('click') ?? [])];
+      for (const fn of list) fn(event);
+    }
+    return { event, stopped };
+  };
+  return { browserClick, docListeners };
+}
+
+test('Expanded timeline Visual Camera Picker stays open with Floating Composer across tab, movement card, variant/speed/amplitude clicks, and _renderControlBar', () => {
+  setupStudioDom();
+  const { browserClick } = installDocumentClickBubbling();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  // Include an audio clip + active range so render() exercises _renderControlBar, _renderRuler, and _renderAudioTrack
+  editor.state.audio_clips = [
+    { slot: 'audio1', title: 'Score', start: 0, duration: 2.0, source_start: 0, source_duration: 4.0 },
+  ];
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  editor.setRangeIn(0);
+  editor.setRangeOut(48);
+
+  const et = editor.expandedTimeline;
+  try {
+    // 1. Open Floating Composer on Clip 1 and launch Visual Camera Picker via Camera popover -> Visual Picker…
+    et.openClipComposer(0);
+    assert.ok(et._composerEl, 'Floating Composer should be open');
+    const camChip = et._composerEl.querySelector('[data-cam-clip="c1"]');
+    assert.ok(camChip, 'Camera chip should render inside Floating Composer');
+    browserClick(camChip);
+
+    const visualPickerBtn = findAll(et._activePopover?.el, (n) => n.tagName === 'BUTTON' && /Visual Picker/.test(n.textContent))[0];
+    assert.ok(visualPickerBtn, 'Visual Picker… button should render in camera popover');
+    browserClick(visualPickerBtn);
+
+    const modal = editor.promptForm?.cameraPicker;
+    assert.ok(modal?.isOpen?.(), 'CameraPickerModal should open from Expanded Timeline');
+    assert.ok(et._composerEl, 'Floating Composer should remain open when opening CameraPickerModal');
+
+    // Clicking the already-active Framing tab should NOT unnecessarily re-render and replace dialog
+    const dialogBeforeSameTab = modal._dialogEl;
+    const framingTab = modal._modeTabs.get('framing');
+    assert.ok(framingTab, 'Framing mode tab should exist');
+    browserClick(framingTab);
+    assert.equal(modal._dialogEl, dialogBeforeSameTab, 'Clicking active Framing tab should not duplicate-render');
+
+    // 2. Click "Movement & Shots" tab (detaches clicked tab via replaceChildren) -> BOTH modal & composer remain open
+    const movementTab = modal._modeTabs.get('movement');
+    assert.ok(movementTab, 'Movement & Shots mode tab should exist');
+    const tabClick = browserClick(movementTab);
+    assert.equal(tabClick.stopped, true, 'CameraPickerModal root should stop click propagation');
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking Movement & Shots');
+    assert.equal(modal.mode, 'movement', 'CameraPickerModal should switch to movement mode');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking Movement & Shots');
+    assert.equal(movementTab.isConnected, false, 'Clicked mode tab was detached by re-render');
+
+    // 3. Click a different movement card with multiple variants (move-pan) -> BOTH remain open
+    const moveCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id === 'move-pan')[0];
+    assert.ok(moveCard, 'Should find move-pan movement card');
+    browserClick(moveCard);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking movement card');
+    assert.equal(modal.stagedMovementId, 'move-pan', 'Clicking move-pan should stage move-pan');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking movement card');
+
+    // 4. Click variant chip, speed chip, and amplitude chip (each rebuilds footer via replaceChildren) -> BOTH remain open
+    const variantChips = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.dataset?.slot === '1');
+    if (variantChips.length > 1) {
+      const targetVar = variantChips.find((c) => c.getAttribute('aria-pressed') !== 'true') ?? variantChips[0];
+      browserClick(targetVar);
+      assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking variant chip');
+      assert.ok(et._composerEl, 'Floating Composer must stay open after clicking variant chip');
+    }
+
+    const speedChip = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.getAttribute('aria-label') === 'Camera speed Slow')[0];
+    assert.ok(speedChip, 'Camera speed Slow chip should render');
+    browserClick(speedChip);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking speed chip');
+    assert.equal(modal.stagedSpeed, 'Slow');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking speed chip');
+
+    const ampChip = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.getAttribute('aria-label') === 'Camera amplitude Large')[0];
+    assert.ok(ampChip, 'Camera amplitude Large chip should render');
+    browserClick(ampChip);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking amplitude chip');
+    assert.equal(modal.stagedAmplitude, 'Large');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking amplitude chip');
+
+    // 5. Even if _onDocClick receives a detached target whose composedPath contains .h3cam (or while modal is open), it must NOT close Floating Composer
+    const detachedBtn = document.createElement('button');
+    et._onDocClick({
+      target: detachedBtn,
+      composedPath: () => [detachedBtn, modal.root, document.body, document],
+    });
+    assert.ok(et._composerEl, '_onDocClick must not dismiss Floating Composer when composedPath contains .h3cam');
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must remain open after _onDocClick');
+
+    // 6. Calling _renderControlBar() AND full et.render() while CameraPickerModal is open must NOT close CameraPickerModal
+    et._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+    assert.equal(modal.isOpen(), true, '_renderControlBar() must NOT close open CameraPickerModal');
+    assert.ok(et._composerEl, '_renderControlBar() must preserve Floating Composer');
+
+    et.render();
+    assert.equal(modal.isOpen(), true, 'Full ExpandedTimeline.render() (with range + audio track) must NOT close open CameraPickerModal');
+    assert.ok(et._composerEl, 'Full ExpandedTimeline.render() must preserve Floating Composer');
+
+    // 7. Clicking Apply commits the staged movement + speed + amplitude, closes modal, and keeps Floating Composer open
+    const applyBtn = findAll(modal.root, (n) => n.tagName === 'BUTTON' && /^Apply to Shot 1/.test(n.textContent))[0];
+    assert.ok(applyBtn && !applyBtn.disabled, 'Apply button should be enabled');
+    browserClick(applyBtn);
+    assert.equal(modal.isOpen(), false, 'Apply should close CameraPickerModal');
+    assert.ok(et._composerEl, 'Floating Composer should remain open after applying camera selection');
+    assert.equal(editor.state.boxes[0].prompt_spec.shots[0].camera_chain.speed, 'slow');
+    assert.equal(editor.state.boxes[0].prompt_spec.shots[0].camera_chain.amplitude, 'large');
+  } finally {
+    editor.promptForm?.cameraPicker?.close?.();
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
+test('Expanded timeline opens Visual Camera Picker when editor.promptForm has not yet been constructed (raw mode / sidebar unopened)', () => {
+  setupStudioDom();
+  const { browserClick } = installDocumentClickBubbling();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  // All clips start as raw text prompts (no prompt_spec), so TimelineEditor stays in Raw mode with promptForm == null
+  const host = makeStudioHost([
+    { id: 'r1', frames: 90, prompt: 'Neon rain alley raw prompt.', seed: 11, cut: true, first: '', last: '', memory: 'off' },
+    { id: 'r2', frames: 85, prompt: 'Rooftop chase raw prompt.', seed: 12, cut: false, first: '', last: '', memory: 'scene' },
+  ]);
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  try {
+    assert.equal(editor.rawPrompt, true, 'Raw-only clip should start in Raw mode');
+    assert.equal(editor.promptForm ?? null, null, 'editor.promptForm should not be constructed yet before opening Sections or Visual Picker');
+
+    et.openClipComposer(0);
+    assert.ok(et._composerEl, 'Floating Composer should open for raw clip');
+    const camChip = et._composerEl.querySelector('[data-cam-clip="r1"]');
+    assert.ok(camChip, 'Camera chip should render on raw clip composer');
+    browserClick(camChip);
+
+    const visualPickerBtn = findAll(et._activePopover?.el, (n) => n.tagName === 'BUTTON' && /Visual Picker/.test(n.textContent))[0];
+    assert.ok(visualPickerBtn, 'Visual Picker… button should render for raw clip');
+    browserClick(visualPickerBtn);
+
+    assert.ok(editor.promptForm, 'ensurePromptForm() should construct editor.promptForm on demand');
+    const modal = editor.promptForm.cameraPicker;
+    assert.ok(modal?.isOpen?.(), 'CameraPickerModal should open for raw clip even when promptForm was previously null');
+    assert.ok(et._composerEl, 'Floating Composer should remain open for raw clip');
+
+    // Switch to Movement & Shots, select a movement, and Apply -> writes camera cues cleanly into raw prompt!
+    browserClick(modal._modeTabs.get('movement'));
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal stays open after switching to Movement & Shots on raw clip');
+    const panCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id === 'move-pan')[0]
+      ?? findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id)[0];
+    assert.ok(panCard, 'Should find movement card in modal');
+    browserClick(panCard);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal stays open after selecting movement on raw clip');
+
+    const applyBtn = findAll(modal.root, (n) => n.tagName === 'BUTTON' && /^Apply to Shot 1/.test(n.textContent))[0];
+    assert.ok(applyBtn && !applyBtn.disabled, 'Apply button should be enabled on raw clip');
+    browserClick(applyBtn);
+    assert.equal(modal.isOpen(), false, 'Apply should succeed and close CameraPickerModal on raw clip');
+    assert.match(editor.state.boxes[0].prompt, /Camera movement:/i, 'Raw clip prompt should receive camera movement cue');
+    assert.ok(et._composerEl, 'Floating Composer should stay open after applying camera cue on raw clip');
+  } finally {
+    editor.promptForm?.cameraPicker?.close?.();
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
+
 
 
