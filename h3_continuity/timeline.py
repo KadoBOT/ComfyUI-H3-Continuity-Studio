@@ -202,6 +202,7 @@ class Timeline:
     speed: list = field(default_factory=list)
     reverse: list = field(default_factory=list)
     audio_pitch_preserve: list = field(default_factory=list)
+    disabled: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
@@ -376,6 +377,7 @@ def parse(text):
     parsed.speed = [_speed(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.reverse = [_reverse(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.disabled = [_disabled(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
     parsed.patches = []
@@ -1360,6 +1362,15 @@ def _audio_pitch_preserve(raw, n):
     return value
 
 
+def _disabled(raw, n):
+    value = raw.get("disabled")
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise _error(f"box {n} disabled must be true or false")
+    return value
+
+
 def _markers(raw):
     if raw is None:
         return []
@@ -1904,7 +1915,7 @@ def total_timeline_frames(timeline):
     """Total visible movie frames before any loop wrap-frame trim."""
     if not timeline.boxes:
         return 0
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or has_disabled_clips(timeline):
         spans = tracks.output_spans(tracks.document(timeline))
         return spans[-1]["outputEnd"] if spans else 0
     return (
@@ -1925,6 +1936,8 @@ def is_loop_trim_active(timeline):
     if is_loop_tail_trimmed(timeline, last_idx):
         return False
     if clip_reverse(timeline, last_idx):
+        return False
+    if clip_disabled(timeline, last_idx):
         return False
     if visible_frames(timeline, last_idx) < 1:
         return False
@@ -2003,6 +2016,17 @@ def clip_audio_pitch_preserve(timeline, index):
     if index < len(flags) and flags[index] is not None:
         return bool(flags[index])
     return True
+
+
+def clip_disabled(timeline, index):
+    """Whether box `index` is non-destructively disabled (False when unset)."""
+    flags = getattr(timeline, "disabled", ())
+    return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def has_disabled_clips(timeline):
+    """Whether any box in `timeline` is non-destructively disabled."""
+    return any(getattr(timeline, "disabled", ()) or ())
 
 
 def retimed_frames(trimmed_frames, speed):

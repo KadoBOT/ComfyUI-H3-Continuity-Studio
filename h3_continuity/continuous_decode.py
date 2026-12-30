@@ -701,6 +701,12 @@ def _timeline_non_latent_constructs(parsed, entries: list[dict]) -> list[str]:
         add("reverse")
 
     if any(
+        rules.clip_disabled(parsed, i)
+        for i in selected_indices
+    ):
+        add("disabled")
+
+    if any(
         i < len(parsed.source_take) and bool(parsed.source_take[i])
         for i in selected_indices
     ):
