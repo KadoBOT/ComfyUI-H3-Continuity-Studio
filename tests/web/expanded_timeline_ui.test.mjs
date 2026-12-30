@@ -8,6 +8,8 @@ import { icon } from '../../web/h3c_icons.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { collectTextLanes } from '../../web/h3c_expanded_timeline.mjs';
+import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
+import { historyShortcut } from '../../web/h3c_history.mjs';
 
 function setupStudioDom({ savedLayout = null } = {}) {
   installDom();
@@ -1432,6 +1434,27 @@ test('Review regressions: multi-track real drops, legacy raw Dialogue section, a
   await waitUntil(() => !editor.audioLanes.textButton.disabled);
   assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real Text drop in tracks mode succeeds without missing-track error');
   assert.equal(editor.state.text_lanes?.length, 1);
+
+  // Verify Timed Text upload accept/labels and real .srt / .vtt drops onto empty Text lane
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.srt'));
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.vtt'));
+  assert.ok(editor.audioLanes.textUpload.accept.includes('.json'));
+  assert.match(editor.audioLanes.textButton.title, /SRT/i);
+  assert.match(editor.audioLanes.textButton.title, /WebVTT/i);
+
+  const srtBytes = new TextEncoder().encode('1\n00:00:00,500 --> 00:00:02,000\nOpening Title\n').buffer;
+  dropOn('text', { name: 'captions.srt', type: 'application/x-subrip', arrayBuffer: async () => srtBytes });
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
+  assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real SRT drop on + Text lane succeeds');
+  assert.equal(editor.state.text_lanes?.length, 2);
+  assert.equal(editor.state.text_lanes[1].attachment.cues[0].text, 'Opening Title');
+
+  const vttBytes = new TextEncoder().encode('WEBVTT\n\n00:01.000 --> 00:02.500\n<v Elena><i>Scene Two</i></v>\n').buffer;
+  dropOn('text', { name: 'captions.vtt', type: 'text/vtt', arrayBuffer: async () => vttBytes });
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
+  assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real WebVTT drop on + Text lane succeeds');
+  assert.equal(editor.state.text_lanes?.length, 3);
+  assert.equal(editor.state.text_lanes[2].attachment.cues[0].text, 'Scene Two');
 
   editor.destroy();
 });
@@ -3009,6 +3032,218 @@ test('Bridge Composer playing preview prevents dual playback on L shuttle and ca
   }
 });
 
+test('Speed chip popover, clickable retime badge, and non-destructive retimed durIn trim', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.root.hidden = false;
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+  try {
+    let undoSteps = 0;
+    const origUndoStep = editor.host.undoStep;
+    editor.host.undoStep = (...args) => {
+      undoSteps += 1;
+      return origUndoStep?.(...args);
+    };
+
+    // 1. Default unretimed clip shows 1× Speed chip and opens anchored Speed & reverse popover
+    et.openClipComposer(1); // c2
+    const c2Rendered = model.renderedFrames(editor.state, 1);
+    const c2OrigFrames = editor.state.boxes[1].frames;
+    const speedChip0 = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.ok(speedChip0, 'Speed chip is rendered next to duration chip');
+    assert.equal(speedChip0.textContent.trim(), '1×');
+    assert.equal(speedChip0.classList.contains('is-retimed'), false);
+    assert.equal(speedChip0.disabled, false);
+
+    speedChip0.click();
+    const pop = et.root.querySelector('[data-popover="speed-reverse"]');
+    assert.ok(pop, 'Speed & reverse popover opens from Speed chip');
+    assert.equal(pop.getAttribute('role'), 'dialog', 'Speed & reverse popover uses dialog role, not menu');
+    assert.equal(pop.getAttribute('aria-modal'), 'true', 'Speed & reverse popover sets aria-modal="true"');
+    assert.equal(speedChip0.getAttribute('aria-haspopup'), 'dialog', 'Speed chip declares aria-haspopup="dialog"');
+    assert.equal(speedChip0.getAttribute('aria-expanded'), 'true', 'Speed chip declares aria-expanded="true" while open');
+
+    // Stacked focus trap: popover layer is pushed above _composerFocus so composer does not steal focus
+    const layersWhileOpen = getActiveModalLayers();
+    assert.ok(layersWhileOpen.length >= 2, 'Speed & reverse popover pushes a stacked modal focus trap');
+    assert.ok(layersWhileOpen.at(-1).getContainer() === pop, 'Speed & reverse popover focus trap is topmost');
+
+    const customIn = pop.querySelector('[data-speed-input="c2"]');
+    const revIn = pop.querySelector('[data-speed-reverse="c2"]');
+    const pitchIn = pop.querySelector('[data-speed-pitch="c2"]');
+    const resetBtn = pop.querySelector('[data-speed-reset="c2"]');
+    const readout = pop.querySelector('[data-speed-readout="c2"]');
+    const preset1x = pop.querySelector('[data-speed-preset="1"]');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'true', 'Active preset uses aria-pressed="true"');
+    assert.equal(preset1x.getAttribute('role'), null, 'Preset button keeps native button role');
+    assert.equal(customIn.getAttribute('role'), null, 'Numeric speed input keeps native number/spinbutton role');
+    assert.equal(revIn.getAttribute('role'), null, 'Reverse checkbox keeps native checkbox role');
+    assert.equal(pitchIn.getAttribute('role'), null, 'Preserve pitch checkbox keeps native checkbox role');
+    assert.notEqual(customIn.tabIndex, -1, 'Numeric speed input remains in Tab order');
+    assert.notEqual(revIn.tabIndex, -1, 'Reverse checkbox remains in Tab order');
+    assert.equal(customIn.dataset.h3cCommittedValue, '1.00', 'Initial speed input is marked committed for Ctrl+Z undo');
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      'undo',
+      'Ctrl+Z runs Studio undo when speed input value is committed',
+    );
+    assert.equal(pitchIn.disabled, true, 'Preserve pitch is disabled when speed is 1×');
+    assert.equal(resetBtn.disabled, true, 'Reset retime is disabled when unretimed');
+    assert.equal(readout.textContent, `Source ${model.seconds(c2Rendered)} s → On screen ${model.seconds(c2Rendered)} s`);
+
+    // 2. Selecting 2× preset updates model, clip badge, Speed chip, duration readout, and undo history without changing box.frames
+    const undoBefore = undoSteps;
+    pop.querySelector('[data-speed-preset="2"]').click();
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames, 'Speed preset does not mutate box.frames');
+    assert.ok(undoSteps > undoBefore, 'Speed preset records undoStep');
+    assert.equal(pop.querySelector('[data-speed-preset="2"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'false');
+    assert.equal(pitchIn.disabled, false, 'Preserve pitch enables when speed != 1×');
+    assert.equal(resetBtn.disabled, false, 'Reset retime enables when retimed');
+    assert.equal(
+      readout.textContent,
+      `Source ${model.seconds(c2Rendered)} s → On screen ${model.seconds(model.retimedFrames(c2Rendered, 2))} s`,
+    );
+
+    const speedChip2x = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.equal(speedChip2x.textContent.trim(), '2×');
+    assert.equal(speedChip2x.classList.contains('is-retimed'), true);
+
+    // Toggle Preserve pitch off & Reverse on
+    pitchIn.checked = false;
+    pitchIn.fire('change');
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+
+    revIn.checked = true;
+    revIn.fire('change');
+    assert.equal(editor.state.boxes[1].reverse, true);
+    assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 2×');
+
+    // Custom speed input: uncommitted edit preserves native undo; committed edit enables Studio Ctrl+Z undo
+    customIn.focus();
+    customIn.value = '0.5';
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      null,
+      'Uncommitted speed input edit lets native text undo handle Ctrl+Z',
+    );
+    customIn.fire('change');
+    assert.equal(editor.state.boxes[1].speed, 0.5);
+    assert.equal(customIn.value, '0.50');
+    assert.equal(customIn.dataset.h3cCommittedValue, '0.50');
+    assert.equal(
+      historyShortcut({ ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, key: 'z', target: customIn }),
+      'undo',
+      'Committed speed input edit routes Ctrl+Z to Studio undo',
+    );
+    assert.equal(et._composerEl.querySelector('[data-speed-clip="c2"]').textContent.trim(), '↺ 0.5×');
+
+    // External state change (Undo/Redo) refreshes open Speed & reverse popover in place
+    model.setClipRetime(editor.state, 1, { speed: 1, reverse: false, audio_pitch_preserve: true });
+    editor.render();
+    assert.equal(customIn.value, '1.00', 'Open popover speed input syncs on Undo/Redo refresh');
+    assert.equal(revIn.checked, false, 'Open popover Reverse checkbox syncs on Undo/Redo refresh');
+    assert.equal(pitchIn.disabled, true, 'Open popover Preserve pitch disables on Undo/Redo back to 1×');
+    assert.equal(resetBtn.disabled, true, 'Open popover Reset retime disables on Undo/Redo back to 1×');
+    assert.equal(preset1x.getAttribute('aria-pressed'), 'true', 'Open popover preset highlight syncs on Undo/Redo');
+
+    // Restore 0.5× reversed varispeed state for subsequent durIn trim assertions
+    model.setClipRetime(editor.state, 1, { speed: 0.5, reverse: true, audio_pitch_preserve: false });
+    editor.render();
+    assert.equal(customIn.value, '0.50');
+    assert.equal(revIn.checked, true);
+
+    // Escape closes popover and restores focus to live Speed chip
+    pop.dispatchEvent({ type: 'keydown', key: 'Escape', target: pop, preventDefault() {}, stopPropagation() {} });
+    assert.equal(et.root.querySelector('[data-popover="speed-reverse"]'), null, 'Escape closes Speed & reverse popover');
+    assert.ok(document.activeElement === et._composerEl.querySelector('[data-speed-clip="c2"]'), 'Escape restores focus to live Speed chip');
+    assert.ok(getActiveModalLayers().at(-1)?.getContainer() === et._composerEl, 'Composer focus trap returns to top after popover closes');
+
+    // 3. Editing durIn on reversed retimed clip trims trim_in backward from trim_out without deleting speed/reverse/pitch
+    const durInRev = et._composerEl.querySelector('[data-dur-input="c2"]');
+    assert.equal(durInRev.max, model.seconds(model.maxVisibleFramesByTrim(editor.state, 1)));
+    durInRev.value = '2.0'; // 48 vis frames * 0.5 = 24 source frames -> trim_in = c2Rendered - 24
+    durInRev.fire('change');
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames, 'Retimed durIn leaves box.frames intact');
+    assert.equal(editor.state.boxes[1].speed, 0.5, 'Retimed durIn preserves speed');
+    assert.equal(editor.state.boxes[1].reverse, true, 'Retimed durIn preserves reverse');
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false, 'Retimed durIn preserves audio_pitch_preserve');
+    assert.equal(editor.state.boxes[1].trim_in, c2Rendered - 24, 'Reversed retimed durIn adjusts trim_in backward from trim_out');
+
+    // Forward retimed durIn adjusts trim_out proportionally
+    model.setClipRetime(editor.state, 1, { speed: 2, reverse: false, audio_pitch_preserve: false });
+    model.trimClip(editor.state, 1, { trim_in: null, trim_out: null });
+    editor.commit();
+    const durInFwd = et._composerEl.querySelector('[data-dur-input="c2"]');
+    durInFwd.value = '1.0'; // 24 vis frames * 2 = 48 source frames -> trim_out = 48
+    durInFwd.fire('change');
+    assert.equal(editor.state.boxes[1].frames, c2OrigFrames);
+    assert.equal(editor.state.boxes[1].speed, 2);
+    assert.equal(editor.state.boxes[1].audio_pitch_preserve, false);
+    assert.equal(editor.state.boxes[1].trim_out, 48, 'Forward retimed durIn adjusts trim_out proportionally');
+
+    // 4. Clicking clip card purple retime badge selects clip, opens Floating Composer, and opens Speed & reverse popover
+    et.closeComposer();
+    const badgeBtn = et.root.querySelector('button[data-retime-badge="c2"]');
+    assert.ok(badgeBtn, 'Editable retimed clip card renders interactive button badge');
+    badgeBtn.click();
+    assert.equal(editor.selected, 1);
+    assert.equal(et._composerTarget?.boxId, 'c2');
+    const popFromBadge = et.root.querySelector('[data-popover="speed-reverse"]');
+    assert.ok(popFromBadge, 'Clicking clip card retime badge opens Speed & reverse popover');
+
+    // Reset retime clears badge and speed fields
+    popFromBadge.querySelector('[data-speed-reset="c2"]').click();
+    assert.equal(model.isClipRetimed(editor.state.boxes[1]), false);
+    assert.equal(et.root.querySelector('[data-retime-badge="c2"]'), null);
+    et._closeSubPopover();
+
+    // 5. Imported clip allows retiming while Rendered frames in More remains disabled
+    editor.state.boxes[0].imported = true;
+    editor.commit();
+    et.openClipComposer(0, null, null, { openMore: true });
+    const impSpeedChip = et._composerEl.querySelector('[data-speed-clip="c1"]');
+    assert.equal(impSpeedChip.disabled, false, 'Imported clip allows retiming via Speed chip');
+    assert.equal(et._composerEl.querySelector('[data-set-frames="c1"]').disabled, true, 'Imported clip keeps Rendered frames disabled');
+    impSpeedChip.click();
+    et.root.querySelector('[data-popover="speed-reverse"]').querySelector('[data-speed-preset="1.5"]').click();
+    assert.equal(editor.state.boxes[0].speed, 1.5);
+    et._closeSubPopover();
+
+    // 6. Freeze clip disables Speed chip
+    editor.state.boxes[0].imported = false;
+    editor.state.boxes[0].freeze = { source_take: 't1', source_frame: 0, frames: 48 };
+    editor.commit();
+    et.openClipComposer(0);
+    const freezeSpeedChip = et._composerEl.querySelector('[data-speed-clip="c1"]');
+    assert.equal(freezeSpeedChip.disabled, true, 'Freeze clip disables Speed chip');
+    assert.match(freezeSpeedChip.title, /freeze/i);
+
+    // 7. Read-only timeline disables Speed chip and renders non-interactive span retime badge
+    model.setClipRetime(editor.state, 1, { speed: 2 });
+    editor.state.requires = ['clip-edits-1', 'future-feature-99'];
+    editor.render();
+    et.openClipComposer(1);
+    const roSpeedChip = et._composerEl.querySelector('[data-speed-clip="c2"]');
+    assert.equal(roSpeedChip.disabled, true, 'Read-only timeline disables Speed chip');
+    assert.match(roSpeedChip.title, /read-only/i);
+    const roBadge = et.root.querySelector('[data-retime-badge="c2"]');
+    assert.ok(roBadge, 'Read-only timeline still displays retime badge');
+    assert.equal(roBadge.tagName, 'SPAN', 'Read-only timeline renders non-interactive span badge');
+  } finally {
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
 test('Expanded timeline ruler stops whole-second ticks at Math.floor(totalFrames / FPS) for non-integer durations (265 frames -> 11s)', () => {
   setupStudioDom();
   const studio = new Studio();
@@ -3041,6 +3276,218 @@ test('Expanded timeline ruler stops whole-second ticks at Math.floor(totalFrames
     '265 frames at 24 fps (11.04s) should render whole-second labels through 11s with no clamped 12s tick',
   );
   editor.destroy();
+});
+
+function installDocumentClickBubbling() {
+  const docListeners = new Map();
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.set(type, (docListeners.get(type) ?? []).filter((item) => item !== fn));
+  };
+  // Simulate real browser click dispatch: capture propagation path before handlers run so
+  // synchronous DOM detachment (.replaceChildren) still bubbles through original ancestors + document.
+  const browserClick = (target) => {
+    const path = [];
+    for (let cur = target; cur; cur = cur.parentNode) path.push(cur);
+    path.push(document);
+    let stopped = false;
+    const event = {
+      type: 'click',
+      target,
+      bubbles: true,
+      button: 0,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; },
+      composedPath() { return [...path]; },
+    };
+    for (const node of path) {
+      if (stopped) break;
+      const list = node === document
+        ? [...(docListeners.get('click') ?? [])]
+        : [...(node.listeners?.get('click') ?? [])];
+      for (const fn of list) fn(event);
+    }
+    return { event, stopped };
+  };
+  return { browserClick, docListeners };
+}
+
+test('Expanded timeline Visual Camera Picker stays open with Floating Composer across tab, movement card, variant/speed/amplitude clicks, and _renderControlBar', () => {
+  setupStudioDom();
+  const { browserClick } = installDocumentClickBubbling();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  // Include an audio clip + active range so render() exercises _renderControlBar, _renderRuler, and _renderAudioTrack
+  editor.state.audio_clips = [
+    { slot: 'audio1', title: 'Score', start: 0, duration: 2.0, source_start: 0, source_duration: 4.0 },
+  ];
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  editor.setRangeIn(0);
+  editor.setRangeOut(48);
+
+  const et = editor.expandedTimeline;
+  try {
+    // 1. Open Floating Composer on Clip 1 and launch Visual Camera Picker via Camera popover -> Visual Picker…
+    et.openClipComposer(0);
+    assert.ok(et._composerEl, 'Floating Composer should be open');
+    const camChip = et._composerEl.querySelector('[data-cam-clip="c1"]');
+    assert.ok(camChip, 'Camera chip should render inside Floating Composer');
+    browserClick(camChip);
+
+    const visualPickerBtn = findAll(et._activePopover?.el, (n) => n.tagName === 'BUTTON' && /Visual Picker/.test(n.textContent))[0];
+    assert.ok(visualPickerBtn, 'Visual Picker… button should render in camera popover');
+    browserClick(visualPickerBtn);
+
+    const modal = editor.promptForm?.cameraPicker;
+    assert.ok(modal?.isOpen?.(), 'CameraPickerModal should open from Expanded Timeline');
+    assert.ok(et._composerEl, 'Floating Composer should remain open when opening CameraPickerModal');
+
+    // Clicking the already-active Framing tab should NOT unnecessarily re-render and replace dialog
+    const dialogBeforeSameTab = modal._dialogEl;
+    const framingTab = modal._modeTabs.get('framing');
+    assert.ok(framingTab, 'Framing mode tab should exist');
+    browserClick(framingTab);
+    assert.equal(modal._dialogEl, dialogBeforeSameTab, 'Clicking active Framing tab should not duplicate-render');
+
+    // 2. Click "Movement & Shots" tab (detaches clicked tab via replaceChildren) -> BOTH modal & composer remain open
+    const movementTab = modal._modeTabs.get('movement');
+    assert.ok(movementTab, 'Movement & Shots mode tab should exist');
+    const tabClick = browserClick(movementTab);
+    assert.equal(tabClick.stopped, true, 'CameraPickerModal root should stop click propagation');
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking Movement & Shots');
+    assert.equal(modal.mode, 'movement', 'CameraPickerModal should switch to movement mode');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking Movement & Shots');
+    assert.equal(movementTab.isConnected, false, 'Clicked mode tab was detached by re-render');
+
+    // 3. Click a different movement card with multiple variants (move-pan) -> BOTH remain open
+    const moveCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id === 'move-pan')[0];
+    assert.ok(moveCard, 'Should find move-pan movement card');
+    browserClick(moveCard);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking movement card');
+    assert.equal(modal.stagedMovementId, 'move-pan', 'Clicking move-pan should stage move-pan');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking movement card');
+
+    // 4. Click variant chip, speed chip, and amplitude chip (each rebuilds footer via replaceChildren) -> BOTH remain open
+    const variantChips = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.dataset?.slot === '1');
+    if (variantChips.length > 1) {
+      const targetVar = variantChips.find((c) => c.getAttribute('aria-pressed') !== 'true') ?? variantChips[0];
+      browserClick(targetVar);
+      assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking variant chip');
+      assert.ok(et._composerEl, 'Floating Composer must stay open after clicking variant chip');
+    }
+
+    const speedChip = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.getAttribute('aria-label') === 'Camera speed Slow')[0];
+    assert.ok(speedChip, 'Camera speed Slow chip should render');
+    browserClick(speedChip);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking speed chip');
+    assert.equal(modal.stagedSpeed, 'Slow');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking speed chip');
+
+    const ampChip = findAll(modal.root, (n) => n.classList?.contains('h3cam-vchip') && n.getAttribute('aria-label') === 'Camera amplitude Large')[0];
+    assert.ok(ampChip, 'Camera amplitude Large chip should render');
+    browserClick(ampChip);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must stay open after clicking amplitude chip');
+    assert.equal(modal.stagedAmplitude, 'Large');
+    assert.ok(et._composerEl, 'Floating Composer must stay open after clicking amplitude chip');
+
+    // 5. Even if _onDocClick receives a detached target whose composedPath contains .h3cam (or while modal is open), it must NOT close Floating Composer
+    const detachedBtn = document.createElement('button');
+    et._onDocClick({
+      target: detachedBtn,
+      composedPath: () => [detachedBtn, modal.root, document.body, document],
+    });
+    assert.ok(et._composerEl, '_onDocClick must not dismiss Floating Composer when composedPath contains .h3cam');
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal must remain open after _onDocClick');
+
+    // 6. Calling _renderControlBar() AND full et.render() while CameraPickerModal is open must NOT close CameraPickerModal
+    et._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+    assert.equal(modal.isOpen(), true, '_renderControlBar() must NOT close open CameraPickerModal');
+    assert.ok(et._composerEl, '_renderControlBar() must preserve Floating Composer');
+
+    et.render();
+    assert.equal(modal.isOpen(), true, 'Full ExpandedTimeline.render() (with range + audio track) must NOT close open CameraPickerModal');
+    assert.ok(et._composerEl, 'Full ExpandedTimeline.render() must preserve Floating Composer');
+
+    // 7. Clicking Apply commits the staged movement + speed + amplitude, closes modal, and keeps Floating Composer open
+    const applyBtn = findAll(modal.root, (n) => n.tagName === 'BUTTON' && /^Apply to Shot 1/.test(n.textContent))[0];
+    assert.ok(applyBtn && !applyBtn.disabled, 'Apply button should be enabled');
+    browserClick(applyBtn);
+    assert.equal(modal.isOpen(), false, 'Apply should close CameraPickerModal');
+    assert.ok(et._composerEl, 'Floating Composer should remain open after applying camera selection');
+    assert.equal(editor.state.boxes[0].prompt_spec.shots[0].camera_chain.speed, 'slow');
+    assert.equal(editor.state.boxes[0].prompt_spec.shots[0].camera_chain.amplitude, 'large');
+  } finally {
+    editor.promptForm?.cameraPicker?.close?.();
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
+test('Expanded timeline opens Visual Camera Picker when editor.promptForm has not yet been constructed (raw mode / sidebar unopened)', () => {
+  setupStudioDom();
+  const { browserClick } = installDocumentClickBubbling();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  // All clips start as raw text prompts (no prompt_spec), so TimelineEditor stays in Raw mode with promptForm == null
+  const host = makeStudioHost([
+    { id: 'r1', frames: 90, prompt: 'Neon rain alley raw prompt.', seed: 11, cut: true, first: '', last: '', memory: 'off' },
+    { id: 'r2', frames: 85, prompt: 'Rooftop chase raw prompt.', seed: 12, cut: false, first: '', last: '', memory: 'scene' },
+  ]);
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  try {
+    assert.equal(editor.rawPrompt, true, 'Raw-only clip should start in Raw mode');
+    assert.equal(editor.promptForm ?? null, null, 'editor.promptForm should not be constructed yet before opening Sections or Visual Picker');
+
+    et.openClipComposer(0);
+    assert.ok(et._composerEl, 'Floating Composer should open for raw clip');
+    const camChip = et._composerEl.querySelector('[data-cam-clip="r1"]');
+    assert.ok(camChip, 'Camera chip should render on raw clip composer');
+    browserClick(camChip);
+
+    const visualPickerBtn = findAll(et._activePopover?.el, (n) => n.tagName === 'BUTTON' && /Visual Picker/.test(n.textContent))[0];
+    assert.ok(visualPickerBtn, 'Visual Picker… button should render for raw clip');
+    browserClick(visualPickerBtn);
+
+    assert.ok(editor.promptForm, 'ensurePromptForm() should construct editor.promptForm on demand');
+    const modal = editor.promptForm.cameraPicker;
+    assert.ok(modal?.isOpen?.(), 'CameraPickerModal should open for raw clip even when promptForm was previously null');
+    assert.ok(et._composerEl, 'Floating Composer should remain open for raw clip');
+
+    // Switch to Movement & Shots, select a movement, and Apply -> writes camera cues cleanly into raw prompt!
+    browserClick(modal._modeTabs.get('movement'));
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal stays open after switching to Movement & Shots on raw clip');
+    const panCard = findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id === 'move-pan')[0]
+      ?? findAll(modal.root, (n) => n.classList?.contains('h3cam-card') && n.dataset?.id)[0];
+    assert.ok(panCard, 'Should find movement card in modal');
+    browserClick(panCard);
+    assert.equal(modal.isOpen(), true, 'CameraPickerModal stays open after selecting movement on raw clip');
+
+    const applyBtn = findAll(modal.root, (n) => n.tagName === 'BUTTON' && /^Apply to Shot 1/.test(n.textContent))[0];
+    assert.ok(applyBtn && !applyBtn.disabled, 'Apply button should be enabled on raw clip');
+    browserClick(applyBtn);
+    assert.equal(modal.isOpen(), false, 'Apply should succeed and close CameraPickerModal on raw clip');
+    assert.match(editor.state.boxes[0].prompt, /Camera movement:/i, 'Raw clip prompt should receive camera movement cue');
+    assert.ok(et._composerEl, 'Floating Composer should stay open after applying camera cue on raw clip');
+  } finally {
+    editor.promptForm?.cameraPicker?.close?.();
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
 });
 
 

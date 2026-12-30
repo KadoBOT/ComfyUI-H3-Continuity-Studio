@@ -5,6 +5,87 @@ import {cone, heading, legendRows, unit} from './h3c_scene_map_model.mjs?v=e7a88
 
 const FONT = '"Segoe UI", Arial, "DejaVu Sans", sans-serif';
 const DARK = 'rgba(20,20,22,0.92)';
+const AXIS_RESOLVERS = new WeakMap();
+
+export function setLayoutAxisResolver(layout, resolver) {
+  if (!layout || typeof layout !== 'object') return;
+  if (typeof resolver === 'function') AXIS_RESOLVERS.set(layout, resolver);
+  else AXIS_RESOLVERS.delete(layout);
+}
+
+function clampRay(ox, oy, tx, ty, minX, maxX, minY, maxY) {
+  const dx = tx - ox, dy = ty - oy;
+  let t = 1;
+  if (dx > 1e-9) t = Math.min(t, (maxX - ox) / dx);
+  else if (dx < -1e-9) t = Math.min(t, (minX - ox) / dx);
+  if (dy > 1e-9) t = Math.min(t, (maxY - oy) / dy);
+  else if (dy < -1e-9) t = Math.min(t, (minY - oy) / dy);
+  t = Math.min(1, Math.max(0, t));
+  return [ox + t * dx, oy + t * dy];
+}
+
+function drawAxisGuide(ctx, axis, width, height, r) {
+  if (!axis || !axis.show) return;
+  const x1 = axis.ax * width, y1 = axis.ay * height;
+  const x2 = axis.bx * width, y2 = axis.by * height;
+  const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+  if (len <= 1e-3) return;
+  const ux = dx / len, uy = dy / len;
+  const ext = Math.max(r * 4.2, len * 0.24);
+  const pad = Math.max(2, r * 0.4);
+  const [sx, sy] = clampRay(x1, y1, x1 - ux * ext, y1 - uy * ext, pad, width - pad, pad, height - pad);
+  const [ex, ey] = clampRay(x2, y2, x2 + ux * ext, y2 + uy * ext, pad, width - pad, pad, height - pad);
+
+  const crossed = axis.crossed === true;
+  const onAxis = !crossed && (axis.status === 'on_axis' || axis.currentSide === 0);
+  const stroke = crossed
+    ? 'rgba(245,158,11,0.95)'
+    : (onAxis ? 'rgba(147,197,253,0.88)' : 'rgba(34,197,94,0.92)');
+  const pillFill = crossed
+    ? 'rgba(58,36,9,0.92)'
+    : (onAxis ? 'rgba(24,34,52,0.88)' : 'rgba(16,44,31,0.88)');
+  const pillText = crossed ? '#fde68a' : (onAxis ? '#dbeafe' : '#86efac');
+  const tag = crossed ? '180° AXIS CROSSED' : (onAxis ? '180° ON-AXIS' : (axis.status === 'safe' ? '180° SAFE' : '180° AXIS'));
+
+  ctx.save?.();
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ex, ey);
+  ctx.setLineDash([r * 0.65, r * 0.42]);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(2, r * 0.22);
+  ctx.strokeStyle = 'rgba(16,18,22,0.75)';
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1.4, r * 0.12);
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const fontSize = Math.max(9, r * 0.54);
+  ctx.font = `bold ${fontSize}px ${FONT}`;
+  const textW = ctx.measureText(tag).width;
+  const pillW = textW + r * 0.8, pillH = fontSize + r * 0.42;
+  const sideSign = (axis.safeSide === -1 || axis.safeSide === 1) ? axis.safeSide : 1;
+  const nx = -uy * sideSign, ny = ux * sideSign;
+  const mx = 0.5 * (x1 + x2) + nx * r * 1.25;
+  const my = 0.5 * (y1 + y2) + ny * r * 1.25;
+  const px = Math.min(width - pillW - pad, Math.max(pad, mx - pillW / 2));
+  const py = Math.min(height - pillH - pad, Math.max(pad, my - pillH / 2));
+
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(px, py, pillW, pillH, r * 0.25);
+  else ctx.rect?.(px, py, pillW, pillH);
+  ctx.fillStyle = pillFill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, r * 0.07);
+  ctx.strokeStyle = stroke;
+  ctx.stroke();
+  ctx.fillStyle = pillText;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(tag, px + pillW / 2, py + pillH / 2);
+  ctx.restore?.();
+}
 
 function light(hex) {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
@@ -91,9 +172,12 @@ function legend(ctx, layout, width, height, r) {
   return {x, y, width: boxW, height: boxH};
 }
 
-// Draws in picture pixels: scale the context to the canvas first. `selected` is {kind, index} or null.
-export function drawLayout(ctx, layout, width, height, {selected = null, editor = true} = {}) {
+// Draws in picture pixels: scale the context to the canvas first. `selected` is {kind, index} or null;
+// `axis` (or a resolver registered on `layout` via `setLayoutAxisResolver`) draws the optional editor-only 180° Line-of-Action.
+export function drawLayout(ctx, layout, width, height, {selected = null, editor = true, axis = null} = {}) {
   const r = unit(layout, width, height), camera = layout.camera;
+  const resolvedAxis = axis ?? AXIS_RESOLVERS.get(layout)?.(layout) ?? null;
+  if (resolvedAxis) drawAxisGuide(ctx, resolvedAxis, width, height, r);
   if (camera && editor) {
     const points = cone(camera, width, height);
     ctx.beginPath(); points.forEach(point => ctx.lineTo(...point)); ctx.closePath();

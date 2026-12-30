@@ -7,6 +7,7 @@ from .host import HostTools
 from .jobs import JobTools
 from .library import LibraryTools
 from .media import MediaTools
+from .nle_export import NleExportTools
 from .presets import PresetTools
 from .projects import ProjectTools
 from .registry import BoundToolSpec, ToolDefinition, ToolGroup, ToolServices, extract_group_definitions
@@ -20,6 +21,7 @@ TOOL_GROUPS: tuple[type[ToolGroup], ...] = (
     ProjectTools,
     LibraryTools,
     TimelineTools,
+    NleExportTools,
     MediaTools,
     TakesTools,
     StoryTools,

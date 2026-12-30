@@ -311,6 +311,12 @@ window.mountStudio = (opts = {}) => {
     undoStep() {
       host.history?.capture?.();
     },
+    undo() {
+      return host.history?.undo?.() ?? false;
+    },
+    redo() {
+      return host.history?.redo?.() ?? false;
+    },
     story: () => null,
     node: { id: 1, widgets: [], inputs: [] },
     hasVideo: () => true,
@@ -1245,7 +1251,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
       studioScrollTop: document.querySelector('.h3cx-studio').scrollTop,
       barTop: Math.round(document.querySelector('.h3cx-bar').getBoundingClientRect().top),
     })""")
-    assert mark_check == {'activeTab': 'Settings', 'bridgeOpen': True, 'studioScrollTop': 0, 'barTop': 0}, mark_check
+    assert mark_check == {'activeTab': 'Continuity', 'bridgeOpen': True, 'studioScrollTop': 0, 'barTop': 0}, mark_check
 
     # Classic BridgePanel Play opens Viewer & starts playback
     page.locator('.h3cb-root').get_by_role('button', name='Play', exact=True).click()
@@ -1334,7 +1340,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     }""")
     assert card_check == {'hasImg': True, 'hasPlay': True, 'hasWatch': True}, card_check
 
-    page.locator('.h3cet-bridge-card').first.focus()
+    page.locator('.h3cet-bridge-card .h3cet-bridge-select').first.focus()
     page.keyboard.press('Space')
     page.wait_for_timeout(240)
     br_space = page.evaluate("""() => {
@@ -1345,7 +1351,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     page.keyboard.press('Space')
     settle()
 
-    page.locator('.h3cet-clip-card[data-clip-id="c1"]').focus()
+    page.locator('.h3cet-clip-card[data-clip-id="c1"] .h3cet-clip-select').focus()
     page.keyboard.press('Space')
     page.wait_for_timeout(240)
     clip_space = page.evaluate("""() => {
@@ -1409,7 +1415,7 @@ def run_viewer_bridges_and_p1_regressions(browser):
     settle()
 
     # Open full Audio settings -> minimizes & opens Audio Inspector (not Clip!)
-    page.locator('.h3cet-audio-clip').first.click()
+    page.locator('.h3cet-audio-clip .h3cet-audio-select').first.click(position={'x': 28, 'y': 40})
     settle()
     page.locator('.h3cet-popover button', has_text='Audio settings').first.click()
     settle()
@@ -1985,6 +1991,401 @@ def run_chrome_sidebar_minimize_and_text_lane_regressions(browser, screenshot_di
     page.close()
 
 
+def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
+    settle_fn = '() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
+    page = browser.new_page(viewport={'width': 1280, 'height': 800}, device_scale_factor=1)
+    page.set_default_timeout(10000)
+    page_errors, console_errors = [], []
+    page.on('pageerror', lambda e: page_errors.append(str(e)))
+    page.on('console', lambda m: console_errors.append(m.text) if m.type == 'error' else None)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio()')
+    page.evaluate(settle_fn)
+    page.locator('button.h3cx-expand-track').click()
+    page.evaluate(settle_fn)
+
+    # 1. Open Floating Composer for Clip 2 (c2) and verify single-line chips row at 1280x800
+    page.locator('.h3cet-prompt-cell[data-prompt-clip="c2"]').click()
+    page.evaluate(settle_fn)
+    row_check = page.evaluate("""() => {
+      const row = document.querySelector('.h3cet-composer .h3cet-chips-row');
+      const chips = [...row.children].filter(el => !el.classList.contains('h3cet-grow'));
+      const tops = chips.map(c => Math.round(c.getBoundingClientRect().top));
+      const speedBtn = row.querySelector('[data-speed-clip="c2"]');
+      return {
+        chipCount: chips.length,
+        maxTopDiff: Math.max(...tops) - Math.min(...tops),
+        speedText: speedBtn?.textContent?.trim(),
+        speedRetimed: speedBtn?.classList?.contains('is-retimed'),
+      };
+    }""")
+    assert row_check['speedText'] == '1×' and not row_check['speedRetimed'], row_check
+    assert row_check['maxTopDiff'] <= 8, f'Chips row wrapped at 1280x800: {row_check}'
+
+    # 2. Click Speed chip -> opens anchored Speed & reverse popover; select 2× preset
+    width_before = page.locator('.h3cet-clip-card[data-clip-id="c2"]').bounding_box()['width']
+    orig_frames = page.evaluate('stored().boxes[1].frames')
+    page.locator('.h3cet-composer [data-speed-clip="c2"]').click()
+    page.evaluate(settle_fn)
+    pop = page.locator('.h3cet-popover[data-popover="speed-reverse"]')
+    assert pop.is_visible()
+    assert pop.locator('[data-speed-pitch="c2"]').is_disabled()
+    assert pop.locator('[data-speed-reset="c2"]').is_disabled()
+
+    pop.locator('[data-speed-preset="2"]').click()
+    page.evaluate(settle_fn)
+    after_2x = page.evaluate("""() => {
+      const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
+      const pr = pop?.getBoundingClientRect();
+      const card = document.querySelector('.h3cet-clip-card[data-clip-id="c2"]');
+      const badge = card?.querySelector('button[data-retime-badge="c2"]');
+      const rightHandle = card?.querySelector('.h3cet-edge-handle.right');
+      const speedBtn = document.querySelector('.h3cet-composer [data-speed-clip="c2"]');
+      const speedIn = pop?.querySelector('[data-speed-input="c2"]');
+      const revIn = pop?.querySelector('[data-speed-reverse="c2"]');
+      const pitchIn = pop?.querySelector('[data-speed-pitch="c2"]');
+      const resetBtn = pop?.querySelector('[data-speed-reset="c2"]');
+      const presets = [...(pop?.querySelectorAll('.h3cet-speed-preset') ?? [])];
+      const rectOf = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height };
+      };
+      const br = rectOf(badge);
+      const hr = rectOf(rightHandle);
+      const badgeOverlapsHandle = Boolean(
+        br && hr && br.left < hr.right && br.right > hr.left && br.top < hr.bottom && br.bottom > hr.top
+      );
+      return {
+        speed: stored().boxes[1].speed,
+        frames: stored().boxes[1].frames,
+        badgeText: badge?.textContent?.trim(),
+        speedBtnText: speedBtn?.textContent?.trim(),
+        speedBtnRetimed: speedBtn?.classList?.contains('is-retimed'),
+        readout: pop?.querySelector('[data-speed-readout="c2"]')?.textContent?.trim(),
+        pitchDisabled: pitchIn?.disabled,
+        resetDisabled: resetBtn?.disabled,
+        popRole: pop?.getAttribute('role'),
+        popModal: pop?.getAttribute('aria-modal'),
+        speedBtnHasPopup: speedBtn?.getAttribute('aria-haspopup'),
+        speedInRole: speedIn?.getAttribute('role'),
+        revInRole: revIn?.getAttribute('role'),
+        pitchInRole: pitchIn?.getAttribute('role'),
+        activeInPop: Boolean(pop && pop.contains(document.activeElement)),
+        popFits: Boolean(pr && pr.left >= 0 && pr.top >= 0 && pr.right <= window.innerWidth + 1 && pr.bottom <= window.innerHeight + 1),
+        popOverflowX: pop ? pop.scrollWidth - pop.clientWidth : -1,
+        badgeRect: br,
+        badgeOverlapsHandle,
+        speedBtnRect: rectOf(speedBtn),
+        resetBtnRect: rectOf(resetBtn),
+        speedWrapRect: rectOf(pop?.querySelector('.h3cet-speed-input-wrap')),
+        minPresetW: Math.min(...presets.map(p => p.getBoundingClientRect().width)),
+        minPresetH: Math.min(...presets.map(p => p.getBoundingClientRect().height)),
+      };
+    }""")
+    width_after = page.locator('.h3cet-clip-card[data-clip-id="c2"]').bounding_box()['width']
+    assert after_2x['speed'] == 2 and after_2x['frames'] == orig_frames, after_2x
+    assert after_2x['badgeText'] == '2×' and after_2x['speedBtnText'] == '2×' and after_2x['speedBtnRetimed'], after_2x
+    assert after_2x['readout'] == 'Source 3.5 s → On screen 1.8 s', after_2x
+    assert not after_2x['pitchDisabled'] and not after_2x['resetDisabled'], after_2x
+    assert after_2x['popRole'] == 'dialog' and after_2x['popModal'] == 'true', after_2x
+    assert after_2x['speedBtnHasPopup'] == 'dialog', after_2x
+    assert after_2x['speedInRole'] is None and after_2x['revInRole'] is None and after_2x['pitchInRole'] is None, after_2x
+    assert after_2x['activeInPop'], f'Composer focus trap stole focus from Speed & reverse popover: {after_2x}'
+    assert after_2x['popFits'] and after_2x['popOverflowX'] <= 1, after_2x
+    assert not after_2x['badgeOverlapsHandle'], f'Retime badge overlaps right trim handle: {after_2x}'
+    assert after_2x['badgeRect']['w'] >= 23.5 and after_2x['badgeRect']['h'] >= 23.5, after_2x
+    assert after_2x['speedBtnRect']['w'] >= 23.5 and after_2x['speedBtnRect']['h'] >= 23.5, after_2x
+    assert after_2x['resetBtnRect']['w'] >= 23.5 and after_2x['resetBtnRect']['h'] >= 23.5, after_2x
+    assert after_2x['speedWrapRect']['h'] >= 23.5, after_2x
+    assert after_2x['minPresetW'] >= 23.5 and after_2x['minPresetH'] >= 23.5, after_2x
+    assert width_after < width_before, f'Expected 2x clip width ({width_after}) < 1x width ({width_before})'
+
+    # 2b. Real-browser focus retention, Tab navigation, ArrowUp stepping in speedIn, and Ctrl+Z undo + live popover sync
+    speed_in = pop.locator('[data-speed-input="c2"]')
+    speed_in.click()
+    page.evaluate(settle_fn)
+    assert page.evaluate('document.activeElement?.dataset?.speedInput === "c2"'), 'speedIn must retain focus in real Chromium'
+    page.keyboard.press('ArrowUp')
+    page.evaluate(settle_fn)
+    assert float(speed_in.input_value()) > 2.0, f'ArrowUp should step speedIn natively, got {speed_in.input_value()}'
+    speed_in.fill('1.5')
+    page.keyboard.press('Enter')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') == 1.5
+    assert speed_in.input_value() == '1.50'
+
+    # Tab moves from speedIn to Reverse checkbox without closing popover or escaping to composer
+    page.keyboard.press('Tab')
+    page.evaluate(settle_fn)
+    assert pop.is_visible(), 'Tab must not close Speed & reverse dialog popover'
+    assert page.evaluate('document.activeElement?.dataset?.speedReverse === "c2"'), (
+        f'Expected Tab from speedIn to focus Reverse checkbox, got {page.evaluate("document.activeElement?.outerHTML")}'
+    )
+
+    # Focus committed speedIn and press Ctrl+Z -> runs Studio Undo and syncs open popover live
+    # (ArrowUp stepped 2.00 -> 2.05 before fill('1.5'), so undo twice back to 2.00, then redo/undo once)
+    speed_in.focus()
+    page.evaluate(settle_fn)
+    page.keyboard.press('Control+z')
+    page.evaluate(settle_fn)
+    if page.evaluate('stored().boxes[1].speed') != 2:
+        page.keyboard.press('Control+z')
+        page.evaluate(settle_fn)
+    after_undo = page.evaluate("""() => {
+      const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
+      return {
+        speed: stored().boxes[1].speed,
+        inputVal: pop?.querySelector('[data-speed-input="c2"]')?.value,
+        preset2Active: pop?.querySelector('[data-speed-preset="2"]')?.getAttribute('aria-pressed'),
+        readout: pop?.querySelector('[data-speed-readout="c2"]')?.textContent?.trim(),
+      };
+    }""")
+    assert after_undo['speed'] == 2 and after_undo['inputVal'] == '2.00' and after_undo['preset2Active'] == 'true', after_undo
+
+    # Redo (Ctrl+Y) from focused speedIn also updates the open popover live, then Undo back to 2×
+    page.keyboard.press('Control+y')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') != 2
+    assert float(speed_in.input_value()) == page.evaluate('stored().boxes[1].speed')
+    page.keyboard.press('Control+z')
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].speed') == 2 and speed_in.input_value() == '2.00'
+
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir) / 'speed_chip_popover_1280x800.png'))
+
+    # 3. Escape closes popover and restores focus to live Speed chip
+    page.keyboard.press('Escape')
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-popover[data-popover="speed-reverse"]').count() == 0
+    focused_attr = page.evaluate('document.activeElement?.dataset?.speedClip ?? null')
+    assert focused_attr == 'c2', f'Expected Escape to restore focus to Speed chip, got {focused_attr}'
+
+    # 4. Close composer, click clip card purple 2× badge -> opens Floating Composer + Speed & reverse popover
+    page.keyboard.press('Escape')
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-composer').count() == 0
+    page.locator('.h3cet-clip-card[data-clip-id="c2"] button[data-retime-badge="c2"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-composer[data-composer-clip="c2"]').is_visible()
+    assert page.locator('.h3cet-popover[data-popover="speed-reverse"]').is_visible()
+
+    # Toggle Preserve pitch off & Reverse on, then close popover
+    page.locator('[data-speed-pitch="c2"]').uncheck()
+    page.locator('[data-speed-reverse="c2"]').check()
+    page.evaluate(settle_fn)
+    assert page.evaluate('stored().boxes[1].reverse') is True
+    assert page.evaluate('stored().boxes[1].audio_pitch_preserve') is False
+    assert page.locator('.h3cet-composer [data-speed-clip="c2"]').inner_text().strip() == '↺ 2×'
+    page.keyboard.press('Escape')
+    page.evaluate(settle_fn)
+
+    # 5. Edit durIn on reversed 2× clip -> trims trim_in backward non-destructively without losing speed/reverse/pitch
+    dur_in = page.locator('.h3cet-composer input[data-dur-input="c2"]')
+    dur_in.fill('1.0')
+    dur_in.dispatch_event('change')
+    page.evaluate(settle_fn)
+    after_trim = page.evaluate("""() => ({
+      frames: stored().boxes[1].frames,
+      speed: stored().boxes[1].speed,
+      reverse: stored().boxes[1].reverse,
+      pitch: stored().boxes[1].audio_pitch_preserve,
+      trim_in: stored().boxes[1].trim_in,
+      trim_out: stored().boxes[1].trim_out,
+    })""")
+    assert after_trim['frames'] == orig_frames, after_trim
+    assert after_trim['speed'] == 2 and after_trim['reverse'] is True and after_trim['pitch'] is False, after_trim
+    assert after_trim['trim_in'] == orig_frames - 48 and after_trim['trim_out'] is None, after_trim
+
+    # 6. Narrow viewport wraps chips row cleanly and Speed & reverse popover does not clip < 412px
+    page.set_viewport_size({'width': 768, 'height': 900})
+    page.evaluate(settle_fn)
+    narrow_check = page.evaluate("""() => {
+      const comp = document.querySelector('.h3cet-composer');
+      const row = comp?.querySelector('.h3cet-chips-row');
+      return {
+        compOverflowX: comp ? comp.scrollWidth - comp.clientWidth : -1,
+        rowOverflowX: row ? row.scrollWidth - row.clientWidth : -1,
+      };
+    }""")
+    assert narrow_check['compOverflowX'] <= 1 and narrow_check['rowOverflowX'] <= 1, narrow_check
+
+    # Test < 412px container width (380px): Speed & reverse popover wraps cleanly with zero clipping
+    page.evaluate("""() => {
+      const root = document.querySelector('.h3cet-root');
+      root.style.maxWidth = '380px';
+      editor.expandedTimeline.openClipComposer(1);
+    }""")
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-composer [data-speed-clip="c2"]').click()
+    page.evaluate(settle_fn)
+    mobile_pop = page.evaluate("""() => {
+      const root = document.querySelector('.h3cet-root');
+      const rr = root?.getBoundingClientRect();
+      const pop = document.querySelector('.h3cet-popover[data-popover="speed-reverse"]');
+      const r = pop?.getBoundingClientRect();
+      return {
+        visible: Boolean(pop && r && r.width > 0),
+        left: r?.left ?? -1,
+        right: r?.right ?? -1,
+        width: r?.width ?? -1,
+        rootLeft: rr?.left ?? -1,
+        rootRight: rr?.right ?? -1,
+        overflowX: pop ? pop.scrollWidth - pop.clientWidth : -1,
+      };
+    }""")
+    assert (
+        mobile_pop['visible']
+        and mobile_pop['left'] >= mobile_pop['rootLeft'] - 1
+        and mobile_pop['right'] <= mobile_pop['rootRight'] + 1
+        and mobile_pop['overflowX'] <= 1
+    ), mobile_pop
+    page.keyboard.press('Escape')
+    page.evaluate("() => { document.querySelector('.h3cet-root').style.maxWidth = ''; }")
+    page.evaluate(settle_fn)
+
+    # 7. Freeze clip and read-only timeline disable Speed chip and keep retime badge non-interactive
+    page.evaluate("""() => {
+      editor.state.boxes[0].freeze = { source_take: 't1', source_frame: 0, frames: 48 };
+      editor.commit();
+      editor.expandedTimeline.openClipComposer(0);
+    }""")
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-composer [data-speed-clip="c1"]').is_disabled()
+
+    page.evaluate("""() => {
+      editor.state.requires = ['clip-edits-1', 'future-feature-99'];
+      editor.render();
+      editor.expandedTimeline.openClipComposer(1);
+    }""")
+    page.evaluate(settle_fn)
+    ro_check = page.evaluate("""() => {
+      const speedBtn = document.querySelector('.h3cet-composer [data-speed-clip="c2"]');
+      const badge = document.querySelector('.h3cet-clip-card[data-clip-id="c2"] [data-retime-badge="c2"]');
+      return {
+        speedDisabled: Boolean(speedBtn?.disabled),
+        badgeTag: badge?.tagName,
+      };
+    }""")
+    assert ro_check['speedDisabled'] and ro_check['badgeTag'] == 'SPAN', ro_check
+
+    assert not page_errors, f'speed chip page errors: {page_errors}'
+    assert not console_errors, f'speed chip console errors: {console_errors}'
+    page.close()
+
+
+def run_camera_picker_modal_regression(browser):
+    """Verify Visual Camera Picker opened from Expanded Timeline stays open with Floating Composer across
+    Movement & Shots tab switches, movement cards, variant/speed/amplitude chips, _renderControlBar, and raw clips."""
+    settle_fn = '() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, device_scale_factor=1)
+    page.set_default_timeout(10000)
+    page_errors, console_errors = [], []
+    page.on('pageerror', lambda err: page_errors.append(str(err)))
+    page.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio()')
+    page.evaluate(settle_fn)
+    page.locator('button.h3cx-expand-track').click()
+    page.evaluate(settle_fn)
+
+    # 1. Open Floating Composer on Clip 1, click Camera chip -> Visual Picker…
+    page.locator('.h3cet-prompt-cell[data-prompt-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-composer[data-composer-clip="c1"]').is_visible()
+
+    page.locator('.h3cet-composer [data-cam-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-popover button', has_text='Visual Picker').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal should be visible'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer should remain visible'
+
+    # 2. Click "Movement & Shots" tab -> BOTH .h3cam and .h3cet-composer remain open
+    page.locator('.h3cam .h3cam-mode-btn', has_text='Movement & Shots').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must stay open after clicking Movement & Shots'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must stay open after clicking Movement & Shots'
+
+    # 3. Click a movement card (move-pan) -> BOTH remain open
+    page.locator('.h3cam .h3cam-card[data-id="move-pan"]').first.click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must stay open after clicking movement card'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must stay open after clicking movement card'
+
+    # 4. Click variant, speed, and amplitude chips -> BOTH remain open
+    var_btn = page.locator('.h3cam .h3cam-vchip[data-slot="1"]').nth(1)
+    if var_btn.count() > 0:
+        var_btn.click()
+        page.evaluate(settle_fn)
+        assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    page.locator('.h3cam .h3cam-vchip[aria-label="Camera speed Slow"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    page.locator('.h3cam .h3cam-vchip[aria-label="Camera amplitude Large"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    # 5. Control bar / timeline re-render while modal is open must NOT close .h3cam
+    page.evaluate("""() => {
+      editor.expandedTimeline._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+      editor.expandedTimeline.render();
+    }""")
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), '_renderControlBar/render must not close CameraPickerModal'
+    assert page.locator('.h3cet-composer').is_visible(), '_renderControlBar/render must preserve Floating Composer'
+
+    # 6. Apply closes modal cleanly and updates Clip 1 while keeping Floating Composer open
+    page.locator('.h3cam .h3cam-actions button.h3ct-primary').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').count() == 0, 'Apply should close CameraPickerModal'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer should stay open after Apply'
+    applied_chain = page.evaluate('stored().boxes[0].prompt_spec.shots[0].camera_chain')
+    assert applied_chain['movement_id'] == 'move-pan', applied_chain
+    assert applied_chain['speed'] == 'slow' and applied_chain['amplitude'] == 'large', applied_chain
+
+    # 7. Raw mode clip with unconstructed editor.promptForm opens Visual Camera Picker cleanly
+    page.evaluate("""() => {
+      editor.promptForm?.dispose?.();
+      editor.promptForm = null;
+      const b = editor.state.boxes[0];
+      delete b.prompt_spec;
+      b.prompt = 'Raw neon rain alley clip.';
+      editor.rawPrompt = true;
+      editor.commit();
+      editor.expandedTimeline.openClipComposer(0);
+    }""")
+    page.evaluate(settle_fn)
+    assert page.evaluate('editor.promptForm == null')
+    page.locator('.h3cet-composer [data-cam-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-popover button', has_text='Visual Picker').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must open on raw clip when promptForm was null'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must remain open on raw clip'
+    page.locator('.h3cam .h3cam-mode-btn', has_text='Movement & Shots').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+    page.locator('.h3cam .h3cam-card[data-id="move-pan"]').first.click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cam .h3cam-actions button.h3ct-primary').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').count() == 0
+    assert 'Camera movement:' in page.evaluate('stored().boxes[0].prompt')
+    assert page.locator('.h3cet-composer').is_visible()
+
+    assert not page_errors, f'camera picker page errors: {page_errors}'
+    assert not console_errors, f'camera picker console errors: {console_errors}'
+    page.close()
+
+
 def main():
     screenshot_dir = os.environ.get('H3C_SCREENSHOT_DIR')
     if screenshot_dir:
@@ -2011,6 +2412,10 @@ def main():
             print('pass features1-4')
             run_chrome_sidebar_minimize_and_text_lane_regressions(browser, screenshot_dir=screenshot_dir)
             print('pass chrome+sidebar+minimize+text+mobile')
+            run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=screenshot_dir)
+            print('pass speed-chip+retimed-trim')
+            run_camera_picker_modal_regression(browser)
+            print('pass camera-picker-modal')
         finally:
             browser.close()
     print('pass')
