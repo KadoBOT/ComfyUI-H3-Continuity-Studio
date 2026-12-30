@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=f691661509f1';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8d7a5fe2e2f5';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=f691661509f1';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8d7a5fe2e2f5';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -4868,6 +4868,50 @@ export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}
     visible: visibleFrames(state, index),
     ...(tracks.enabled(state) ? { start: box.start } : {}),
   };
+}
+
+// Maximum visible frames reachable on clip `index` via right-edge non-destructive trim
+// (keeping trim_in fixed on forward clips, or trim_out fixed on reversed clips).
+export function maxVisibleFramesByTrim(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return 1;
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) return 1;
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  if (box.freeze) return Math.max(1, rendered - curIn);
+  const spd = clipSpeed(box);
+  const rev = clipReverse(box);
+  const maxSource = rev ? Math.max(1, curOut) : Math.max(1, rendered - curIn);
+  return retimedFrames(maxSource, spd);
+}
+
+// Map a target visible frame count on a retimed or trimmed clip to non-destructive trimClip bounds.
+// Scales visible frames by clipSpeed(box), adjusts trim_out on forward clips, and adjusts trim_in
+// backward from trim_out on reversed clips (matching right-edge drag math).
+export function setVisibleFramesByTrim(state, index, targetVisibleFrames, { rippleMarkers } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const spd = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const rev = box.freeze ? false : clipReverse(box);
+  const targetVis = Math.max(1, Math.round(Number(targetVisibleFrames) || 1));
+  const targetSource = spd === DEFAULT_CLIP_SPEED ? targetVis : Math.max(1, Math.round(targetVis * spd));
+  if (rev) {
+    const nextIn = Math.max(0, Math.min(curOut - 1, curOut - targetSource));
+    return trimClip(state, index, {
+      trim_in: nextIn <= 0 ? null : nextIn,
+      ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+    });
+  }
+  const nextOut = Math.max(curIn + 1, Math.min(rendered, curIn + targetSource));
+  return trimClip(state, index, {
+    trim_out: nextOut >= rendered ? null : nextOut,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
 }
 
 // Slip a trimmed clip's [trim_in, trim_out) window within [0, rendered), keeping visible duration & box.start constant.
