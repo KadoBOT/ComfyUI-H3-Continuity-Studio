@@ -27,7 +27,7 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=1e7f9d8b4ff0';
+import {StageTransport} from './h3c_transport.mjs?v=46632b515213';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0a760a53a170';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
@@ -2469,6 +2469,9 @@ export class Studio {
     if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu({ restoreFocus: false });
     }
+    if (effective) {
+      this.transport?.closeTimecodeInput?.();
+    }
     this.root.classList.toggle('h3cx-timeline-hidden', effective);
     this.track.hidden = effective;
     if (this.splitTrack) this.splitTrack.hidden = effective;
@@ -4543,6 +4546,9 @@ export class Studio {
       if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
         this.closeGrabFrameMenu({ restoreFocus: false });
       }
+      if (page !== 'timeline') {
+        this.transport?.closeTimecodeInput?.();
+      }
     }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
@@ -4630,6 +4636,7 @@ export class Studio {
     if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeToolsMenu?.();
+    this.transport?.closeTimecodeInput?.();
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
     if (!this.focusPage || returnTo || (active && !this.focus?.contains?.(active))) {
@@ -7314,6 +7321,7 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
+    this.transport?.closeTimecodeInput?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
     this._clearStageMaskImageCache?.();
@@ -8733,8 +8741,7 @@ export class Studio {
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
       if (this.transport?.isEditingTimecode?.()) {
-        this.transport.closeTimecodeInput();
-        this.root.focus();
+        this.transport.closeTimecodeInput({ restoreFocus: true });
         return;
       } else if (this._stageAnnotations?.isOpen?.()) {
         this.closeStageBoxOverlay();
@@ -8894,11 +8901,15 @@ export class Studio {
           return;
         }
         if (matchesCharacterShortcut(event, 'jumpTimecode', shortcutMode)
-          || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat && event.key === '=')) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.transport?.openTimecodeInput?.();
-          return;
+          || (shortcutMode === 'single' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat && event.key === '=')) {
+          const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+          if (!onHiddenMobileTab && this.transport) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (this.layout?.minimized) this.setTimelineMinimized(false);
+            this.transport.openTimecodeInput?.();
+            return;
+          }
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey

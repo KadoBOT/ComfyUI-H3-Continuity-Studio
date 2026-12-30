@@ -1050,6 +1050,8 @@ function makeKeyEvent(key, target, opts = {}) {
     ctrlKey: Boolean(opts.ctrlKey),
     metaKey: Boolean(opts.metaKey),
     altKey: Boolean(opts.altKey),
+    isComposing: Boolean(opts.isComposing),
+    keyCode: opts.keyCode ?? 0,
     target,
     get defaultPrevented() { return prevented; },
     get stopped() { return stopped; },
@@ -4605,11 +4607,13 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), false);
     assert.equal(editor.playheadFrame, 143, 'invalid input must not move playhead');
 
-    // 6) Escape cancels without seeking, stops propagation, and does NOT dismiss Studio
+    // 6) Escape cancels without seeking, stops propagation, restores focus without bubbling, and does NOT dismiss Studio
+    document.activeElement = transport.playButton;
     transport.openTimecodeInput();
+    assert.equal(document.activeElement, transport.timecodeInput);
     transport.timecodeInput.value = '00:00:00';
     let escStopped = false;
-    const escEv = makeKeyEvent('Escape', transport.timecodeInput);
+    const escEv = makeKeyEvent('Escape', transport.timecodeInput, { bubbles: false });
     const origStop = escEv.stopPropagation.bind(escEv);
     escEv.stopPropagation = () => { escStopped = true; origStop(); };
     transport.timecodeInput.dispatchEvent(escEv);
@@ -4618,13 +4622,84 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), false);
     assert.equal(editor.playheadFrame, 143, 'Escape cancels without seeking');
     assert.equal(studio.root.hidden, false, 'Escape does not dismiss Studio');
+    assert.equal(document.activeElement, transport.playButton, 'Escape restores focus to previously focused Studio control');
 
-    // 7) blur cancels without seeking
+    // 6b) Enter restores focus without bubbling; when opened from outside Studio (e.g. body), falls back to studio.root
+    document.activeElement = document.body;
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = 'f60';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput, { bubbles: false }));
+    assert.equal(editor.playheadFrame, 60);
+    assert.equal(document.activeElement, studio.root, 'Enter falls back to .h3cx-studio when prior activeElement was outside Studio');
+
+    // 6c) IME composition (isComposing / keyCode 229) ignores Enter and Escape
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = 'f10';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput, { bubbles: false, isComposing: true }));
+    assert.equal(transport.isEditingTimecode(), true, 'isComposing Enter must not close timecode input');
+    assert.equal(editor.playheadFrame, 60, 'isComposing Enter must not seek');
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Escape', transport.timecodeInput, { bubbles: false, keyCode: 229 }));
+    assert.equal(transport.isEditingTimecode(), true, 'keyCode 229 Escape must not close timecode input');
+    transport.closeTimecodeInput({ restoreFocus: true });
+
+    // 7) blur cancels without seeking and does NOT hijack focus back to prior control
+    document.activeElement = transport.playButton;
     transport.openTimecodeInput();
     transport.timecodeInput.value = '00:00:00';
+    document.activeElement = transport.stepFwdButton;
     transport.timecodeInput.dispatchEvent({ type: 'blur', target: transport.timecodeInput });
     assert.equal(transport.isEditingTimecode(), false);
-    assert.equal(editor.playheadFrame, 143, 'blur cancels without seeking');
+    assert.equal(editor.playheadFrame, 60, 'blur cancels without seeking');
+    assert.equal(document.activeElement, transport.stepFwdButton, 'blur must not hijack focus from newly focused element');
+
+    // 7b) Shift+key producing '=' (e.g. QWERTZ/Spanish/Nordic Shift+0) works in single mode
+    const intlEqEv = makeKeyEvent('=', studio.root, { shiftKey: true, code: 'Digit0' });
+    studio.key(intlEqEv);
+    assert.equal(intlEqEv.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), true, 'Shift+0 producing "=" opens timecode input');
+    transport.closeTimecodeInput();
+
+    // 7c) Minimized timeline closes active input and restores timeline when opened via Shift+T / '='
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.setTimelineMinimized(true);
+    assert.equal(transport.isEditingTimecode(), false, 'minimizing timeline closes active timecode input');
+    assert.equal(studio.track.hidden, true);
+    const minimizedShiftT = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(minimizedShiftT);
+    assert.equal(minimizedShiftT.defaultPrevented, true);
+    assert.equal(studio.layout.minimized, false, 'Shift+T restores minimized timeline');
+    assert.equal(studio.track.hidden, false);
+    assert.equal(transport.isEditingTimecode(), true);
+    transport.closeTimecodeInput();
+
+    // 7d) Hidden mobile tab ignores Shift+T / '='; switching off mobile timeline tab closes active input
+    const origMobileMatches = studio.mobileMedia.matches;
+    const origMobilePage = studio.mobilePage;
+    studio.mobileMedia.matches = true;
+    studio.mobilePage = 'viewer';
+    const mobileShiftT = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(mobileShiftT);
+    assert.equal(mobileShiftT.defaultPrevented, false, 'Shift+T ignored on hidden mobile tab');
+    assert.equal(transport.isEditingTimecode(), false);
+    const mobileEq = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(mobileEq);
+    assert.equal(mobileEq.defaultPrevented, false, '"=" ignored on hidden mobile tab');
+    assert.equal(transport.isEditingTimecode(), false);
+    studio.mobilePage = 'timeline';
+    studio.key(makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' }));
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.setMobilePage('viewer');
+    assert.equal(transport.isEditingTimecode(), false, 'switching mobile tab away from timeline closes timecode input');
+    studio.mobileMedia.matches = origMobileMatches;
+    studio.mobilePage = origMobilePage;
+
+    // 7e) openFocus() closes active timecode input
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.openFocus('cast');
+    assert.equal(transport.isEditingTimecode(), false, 'openFocus closes active timecode input');
+    studio.backToViewer();
 
     // 8) Respects editable targets, focusPage, and WCAG 2.1.4 shortcut modes (modifier & off)
     const dummyInput = document.createElement('input');
@@ -4665,6 +4740,12 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), false);
 
     studio.setShortcutMode('single');
+
+    // 9) giveBack() closes active timecode input
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.giveBack();
+    assert.equal(transport.isEditingTimecode(), false, 'giveBack closes active timecode input');
   } finally {
     studio.giveBack();
     editor.destroy();

@@ -81,7 +81,7 @@ const CSS = `
 .h3c-tr-speed { font: 600 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   padding: 1px 4px; border-radius: 3px; background: #2a3a55; color: #d6e5ff; }
 .h3c-tr-speed[hidden] { display: none !important; }
-.h3c-tr-timecode { display: inline-flex; align-items: center; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
+.h3c-tr-timecode { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
 .h3c-tr-timecode:hover { border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
@@ -171,7 +171,7 @@ const CSS = `
     min-height: 32px; padding: 3px 8px !important;
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode {
-    margin-left: 0; padding: 2px 6px; font-size: 11px;
+    margin-left: 0; min-height: 32px; padding: 2px 6px; font-size: 11px;
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode-input {
     margin-left: 0; width: 100px; min-height: 32px; padding: 2px 6px; font-size: 11px;
@@ -330,6 +330,7 @@ export class StageTransport {
     this.frame = null;
     this.totalFrames = null;
     this._editingTimecode = false;
+    this._timecodeReturnFocus = null;
     this.playing = false;
     this._playIconPlaying = false;
     this.shuttleSpeed = 0;
@@ -428,6 +429,7 @@ export class StageTransport {
     this.timecodeInput.spellcheck = false;
     this.timecodeInput.autocomplete = 'off';
     this.timecodeInput.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
@@ -438,7 +440,7 @@ export class StageTransport {
           fps: this.fps,
           maxFrame,
         });
-        this.closeTimecodeInput();
+        this.closeTimecodeInput({ restoreFocus: true });
         if (frame !== null) {
           emit('h3c-transport-seek', { frame, raw });
         }
@@ -447,12 +449,12 @@ export class StageTransport {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        this.closeTimecodeInput();
+        this.closeTimecodeInput({ restoreFocus: true });
       }
     });
     this.timecodeInput.addEventListener('blur', () => {
       if (this._editingTimecode) {
-        this.closeTimecodeInput();
+        this.closeTimecodeInput({ restoreFocus: false });
       }
     });
 
@@ -743,6 +745,15 @@ export class StageTransport {
       this.timecodeInput.select?.();
       return;
     }
+    const studioRoot = this.root.closest?.('.h3cx-studio') ?? null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const insideStudio = Boolean(
+      active
+      && active !== this.timecodeInput
+      && active !== this.timecodeEl
+      && (studioRoot ? studioRoot.contains?.(active) : this.root.contains?.(active)),
+    );
+    this._timecodeReturnFocus = insideStudio ? active : null;
     this._editingTimecode = true;
     this.timecodeInput.value = formatEditableTimecode(this.frame ?? 0, this.fps);
     this.timecodeEl.hidden = true;
@@ -751,15 +762,36 @@ export class StageTransport {
     this.timecodeInput.select?.();
   }
 
-  closeTimecodeInput() {
+  closeTimecodeInput({ restoreFocus = false } = {}) {
     if (!this._editingTimecode && this.timecodeInput.hidden) return;
+    const returnTarget = this._timecodeReturnFocus;
+    this._timecodeReturnFocus = null;
     this._editingTimecode = false;
-    if (typeof document !== 'undefined' && document.activeElement === this.timecodeInput) {
-      this.timecodeInput.blur?.();
-    }
     this.timecodeInput.hidden = true;
     this.timecodeEl.hidden = false;
     setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
+    if (restoreFocus) {
+      const fallback = this.root.closest?.('.h3cx-studio') ?? this.playButton;
+      const canFocus = (node) => Boolean(
+        node
+        && node !== this.timecodeInput
+        && node !== this.timecodeEl
+        && node.isConnected !== false
+        && !node.hidden
+        && !node.disabled
+        && typeof node.focus === 'function',
+      );
+      const target = canFocus(returnTarget) ? returnTarget : (canFocus(fallback) ? fallback : null);
+      if (target) {
+        target.focus();
+      } else if (typeof document !== 'undefined' && document.activeElement === this.timecodeInput) {
+        this.timecodeInput.blur?.();
+      }
+      return;
+    }
+    if (typeof document !== 'undefined' && document.activeElement === this.timecodeInput) {
+      this.timecodeInput.blur?.();
+    }
   }
 
   update(state = {}) {
