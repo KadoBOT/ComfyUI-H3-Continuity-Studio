@@ -725,3 +725,90 @@ test('ExpandedTimeline shuttleForwardInline, _stepTake restart, stacked-only pla
     performance.now = realPerfNow;
   }
 });
+
+test('SequencePlayer._syncCutTransitionAudio preserves audio_pitch_preserve across seek, pause/resume, and back-to-back L-cut to J-cut transitions', () => {
+  const realRaf = globalThis.requestAnimationFrame;
+  const realCancel = globalThis.cancelAnimationFrame;
+  const queue = new Map();
+  let seq = 0;
+  globalThis.requestAnimationFrame = (cb) => { const id = ++seq; queue.set(id, cb); return id; };
+  globalThis.cancelAnimationFrame = (id) => { queue.delete(id); };
+
+  try {
+    // Three clips with handles (trim_in=12, trim_out=60 on 72-frame clips):
+    // - b1: varispeed 2x with audio_pitch_preserve: false (visible 24f = 1.0s)
+    // - b2: normal 1x with audio_pitch_preserve: true (visible 48f = 2.0s)
+    // - b3: varispeed 0.5x with audio_pitch_preserve: false (visible 96f = 4.0s)
+    // Cut transitions:
+    // - before b2: L-cut (audio_offset: +12 -> b1 trails 0.5s into b2 on standby)
+    // - before b3: J-cut (audio_offset: -12 -> b3 pre-rolls 0.5s before cut on standby)
+    const state = model.parseState(JSON.stringify({
+      version: 1,
+      requires: ['clip-edits-1'],
+      boxes: [
+        { id: 'b1', frames: 72, exact: true, trim_in: 12, trim_out: 60, speed: 2, audio_pitch_preserve: false, prompt: 'Varispeed L-cut source' },
+        { id: 'b2', frames: 72, exact: true, cut: true, trim_in: 12, trim_out: 60, speed: 1, prompt: 'Middle normal clip' },
+        { id: 'b3', frames: 72, exact: true, cut: true, trim_in: 12, trim_out: 60, speed: 0.5, audio_pitch_preserve: false, prompt: 'Varispeed J-cut target' },
+      ],
+      cut_transitions: [
+        { before: 'b2', type: 'none', frames: 0, audio_offset: 12, audio_crossfade: 4 },
+        { before: 'b3', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 4 },
+      ],
+    }));
+    const status = {
+      boxes: [
+        { id: 'b1', status: 'done', has_video: true, frames: 72, video: { filename: 'b1.mp4', type: 'output' } },
+        { id: 'b2', status: 'done', has_video: true, frames: 72, video: { filename: 'b2.mp4', type: 'output' } },
+        { id: 'b3', status: 'done', has_video: true, frames: 72, video: { filename: 'b3.mp4', type: 'output' } },
+      ],
+    };
+    const playlist = buildSequencePlaylist(state, status, viewUrl);
+    assert.equal(playlist.cutTransitions.length, 2);
+
+    const player = new SequencePlayer(playlist);
+    const seg1 = playlist.segments[1]; // b2: starts at 1.0s, ends at 3.0s
+
+    // 1. Seek directly into the J-cut window before b3 (2.5s..3.0s): standby plays b3 (audio_pitch_preserve: false)
+    const jCutTime = seg1.outputEndSec - 0.25;
+    player.seek(jCutTime);
+    assert.equal(player._standbyMeta?.role, 'pre_cut');
+    assert.equal(player._standbySlot().preservesPitch, false);
+    assert.equal(player._standbySlot().mozPreservesPitch, false);
+    assert.equal(player._standbySlot().webkitPreservesPitch, false);
+
+    // 2. Play, pause, and resume inside the J-cut transition window: standby must retain preservesPitch=false
+    player.play();
+    assert.equal(player._standbySlot().preservesPitch, false);
+    player.pause();
+    assert.equal(player._standbyMeta, null);
+    player.play();
+    assert.equal(player._standbyMeta?.role, 'pre_cut');
+    assert.equal(player._standbySlot().preservesPitch, false);
+    assert.equal(player._standbySlot().mozPreservesPitch, false);
+    assert.equal(player._standbySlot().webkitPreservesPitch, false);
+
+    // 3. Back-to-back trailing L-cut (b1, audio_pitch_preserve: false) -> pre-cut J-cut (b3, audio_pitch_preserve: true)
+    state.boxes[2].audio_pitch_preserve = true;
+    const playlist2 = buildSequencePlaylist(state, status, viewUrl);
+    player.updatePlaylist(playlist2);
+    const seg1b = playlist2.segments[1];
+
+    // Enter trailing L-cut window at start of b2: standby plays b1 (audio_pitch_preserve: false)
+    player.seek(seg1b.outputStartSec + 0.1);
+    assert.equal(player._standbyMeta?.role, 'trailing');
+    assert.equal(player._standbySlot().preservesPitch, false);
+
+    // Move straight into pre-cut J-cut window for b3 (now audio_pitch_preserve: true): standby must restore true
+    player._outputTime = seg1b.outputEndSec - 0.1;
+    player._syncCutTransitionAudio({ forceSeek: false, allowCurve: true });
+    assert.equal(player._standbyMeta?.role, 'pre_cut');
+    assert.equal(player._standbySlot().preservesPitch, true);
+    assert.equal(player._standbySlot().mozPreservesPitch, true);
+    assert.equal(player._standbySlot().webkitPreservesPitch, true);
+
+    player.destroy();
+  } finally {
+    globalThis.requestAnimationFrame = realRaf;
+    globalThis.cancelAnimationFrame = realCancel;
+  }
+});

@@ -2105,6 +2105,7 @@ export class SequencePlayer {
     const standbyRate = clamp(this._playbackRate * this._segRate(ctx.standbySeg), 0.0625, 16);
     if (standby) {
       standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, ctx.standbySeg?.audioPitchPreserve !== false);
       const sameUrl = standby.getAttribute('src') === ctx.standbySeg.url;
       const sameRole = this._standbyMeta?.index === ctx.standbyIndex && this._standbyMeta?.role === roleTag;
       if (!sameUrl) {
