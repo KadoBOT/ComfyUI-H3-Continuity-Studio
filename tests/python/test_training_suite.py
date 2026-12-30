@@ -7196,13 +7196,27 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
 
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):
+    @staticmethod
+    def _assert_non_negative_slice_item(item) -> None:
+        parts = item if isinstance(item, tuple) else (item,)
+        for part in parts:
+            if isinstance(part, int):
+                if part < 0:
+                    raise AssertionError(f"Negative int index {part} passed to PySafeSlice: {item!r}")
+            elif isinstance(part, slice):
+                for bound in (part.start, part.stop, part.step):
+                    if bound is not None and bound < 0:
+                        raise AssertionError(f"Negative slice bound {bound} passed to PySafeSlice: {item!r}")
+
     def test_h3c_bundle_and_raw_sequence_use_get_slice_never_get_tensor_and_match_baseline(self) -> None:
+        from collections import Counter
         import safetensors
 
         real_safe_open = safetensors.safe_open
         get_slice_calls: list[tuple[str, str]] = []
         get_tensor_calls: list[tuple[str, str]] = []
         slice_reads: list[tuple[str, str]] = []
+        assert_non_neg = self._assert_non_negative_slice_item
 
         class _SpySlice:
             def __init__(self, inner, path: str, key: str) -> None:
@@ -7214,6 +7228,7 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
                 return self._inner.get_shape()
 
             def __getitem__(self, item):
+                assert_non_neg(item)
                 slice_reads.append((self._path, self._key))
                 return self._inner[item]
 
@@ -7252,25 +7267,32 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
 
-            # 1) H3C bundle covering lineage_parent (batch>1, fp32), win_end <= t_keep (fp16),
-            #    win_end > t_keep (bf16), and missing "video" key.
+            # 1) H3C bundle covering used lineage_parent (batch>1, fp32), unused lineage_parent
+            #    (Pass 1 metadata only, rejected in Pass 2 by spatial mismatch -> 0 slice_reads),
+            #    win_end <= t_keep (fp16), win_end > t_keep (bf16), and missing "video" key.
             bundle_dir = tmp_path / "h3c_bundle"
             samples_dir = bundle_dir / "samples"
             samples_dir.mkdir(parents=True)
 
             torch.manual_seed(1234)
             t_parent = torch.randn(2, 24, 27, 32, 48, dtype=torch.float32)
+            t_unused_parent = torch.randn(1, 24, 27, 32, 32, dtype=torch.float16)
             t_curr1 = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
             t_curr2 = torch.randn(1, 24, 32, 32, 48, dtype=torch.bfloat16)
+            t_curr_mismatch = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
 
             p_parent = samples_dir / "0000_parent.safetensors"
+            p_unused_parent = samples_dir / "0000b_unused_parent.safetensors"
             p_curr1 = samples_dir / "0001_seg_0001.safetensors"
             p_curr2 = samples_dir / "0002_seg_0002.safetensors"
+            p_curr_mismatch = samples_dir / "0002b_seg_mismatch.safetensors"
             p_missing = samples_dir / "0003_no_video.safetensors"
 
             save_file({"video": t_parent}, str(p_parent))
+            save_file({"video": t_unused_parent}, str(p_unused_parent))
             save_file({"video": t_curr1}, str(p_curr1))
             save_file({"video": t_curr2}, str(p_curr2))
+            save_file({"video": t_curr_mismatch}, str(p_curr_mismatch))
             save_file({"other": torch.zeros(1, 4)}, str(p_missing))
 
             manifest_records = [
@@ -7286,6 +7308,19 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
                     "frames": 90,
                     "rating": 2,
                     "files": {"latent": "samples/0000_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0000b_unused_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000b",
+                    "created": "2026-08-01T10:00:30Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000b_unused_parent.safetensors"},
                 },
                 {
                     "sample_id": "0001_seg_0001",
@@ -7308,16 +7343,29 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
                     "stem": "seg_0002",
                     "created": "2026-08-01T10:02:00Z",
                     "carried_from": "2026-08-01T10:01:00Z",
-                    "context_frames": 40,  # ctx_tok=12, win_end=22 > t_keep(17)
+                    "context_frames": 40,  # ctx_tok=13, win_end=22 > t_keep(17)
                     "frames": 107,
                     "rating": 5,
                     "files": {"latent": "samples/0002_seg_0002.safetensors"},
                 },
                 {
-                    "sample_id": "0003_no_video",
+                    "sample_id": "0002b_seg_mismatch",
                     "sample_role": "primary",
                     "source": "active",
                     "index": 3,
+                    "stem": "seg_0002b",
+                    "created": "2026-08-01T10:02:30Z",
+                    "carried_from": "2026-08-01T10:00:30Z",  # spatial mismatch with 0000b_unused_parent
+                    "context_frames": 22,
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002b_seg_mismatch.safetensors"},
+                },
+                {
+                    "sample_id": "0003_no_video",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 4,
                     "stem": "seg_0003",
                     "created": "2026-08-01T10:03:00Z",
                     "carried_from": None,
@@ -7348,9 +7396,12 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
             raw_root = tmp_path / "raw_sequences"
             raw_seq = raw_root / "raw_seq_01"
             raw_seq.mkdir(parents=True)
-            save_file({"video": t_parent}, str(raw_seq / "seg_0001.safetensors"))
-            save_file({"video": t_curr1}, str(raw_seq / "seg_0002.safetensors"))
-            save_file({"other": torch.zeros(1, 2)}, str(raw_seq / "seg_0003.safetensors"))
+            p_raw1 = raw_seq / "seg_0001.safetensors"
+            p_raw2 = raw_seq / "seg_0002.safetensors"
+            p_raw3 = raw_seq / "seg_0003.safetensors"
+            save_file({"video": t_parent}, str(p_raw1))
+            save_file({"video": t_curr1}, str(p_raw2))
+            save_file({"other": torch.zeros(1, 2)}, str(p_raw3))
             (raw_seq / "manifest.json").write_text(
                 json.dumps(
                     {
@@ -7371,9 +7422,16 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
                 h3c_bundle = train_ds.build_dataset_bundle(
                     bundle_dir, crop_h=16, crop_w=24, max_tokens=17
                 )
+                h3c_slice_counts = Counter(path for path, _ in get_slice_calls)
+                h3c_read_counts = Counter(path for path, _ in slice_reads)
+                get_slice_calls.clear()
+                slice_reads.clear()
+
                 raw_bundle = train_ds.build_dataset_bundle(
                     raw_root, crop_h=16, crop_w=24, max_tokens=17
                 )
+                raw_read_counts = Counter(path for path, _ in slice_reads)
+
                 h3c_splits = train_mod._load_dataset_splits(bundle_dir)
                 raw_splits = train_mod._load_dataset_splits(raw_root)
 
@@ -7381,6 +7439,29 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
             self.assertGreater(len(get_slice_calls), 0)
             self.assertTrue(all(key == "video" for _, key in get_slice_calls))
             self.assertEqual(get_tensor_calls, [], f"get_tensor must never be called, got {get_tensor_calls}")
+
+            # Enforce per-file slice_reads counts:
+            # - unused lineage_parent: 1 metadata get_slice, 0 slice_reads
+            # - used lineage_parent: 0 reads in Pass 1 + 1 prev_tail read in Pass 2 = 1
+            # - curr1 (win_end <= t_keep): 1 crop read + 0 curr_window (reused v_crop) + 1 prev_tail for curr2 = 2
+            # - curr2 (win_end > t_keep): 1 crop read + 1 disk fallback curr_window read = 2
+            # - curr_mismatch: 1 crop read + 0 pair reads = 1
+            # - missing "video": 0 reads
+            self.assertEqual(h3c_slice_counts[str(p_unused_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_unused_parent.resolve())], 0)
+            self.assertEqual(h3c_read_counts[str(p_parent.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_curr1.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr2.resolve())], 2)
+            self.assertEqual(h3c_read_counts[str(p_curr_mismatch.resolve())], 1)
+            self.assertEqual(h3c_read_counts[str(p_missing.resolve())], 0)
+
+            # Raw sequence per-file slice_reads counts:
+            # - seg_0001: 1 crop + 1 prev_tail = 2
+            # - seg_0002 (win_end <= t_keep): 1 crop + 0 curr_window (reused v_crop) = 1
+            # - seg_0003 (missing "video"): 0
+            self.assertEqual(raw_read_counts[str(p_raw1)], 2)
+            self.assertEqual(raw_read_counts[str(p_raw2)], 1)
+            self.assertEqual(raw_read_counts[str(p_raw3)], 0)
 
             # Must never retain "video_full" in seq_samples
             self.assertGreater(len(seen_pair_sample_keys), 0)
@@ -7393,7 +7474,7 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
             ref_curr2 = t_curr2[:1].to(torch.float16).contiguous()
             y0, x0, ch, cw = 8, 12, 16, 24
 
-            self.assertEqual(len(h3c_bundle["clips"]), 2)
+            self.assertEqual(len(h3c_bundle["clips"]), 3)
             self.assertEqual(h3c_bundle["clips"][0]["full_shape"], (1, 24, 27, 32, 48))
             self.assertEqual(h3c_bundle["clips"][1]["full_shape"], (1, 24, 32, 32, 48))
             self.assertEqual(h3c_bundle["clips"][0]["video"].dtype, torch.float16)
@@ -7482,10 +7563,146 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
             )
 
             # Verify _load_dataset_splits preserves float32 clips and pairs
-            self.assertEqual(len(h3c_splits[0]) + len(h3c_splits[1]), 2)
+            self.assertEqual(len(h3c_splits[0]) + len(h3c_splits[1]), 3)
             self.assertEqual(h3c_splits[0][0]["video"].dtype, torch.float32)
             self.assertEqual(len(raw_splits[0]) + len(raw_splits[1]), 2)
             self.assertEqual(raw_splits[0][0]["video"].dtype, torch.float32)
+
+    def test_detached_storage_malformed_shapes_and_negative_slice_normalization(self) -> None:
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        assert_non_neg = self._assert_non_negative_slice_item
+
+        class _NonNegSlice:
+            def __init__(self, inner) -> None:
+                self._inner = inner
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                assert_non_neg(item)
+                return self._inner[item]
+
+        class _NonNegSafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                return _NonNegSlice(self._handle.get_slice(key))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) Uncropped batch=2 fp16 tensor must return detached storage (exact nbytes, not 2x)
+            #    and allow overwriting/truncating the safetensors file while tensors remain alive.
+            torch.manual_seed(42)
+            t_b2 = torch.randn(2, 24, 17, 16, 24, dtype=torch.float16)
+            p_b2 = tmp_path / "batch2_fp16.safetensors"
+            save_file({"video": t_b2}, str(p_b2))
+
+            with mock.patch.object(safetensors, "safe_open", side_effect=_NonNegSafeOpen):
+                loaded = train_ds._read_video_latent_crop(p_b2, crop_h=16, crop_w=24, max_tokens=17)
+                self.assertIsNotNone(loaded)
+                v_crop, full_shape, *_ = loaded
+                self.assertEqual(full_shape, (1, 24, 17, 16, 24))
+                self.assertEqual(v_crop.dtype, torch.float16)
+                self.assertTrue(v_crop.is_contiguous())
+                self.assertEqual(
+                    v_crop.untyped_storage().nbytes(),
+                    v_crop.nbytes,
+                    "Uncropped batch=2 fp16 slice must be copied into exact-sized detached storage",
+                )
+
+                win_pos = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(0, 17), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_pos)
+                self.assertEqual(win_pos.untyped_storage().nbytes(), win_pos.nbytes)
+
+                # Direct negative t_slice must be normalized before indexing PySafeSlice
+                win_neg = train_ds._read_video_latent_window(
+                    p_b2, t_slice=slice(-12, None), crop_box=(0, 0, 16, 24)
+                )
+                self.assertIsNotNone(win_neg)
+                self.assertEqual(win_neg.untyped_storage().nbytes(), win_neg.nbytes)
+
+            expected_crop = t_b2[:1].clone()
+            expected_tail = t_b2[:1, :, -12:].clone()
+            # Overwrite and truncate the backing file while v_crop/win_pos/win_neg are live
+            p_b2.write_bytes(b"\x00" * 64)
+            p_b2.write_bytes(b"")
+            self.assertTrue(torch.equal(v_crop, expected_crop))
+            self.assertTrue(torch.equal(win_pos, expected_crop))
+            self.assertTrue(torch.equal(win_neg, expected_tail))
+
+            # 2) Malformed shapes: non-5D (4D, 6D), batch==0, and empty spatial crop (lh==1 -> ch==0)
+            p_4d = tmp_path / "bad_4d.safetensors"
+            p_6d = tmp_path / "bad_6d.safetensors"
+            p_b0 = tmp_path / "bad_b0.safetensors"
+            p_empty_crop = tmp_path / "bad_empty_crop.safetensors"
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(p_4d))
+            save_file({"video": torch.zeros(1, 24, 17, 16, 24, 1, dtype=torch.float16)}, str(p_6d))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(p_b0))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(p_empty_crop))
+
+            for bad_path in (p_4d, p_6d, p_b0, p_empty_crop):
+                self.assertIsNone(
+                    train_ds._read_video_latent_crop(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_crop for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_metadata(bad_path, crop_h=16, crop_w=24, max_tokens=17),
+                    f"Expected None from _read_video_latent_metadata for {bad_path.name}",
+                )
+                self.assertIsNone(
+                    train_ds._read_video_latent_window(
+                        bad_path, t_slice=slice(0, 10), crop_box=(0, 0, 16, 24)
+                    ),
+                    f"Expected None from _read_video_latent_window for {bad_path.name}",
+                )
+
+            # End-to-end raw sequence skipping malformed files while loading valid clip
+            raw_root = tmp_path / "malformed_raw"
+            raw_seq = raw_root / "seq_bad"
+            raw_seq.mkdir(parents=True)
+            save_file({"video": torch.zeros(1, 24, 17, 16, dtype=torch.float16)}, str(raw_seq / "seg_1.safetensors"))
+            save_file({"video": torch.zeros(0, 24, 17, 16, 24, dtype=torch.float16)}, str(raw_seq / "seg_2.safetensors"))
+            save_file({"video": torch.zeros(1, 24, 17, 1, 24, dtype=torch.float16)}, str(raw_seq / "seg_3.safetensors"))
+            save_file({"video": t_b2}, str(raw_seq / "seg_4.safetensors"))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_1", "frames": 56, "context_frames": 0},
+                            {"index": 2, "stem": "seg_2", "frames": 56, "context_frames": 0},
+                            {"index": 3, "stem": "seg_3", "frames": 56, "context_frames": 0},
+                            {"index": 4, "stem": "seg_4", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bundle = train_ds.build_dataset_bundle(raw_root, crop_h=16, crop_w=24, max_tokens=17)
+            self.assertEqual(len(bundle["clips"]), 1)
+            self.assertEqual(bundle["clips"][0]["stem"], "seg_4")
+            self.assertEqual(bundle["clips"][0]["full_shape"], (1, 24, 17, 16, 24))
+            self.assertEqual(
+                bundle["clips"][0]["video"].untyped_storage().nbytes(),
+                bundle["clips"][0]["video"].nbytes,
+            )
 
 
 if __name__ == "__main__":

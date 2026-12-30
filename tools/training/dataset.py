@@ -185,10 +185,18 @@ def _read_video_latent_crop(
             return None
         sl = f.get_slice("video")
         raw_shape = sl.get_shape()
+        if len(raw_shape) != 5 or int(raw_shape[0]) <= 0 or int(raw_shape[1]) <= 0:
+            return None
         t_tok, lh, lw, y0, x0, ch, cw, t_keep = _compute_latent_crop_spec(
             raw_shape, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
         )
-        v_crop = sl[:1, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].to(torch.float16).contiguous()
+        if t_keep <= 0 or ch <= 0 or cw <= 0:
+            return None
+        v_crop = sl[0:1, :, 0:t_keep, y0 : y0 + ch, x0 : x0 + cw].to(
+            dtype=torch.float16,
+            memory_format=torch.contiguous_format,
+            copy=True,
+        )
         full_shape = (1, int(raw_shape[1]), t_tok, lh, lw)
     return v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw
 
@@ -206,9 +214,13 @@ def _read_video_latent_metadata(
         if "video" not in f.keys():
             return None
         raw_shape = f.get_slice("video").get_shape()
-        t_tok, lh, lw, y0, x0, ch, cw, _t_keep = _compute_latent_crop_spec(
+        if len(raw_shape) != 5 or int(raw_shape[0]) <= 0 or int(raw_shape[1]) <= 0:
+            return None
+        t_tok, lh, lw, y0, x0, ch, cw, t_keep = _compute_latent_crop_spec(
             raw_shape, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
         )
+        if t_keep <= 0 or ch <= 0 or cw <= 0:
+            return None
         full_shape = (1, int(raw_shape[1]), t_tok, lh, lw)
     return full_shape, t_tok, lh, lw, y0, x0, ch, cw
 
@@ -223,11 +235,26 @@ def _read_video_latent_window(
     from safetensors import safe_open
 
     y0, x0, ch, cw = crop_box
+    if ch <= 0 or cw <= 0 or y0 < 0 or x0 < 0:
+        return None
     with safe_open(str(st_path), framework="pt", device="cpu") as f:
         if "video" not in f.keys():
             return None
         sl = f.get_slice("video")
-        return sl[:1, :, t_slice, y0 : y0 + ch, x0 : x0 + cw].to(torch.float16).contiguous()
+        raw_shape = sl.get_shape()
+        if len(raw_shape) != 5 or int(raw_shape[0]) <= 0 or int(raw_shape[1]) <= 0:
+            return None
+        t_len, lh, lw = int(raw_shape[2]), int(raw_shape[3]), int(raw_shape[4])
+        if y0 + ch > lh or x0 + cw > lw:
+            return None
+        t_start, t_stop, t_step = t_slice.indices(t_len)
+        if t_step != 1 or t_stop <= t_start:
+            return None
+        return sl[0:1, :, t_start:t_stop, y0 : y0 + ch, x0 : x0 + cw].to(
+            dtype=torch.float16,
+            memory_format=torch.contiguous_format,
+            copy=True,
+        )
 
 
 def _build_continuation_pair(
@@ -254,9 +281,10 @@ def _build_continuation_pair(
         win_end = min(int(curr_shape[2]), ctx_tok + 10)
 
     crop_box = curr_sample["crop_box"]
+    prev_t = int(prev_shape[2])
     prev_tail = _read_video_latent_window(
         prev_sample["latent_path"],
-        t_slice=slice(-(ctx_tok + 5), None),
+        t_slice=slice(prev_t - (ctx_tok + 5), prev_t),
         crop_box=crop_box,
     )
     if prev_tail is None:
@@ -264,11 +292,13 @@ def _build_continuation_pair(
 
     v_crop = curr_sample.get("video_crop")
     if v_crop is not None and win_end <= int(v_crop.shape[2]):
-        curr_window = v_crop[:, :, :win_end].clone().contiguous()
+        import torch
+
+        curr_window = v_crop[:, :, :win_end].clone(memory_format=torch.contiguous_format)
     else:
         curr_window = _read_video_latent_window(
             curr_sample["latent_path"],
-            t_slice=slice(None, win_end),
+            t_slice=slice(0, win_end),
             crop_box=crop_box,
         )
         if curr_window is None:
@@ -561,7 +591,7 @@ def _load_h3c_bundles(
                 "stem": str(rec.get("stem") or sample_id),
                 "frames": int(rec.get("frames") or 0),
                 "context_frames": ctx_frames,
-                "full_shape": (1, 24, t_tok, lh, lw),
+                "full_shape": full_shape,
                 "video": v_crop,
                 "rating": rating,
                 "tag": tag,
@@ -792,7 +822,7 @@ def _load_raw_sequences(
                     "stem": stem,
                     "frames": int(s.get("frames") or 0),
                     "context_frames": ctx_frames,
-                    "full_shape": (1, 24, t_tok, lh, lw),
+                    "full_shape": full_shape,
                     "video": v_crop,
                     "rating": int(s.get("rating") or 0),
                     "tag": str(s.get("tag") or ""),
