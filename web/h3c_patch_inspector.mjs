@@ -5,13 +5,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import * as model from './h3c_timeline_model.mjs?v=acca07082e65';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=61a9272cfe14';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=0b20a9c53533';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=4c05d0cc546f';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=2b83b1dc4104';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=9df863aec927';
 

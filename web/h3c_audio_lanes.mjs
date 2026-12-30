@@ -1,15 +1,15 @@
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 import * as model from './h3c_timeline_model.mjs?v=acca07082e65';
 import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=c9871342eee3';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=c88ddae8e043';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=9bee7e1f789d';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {freeAudioSlot} from './h3c_voices.mjs?v=32c409382805';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=26196ae9942c';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=4c05d0cc546f';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=fe0fc3b0fa2e';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=2b83b1dc4104';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=af0e6f387466';
 import {
   gainDbToPercent,
