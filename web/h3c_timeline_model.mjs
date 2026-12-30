@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=48af846be18a';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=48af846be18a';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -4542,19 +4542,66 @@ function cloneClipMeta(box) {
   };
 }
 
-export function timelineOffsetToSourceFrame(state, index, visOffset) {
+export function timelineOffsetToSourceFrame(state, index, visOffset, { inclusive = false } = {}) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const upper = inclusive && tOut > tIn ? (tOut - 1) : tOut;
   const raw = Math.round(Number(visOffset) || 0);
-  if (box.freeze) return Math.max(tIn, Math.min(tOut, tIn + raw));
+  if (box.freeze) return Math.max(tIn, Math.min(upper, tIn + raw));
   const spd = clipSpeed(box);
   const rev = clipReverse(box);
   const scaled = spd === DEFAULT_CLIP_SPEED ? raw : Math.floor(raw * spd + 0.5);
-  const src = rev ? (tOut - scaled) : (tIn + scaled);
-  return Math.max(tIn, Math.min(tOut, src));
+  const src = rev ? (upper - scaled) : (tIn + scaled);
+  return Math.max(tIn, Math.min(upper, src));
+}
+
+export function sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusive = false } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) return 0;
+  const rendered = renderedFrames(state, index);
+  const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const vis = visibleFrames(state, index);
+  if (vis <= 0 || tOut <= tIn) return 0;
+  const upperSrc = inclusive ? Math.max(tIn, tOut - 1) : tOut;
+  const upperVis = inclusive ? Math.max(0, vis - 1) : vis;
+  const rawSrc = Number(sourceFrame);
+  const clampedSrc = Math.max(tIn, Math.min(upperSrc, Number.isFinite(rawSrc) ? Math.round(rawSrc) : tIn));
+  if (box.freeze) return Math.max(0, Math.min(upperVis, clampedSrc - tIn));
+  const spd = clipSpeed(box);
+  const rev = clipReverse(box);
+  const dist = rev ? (upperSrc - clampedSrc) : (clampedSrc - tIn);
+  const scaled = spd === DEFAULT_CLIP_SPEED ? dist : Math.floor(dist / spd + 0.5);
+  return Math.max(0, Math.min(upperVis, scaled));
+}
+
+export function sourceSpanToTimelineRange(state, index, inFrame, outFrame) {
+  const box = state?.boxes?.[index];
+  if (!box) return null;
+  const vis = visibleFrames(state, index);
+  if (vis <= 0) return null;
+  const rendered = renderedFrames(state, index);
+  const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  if (tOut <= tIn) return null;
+  const rawIn = Number(inFrame);
+  const rawOut = Number(outFrame);
+  if (!Number.isFinite(rawIn) || !Number.isFinite(rawOut)) return null;
+  const sIn = Math.max(tIn, Math.round(rawIn));
+  const sOut = Math.min(tOut, Math.round(rawOut));
+  if (sOut <= sIn) return null;
+  const a = sourceFrameToTimelineOffset(state, index, sIn);
+  const b = sourceFrameToTimelineOffset(state, index, sOut);
+  let startOffset = Math.min(a, b);
+  let endOffset = Math.max(a, b);
+  if (endOffset <= startOffset) {
+    if (startOffset < vis) endOffset = startOffset + 1;
+    else startOffset = Math.max(0, endOffset - 1);
+  }
+  return { startOffset, endOffset };
 }
 
 function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set()) {

@@ -1675,3 +1675,232 @@ test('PatchInspector disables Promote to Clip with specific tooltips for audio_p
   assert.match(pi.promoteBtn.title, /standalone clip/i);
 });
 
+test('Retimed clips: PatchInspector keyframe/guide playhead, Studio seek & Stage mask preview, and .h3ct-patch-bar layout stay aligned', async () => {
+  const mask = {
+    file: { filename: 'mask_base.png', subfolder: 'h3c/masks', type: 'output' },
+    feather_px: 6,
+    invert: false,
+    keyframes: [
+      { frame: 20, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+    ],
+  };
+  const doc = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    prompt: '',
+    boxes: [
+      {
+        id: 'b_slow',
+        frames: 48,
+        exact: true,
+        speed: 0.5, // visible = 96, start = 0
+        seed: 1,
+        prompt: 'Slow clip',
+        patches: [
+          {
+            id: 'p_slow',
+            kind: 'keyframe_chunk',
+            in_frame: 12,
+            out_frame: 36,
+            keyframe_guides: [{ frame: 12, image: null, retouch_prompt: '' }],
+            spatial_mask: mask,
+            prompt: 'Slow patch',
+          },
+        ],
+      },
+      {
+        id: 'b_rev',
+        frames: 48,
+        exact: true,
+        cut: true,
+        trim_in: 10,
+        trim_out: 40,
+        reverse: true, // visible = 30, start = 96
+        seed: 2,
+        prompt: 'Reversed trimmed clip',
+        patches: [
+          {
+            id: 'p_rev',
+            kind: 'keyframe_chunk',
+            in_frame: 20,
+            out_frame: 40, // covers tail [20, 40) -> left side [0, 20) of reversed clip!
+            keyframe_guides: [{ frame: 20, image: null, retouch_prompt: '' }],
+            spatial_mask: {
+              file: { filename: 'mask_rev.png', subfolder: 'h3c/masks', type: 'output' },
+              feather_px: 4,
+              invert: false,
+              keyframes: [{ frame: 20, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 }],
+            },
+            prompt: 'Reversed patch',
+          },
+        ],
+      },
+      {
+        id: 'b_fast',
+        frames: 48,
+        exact: true,
+        cut: true,
+        speed: 2.0, // visible = 24, start = 126
+        seed: 3,
+        prompt: 'Fast clip',
+        patches: [
+          {
+            id: 'p_fast',
+            kind: 'ai_chunk',
+            in_frame: 12,
+            out_frame: 36,
+            spatial_mask: {
+              file: { filename: 'mask_fast.png', subfolder: 'h3c/masks', type: 'output' },
+              feather_px: 4,
+              invert: false,
+              keyframes: [{ frame: 12, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 }],
+            },
+            prompt: 'Fast patch',
+          },
+        ],
+      },
+    ],
+  };
+
+  const { studio, editor } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'b_slow', status: 'done', video: { file: { filename: 'seg_slow.mp4' }, frames: 48, fps: 24 } },
+        { id: 'b_rev', status: 'done', video: { file: { filename: 'seg_rev.mp4' }, frames: 48, fps: 24 } },
+        { id: 'b_fast', status: 'done', video: { file: { filename: 'seg_fast.mp4' }, frames: 48, fps: 24 } },
+      ],
+    },
+  });
+
+  const pi = studio.patchInspector;
+  let playheadFrame = 0;
+  let seekedFrames = [];
+  studio.currentPlayheadFrame = () => playheadFrame;
+  studio.seekTimeline = (frame) => {
+    seekedFrames.push(frame);
+    playheadFrame = frame;
+    editor.playheadFrame = frame;
+  };
+
+  // Mount a full-sequence video on Stage so stacked/sequence projection path is active
+  const fullVideo = document.createElement('video');
+  fullVideo.videoWidth = 640;
+  fullVideo.videoHeight = 360;
+  fullVideo.dataset.view = 'full';
+  studio.view = 'full';
+  studio.screen.replaceChildren(fullVideo);
+
+  // Pre-seed Stage mask image cache so syncStageMaskPreview draws synchronously
+  const fakeImg = { width: 640, height: 360 };
+  studio._stageMaskImageCache.set('output:h3c/masks:mask_base.png', fakeImg);
+  studio._stageMaskImageCache.set('output:h3c/masks:mask_rev.png', fakeImg);
+  studio._stageMaskImageCache.set('output:h3c/masks:mask_fast.png', fakeImg);
+
+  // 1. Slow clip (0.5x, start=0, vis=96): timeline frame 48 -> source frame 24
+  editor.select(0);
+  studio.inspect({ kind: 'patch', boxId: 'b_slow', patchId: 'p_slow' });
+  await tick();
+
+  playheadFrame = 48;
+  editor.playheadFrame = 48;
+  assert.equal(studio.clipLocalFrameFor('b_slow'), 24);
+  assert.equal(pi.addGuideAnchor(), 24, 'PatchInspector addGuideAnchor uses retimed source frame 24 on 0.5x clip');
+  assert.equal(pi.addMaskKeyframe(), 24, 'PatchInspector addMaskKeyframe uses retimed source frame 24 on 0.5x clip');
+
+  seekedFrames = [];
+  studio.seekClipLocalFrame('b_slow', 24);
+  assert.equal(seekedFrames[0], 48, 'seekClipLocalFrame seeks to timeline frame 48 for source frame 24 on 0.5x clip');
+
+  // Mask preview visible inside [12, 36) -> timeline [24, 72) and hidden outside
+  playheadFrame = 20; // source 10 (outside [12, 36))
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, true, 'mask hidden before slow patch start (src 10 < 12)');
+  playheadFrame = 48; // source 24 (inside [12, 36))
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, false, 'mask visible inside slow patch (src 24)');
+  playheadFrame = 80; // source 40 (outside [12, 36))
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, true, 'mask hidden after slow patch end (src 40 >= 36)');
+
+  // Check .h3ct-patch-bar on slow clip: [12, 36) -> [24, 72] of 96 => left 25%, width 50%
+  editor.renderTrack();
+  const slowBar = byClass(editor.stackEl, 'h3ct-patch-bar')[0];
+  assert.equal(slowBar.style.left, '25.000%');
+  assert.equal(slowBar.style.width, '50.000%');
+
+  // 2. Reversed trimmed clip ([10, 40), reverse=true, start=96, vis=30) with patch [20, 40)
+  editor.select(1);
+  studio.inspect({ kind: 'patch', boxId: 'b_rev', patchId: 'p_rev' });
+  await tick();
+
+  // First visible frame of reversed clip (globalFrame = 96, visOffset = 0) resolves to source frame 39 (inside [20, 40)!)
+  playheadFrame = 96;
+  editor.playheadFrame = 96;
+  assert.equal(studio.clipLocalFrameFor('b_rev'), 39, 'first visible frame of reversed clip resolves to tOut - 1 = 39');
+  assert.equal(pi.addGuideAnchor(), 39, 'addGuideAnchor at first visible frame of reversed clip stores source frame 39');
+  assert.equal(pi.addMaskKeyframe(), 39, 'addMaskKeyframe at first visible frame of reversed clip stores source frame 39');
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, false, 'mask preview visible on first visible frame of reversed clip');
+
+  // Timeline offset 19 (globalFrame = 115) -> source 20 (inside [20, 40)) -> visible
+  playheadFrame = 115;
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, false, 'mask preview visible at reversed patch tail (src 20)');
+
+  // Timeline offset 20 (globalFrame = 116) -> source 19 (outside [20, 40)) -> hidden
+  playheadFrame = 116;
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, true, 'mask preview hidden past reversed patch (src 19 < 20)');
+
+  // Seeking to source frame 39 lands at clipStart (96); seeking to source frame 20 lands at 96 + 19 = 115
+  seekedFrames = [];
+  studio.seekClipLocalFrame('b_rev', 39);
+  assert.equal(seekedFrames[0], 96);
+  studio.seekClipLocalFrame('b_rev', 20);
+  assert.equal(seekedFrames[1], 115);
+
+  // .h3ct-patch-bar for [20, 40) on reversed [10, 40) sits on the LEFT edge: [0, 20] of 30 => left 0%, width 66.667%
+  editor.renderTrack();
+  const revBar = byClass(editor.stackEl, 'h3ct-patch-bar')[0];
+  assert.equal(revBar.style.left, '0.000%');
+  assert.equal(revBar.style.width, '66.667%');
+
+  // 3. Fast clip (2.0x, start=126, vis=24) with patch [12, 36) -> timeline [6, 18] of 24 => left 25%, width 50%
+  editor.select(2);
+  studio.inspect({ kind: 'patch', boxId: 'b_fast', patchId: 'p_fast' });
+  await tick();
+
+  playheadFrame = 126 + 12; // offset 12 -> source 24
+  editor.playheadFrame = playheadFrame;
+  assert.equal(studio.clipLocalFrameFor('b_fast'), 24);
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, false, 'mask preview visible inside 2.0x patch');
+  playheadFrame = 126 + 20; // offset 20 -> source 40 (outside [12, 36))
+  studio.syncStageMaskPreview();
+  assert.equal(studio.stageMaskPreview.hidden, true, 'mask preview hidden outside 2.0x patch');
+
+  seekedFrames = [];
+  studio.seekClipLocalFrame('b_fast', 24);
+  assert.equal(seekedFrames[0], 126 + 12);
+
+  editor.renderTrack();
+  const fastBar = byClass(editor.stackEl, 'h3ct-patch-bar')[0];
+  assert.equal(fastBar.style.left, '25.000%');
+  assert.equal(fastBar.style.width, '50.000%');
+
+  // 4. Unstacked raw take continues mapping directly to raw source seconds without retiming
+  const rawVideo = document.createElement('video');
+  rawVideo.videoWidth = 640;
+  rawVideo.videoHeight = 360;
+  rawVideo.dataset.view = 'take';
+  rawVideo.dataset.box = 'b_rev';
+  rawVideo.dataset.stacked = '';
+  rawVideo.currentTime = 25 / 24;
+  studio.view = 'take';
+  studio.screen.replaceChildren(rawVideo);
+  assert.equal(studio.clipLocalFrameFor('b_rev'), 25, 'unstacked raw take reads raw video frame directly');
+  studio.seekClipLocalFrame('b_rev', 30);
+  assert.ok(Math.abs(rawVideo.currentTime - 30 / 24) < 1e-6, 'unstacked raw take seeks raw video seconds directly');
+});
+
