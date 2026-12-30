@@ -1,5 +1,7 @@
 """Frame, token and audio-clock arithmetic for MiniMax H3 (24 fps, 17k+5 frame grid)."""
 
+from fractions import Fraction
+
 FPS = 24
 AUDIO_TICKS_PER_SECOND = 40
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
@@ -23,7 +25,7 @@ def ticks_for_frames(frames):
 
 def cumulative_ticks_for_frames(cumulative_frames):
     """Exact 40 Hz audio tick boundary for a cumulative scene frame count."""
-    return round(cumulative_frames * AUDIO_TICKS_PER_SECOND / FPS)
+    return round(Fraction(cumulative_frames * AUDIO_TICKS_PER_SECOND, FPS))
 
 
 def seam_overlap_ticks(cumulative_frames, cur_frames, context_frames, *, prev_stitched_ticks=None, cur_ticks=None):
@@ -66,6 +68,8 @@ def audio_context_window(source_frames, source_ticks, context_frames, audio_cont
     24 fps -> 40 Hz cumulative scene tick boundary so multi-segment chains do not drift.
     """
     if cumulative_frames is not None and cumulative_frames > 0:
+        if context_frames <= 0:
+            return source_ticks, 0, 0
         if target_frames is not None:
             full = seam_overlap_ticks(cumulative_frames, target_frames, context_frames, cur_ticks=target_ticks)
         else:
@@ -73,18 +77,22 @@ def audio_context_window(source_frames, source_ticks, context_frames, audio_cont
                 cumulative_ticks_for_frames(cumulative_frames)
                 - cumulative_ticks_for_frames(max(0, cumulative_frames - context_frames))
             )
+        if full <= 0 or (target_ticks is not None and full > target_ticks):
+            raise ValueError(
+                f'aligned audio overlap {full} ticks is out of range for target_ticks={target_ticks}'
+            )
         min_required = min(full, ticks_for_frames(context_frames))
         if source_ticks < min_required:
             raise ValueError(
                 f'the previous segment has only {source_ticks} audio ticks, fewer than the aligned {min_required}'
             )
-        full = max(0, min(full, source_ticks))
+        seam_end = full
         eff_ctx = effective_audio_context(context_frames, True, audio_context_frames)
         if not audio_context_frames or eff_ctx >= context_frames:
-            ticks = full
+            ticks = min(seam_end, source_ticks)
         else:
-            ticks = min(full, ticks_for_frames(eff_ctx))
-        target_start = full - ticks
+            ticks = min(seam_end, source_ticks, ticks_for_frames(eff_ctx))
+        target_start = seam_end - ticks
         source_start = source_ticks - ticks
         return source_start, target_start, ticks
 

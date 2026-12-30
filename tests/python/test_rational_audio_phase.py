@@ -1,3 +1,4 @@
+import importlib
 import os
 import sys
 import tempfile
@@ -7,11 +8,10 @@ from unittest import mock
 
 import torch
 
-if os.environ.get("COMFY_ROOT"):
-    from tests.continuity_support import enable_comfy_cpu
-    enable_comfy_cpu()
-elif "comfy" not in sys.modules:
-    # Minimal CPU-only stub so this unit/integration suite also runs without a full ComfyUI checkout.
+
+def _build_comfy_stubs():
+    """Minimal CPU-only stubs used only when real ComfyUI is not importable."""
+
     class _NestedTensor:
         is_nested = True
 
@@ -25,13 +25,9 @@ elif "comfy" not in sys.modules:
     mm_mod.cuda_device_context = lambda *a, **kw: mock.MagicMock(__enter__=lambda s: None, __exit__=lambda s, *e: False)
     comfy_mod.nested_tensor = nested_mod
     comfy_mod.model_management = mm_mod
-    sys.modules["comfy"] = comfy_mod
-    sys.modules["comfy.nested_tensor"] = nested_mod
-    sys.modules["comfy.model_management"] = mm_mod
 
     folder_paths_mod = types.ModuleType("folder_paths")
     folder_paths_mod.get_output_directory = lambda: tempfile.gettempdir()
-    sys.modules.setdefault("folder_paths", folder_paths_mod)
 
     comfy_api_mod = types.ModuleType("comfy_api")
     latest_mod = types.ModuleType("comfy_api.latest")
@@ -52,7 +48,12 @@ elif "comfy" not in sys.modules:
         Combo=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
         Autogrow=types.SimpleNamespace(Input=lambda *a, **kw: None, TemplatePrefix=lambda *a, **kw: None),
         AnyType=types.SimpleNamespace(Input=lambda *a, **kw: None),
-        Hidden=types.SimpleNamespace(extra_pnginfo="extra_pnginfo", dynprompt="dynprompt", unique_id="unique_id", execution_list="execution_list"),
+        Hidden=types.SimpleNamespace(
+            extra_pnginfo="extra_pnginfo",
+            dynprompt="dynprompt",
+            unique_id="unique_id",
+            execution_list="execution_list",
+        ),
         Model=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
         Clip=types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None),
     )
@@ -65,32 +66,44 @@ elif "comfy" not in sys.modules:
     input_impl_mod.__path__ = []
     video_types_mod = types.ModuleType("comfy_api.latest._input_impl.video_types")
     video_types_mod.set_video_color_properties = lambda *a, **kw: None
-    sys.modules.setdefault("comfy_api", comfy_api_mod)
-    sys.modules.setdefault("comfy_api.latest", latest_mod)
-    sys.modules.setdefault("comfy_api.latest._input_impl", input_impl_mod)
-    sys.modules.setdefault("comfy_api.latest._input_impl.video_types", video_types_mod)
 
     comfy_extras_mod = types.ModuleType("comfy_extras")
     comfy_extras_mod.__path__ = []
     nodes_audio_mod = types.ModuleType("comfy_extras.nodes_audio")
     nodes_audio_mod.load = lambda *a, **kw: None
-    sys.modules.setdefault("comfy_extras", comfy_extras_mod)
-    sys.modules.setdefault("comfy_extras.nodes_audio", nodes_audio_mod)
 
     server_mod = types.ModuleType("server")
     server_mod.PromptServer = types.SimpleNamespace(instance=None)
-    sys.modules.setdefault("server", server_mod)
 
     execution_mod = types.ModuleType("comfy_execution")
     graph_utils_mod = types.ModuleType("comfy_execution.graph_utils")
     graph_utils_mod.ExecutionBlocker = type("ExecutionBlocker", (), {})
     graph_utils_mod.is_link = lambda v: isinstance(v, list) and len(v) == 2
     execution_mod.graph_utils = graph_utils_mod
-    sys.modules.setdefault("comfy_execution", execution_mod)
-    sys.modules.setdefault("comfy_execution.graph_utils", graph_utils_mod)
 
-import comfy.nested_tensor
-from h3_continuity import audio_halo, latents, media, store, timing
+    return {
+        "comfy": comfy_mod,
+        "comfy.nested_tensor": nested_mod,
+        "comfy.model_management": mm_mod,
+        "folder_paths": folder_paths_mod,
+        "comfy_api": comfy_api_mod,
+        "comfy_api.latest": latest_mod,
+        "comfy_api.latest._input_impl": input_impl_mod,
+        "comfy_api.latest._input_impl.video_types": video_types_mod,
+        "comfy_extras": comfy_extras_mod,
+        "comfy_extras.nodes_audio": nodes_audio_mod,
+        "server": server_mod,
+        "comfy_execution": execution_mod,
+        "comfy_execution.graph_utils": graph_utils_mod,
+    }
+
+
+comfy_nested_tensor = None
+audio_halo = None
+latents = None
+media = None
+store = None
+timing = None
 
 
 def _make_av_latent(frames: int, seed: int):
@@ -99,7 +112,7 @@ def _make_av_latent(frames: int, seed: int):
     ticks = timing.ticks_for_frames(frames)
     v = torch.randn((1, 24, tokens, 2, 2), generator=gen)
     a = torch.randn((1, 32, 2, ticks), generator=gen)
-    return {"samples": comfy.nested_tensor.NestedTensor((v.clone(), a.clone()))}, v, a
+    return {"samples": comfy_nested_tensor.NestedTensor((v.clone(), a.clone()))}, v, a
 
 
 def _render_chain(specs, *, phase_aligned: bool, seed_base: int = 1000):
@@ -199,6 +212,54 @@ class _LinearVideoVAE:
 
 
 class RationalAudioTickPhaseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global comfy_nested_tensor, audio_halo, latents, media, store, timing
+        cls._sys_modules_patcher = None
+        cls._before_modules = None
+        cls._h3_pkg = None
+        cls._before_h3_attrs = None
+        if os.environ.get("COMFY_ROOT"):
+            from tests.continuity_support import enable_comfy_cpu
+            enable_comfy_cpu()
+        try:
+            comfy_nested_tensor = importlib.import_module("comfy.nested_tensor")
+        except ImportError:
+            cls._before_modules = set(sys.modules)
+            cls._h3_pkg = sys.modules.get("h3_continuity")
+            cls._before_h3_attrs = dict(cls._h3_pkg.__dict__) if cls._h3_pkg is not None else None
+            stubs = {k: v for k, v in _build_comfy_stubs().items() if k not in sys.modules}
+            cls._sys_modules_patcher = mock.patch.dict(sys.modules, stubs)
+            cls._sys_modules_patcher.start()
+            comfy_nested_tensor = importlib.import_module("comfy.nested_tensor")
+        audio_halo = importlib.import_module("h3_continuity.audio_halo")
+        latents = importlib.import_module("h3_continuity.latents")
+        media = importlib.import_module("h3_continuity.media")
+        store = importlib.import_module("h3_continuity.store")
+        timing = importlib.import_module("h3_continuity.timing")
+
+    @classmethod
+    def tearDownClass(cls):
+        global comfy_nested_tensor, audio_halo, latents, media, store, timing
+        if cls._sys_modules_patcher is not None:
+            cls._sys_modules_patcher.stop()
+            cls._sys_modules_patcher = None
+            for mod_name in list(set(sys.modules) - cls._before_modules):
+                if mod_name == "h3_continuity" or mod_name.startswith("h3_continuity."):
+                    sys.modules.pop(mod_name, None)
+            if cls._h3_pkg is not None and cls._before_h3_attrs is not None:
+                for attr in set(cls._h3_pkg.__dict__) - set(cls._before_h3_attrs):
+                    delattr(cls._h3_pkg, attr)
+                for attr, val in cls._before_h3_attrs.items():
+                    if cls._h3_pkg.__dict__.get(attr) is not val:
+                        setattr(cls._h3_pkg, attr, val)
+            comfy_nested_tensor = None
+            audio_halo = None
+            latents = None
+            media = None
+            store = None
+            timing = None
+
     def test_single_clip_ticks_for_frames_unchanged(self):
         self.assertEqual(timing.ticks_for_frames(22), 37)
         self.assertEqual(timing.ticks_for_frames(39), 65)
@@ -406,6 +467,174 @@ class RationalAudioTickPhaseTest(unittest.TestCase):
         self.assertEqual(store.scene_cumulative_frames(manifest, segs[2]), 73)
         self.assertEqual(store.scene_cumulative_frames(manifest, segs[3]), 107)
         self.assertEqual(store.scene_cumulative_frames(manifest, segs[4]), 56)
+
+    def test_scene_cumulative_frames_trimmed_base_no_latents_and_multitrack(self):
+        # Trimmed base_entry returns 0 (matching continuous_decode.partition_scenes trim_break)
+        trimmed_base = {
+            "index": 1,
+            "frames": 56,
+            "context_frames": 0,
+            "played": 40,
+            "created": "t1",
+            "latent_width": 64,
+            "latent_height": 64,
+        }
+        self.assertEqual(store.scene_cumulative_frames({"segments": [trimmed_base]}, trimmed_base), 0)
+
+        # Imported / has_latents=False on base_entry returns 0, and breaks walk on prev
+        imported_seg = {
+            "index": 1,
+            "frames": 56,
+            "context_frames": 0,
+            "has_latents": False,
+            "created": "imp1",
+            "latent_width": 64,
+            "latent_height": 64,
+        }
+        cont_from_imported = {
+            "index": 2,
+            "frames": 56,
+            "context_frames": 22,
+            "carried_from": "imp1",
+            "created": "t2",
+            "latent_width": 64,
+            "latent_height": 64,
+        }
+        self.assertEqual(store.scene_cumulative_frames({"segments": [imported_seg]}, imported_seg), 0)
+        self.assertEqual(
+            store.scene_cumulative_frames({"segments": [imported_seg, cont_from_imported]}, cont_from_imported),
+            56,
+        )
+
+        # Multi-track chain across interleaved cutaway index follows carried_from == seg["created"]
+        mt_manifest = {
+            "segments": [
+                {"index": 1, "frames": 56, "context_frames": 0, "created": "a1", "latent_width": 64, "latent_height": 64},
+                # Interleaved cutaway on another track at index 2
+                {"index": 2, "frames": 39, "context_frames": 0, "created": "b1", "latent_width": 64, "latent_height": 64},
+                # Continues from a1 across index 2
+                {"index": 3, "frames": 56, "context_frames": 22, "carried_from": "a1", "created": "a2", "latent_width": 64, "latent_height": 64},
+                # Continues from a2
+                {"index": 4, "frames": 56, "context_frames": 22, "carried_from": "a2", "created": "a3", "latent_width": 64, "latent_height": 64},
+            ]
+        }
+        mt_segs = mt_manifest["segments"]
+        self.assertEqual(store.scene_cumulative_frames(mt_manifest, mt_segs[2]), 90)
+        self.assertEqual(store.scene_cumulative_frames(mt_manifest, mt_segs[3]), 124)
+
+    def test_cropped_tail_carry_does_not_poison_source_start_tick_or_media_sample(self):
+        from h3_continuity import nodes
+
+        # Previous base segment is 56f, but _resolve_tail_carry returned a cropped 22f tail.
+        prev_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 56,
+            "context_frames": 0,
+            "carried_audio": False,
+            "created": "2026-12-29T10:00:00",
+        }
+        _, cropped_v, cropped_a = _make_av_latent(22, seed=950)
+        lat2, _, _ = _make_av_latent(56, seed=951)
+
+        # Even if a caller passes cumulative_frames=56 with a cropped 22f tail, prepare_segment
+        # must NOT set carried_audio_source_start in cropped-tail coordinates.
+        seq = nodes.SequenceRef("seq", "/tmp/seq", 2, prev_entry, cropped_v, cropped_a, cumulative_frames=56)
+        _, _, _, plan, _ = nodes.prepare_segment(seq, lat2, 22, carry_audio=True)
+        self.assertIsNone(plan.carried_audio_source_start)
+
+        # Defense-in-depth in media.carried_local_sample: a poisoned cropped-tail source_start_tick=1
+        # on a 56f base clip must be rejected in favor of audio_tail_start(56, 93, 22) = 56.
+        sr = 32000
+        prev_end_sample = timing.sample_at_frame(56, sr)
+        poisoned_entry = {
+            "index": 2,
+            "frames": 56,
+            "context_frames": 22,
+            "carried_audio": True,
+            "carried_from": prev_entry["created"],
+            "audio_pin": {
+                "start_tick": 0,
+                "ticks": 36,
+                "source_start_tick": 1,
+            },
+        }
+        fallback_sample = media.carried_local_sample(prev_entry, prev_end_sample, poisoned_entry, 0, sr)
+        expected_fallback = prev_end_sample - round(56 * sr / timing.AUDIO_TICKS_PER_SECOND)
+        self.assertEqual(fallback_sample, expected_fallback)
+
+        # Out-of-bounds negative / > source_ticks source_start_tick also falls back safely.
+        for bad_tick in (-5, 120):
+            bad_entry = {**poisoned_entry, "audio_pin": {"start_tick": 0, "ticks": 36, "source_start_tick": bad_tick}}
+            self.assertEqual(
+                media.carried_local_sample(prev_entry, prev_end_sample, bad_entry, 0, sr),
+                expected_fallback,
+            )
+
+    def test_audio_context_window_full_exceeds_source_ticks_and_validation(self):
+        # Legal H3 chain 56f -> 39f/22f -> 73f/39f:
+        # After 56f + 17f = 73f, prev clip is 39f (65 ticks), next clip is 73f/39f (122 ticks).
+        # seam_overlap_ticks(73, 73, 39, cur_ticks=122) = 122 + 122 - 178 = 66 > source_ticks=65.
+        # Must preserve seam_end=66 so target_start = 66 - 65 = 1 (not 0).
+        src_start, tgt_start, ticks = timing.audio_context_window(
+            39,
+            65,
+            39,
+            0,
+            cumulative_frames=73,
+            target_frames=73,
+            target_ticks=122,
+        )
+        self.assertEqual((src_start, tgt_start, ticks), (0, 1, 65))
+
+        # Partial audio_context_frames=22 on the same seam keeps end aligned at seam_end=66.
+        p_src, p_tgt, p_ticks = timing.audio_context_window(
+            39,
+            65,
+            39,
+            22,
+            cumulative_frames=73,
+            target_frames=73,
+            target_ticks=122,
+        )
+        self.assertEqual((p_src, p_tgt, p_ticks), (65 - 37, 66 - 37, 37))
+
+        # Short target_ticks where seam_overlap_ticks <= 0 must raise ValueError (not return ticks=0).
+        with self.assertRaises(ValueError):
+            timing.audio_context_window(
+                56,
+                93,
+                22,
+                0,
+                cumulative_frames=56,
+                target_frames=56,
+                target_ticks=10,
+            )
+
+        # target_ticks < full must also raise ValueError.
+        with self.assertRaises(ValueError):
+            timing.audio_context_window(
+                56,
+                93,
+                22,
+                0,
+                cumulative_frames=56,
+                target_frames=None,
+                target_ticks=20,
+            )
+
+    def test_stitch_scene_latents_tracks_audio_from_first_non_none_audio_part(self):
+        # Leading video-only part followed by two phase-aligned audio+video continuations
+        _, v0, _ = _make_av_latent(56, seed=960)
+        parts, _ = _render_chain([(56, 0), (56, 22)], phase_aligned=True, seed_base=961)
+        v1, a1, _ = parts[0]
+        v2, a2, _ = parts[1]
+        sv, sa, stats = latents.stitch_scene_latents([(v0, None, 0), (v1, a1, 22), (v2, a2, 22)])
+        self.assertIsNotNone(sa)
+        # Audio covers parts[0] (56f) + parts[1] (34f new) = 90f => exactly 150 ticks, 0 crossfades
+        self.assertEqual(sa.shape[-1], timing.cumulative_ticks_for_frames(90))
+        self.assertEqual(stats["crossfaded_seams"], 0)
+        self.assertEqual(stats["exact_seams"], 1)
 
 
 if __name__ == "__main__":

@@ -353,12 +353,18 @@ def carried_local_sample(prev_entry, prev_end_sample, entry, first, sample_rate)
         return None
     audio_pin = entry.get("audio_pin") or {}
     target_start = int(audio_pin.get("start_tick") or 0)
-    if audio_pin.get("source_start_tick") is not None:
-        source_start = int(audio_pin["source_start_tick"])
+    source_ticks = ticks_for_frames(source_frames)
+    tail_start = audio_tail_start(source_frames, source_ticks, context)
+    expected_source_start = tail_start + target_start
+    raw_source_start = audio_pin.get("source_start_tick")
+    if raw_source_start is not None:
+        candidate = int(raw_source_start)
+        if 0 <= candidate <= source_ticks and abs(candidate - expected_source_start) <= 2:
+            source_start = candidate
+        else:
+            source_start = expected_source_start
     else:
-        source_ticks = ticks_for_frames(source_frames)
-        tail_start = audio_tail_start(source_frames, source_ticks, context)
-        source_start = tail_start + target_start
+        source_start = expected_source_start
     effective_end_sample = int(prev_end_sample)
     if prev_entry.get("stack") and prev_entry.get("base_offset_frames"):
         effective_end_sample += sample_at_frame(int(prev_entry["base_offset_frames"]), sample_rate)

@@ -305,7 +305,7 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
                                                        freenoise_window=fn_win), 0
     context = int(context_frames)
     eff_cum = cumulative_frames if cumulative_frames is not None else getattr(sequence, "cumulative_frames", 0)
-    eff_cum = int(eff_cum) if eff_cum else 0
+    eff_cum = max(0, int(eff_cum)) if eff_cum else 0
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
         noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation,
@@ -336,7 +336,8 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
             cumulative_frames=eff_cum or None, target_frames=frames, target_ticks=int(audio.shape[-1]),
         )
         plan.carried_audio_start = target_start
-        if eff_cum:
+        base_frames = int((sequence.base or {}).get("frames") or source_frames)
+        if eff_cum > 0 and source_frames == base_frames:
             plan.carried_audio_source_start = source_start
     else:
         plan.carried_audio_start = 0

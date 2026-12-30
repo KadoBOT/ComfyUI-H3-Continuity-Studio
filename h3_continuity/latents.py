@@ -595,7 +595,7 @@ def stitch_scene_latents(
     stitched_audio = None
     prev_frames = 0
     prev_audio_ticks = 0
-    cumulative_frames = 0
+    audio_cumulative_frames = 0
     crossfaded_seams = 0
     exact_seams = 0
     for position, (video, audio, context) in enumerate(parts):
@@ -609,6 +609,7 @@ def stitch_scene_latents(
         if audio is not None:
             if stitched_audio is None:
                 stitched_audio = audio[:1]
+                audio_cumulative_frames = cur_frames
             else:
                 stitched_audio, faded = stitch_audio_latents(
                     stitched_audio,
@@ -618,15 +619,15 @@ def stitch_scene_latents(
                     crossfade_ticks=crossfade_ticks,
                     tolerance=tolerance,
                     prev_clip_ticks=prev_audio_ticks,
-                    cumulative_frames=cumulative_frames,
+                    cumulative_frames=audio_cumulative_frames,
                     cur_frames=cur_frames,
                 )
                 if faded:
                     crossfaded_seams += 1
                 else:
                     exact_seams += 1
+                audio_cumulative_frames += max(0, cur_frames - context)
             prev_audio_ticks = int(audio.shape[-1])
-        cumulative_frames = cur_frames if position == 0 else cumulative_frames + max(0, cur_frames - context)
         prev_frames = cur_frames
     return torch.cat(videos, dim=2), stitched_audio, {
         "crossfaded_seams": crossfaded_seams,

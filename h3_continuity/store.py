@@ -178,22 +178,32 @@ def played_frames(entry):
 
 def scene_cumulative_frames(manifest, base_entry):
     """Total video frames of the contiguous same-scene chain ending at `base_entry`."""
-    if not base_entry:
+    if not base_entry or base_entry.get("has_latents") is False:
+        return 0
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    base_full_new = int(base_entry.get("frames") or 0) - base_ctx
+    if played_frames(base_entry) != base_full_new:
         return 0
     segments = (manifest or {}).get("segments") or []
     by_index = {entry.get("index"): entry for entry in segments if entry.get("index") is not None}
+    by_created = {entry["created"]: entry for entry in segments if entry.get("created")}
     chain = [base_entry]
     seen = {id(base_entry)}
     cur = base_entry
     while int(cur.get("context_frames") or 0) > 0:
         cur_idx = cur.get("index")
         prev = by_index.get(cur_idx - 1) if isinstance(cur_idx, int) else None
-        if prev is None or id(prev) in seen:
+        carried_from = cur.get("carried_from")
+        if carried_from and (prev is None or (prev.get("created") and prev["created"] != carried_from)):
+            matched = by_created.get(carried_from)
+            if matched is not None:
+                prev = matched
+        if prev is None or id(prev) in seen or prev.get("has_latents") is False:
             break
         lineage_break = bool(
-            cur.get("carried_from")
+            carried_from
             and prev.get("created")
-            and cur["carried_from"] != prev["created"]
+            and carried_from != prev["created"]
         )
         res_break = (
             cur.get("latent_width") is not None
