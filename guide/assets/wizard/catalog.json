@@ -1234,7 +1234,7 @@
             "auto",
             "error"
           ],
-          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (feature_guard, tail_noise_aug, seam_adapter, exact restoration) on multi-window clips (or passes through with a warning on multi-window cut-memory clips with no regions to restore); 'error' raises ValueError."
+          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (full-tensor x0 and visual-memory reference stabilization, feature_guard, tail_noise_aug, seam_adapter, exact restoration; attention_balance skipped) on multi-window clips; 'error' raises ValueError."
         },
         {
           "name": "seam_adapter_strength",
@@ -1286,7 +1286,7 @@
         "H3C_SaveSegment (segment)"
       ],
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
-      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, multi-window continuing clips run windowed protection (window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration), and multi-window cut-memory clips without carried/ending/spatial-mask regions pass through cleanly with a warning (preserving disk cache). Skip only if you intentionally disable continuity protection.",
+      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, and multi-window continuing, spatially masked, and cut-memory (strength > 0) clips run windowed protection (full-tensor x0 and visual-memory reference stabilization, window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration; attention_balance skipped). Skip only if you intentionally disable continuity protection.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
       "is_deprecated": false,
       "is_dev_only": false,
