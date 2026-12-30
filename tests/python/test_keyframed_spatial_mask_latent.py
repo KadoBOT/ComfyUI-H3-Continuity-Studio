@@ -614,6 +614,90 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
         self.assertEqual(graph["h3c_still_mask"]["class_type"], "ImageToMask")
         self.assertEqual(graph["1"]["inputs"]["mask"], ["h3c_still_mask", 0])
 
+    def test_project_spatial_mask_to_latent_caches_by_resolved_transform_and_bounds_memory(self):
+        from collections import OrderedDict
+        from h3_continuity import stacks
+
+        w, h = 64, 64  # 4x4 latent grid
+        run_frames = 124  # 17*7+5 = 124 frames (37 tokens on the (1,4,4,4,4) grid)
+        mask = Image.new("L", (w, h), 0)
+        for y in range(16, 32):
+            for x in range(8, 24):
+                mask.putpixel((x, y), 255)
+        desc = stills.import_mask(_png_bytes(mask))
+
+        def _uncached_reference(sm: dict) -> torch.Tensor:
+            tokens = timing.tokens_for_frames(run_frames)
+            h_lat, w_lat = h // 16, w // 16
+            grid = np.zeros((1, 1, tokens, h_lat, w_lat), dtype=np.float32)
+            run_frame = 0
+            for token_idx in range(tokens):
+                bucket_len = timing.FRAME_PER_TOKEN[token_idx % 5]
+                bucket_max = np.zeros((h_lat, w_lat), dtype=np.float32)
+                for offset in range(bucket_len):
+                    luma = stacks.evaluate_spatial_mask_luma(
+                        sm, w, h, frame=run_frame + offset, apply_feather=False, apply_dilation=True, _image_cache=None
+                    )
+                    arr = np.asarray(luma, dtype=np.uint8)
+                    pooled = arr.reshape(h_lat, 16, w_lat, 16).max(axis=(1, 3))
+                    np.maximum(bucket_max, (pooled > 0).astype(np.float32), out=bucket_max)
+                grid[0, 0, token_idx] = (bucket_max > 0.0).astype(np.float32)
+                run_frame += bucket_len
+            return torch.from_numpy(grid)
+
+        # 1. Held single keyframe across 121 frames: _dilate_mask_array runs once total
+        held_sm = {
+            "file": desc,
+            "feather_px": 6,
+            "dilation_px": 4,
+            "invert": False,
+            "keyframes": [{"frame": 60, "tx": 8, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0}],
+        }
+        expected_held = _uncached_reference(held_sm)
+        with mock.patch.object(stacks, "_dilate_mask_array", wraps=stacks._dilate_mask_array) as spy_dilate:
+            actual_held = latents.project_spatial_mask_to_latent(held_sm, w, h, run_frames, start_clip_frame=0)
+            self.assertEqual(spy_dilate.call_count, 1)
+        self.assertTrue(torch.equal(actual_held, expected_held))
+
+        # 2. Clamped keyframes at frames 40 and 44 across 121 frames -> 5 unique resolved transforms
+        clamped_sm = {
+            "file": desc,
+            "feather_px": 6,
+            "dilation_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 44, "tx": 24, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0},
+                {"frame": 40, "tx": 0, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0},
+            ],
+        }
+        expected_clamped = _uncached_reference(clamped_sm)
+        with mock.patch.object(stacks, "_dilate_mask_array", wraps=stacks._dilate_mask_array) as spy_dilate:
+            actual_clamped = latents.project_spatial_mask_to_latent(clamped_sm, w, h, run_frames, start_clip_frame=0)
+            self.assertEqual(spy_dilate.call_count, 5)
+        self.assertTrue(torch.equal(actual_clamped, expected_clamped))
+
+        # 3. 121 continuously animated frames: bounded LRU cache never exceeds EVALUATED_MASK_CACHE_MAX_ENTRIES
+        anim_sm = {
+            "file": desc,
+            "feather_px": 6,
+            "dilation_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 0, "tx": 0, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0},
+                {"frame": 120, "tx": 32, "ty": 8, "sx": 1.1, "sy": 1.0, "rot_deg": 10},
+            ],
+        }
+        expected_anim = _uncached_reference(anim_sm)
+        slice_cache: OrderedDict = OrderedDict()
+        actual_anim = latents.project_spatial_mask_to_latent(
+            anim_sm, w, h, run_frames, start_clip_frame=0, _slice_cache=slice_cache
+        )
+        self.assertTrue(torch.equal(actual_anim, expected_anim))
+        self.assertLessEqual(len(slice_cache), stacks.EVALUATED_MASK_CACHE_MAX_ENTRIES)
+        self.assertGreater(len(slice_cache), 0)
+        for cached_arr in slice_cache.values():
+            self.assertFalse(cached_arr.flags.writeable)
+
 
 if __name__ == "__main__":
     unittest.main()

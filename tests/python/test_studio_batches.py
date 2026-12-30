@@ -4534,6 +4534,363 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events_log, ["start:t1", "end:t1"])
             self.assertNotIn("seq_same_create", self.runner._draft_tasks)
 
+    async def test_cancel_batch_defers_when_prompt_in_history_commits_mutations_and_builds_draft_video(self):
+        pid = "proj_cancel_history"
+        seq = "seq_cancel_history"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "randomize"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 22, "seed_mode": "fixed"},
+            ],
+        }
+        project_store.save_current(pid, title="Cancel History", sequence=seq, timeline=tl)
+        body = _make_batch_body(
+            sequence=seq,
+            project_id=pid,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+
+        orig_update = studio_batches.update_batch
+        update_calls = 0
+
+        def fail_second_update(batch_id, updates, *, prune_terminal=False):
+            nonlocal update_calls
+            update_calls += 1
+            if update_calls == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        prompt_row0 = self.server.prompt_queue.put_calls[-1]
+        pid0 = prompt_row0[1]
+        rendered_seed0 = json.loads(prompt_row0[2]["1"]["inputs"]["timeline"])["boxes"][0]["seed"]
+        self.assertNotEqual(rendered_seed0, 11)
+        self.assertIn((batch["id"], 0, pid0), self.runner._uncommitted_step_mutations)
+
+        # Prompt finishes and enters history before cancel_batch runs.
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0, status_str="success", completed=True)
+
+        build_calls = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        captured_updates = []
+
+        def record_update(batch_id, updates, *, prune_terminal=False):
+            captured_updates.append((batch_id, copy.deepcopy(updates), prune_terminal))
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        with (
+            mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build),
+            mock.patch.object(studio_batches, "update_batch", side_effect=record_update),
+        ):
+            deferred = await self.runner.cancel_batch(batch["id"])
+            self.assertNotEqual(deferred["state"], "cancelled")
+            self.assertTrue(deferred["cancel_requested"])
+            self.assertFalse(deferred["pause_requested"])
+            self.assertEqual(deferred["current_prompt_id"], pid0)
+            self.assertIn((batch["id"], 0, pid0), self.runner._uncommitted_step_mutations)
+
+            # Next tick reconciles history completion, commits stashed mutations, builds draft video, and cancels.
+            self.assertTrue(await self.runner.tick())
+            if self.runner._draft_tasks:
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
+
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "cancelled")
+        self.assertEqual(final["completed_steps"], 1)
+        self.assertEqual(final["current_index"], 1)
+        self.assertIsNone(final["current_prompt_id"])
+        self.assertFalse(final["cancel_requested"])
+        self.assertEqual(final["steps"][0]["state"], "succeeded")
+        self.assertEqual(final["graph_json"], "{}")
+        cancel_update_payloads = [u for _, u, _ in captured_updates if u.get("state") == "cancelled"]
+        self.assertEqual(len(cancel_update_payloads), 1)
+        self.assertEqual(
+            json.loads(cancel_update_payloads[0]["base_timeline_json"])["boxes"][0]["seed"],
+            rendered_seed0,
+        )
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][0]["seed"], rendered_seed0)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
+
+        step_completed_events = [
+            data
+            for event, data, _ in self.server.events
+            if event == "h3c-batch-updated"
+            and data.get("batch_id") == batch["id"]
+            and data.get("step_completed") is True
+        ]
+        self.assertEqual(len(step_completed_events), 1)
+        self.assertEqual(step_completed_events[0]["state"], "cancelled")
+        self.assertEqual(step_completed_events[0]["completed_steps"], 1)
+
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(build_calls[0]["name"], seq)
+        self.assertEqual(build_calls[0]["quality"], "draft")
+        self.assertEqual(json.loads(build_calls[0]["timeline"])["boxes"][0]["seed"], rendered_seed0)
+
+    async def test_cancel_batch_defers_when_pending_delete_fails_and_retries_until_missing(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        # 1) When delete_queue_item fails, cancel_batch defers and _tick_running retries until removed.
+        batch, _ = await self.runner.create_batch(
+            _make_batch_body(sequence="seq_cancel_pending_retry", timeline_doc=tl, steps=steps)
+        )
+        pid0 = batch["current_prompt_id"]
+        self.assertEqual([r[1] for r in self.server.prompt_queue.queue], [pid0])
+
+        orig_delete = self.server.prompt_queue.delete_queue_item
+        delete_attempts = 0
+
+        def flaky_delete(predicate):
+            nonlocal delete_attempts
+            delete_attempts += 1
+            if delete_attempts <= 2:
+                return False
+            return orig_delete(predicate)
+
+        with mock.patch.object(self.server.prompt_queue, "delete_queue_item", side_effect=flaky_delete):
+            deferred = await self.runner.cancel_batch(batch["id"])
+            self.assertEqual(deferred["state"], "running")
+            self.assertTrue(deferred["cancel_requested"])
+            self.assertFalse(deferred["pause_requested"])
+            self.assertEqual(deferred["current_prompt_id"], pid0)
+            self.assertEqual([r[1] for r in self.server.prompt_queue.queue], [pid0])
+
+            # Tick 1: delete_queue_item still fails -> remains tracked with cancel_requested=True.
+            self.assertFalse(await self.runner.tick())
+            still_pending = studio_batches.get_batch(batch["id"])
+            self.assertEqual(still_pending["state"], "running")
+            self.assertTrue(still_pending["cancel_requested"])
+            self.assertEqual(still_pending["current_prompt_id"], pid0)
+            self.assertEqual([r[1] for r in self.server.prompt_queue.queue], [pid0])
+
+            # Tick 2: delete_queue_item succeeds (after_state == "missing") -> transitions to cancelled.
+            self.assertTrue(await self.runner.tick())
+
+        self.assertEqual(delete_attempts, 3)
+        self.assertEqual(self.server.prompt_queue.queue, [])
+        cancelled = studio_batches.get_batch(batch["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertIsNone(cancelled["current_prompt_id"])
+        self.assertFalse(cancelled["cancel_requested"])
+        self.assertEqual(cancelled["steps"][0]["state"], "cancelled")
+
+        # 2) When delete_queue_item succeeds immediately (after_state == "missing"), cancel_batch transitions immediately.
+        batch_imm, _ = await self.runner.create_batch(
+            _make_batch_body(sequence="seq_cancel_pending_immediate", timeline_doc=tl, steps=steps)
+        )
+        pid_imm = batch_imm["current_prompt_id"]
+        immediate = await self.runner.cancel_batch(batch_imm["id"])
+        self.assertEqual(immediate["state"], "cancelled")
+        self.assertIsNone(immediate["current_prompt_id"])
+        self.assertFalse(immediate["cancel_requested"])
+        self.assertIn(pid_imm, self.server.prompt_queue.deleted_ids)
+        self.assertEqual(self.server.prompt_queue.queue, [])
+
+    async def test_cancel_batch_on_history_execution_error_cancels_and_preserves_step_diagnostics(self):
+        seq = "seq_cancel_history_error"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        batch, _ = await self.runner.create_batch(_make_batch_body(sequence=seq, timeline_doc=tl, steps=steps))
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0, status_str="success", completed=True)
+        self.assertTrue(await self.runner.tick())
+
+        running = studio_batches.get_batch(batch["id"])
+        pid1 = running["current_prompt_id"]
+        self.assertEqual(running["completed_steps"], 1)
+        self.assertEqual(running["current_index"], 1)
+
+        # Step 1 errors into history before cancel_batch is invoked.
+        self.server.prompt_queue.start_prompt(pid1)
+        self.server.prompt_queue.complete_prompt(
+            pid1,
+            status_str="error",
+            completed=False,
+            messages=[
+                [
+                    "execution_error",
+                    {
+                        "node_id": "1",
+                        "node_type": "H3C_Timeline",
+                        "exception_type": "RuntimeError",
+                        "exception_message": "CUDA OOM on step 2",
+                    },
+                ]
+            ],
+        )
+
+        build_calls = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            deferred = await self.runner.cancel_batch(batch["id"])
+            self.assertEqual(deferred["state"], "running")
+            self.assertTrue(deferred["cancel_requested"])
+            self.assertFalse(deferred["pause_requested"])
+            self.assertEqual(deferred["current_prompt_id"], pid1)
+
+            self.assertTrue(await self.runner.tick())
+            if self.runner._draft_tasks:
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
+
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "cancelled")
+        self.assertIsNone(final["current_prompt_id"])
+        self.assertFalse(final["pause_requested"])
+        self.assertFalse(final["cancel_requested"])
+        self.assertEqual(final["pause_reason"], "")
+        self.assertEqual(final["error"], {"code": "cancelled", "message": "Batch cancelled.", "step_index": 1})
+        self.assertEqual(final["graph_json"], "{}")
+        self.assertEqual(final["steps"][1]["state"], "failed")
+        self.assertEqual(final["steps"][1]["error"]["code"], "execution_error")
+        self.assertIn("CUDA OOM on step 2", final["steps"][1]["error"]["message"])
+
+        cancel_events = [
+            data
+            for event, data, _ in self.server.events
+            if event == "h3c-batch-updated"
+            and data.get("batch_id") == batch["id"]
+            and data.get("state") == "cancelled"
+        ]
+        self.assertEqual(len(cancel_events), 1)
+        self.assertFalse(cancel_events[0]["step_completed"])
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(build_calls[0]["name"], seq)
+
+        # Sequence is no longer locked in ACTIVE_STATES (no 409 sequence_batch_active).
+        next_batch, created = await self.runner.create_batch(
+            _make_batch_body(sequence=seq, timeline_doc=tl, steps=steps[:1])
+        )
+        self.assertTrue(created)
+        self.assertEqual(next_batch["state"], "running")
+
+    async def test_cancel_batch_on_unrecognized_history_entry_cancels_without_livelock(self):
+        seq = "seq_cancel_unrecognized_history"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        batch, _ = await self.runner.create_batch(_make_batch_body(sequence=seq, timeline_doc=tl, steps=steps))
+        pid0 = batch["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0, status_str="success", completed=True)
+        self.assertTrue(await self.runner.tick())
+
+        running = studio_batches.get_batch(batch["id"])
+        pid1 = running["current_prompt_id"]
+        self.assertEqual(running["completed_steps"], 1)
+
+        # Enqueue a second batch to ensure cancelling the first unblocks the global FIFO runner.
+        queued_batch, _ = await self.runner.create_batch(
+            _make_batch_body(sequence="seq_cancel_unrecognized_followup", timeline_doc=tl, steps=steps[:1])
+        )
+        self.assertEqual(queued_batch["state"], "queued")
+
+        # Move pid1 into history with an unrecognized status (status=None).
+        row1 = self.server.prompt_queue.start_prompt(pid1)
+        with self.server.prompt_queue.mutex:
+            self.server.prompt_queue.currently_running.pop(pid1, None)
+            self.server.prompt_queue.history[pid1] = {"prompt": row1, "outputs": {}, "status": None}
+
+        build_calls = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            deferred = await self.runner.cancel_batch(batch["id"])
+            self.assertEqual(deferred["state"], "running")
+            self.assertTrue(deferred["cancel_requested"])
+            self.assertEqual(deferred["current_prompt_id"], pid1)
+
+            self.assertTrue(await self.runner.tick())
+            if self.runner._draft_tasks:
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
+
+        final = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(final["state"], "cancelled")
+        self.assertIsNone(final["current_prompt_id"])
+        self.assertFalse(final["pause_requested"])
+        self.assertFalse(final["cancel_requested"])
+        self.assertEqual(final["pause_reason"], "")
+        self.assertEqual(final["error"], {"code": "cancelled", "message": "Batch cancelled.", "step_index": 1})
+        self.assertEqual(final["graph_json"], "{}")
+        self.assertEqual(final["steps"][1]["state"], "cancelled")
+
+        cancel_events = [
+            data
+            for event, data, _ in self.server.events
+            if event == "h3c-batch-updated"
+            and data.get("batch_id") == batch["id"]
+            and data.get("state") == "cancelled"
+        ]
+        self.assertEqual(len(cancel_events), 1)
+        self.assertFalse(cancel_events[0]["step_completed"])
+        self.assertEqual(len(build_calls), 1)
+        self.assertEqual(build_calls[0]["name"], seq)
+
+        # Global FIFO runner is no longer starved and advances the queued follow-up batch.
+        self.assertTrue(await self.runner.tick())
+        advanced = studio_batches.get_batch(queued_batch["id"])
+        self.assertEqual(advanced["state"], "running")
+        self.assertIsNotNone(advanced["current_prompt_id"])
+
 
 if __name__ == "__main__":
     unittest.main()
