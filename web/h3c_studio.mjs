@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=41e40abb78f6';
+import {LibraryManager} from './h3c_library_manager.mjs?v=b721a98cd093';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -2243,7 +2243,11 @@ export class Studio {
     });
     this.autosaveRow = el('label', 'h3cx-autosave-row');
     this.autosaveRow.append(this.autosaveInput, el('span', null, 'Autosave'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Lightweight JSON project export (zero media duplication), duplicate, and instant checkpoints.');
+    this.archiveIncludeTakesInput = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
+    this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
+    this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
+    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
@@ -2258,7 +2262,7 @@ export class Studio {
     this.pages.project.append(
       section('Shared prompt', el('p', 'h3cx-note', 'Applies to every clip.'), this.projectPrompt),
       section(null, this.projectChain),
-      section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
+      section('Project & Checkpoints', this.autosaveRow, this.archiveIncludeTakesRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
       section(null, this.projectStill),
       section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
@@ -3660,6 +3664,17 @@ export class Studio {
           }
         },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
+        exportArchive: async (proj, opts = {}) => {
+          const host = this.host;
+          if (!host?.projectStore) throw new Error('Project store unavailable.');
+          if (proj?.id && proj.id === host.projectStore.projectId) {
+            await host.saved?.flush?.();
+          }
+          const {url, filename} = await host.projectStore.exportArchive(proj.id, opts);
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
+          document.body.append(link); link.click(); link.remove();
+          return {filename};
+        },
         clientId: () => this.host?.projectStore?.clientId ?? null,
         onCurrentRenamed: async (title, updatedProject) => {
           const host = this.host;
@@ -3957,6 +3972,42 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not duplicate project. Try again.'); }
       });
     });
+    const exportArchiveBtn = button('Export archive', 'Download a self-contained .h3c-archive.zip backup with rendered takes, audio, stills, and scene maps', () => {
+      return runAsyncAction({button: exportArchiveBtn, busyLabel: 'Exporting…'}, async () => {
+        try {
+          await host.saved.flush();
+          const includeArchivedTakes = Boolean(this.archiveIncludeTakesInput?.checked);
+          const {url, filename} = await host.projectStore.exportArchive(undefined, {includeArchivedTakes});
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
+          document.body.append(link); link.click(); link.remove();
+          this.projectActionNote.textContent = includeArchivedTakes
+            ? `Exporting project archive (${filename}) with archived takes…`
+            : `Exporting project archive (${filename})…`;
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
+      });
+    });
+    const importArchiveBtn = button('Import archive', 'Restore a self-contained .h3c-archive.zip backup as a new project', () => {
+      if (projectLock.busy) return;
+      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.zip,.h3c-archive.zip,application/zip'});
+      picker.onchange = () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        return runAsyncAction({button: importArchiveBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
+          try {
+            const res = await host.projectStore.importArchive(file);
+            if (res?.project) {
+              host.applyLoadedProject(res.project);
+              const seqCount = res?.summary?.sequence_files ?? 0;
+              const assetCount = res?.summary?.assets ?? 0;
+              this.projectActionNote.textContent = `Restored “${res.project.title}” (${res.project.sequence}; ${seqCount} sequence file(s), ${assetCount} asset(s)).`;
+              this.refreshProjectTrigger();
+              await this.refreshCheckpoints();
+            }
+          } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import project archive. Try again.'); }
+        });
+      };
+      picker.click();
+    });
     const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
       return runAsyncAction({button: exportBtn, busyLabel: 'Exporting…'}, async () => {
         try {
@@ -4034,9 +4085,9 @@ export class Studio {
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
     });
-    this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
+    this._projectMutationButtons = [saveCp, dupBtn, importArchiveBtn, importBtn, deleteStoryBtn];
     this._syncProjectMutationButtons();
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
+    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportArchiveBtn, importArchiveBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
 
