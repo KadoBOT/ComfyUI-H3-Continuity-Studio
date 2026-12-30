@@ -1015,9 +1015,14 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
             real_lstat = os.lstat
 
             def fake_lstat(p):
+                real_st = real_lstat(p)
                 if Path(p) == nested_dir:
-                    return SimpleNamespace(st_file_attributes=0x400)
-                return real_lstat(p)
+                    return SimpleNamespace(
+                        st_mode=real_st.st_mode,
+                        st_file_attributes=0x400,
+                        st_reparse_tag=0,
+                    )
+                return real_st
 
             with mock.patch("os.lstat", side_effect=fake_lstat):
                 with self.assertRaisesRegex(ValueError, "symlink or junction"):
@@ -1025,6 +1030,7 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
 
     def test_sha256_file_caching_semantics_and_strict_hex_regex(self):
         import hashlib
+        from types import SimpleNamespace
         from unittest import mock
         from h3_continuity import weights_manifest
 
@@ -1051,6 +1057,49 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
                 self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
                 self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
                 self.assertEqual(spy.call_count, 3)
+
+            # Simulate Windows Python 3.12+ where os.fstat().st_ctime_ns differs from os.stat().st_ctime_ns:
+            # both file_sha256 and _load_manifest_cached must still hit their caches on the second call.
+            weights_manifest.clear_caches()
+            real_fstat = os.fstat
+
+            def windows_like_fstat(fd):
+                fst = real_fstat(fd)
+                return SimpleNamespace(
+                    st_mtime_ns=fst.st_mtime_ns,
+                    st_ctime_ns=fst.st_ctime_ns - 5_000_000_000,
+                    st_size=fst.st_size,
+                    st_ino=fst.st_ino,
+                )
+
+            manifest_fp = Path(tmp) / "manifest.json"
+            manifest_fp.write_text(json.dumps({"manifest_version": 1, "artifacts": {}}), encoding="utf-8")
+            with mock.patch("os.fstat", side_effect=windows_like_fstat):
+                with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_win:
+                    self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                    self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                    self.assertEqual(spy_win.call_count, 1)
+
+                with mock.patch.object(weights_manifest.json, "loads", wraps=json.loads) as spy_json:
+                    self.assertEqual(weights_manifest.load_weights_manifest(manifest_fp)["manifest_version"], 1)
+                    self.assertEqual(weights_manifest.load_weights_manifest(manifest_fp)["manifest_version"], 1)
+                    self.assertEqual(spy_json.call_count, 1)
+
+            # TOCTOU guard: if fstat reports a different inode/size than post-read stat, skip caching
+            weights_manifest.clear_caches()
+
+            def raced_fstat(fd):
+                fst = real_fstat(fd)
+                return SimpleNamespace(
+                    st_mtime_ns=fst.st_mtime_ns,
+                    st_ctime_ns=fst.st_ctime_ns,
+                    st_size=fst.st_size + 1,
+                    st_ino=fst.st_ino,
+                )
+
+            with mock.patch("os.fstat", side_effect=raced_fstat):
+                self.assertEqual(weights_manifest.file_sha256(fp), expected)
+                self.assertEqual(len(weights_manifest._SHA256_CACHE), 0)
 
     def test_pure_stdlib_ast_import_guardrail(self):
         import ast

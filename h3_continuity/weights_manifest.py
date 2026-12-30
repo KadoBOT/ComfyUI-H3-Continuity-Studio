@@ -306,26 +306,50 @@ def clear_caches() -> None:
         _MANIFEST_CACHE.clear()
 
 
+def _stat_matches_open_file(
+    before_key: tuple[str, int, int, int, int],
+    after_key: tuple[str, int, int, int, int],
+    fst: os.stat_result,
+    st_after: os.stat_result,
+) -> bool:
+    """Confirm the open file descriptor still matches ``st_after`` without relying on ``fstat().st_ctime_ns``.
+
+    On Windows (Python 3.12+), ``os.stat()`` and ``os.fstat()`` can disagree on ``st_ctime_ns``
+    (ChangeTime vs CreationTime), so cache keys are built consistently from ``os.stat()`` while
+    ``os.fstat()``'s ``st_size``/``st_mtime_ns``/``st_ino`` guard against TOCTOU replacement.
+    """
+    if fst.st_size != st_after.st_size or fst.st_mtime_ns != st_after.st_mtime_ns:
+        return False
+    if fst.st_ino and st_after.st_ino:
+        return fst.st_ino == st_after.st_ino
+    return before_key == after_key
+
+
 def file_sha256(path: str | os.PathLike[str]) -> str:
     """Compute and cache the SHA-256 hex digest for ``path`` keyed by a 5-tuple stat signature."""
     src = Path(path)
     realpath = os.path.realpath(src)
-    st = src.stat()
+    st = os.stat(realpath)
     cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _SHA256_CACHE_LOCK:
         cached = _SHA256_CACHE.get(cache_key)
         if cached is not None:
             _SHA256_CACHE.move_to_end(cache_key)
             return cached
-    with src.open("rb") as handle:
+    with open(realpath, "rb") as handle:
         fst = os.fstat(handle.fileno())
-        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
         result = _sha256_stream(handle)
-    with _SHA256_CACHE_LOCK:
-        _SHA256_CACHE[insert_key] = result
-        _SHA256_CACHE.move_to_end(insert_key)
-        while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
-            _SHA256_CACHE.popitem(last=False)
+    try:
+        st_after = os.stat(realpath)
+    except OSError:
+        return result
+    insert_key = (realpath, st_after.st_mtime_ns, st_after.st_ctime_ns, st_after.st_size, st_after.st_ino)
+    if _stat_matches_open_file(cache_key, insert_key, fst, st_after):
+        with _SHA256_CACHE_LOCK:
+            _SHA256_CACHE[insert_key] = result
+            _SHA256_CACHE.move_to_end(insert_key)
+            while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
+                _SHA256_CACHE.popitem(last=False)
     return result
 
 
@@ -352,24 +376,29 @@ def _load_manifest_cached(manifest_path: Path) -> dict[str, Any]:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"H3 weights manifest not found at {manifest_path}")
     realpath = os.path.realpath(manifest_path)
-    st = manifest_path.stat()
+    st = os.stat(realpath)
     cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _MANIFEST_CACHE_LOCK:
         cached = _MANIFEST_CACHE.get(cache_key)
         if cached is not None:
             _MANIFEST_CACHE.move_to_end(cache_key)
             return cached
-    with manifest_path.open("r", encoding="utf-8") as handle:
+    with open(realpath, "r", encoding="utf-8") as handle:
         fst = os.fstat(handle.fileno())
-        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
         parsed = json.loads(handle.read())
     if not isinstance(parsed, dict):
         raise ValueError(f"H3 weights manifest at {manifest_path} must be a JSON object")
-    with _MANIFEST_CACHE_LOCK:
-        _MANIFEST_CACHE[insert_key] = parsed
-        _MANIFEST_CACHE.move_to_end(insert_key)
-        while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
-            _MANIFEST_CACHE.popitem(last=False)
+    try:
+        st_after = os.stat(realpath)
+    except OSError:
+        return parsed
+    insert_key = (realpath, st_after.st_mtime_ns, st_after.st_ctime_ns, st_after.st_size, st_after.st_ino)
+    if _stat_matches_open_file(cache_key, insert_key, fst, st_after):
+        with _MANIFEST_CACHE_LOCK:
+            _MANIFEST_CACHE[insert_key] = parsed
+            _MANIFEST_CACHE.move_to_end(insert_key)
+            while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
+                _MANIFEST_CACHE.popitem(last=False)
     return parsed
 
 
