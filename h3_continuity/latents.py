@@ -281,6 +281,7 @@ def project_spatial_mask_to_latent(
     run_frames: int,
     *,
     start_clip_frame: int = 0,
+    _slice_cache: dict | None = None,
 ) -> torch.Tensor:
     """Project a static or keyframed `spatial_mask` to the H3 video latent grid `[1, 1, T, H//16, W//16]`.
 
@@ -288,6 +289,8 @@ def project_spatial_mask_to_latent(
     temporal token bucket (`FRAME_PER_TOKEN = (1, 4, 4, 4, 4)`), with optional `dilation_px`
     applied before downsampling and NO Gaussian feathering. Strictly binarizes output to `0.0` or `1.0`.
     """
+    from collections import OrderedDict
+
     import numpy as np
     from . import stacks
     from .timing import FRAME_PER_TOKEN
@@ -297,7 +300,27 @@ def project_spatial_mask_to_latent(
     tokens = tokens_for_frames(run_frames)
     h_lat, w_lat = height // 16, width // 16
 
-    def _frame_to_latent_slice(frame_num: float | None, cache: dict) -> np.ndarray:
+    keyframes = spatial_mask.get("keyframes")
+    ordered_keyframes = sorted(keyframes, key=lambda kf: kf["frame"]) if keyframes else None
+    image_cache: dict = {}
+    slice_cache = _slice_cache if isinstance(_slice_cache, OrderedDict) else OrderedDict()
+
+    def _frame_to_latent_slice(frame_num: float | None) -> np.ndarray:
+        resolved_params = stacks._resolve_spatial_mask_key(
+            spatial_mask,
+            width,
+            height,
+            frame=frame_num,
+            apply_feather=False,
+            apply_dilation=True,
+            ordered_keyframes=ordered_keyframes,
+            image_cache=image_cache,
+        )
+        eval_key = resolved_params[2]
+        cached_slice = stacks._lru_get(slice_cache, eval_key)
+        if cached_slice is not None:
+            return cached_slice
+
         luma = stacks.evaluate_spatial_mask_luma(
             spatial_mask,
             width,
@@ -305,15 +328,20 @@ def project_spatial_mask_to_latent(
             frame=frame_num,
             apply_feather=False,
             apply_dilation=True,
-            _image_cache=cache,
+            _image_cache=image_cache,
+            _ordered_keyframes=ordered_keyframes,
+            _resolved_params=resolved_params,
+            _copy_cached=False,
         )
         arr = np.asarray(luma, dtype=np.uint8)
         pooled = arr.reshape(h_lat, 16, w_lat, 16).max(axis=(1, 3))
-        return (pooled > 0).astype(np.float32)
+        slice_bin = (pooled > 0).astype(np.float32)
+        slice_bin.setflags(write=False)
+        stacks._lru_put(slice_cache, eval_key, slice_bin)
+        return slice_bin
 
-    image_cache: dict = {}
-    if not spatial_mask.get("keyframes"):
-        single = _frame_to_latent_slice(None, image_cache)
+    if not keyframes:
+        single = _frame_to_latent_slice(None)
         grid = np.broadcast_to(single[None, None, None, :, :], (1, 1, tokens, h_lat, w_lat)).copy()
         return torch.from_numpy(grid)
 
@@ -324,7 +352,7 @@ def project_spatial_mask_to_latent(
         bucket_max = np.zeros((h_lat, w_lat), dtype=np.float32)
         for offset in range(bucket_len):
             clip_frame = start_clip_frame + run_frame + offset
-            slice_bin = _frame_to_latent_slice(clip_frame, image_cache)
+            slice_bin = _frame_to_latent_slice(clip_frame)
             np.maximum(bucket_max, slice_bin, out=bucket_max)
         grid[0, 0, token_idx] = (bucket_max > 0.0).astype(np.float32)
         run_frame += bucket_len

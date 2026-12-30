@@ -428,9 +428,15 @@ def _load_h3c_bundles(
         needed_parents: set[str] = set()
         loaded_created: set[str] = set()
 
-        for bdir, st_path, proj, rec in primary_entries:
+        capped_primary_entries: list[tuple[Path, Path, dict[str, Any], dict[str, Any]]] = []
+        for primary_idx, (bdir, st_path, proj, rec) in enumerate(primary_entries):
             if per_seq_limit is not None and primary_loaded >= per_seq_limit:
+                capped_primary_entries = primary_entries[primary_idx:]
                 break
+
+            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
+            if created and created in loaded_created:
+                continue
 
             with safe_open(str(st_path), framework="pt", device="cpu") as f:
                 if "video" not in f.keys():
@@ -444,7 +450,6 @@ def _load_h3c_bundles(
             ctx_frames = int(rec.get("context_frames") or 0)
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
             carried_from = (
                 _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
             )
@@ -511,42 +516,43 @@ def _load_h3c_bundles(
             if ctx_frames > 0 and carried_from and carried_from != created:
                 needed_parents.add(carried_from)
 
-        for bdir, st_path, _proj, rec in parent_entries:
-            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
-            if not created or created not in needed_parents or created in loaded_created:
-                continue
-
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
+        if needed_parents:
+            for bdir, st_path, _proj, rec in (*parent_entries, *capped_primary_entries):
+                created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
+                if not created or created not in needed_parents or created in loaded_created:
                     continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
 
-            _v_crop, _t_tok, _lh, _lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
-            )
-            ctx_frames = int(rec.get("context_frames") or 0)
-            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
-            sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            carried_from = (
-                _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
-            )
-            rating = int(rec.get("rating") or 0)
+                with safe_open(str(st_path), framework="pt", device="cpu") as f:
+                    if "video" not in f.keys():
+                        continue
+                    v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
 
-            loaded_created.add(created)
-            num_lineage_parents += 1
-            seq_samples.append(
-                {
-                    "sample_id": sample_id,
-                    "sample_role": "lineage_parent",
-                    "index": idx_val,
-                    "context_frames": ctx_frames,
-                    "created": created,
-                    "carried_from": carried_from,
-                    "rating": rating,
-                    "crop_box": (y0, x0, ch, cw),
-                    "video_full": v,
-                }
-            )
+                _v_crop, _t_tok, _lh, _lw, y0, x0, ch, cw = _crop_video_latent(
+                    v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+                )
+                ctx_frames = int(rec.get("context_frames") or 0)
+                idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+                sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
+                carried_from = (
+                    _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
+                )
+                rating = int(rec.get("rating") or 0)
+
+                loaded_created.add(created)
+                num_lineage_parents += 1
+                seq_samples.append(
+                    {
+                        "sample_id": sample_id,
+                        "sample_role": "lineage_parent",
+                        "index": idx_val,
+                        "context_frames": ctx_frames,
+                        "created": created,
+                        "carried_from": carried_from,
+                        "rating": rating,
+                        "crop_box": (y0, x0, ch, cw),
+                        "video_full": v,
+                    }
+                )
 
     loaded_sequences = sorted(
         seq

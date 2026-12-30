@@ -241,41 +241,56 @@ export function resolveAudioCut(
   const prevHandle = Math.max(0, Math.round((Number(prevTailHandleFrames) || 0) * sr / rate));
   const currHandle = Math.max(0, Math.round((Number(currHeadHandleFrames) || 0) * sr / rate));
 
+  if (prevVis <= 0 || currVis <= 0) {
+    return {
+      shiftSamples: 0,
+      fadeSamples: 0,
+      fadeLeftSamples: 0,
+      fadeRightSamples: 0,
+      usedHandleSamples: 0,
+      shiftSec: 0,
+      fadeSec: 0,
+      fadeLeftSec: 0,
+      fadeRightSec: 0,
+      usedHandleSec: 0,
+    };
+  }
+
   const rawShift = Math.round((Number(offsetFrames) || 0) * sr / rate);
   let shift = 0;
   let usedHandle = 0;
   if (rawShift < 0) {
-    const maxEarlier = prevVis > 0 ? Math.max(0, prevVis - 1) : 0;
-    shift = -Math.min(-rawShift, maxEarlier);
-    usedHandle = Math.min(-shift, currHandle);
+    const maxEarlier = Math.min(Math.max(0, prevVis - 1), currHandle);
+    const amt = Math.min(-rawShift, maxEarlier);
+    shift = amt > 0 ? -amt : 0;
+    usedHandle = amt;
   } else if (rawShift > 0) {
-    const maxLater = currVis > 0 ? Math.max(0, currVis - 1) : 0;
+    const maxLater = Math.min(Math.max(0, currVis - 1), prevHandle);
     shift = Math.min(rawShift, maxLater);
-    usedHandle = Math.min(shift, prevHandle);
+    usedHandle = shift;
   }
 
   const wantFade = Math.max(0, Math.round((Number(crossfadeFrames) || 0) * sr / rate));
   const leftSpan = Math.max(0, prevVis + shift);
   const rightSpan = Math.max(0, currVis - shift);
-  const availA = prevVis + prevHandle;
-  const availB = currVis + currHandle;
-  const maxFade = Math.min(leftSpan + rightSpan, availA, availB);
-  let fadeSamples = Math.min(wantFade, maxFade);
+  const maxLeft = Math.min(leftSpan, Math.max(0, currHandle + shift));
+  const maxRight = Math.min(rightSpan, Math.max(0, prevHandle - shift));
+  let fadeSamples = Math.min(wantFade, maxLeft + maxRight);
   let fadeLeft = 0;
   let fadeRight = 0;
   if (fadeSamples > 0) {
     const halfL = Math.floor(fadeSamples / 2);
     const halfR = fadeSamples - halfL;
-    fadeLeft = Math.min(halfL, leftSpan);
-    fadeRight = Math.min(halfR, rightSpan);
+    fadeLeft = Math.min(halfL, maxLeft);
+    fadeRight = Math.min(halfR, maxRight);
     let rem = fadeSamples - (fadeLeft + fadeRight);
-    if (rem > 0 && fadeLeft < leftSpan) {
-      const add = Math.min(rem, leftSpan - fadeLeft);
+    if (rem > 0 && fadeLeft < maxLeft) {
+      const add = Math.min(rem, maxLeft - fadeLeft);
       fadeLeft += add;
       rem -= add;
     }
-    if (rem > 0 && fadeRight < rightSpan) {
-      const add = Math.min(rem, rightSpan - fadeRight);
+    if (rem > 0 && fadeRight < maxRight) {
+      const add = Math.min(rem, maxRight - fadeRight);
       fadeRight += add;
     }
     fadeSamples = fadeLeft + fadeRight;
@@ -1177,27 +1192,34 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       candidates.push({i, prevSeg, currSeg, tr, resolved, cutPos});
     }
     for (const cand of candidates) {
-      const {i, prevSeg, currSeg, tr, resolved, cutPos} = cand;
+      const {i, resolved, cutPos} = cand;
       const leftCap = Math.max(0, cutPos - cuts[i - 1]);
       const rightCap = Math.max(0, cuts[i + 1] - cutPos);
-      const actualFade = Math.min(resolved.fadeSamples, leftCap + rightCap);
-      let fadeL = 0;
-      let fadeR = 0;
-      if (actualFade >= 2) {
-        const halfL = Math.floor(actualFade / 2);
-        const halfR = actualFade - halfL;
-        fadeL = Math.min(halfL, leftCap);
-        fadeR = Math.min(halfR, rightCap);
-        let rem = actualFade - (fadeL + fadeR);
-        if (rem > 0 && fadeL < leftCap) {
-          const add = Math.min(rem, leftCap - fadeL);
-          fadeL += add;
-          rem -= add;
-        }
-        if (rem > 0 && fadeR < rightCap) {
-          const add = Math.min(rem, rightCap - fadeR);
-          fadeR += add;
-        }
+      cand.fadeL = Math.min(resolved.fadeLeftSamples, leftCap);
+      cand.fadeR = Math.min(resolved.fadeRightSamples, rightCap);
+    }
+    // Keep adjacent cut crossfade windows disjoint (`fadeEnd[k] <= fadeStart[k + 1]`).
+    for (let k = 0; k < candidates.length - 1; k += 1) {
+      const leftCand = candidates[k];
+      const rightCand = candidates[k + 1];
+      if (rightCand.i !== leftCand.i + 1) continue;
+      const spanMid = Math.max(0, rightCand.cutPos - leftCand.cutPos);
+      const r = leftCand.fadeR;
+      const l = rightCand.fadeL;
+      if (r > 0 && l > 0 && r + l > spanMid) {
+        const newR = Math.floor((spanMid * r) / (r + l));
+        const newL = Math.min(l, spanMid - newR);
+        leftCand.fadeR = newR;
+        rightCand.fadeL = newL;
+      }
+    }
+    for (const cand of candidates) {
+      const {i, prevSeg, currSeg, tr, resolved, cutPos} = cand;
+      let fadeL = cand.fadeL;
+      let fadeR = cand.fadeR;
+      if (fadeL + fadeR < 2) {
+        fadeL = 0;
+        fadeR = 0;
       }
       const shiftSamples = cutPos - origStarts[i];
       const fadeSamples = fadeL + fadeR;
