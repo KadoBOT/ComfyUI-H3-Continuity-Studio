@@ -18,7 +18,7 @@ import av
 import numpy as np
 import torch
 
-from . import audio_halo, media, timing
+from . import audio_halo, media, timing, vram_fit
 from .interrupt import check_interrupted
 from .timing import AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP
 
@@ -70,26 +70,9 @@ def _linear_blend_latents(prev_tail: torch.Tensor, cur: torch.Tensor, overlap: i
     return torch.cat([blended, cur[:, :, ov:]], dim=2)
 
 
-def _get_free_vram_bytes(device) -> int:
-    """Query free VRAM in bytes via comfy.model_management, falling back to 16 GiB."""
-    try:
-        from comfy import model_management
-    except ImportError:
-        return _DEFAULT_FREE_VRAM_BYTES
-    get_free_memory = getattr(model_management, "get_free_memory", None)
-    if not callable(get_free_memory):
-        return _DEFAULT_FREE_VRAM_BYTES
-    try:
-        free = get_free_memory(device)
-    except Exception:
-        return _DEFAULT_FREE_VRAM_BYTES
-    if isinstance(free, bool) or not isinstance(free, (int, float)):
-        return _DEFAULT_FREE_VRAM_BYTES
-    try:
-        free_bytes = int(free)
-    except (ValueError, OverflowError):
-        return _DEFAULT_FREE_VRAM_BYTES
-    return free_bytes if free_bytes > 0 else _DEFAULT_FREE_VRAM_BYTES
+def _get_free_vram_bytes(device, *, vae=None) -> int:
+    """Query reclaimable-aware free VRAM in bytes, reserving VAE weight headroom and falling back cleanly."""
+    return vram_fit.vae_free_vram_bytes(device, vae=vae, default_bytes=_DEFAULT_FREE_VRAM_BYTES)
 
 
 def detect_video_vae_variant(vae) -> str:
@@ -170,7 +153,11 @@ def _select_max_chunk_blocks(
         return 0
 
     device = getattr(vae, "device", None)
-    free_vram = int(free_vram_bytes) if (free_vram_bytes is not None and free_vram_bytes > 0) else _get_free_vram_bytes(device)
+    free_vram = (
+        int(free_vram_bytes)
+        if (free_vram_bytes is not None and free_vram_bytes > 0)
+        else _get_free_vram_bytes(device, vae=vae)
+    )
     bytes_per_frame_cpu = max(1, int(width) * int(height) * 3 * 4)
     total_frames = GRID_STEP * total_blocks + GRID_BASE
 
