@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=d5fb2ac5a75d';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8990324dabb0';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=d5fb2ac5a75d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8990324dabb0';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -4394,12 +4394,18 @@ export function describeBox(state, index, connected, context, renderIndex = null
     }
   }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
-  if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
-    const msg = `Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
-      + `clip ${index + 1} must start with a Cut.`;
-    problems.push(msg);
-    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
-    blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+  const prevAdj = tracks.previousIndex(state, index, true, ti ?? ((_, i) => visibleFrames(state, i)));
+  if (prevAdj !== null && state.boxes[prevAdj].layers?.length && !fresh) {
+    const prevBox = state.boxes[prevAdj];
+    const prevPlayed = playedFrames(prevBox.frames, prevBox.exact, isFresh(state, prevAdj, ti));
+    const prevClosing = (prevBox.switch?.cuts ?? []).reduce((cur, c) => (prevPlayed - 1 >= c.at ? c.to : cur), prevBox.id);
+    if (prevClosing !== prevBox.id) {
+      const msg = `Clip ${index + 1} continues from clip ${prevAdj + 1}. With several videos in clip ${prevAdj + 1}, `
+        + `clip ${index + 1} must start with a Cut.`;
+      problems.push(msg);
+      const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+      blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+    }
   }
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
