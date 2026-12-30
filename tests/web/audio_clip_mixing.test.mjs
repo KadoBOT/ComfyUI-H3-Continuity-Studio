@@ -47,6 +47,7 @@ enhanceDom();
 
 const model = await import('../../web/h3c_timeline_model.mjs');
 const {AudioLanes} = await import('../../web/h3c_audio_lanes.mjs');
+const {closeHandleStepper, getActiveHandleStepper} = await import('../../web/h3c_accessible_handle.mjs');
 const {
   buildSequencePlaylist,
   SequencePlayer,
@@ -661,3 +662,776 @@ test('AudioLanes and TrackEditor restore @slot label when reverting from multi-t
   assert.ok(slotLabel, '@slot label is restored in _audioHeadTop after reverting to classic mode');
   assert.equal(slotLabel.textContent, '@audio4');
 });
+
+// ============================================================================
+// 5. Volume Keyframes: Model, Trimming, Web Audio Ramps & Interactive Overlay
+// ============================================================================
+
+test('volume_keyframes model gating, normalization, and trim/duration pruning', () => {
+  const state = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 192, exact: true}],
+    audio_clips: [
+      {slot: 'audio4', file: {type: 'input', filename: 'music.wav'}, start: 0, source_start: 0, duration: 8, source_duration: 12},
+    ],
+  }));
+  const clip = state.audio_clips[0];
+  assert.equal(model.requiredFeatures(state).includes(model.AUDIO_MIX_FEATURE), false);
+
+  // Unsorted and out-of-range inputs are sorted and clamped
+  model.setAudioClipMix(clip, {
+    volume_keyframes: [
+      {t_sec: 5.0, gain_db: -12},
+      {t_sec: 1.0, gain_db: 0},
+      {t_sec: 9.5, gain_db: 30},
+    ],
+  });
+  assert.deepEqual(clip.volume_keyframes, [
+    {t_sec: 1, gain_db: 0},
+    {t_sec: 5, gain_db: -12},
+    {t_sec: 8, gain_db: 24},
+  ]);
+  assert.equal(model.requiredFeatures(state).includes(model.AUDIO_MIX_FEATURE), true);
+
+  // Right trim drops out-of-range keyframes past new duration
+  const rightTrimmed = model.editAudioClip(clip, 'right', -4.0);
+  assert.equal(rightTrimmed.duration, 4.0);
+  assert.deepEqual(rightTrimmed.volume_keyframes, [{t_sec: 1, gain_db: 0}]);
+
+  // Left trim shifts clip-local timestamps and drops points before new start
+  const leftTrimmed = model.editAudioClip(clip, 'left', 2.0);
+  assert.equal(leftTrimmed.duration, 6.0);
+  assert.deepEqual(leftTrimmed.volume_keyframes, [
+    {t_sec: 3, gain_db: -12},
+    {t_sec: 6, gain_db: 24},
+  ]);
+
+  // Clearing keyframes omits key and drops audio-mix-1
+  model.setAudioClipMix(clip, {volume_keyframes: []});
+  assert.equal(clip.volume_keyframes, undefined);
+  assert.equal(model.requiredFeatures(state).includes(model.AUDIO_MIX_FEATURE), false);
+});
+
+test('SequencePlayer schedules Web Audio linearRampToValueAtTime and cancels on play, pause, seek, and loop wrap', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const createdGains = [];
+  class FakeAudioContext {
+    constructor() {
+      this.currentTime = 10;
+      this.state = 'running';
+      this.destination = {kind: 'destination'};
+      this.closed = false;
+    }
+    createMediaElementSource(el) {
+      return {el, connectedTo: null, connect(dst) { this.connectedTo = dst; }, disconnect() { this.connectedTo = null; }};
+    }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setCalls: [],
+          cancelCalls: [],
+          rampCalls: [],
+          cancelScheduledValues(t) { this.cancelCalls.push(t); },
+          setValueAtTime(v, t) { this.value = v; this.setCalls.push([v, t]); },
+          linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); },
+        },
+        connectedTo: null,
+        connect(dst) { this.connectedTo = dst; },
+        disconnect() { this.connectedTo = null; },
+      };
+      createdGains.push(node);
+      return node;
+    }
+    close() { this.closed = true; return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const kfs = [
+      {t_sec: 0.5, gain_db: 0},
+      {t_sec: 1.5, gain_db: -12},
+      {t_sec: 2.5, gain_db: -12},
+      {t_sec: 3.5, gain_db: 0},
+    ];
+    const playlist = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, volume_keyframes: kfs},
+    ]);
+    const track = playlist.audioTracks[0];
+    const gDuck = dbToLinear(-12);
+    // Piecewise-linear evaluation matches delivery.apply_clip_mix_envelope
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.25) - 1.0) < 1e-5);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 1.0) - 0.5 * (1.0 + gDuck)) < 1e-4);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 2.0) - gDuck) < 1e-4);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 3.0) - 0.5 * (1.0 + gDuck)) < 1e-4);
+
+    const player = new SequencePlayer(playlist, {loop: true});
+    player.play();
+    assert.equal(createdGains.length, 1);
+    const g = createdGains[0].gain;
+    assert.ok(g.cancelCalls.length >= 1, 'cancels previous scheduled values on play');
+    assert.ok(g.rampCalls.length >= 4, 'schedules linearRampToValueAtTime breakpoints on play');
+    // Verify the -12 dB target appears at ctxTime = 10 + 1.5 = 11.5
+    const duckRamp = g.rampCalls.find(([, t]) => Math.abs(t - 11.5) < 1e-3);
+    assert.ok(duckRamp, 'schedules ramp at t=1.5s');
+    assert.ok(Math.abs(duckRamp[0] - gDuck) < 1e-4);
+
+    // Seek mid-clip cancels and reschedules remaining ramps only
+    const cancelsBeforeSeek = g.cancelCalls.length;
+    g.rampCalls.length = 0;
+    player.seek(2.0);
+    assert.ok(g.cancelCalls.length > cancelsBeforeSeek, 'cancels scheduled values on seek');
+    assert.ok(Math.abs(g.value - gDuck) < 1e-4, 'anchors gain at seek position');
+    assert.ok(g.rampCalls.some(([, t]) => Math.abs(t - 11.5) < 1e-3), 'reschedules future ramp at 2.0 -> 3.5 (+1.5s)');
+
+    // Pause cancels scheduled future ramps without scheduling new ones
+    const cancelsBeforePause = g.cancelCalls.length;
+    g.rampCalls.length = 0;
+    player.pause();
+    assert.ok(g.cancelCalls.length > cancelsBeforePause, 'cancels scheduled ramps on pause');
+    assert.equal(g.rampCalls.length, 0, 'does not schedule future ramps while paused');
+
+    // Loop wrap back to 0 reschedules full ramp sequence
+    player.play();
+    g.rampCalls.length = 0;
+    const cancelsBeforeLoop = g.cancelCalls.length;
+    player._seekInternal(0, {fromRegion: true, emit: false});
+    assert.ok(g.cancelCalls.length > cancelsBeforeLoop, 'cancels ramps on loop wrap');
+    assert.ok(g.rampCalls.length >= 4, 'reschedules ramps from 0 on loop wrap');
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('AudioLanes volume keyframes support Alt-click add, 2D drag, Escape cancel, keyboard nudge, Delete/dblclick removal, and inspector clear', () => {
+  const {editor, lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  const clipEl = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  clipEl.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+
+  // 1) Alt-click on clip adds keyframe at t=2.0s (x=100/400 * 8s), gain=-12 dB (y=18/42 -> 42.86% -> -12 dB)
+  clipEl.dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    altKey: true,
+    clientX: 100,
+    clientY: 18,
+    target: clipEl,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(clip.volume_keyframes[0].t_sec, 2);
+  assert.equal(clip.volume_keyframes[0].gain_db, -12);
+  assert.equal(editor.commits, 1);
+  assert.equal(editor.undoSteps, 2);
+
+  // Rendered keyframe node + multi-point SVG gain curve
+  const clipElAfterAdd = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  clipElAfterAdd.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  const kfNodes = all(clipElAfterAdd).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  assert.equal(kfNodes.length, 1);
+  assert.equal(kfNodes[0].getAttribute('role'), 'slider');
+  assert.equal(kfNodes[0].getAttribute('aria-orientation'), 'vertical');
+  assert.equal(clipElAfterAdd._mixOverlay.gainBar.dataset.hasKeyframes, '1');
+
+  // 2) Keyboard nudge on keyframe node (Shift+ArrowDown -> -6 dB => -18 dB)
+  kfNodes[0].dispatchEvent({type: 'keydown', key: 'ArrowDown', shiftKey: true, preventDefault() {}, stopPropagation() {}});
+  assert.equal(clip.volume_keyframes[0].gain_db, -18);
+  assert.equal(editor.commits, 2);
+
+  // 3) 2D Pointer drag on keyframe node (dx=+50px -> +1.0s => 3.0s, dy=-3px -> +6 dB => -12 dB)
+  const clipElBeforeDrag = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  clipElBeforeDrag.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  const kfLive = all(clipElBeforeDrag).find((n) => n.dataset?.mixHandle === 'keyframe');
+  kfLive.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 7, clientX: 100, clientY: 21, preventDefault() {}, stopPropagation() {}});
+  lanes.root.dispatchEvent({type: 'pointermove', pointerId: 7, clientX: 150, clientY: 18, preventDefault() {}});
+  assert.equal(editor.commits, 2, 'does not commit until pointerup');
+  lanes.root.dispatchEvent({type: 'pointerup', pointerId: 7, clientX: 150, clientY: 18});
+  assert.equal(clip.volume_keyframes[0].t_sec, 3);
+  assert.equal(clip.volume_keyframes[0].gain_db, -12);
+  assert.equal(editor.commits, 3);
+
+  // 3b) Escape during drag cancels without committing and restores curve
+  const prevWin = globalThis.window;
+  const winListeners = new Map();
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    dispatchEvent(evt) { for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt); return true; },
+  };
+  try {
+    const clipElForEsc = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+    clipElForEsc.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+    const ptsBeforeEsc = clipElForEsc._mixOverlay.gainCurve.getAttribute('points');
+    const kfForEsc = all(clipElForEsc).find((n) => n.dataset?.mixHandle === 'keyframe');
+    kfForEsc.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 8, clientX: 150, clientY: 18, preventDefault() {}, stopPropagation() {}});
+    lanes.root.dispatchEvent({type: 'pointermove', pointerId: 8, clientX: 250, clientY: 5, preventDefault() {}});
+    assert.notEqual(clipElForEsc._mixOverlay.gainCurve.getAttribute('points'), ptsBeforeEsc, 'drag updates gain curve live');
+    globalThis.window.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
+    assert.equal(clip.volume_keyframes[0].t_sec, 3, 'Escape restores original keyframe time');
+    assert.equal(clip.volume_keyframes[0].gain_db, -12, 'Escape restores original keyframe gain');
+    assert.equal(clipElForEsc._mixOverlay.gainCurve.getAttribute('points'), ptsBeforeEsc, 'Escape restores gain curve SVG');
+    assert.equal(editor.commits, 3, 'Escape does not commit');
+  } finally {
+    globalThis.window = prevWin;
+  }
+
+  // 4) Add a second keyframe, click inspector "Clear 2 kf" button, then re-add and test Delete/dblclick removal
+  const clipElForSecond = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  clipElForSecond.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  clipElForSecond.dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    altKey: true,
+    clientX: 300,
+    clientY: 12,
+    target: clipElForSecond,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(clip.volume_keyframes.length, 2);
+
+  // Inspector renders "Clear 2 kf" button and clicking it clears all keyframes
+  const clearBtn = all(lanes.settings).find((n) => n.getAttribute?.('aria-label') === 'Clear 2 volume keyframes');
+  assert.ok(clearBtn, 'inspector renders clear keyframes button');
+  clearBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  assert.equal(clip.volume_keyframes, undefined, 'clicking Clear button removes all keyframes');
+  assert.equal(editor.commits, 5);
+
+  // Re-add two keyframes to verify Delete key, dblclick, and read-only gating
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 2, gain_db: -6}, {t_sec: 6, gain_db: -12}]});
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+
+  // Read-only gating blocks Alt-click add, drag, keyboard nudge, Delete, dblclick, and Clear
+  editor.readOnly = ['future-feature'];
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const commitsBeforeRo = editor.commits;
+  const clipElRo = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  clipElRo.getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  clipElRo.dispatchEvent({type: 'pointerdown', button: 0, altKey: true, clientX: 200, clientY: 18, target: clipElRo, preventDefault() {}, stopPropagation() {}});
+  const kfRo = all(clipElRo).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  kfRo[0].dispatchEvent({type: 'keydown', key: 'ArrowDown', shiftKey: true, preventDefault() {}, stopPropagation() {}});
+  kfRo[0].dispatchEvent({type: 'keydown', key: 'Delete', preventDefault() {}, stopPropagation() {}});
+  kfRo[0].dispatchEvent({type: 'dblclick', preventDefault() {}, stopPropagation() {}});
+  kfRo[0].dispatchEvent({type: 'pointerdown', button: 0, pointerId: 9, clientX: 100, clientY: 18, preventDefault() {}, stopPropagation() {}});
+  lanes.root.dispatchEvent({type: 'pointermove', pointerId: 9, clientX: 180, clientY: 10, preventDefault() {}});
+  lanes.root.dispatchEvent({type: 'pointerup', pointerId: 9, clientX: 180, clientY: 10});
+  const clearBtnRo = all(lanes.settings).find((n) => n.getAttribute?.('aria-label') === 'Clear 2 volume keyframes');
+  assert.equal(clearBtnRo?.disabled, true, 'clear button is disabled when read-only');
+  assert.equal(clip.volume_keyframes.length, 2, 'read-only blocks all keyframe edits');
+  assert.equal(clip.volume_keyframes[0].gain_db, -6);
+  assert.equal(editor.commits, commitsBeforeRo);
+  editor.readOnly = [];
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+
+  const kfPair = all(lanes.lanes).filter((n) => n.dataset?.mixHandle === 'keyframe' && n.dataset.audioSlot === 'audio4');
+  assert.equal(kfPair.length, 2);
+  kfPair[0].dispatchEvent({type: 'keydown', key: 'Delete', preventDefault() {}, stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 1);
+
+  const kfLast = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'keyframe' && n.dataset.audioSlot === 'audio4');
+  kfLast.dispatchEvent({type: 'dblclick', preventDefault() {}, stopPropagation() {}});
+  assert.equal(clip.volume_keyframes, undefined);
+});
+
+test('volume_keyframes 24fps rounding stays <= duration, max cap is enforced, and trim commit deletes omitted keyframes', () => {
+  for (const frames of [16, 100]) {
+    const dur = frames / model.FPS; // 0.666666... and 4.166666... (4-decimal round would exceed dur + 1e-6)
+    const normalized = model.normalizeVolumeKeyframes([{t_sec: dur, gain_db: -6}], dur);
+    assert.equal(normalized.length, 1);
+    assert.ok(normalized[0].t_sec <= dur, `normalized t_sec (${normalized[0].t_sec}) must not exceed ${dur}`);
+
+    const clip = {slot: 'audio4', start: 0, source_start: 0, duration: dur + 1, source_duration: dur + 4, volume_keyframes: [{t_sec: dur, gain_db: -6}]};
+    const trimmed = model.editAudioClip(clip, 'right', -1);
+    assert.ok(trimmed.volume_keyframes[0].t_sec <= trimmed.duration, 'editAudioClip t_sec must not exceed trimmed duration');
+  }
+
+  // Max keyframe cap (256)
+  const many = Array.from({length: model.AUDIO_VOLUME_KEYFRAMES_MAX + 20}, (_, i) => ({t_sec: i * 0.01, gain_db: 0}));
+  const capped = model.normalizeVolumeKeyframes(many, 10);
+  assert.equal(capped.length, model.AUDIO_VOLUME_KEYFRAMES_MAX);
+
+  // AudioLanes.nudgeAudioTrim deletes clip.volume_keyframes when trimming past the last keyframe
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 7.5, gain_db: -12}]});
+  lanes.render(240);
+  lanes.nudgeAudioTrim('audio4', 'right', -24); // 8.0s -> 7.0s, dropping kf at 7.5s
+  assert.equal(clip.duration, 7);
+  assert.equal(Object.hasOwn(clip, 'volume_keyframes'), false, 'trimming past last keyframe deletes volume_keyframes from live clip');
+});
+
+test('gain-bar hitbox is hidden and non-focusable when volume_keyframes are active, and restored when cleared', () => {
+  const {lanes, state} = makeEditor();
+  const clip = state.audio_clips[0];
+  const clipElBefore = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElBefore._mixOverlay.gainBar.hidden, false);
+  assert.equal(clipElBefore._mixOverlay.gainBar.tabIndex, 0);
+  assert.equal(clipElBefore._mixOverlay.gainBar.getAttribute('aria-hidden'), null);
+
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 2, gain_db: -6}]});
+  lanes.render(240);
+  const clipElWithKfs = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.dataset.hasKeyframes, '1');
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.hidden, true);
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.tabIndex, -1);
+  assert.equal(clipElWithKfs._mixOverlay.gainBar.getAttribute('aria-hidden'), 'true');
+
+  model.setAudioClipMix(clip, {volume_keyframes: []});
+  lanes.render(240);
+  const clipElCleared = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(clipElCleared._mixOverlay.gainBar.dataset.hasKeyframes, '0');
+  assert.equal(clipElCleared._mixOverlay.gainBar.hidden, false);
+  assert.equal(clipElCleared._mixOverlay.gainBar.tabIndex, 0);
+  assert.equal(clipElCleared._mixOverlay.gainBar.getAttribute('aria-hidden'), null);
+});
+
+test('SequencePlayer handles duplicate-t_sec step changes via linearRampToValueAtTime + setValueAtTime', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const createdGains = [];
+  class FakeAudioContext {
+    constructor() {
+      this.currentTime = 5;
+      this.state = 'running';
+      this.destination = {kind: 'destination'};
+    }
+    createMediaElementSource(el) {
+      return {el, connect() {}, disconnect() {}};
+    }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setCalls: [],
+          cancelCalls: [],
+          rampCalls: [],
+          cancelScheduledValues(t) { this.cancelCalls.push(t); },
+          setValueAtTime(v, t) { this.value = v; this.setCalls.push([v, t]); },
+          linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+      createdGains.push(node);
+      return node;
+    }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const kfs = [
+      {t_sec: 0, gain_db: -12},
+      {t_sec: 0, gain_db: 0},
+      {t_sec: 1, gain_db: 0},
+      {t_sec: 1, gain_db: -12},
+      {t_sec: 2, gain_db: -12},
+    ];
+    const playlist = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, volume_keyframes: kfs},
+    ]);
+    const track = playlist.audioTracks[0];
+    const gDuck = dbToLinear(-12);
+    // Right-limit at t=0.0 is 0 dB (1.0), at t=1.0 is -12 dB (gDuck)
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.0) - 1.0) < 1e-5);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 0.999) - 1.0) < 1e-5);
+    assert.ok(Math.abs(computeTrackMixGain(track, playlist.audioTracks, 1.0) - gDuck) < 1e-5);
+
+    const player = new SequencePlayer(playlist);
+    player.play();
+    const g = createdGains[0].gain;
+    // At ctxTime = 5 + 1 = 6: ramp to left-limit (1.0), then step to right-limit (gDuck)
+    const stepRamp = g.rampCalls.find(([, t]) => Math.abs(t - 6) < 1e-3);
+    const stepSet = g.setCalls.find(([, t]) => Math.abs(t - 6) < 1e-3);
+    assert.ok(stepRamp, 'ramps to left-limit at step timestamp');
+    assert.ok(Math.abs(stepRamp[0] - 1.0) < 1e-4, 'left-limit before step holds 0 dB');
+    assert.ok(stepSet, 'steps to right-limit via setValueAtTime at step timestamp');
+    assert.ok(Math.abs(stepSet[0] - gDuck) < 1e-4, 'right-limit after step drops to -12 dB');
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('multi-segment box_windows audio clips project volume_keyframes into each segment window', () => {
+  const state = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},  // 0..4s
+      {id: 'b2', frames: 48, exact: true},  // 4..6s (silent gap)
+      {id: 'b3', frames: 96, exact: true},  // 6..10s
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: {type: 'input', filename: 'music.wav'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 12,
+        box_windows: {
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 4},
+            b3: {offset: 0, source_start: 6, duration: 4},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 1.0, gain_db: -6},
+          {t_sec: 8.0, gain_db: -12},
+        ],
+      },
+    ],
+  }));
+  const editor = {
+    state,
+    readOnly: [],
+    playheadFrame: 0,
+    host: {
+      connected: () => ({audios: []}),
+      viewUrl: () => '',
+      undoStep() {},
+    },
+    commit() { lanes.render(240); },
+    inspect() {},
+    promptDraftsReady: () => true,
+  };
+  const lanes = new AudioLanes(editor);
+  lanes.render(240);
+  const segEls = all(lanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(segEls.length, 2, 'renders 2 box_windows segments');
+
+  const seg0Kfs = all(segEls[0]).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  const seg1Kfs = all(segEls[1]).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  assert.equal(seg0Kfs.length, 1, 'segment 0 renders only keyframes in [0, 4s]');
+  assert.equal(seg0Kfs[0].dataset.kfIndex, '0');
+  assert.equal(seg0Kfs[0].style.left, '25.00%'); // 1.0 / 4.0 = 25%
+
+  assert.equal(seg1Kfs.length, 1, 'segment 1 renders only keyframes in [6, 10s]');
+  assert.equal(seg1Kfs[0].dataset.kfIndex, '1');
+  assert.equal(seg1Kfs[0].style.left, '50.00%'); // (8.0 - 6.0) / 4.0 = 50%
+
+  // Alt-click at 25% of segment 1 (t = 6.0 + 1.0 = 7.0s) inserts at t_sec = 7.0, not 1.0
+  segEls[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+  segEls[1].dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    altKey: true,
+    clientX: 100,
+    clientY: 21,
+    target: segEls[1],
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepEqual(
+    state.audio_clips[0].volume_keyframes.map((k) => k.t_sec),
+    [1, 7, 8],
+  );
+});
+
+test('clip labels show keyframe count instead of overridden gain_db in both AudioLanes and ExpandedTimeline', async () => {
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+  const { ExpandedTimeline } = await import('../../web/h3c_expanded_timeline.mjs');
+  const { editor, lanes, state } = makeEditor();
+  editor.audioLanes = lanes;
+  editor.host.audioInfo = async () => ({ duration: 20 });
+  const clip = state.audio_clips[0];
+  model.setAudioClipMix(clip, {
+    gain_db: -6,
+    volume_keyframes: [
+      { t_sec: 1, gain_db: 0 },
+      { t_sec: 4, gain_db: -12 },
+    ],
+  });
+  lanes.renderLanes(800);
+
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  expanded.render();
+
+  const compactLabel = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-label') && n.textContent?.includes('@audio4'));
+  assert.ok(compactLabel, 'compact audio label rendered');
+  assert.ok(compactLabel.textContent.includes('· 2 kf'), `compact label should show keyframe count, got: ${compactLabel.textContent}`);
+  assert.equal(compactLabel.textContent.includes('-6.0 dB'), false, 'compact label should not show overridden flat gain_db');
+
+  const expandedLabel = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-meta') && n.textContent?.includes('@audio4'));
+  assert.ok(expandedLabel, 'expanded audio meta label rendered');
+  assert.ok(expandedLabel.textContent.includes('· 2 kf'), `expanded label should show keyframe count, got: ${expandedLabel.textContent}`);
+  assert.equal(expandedLabel.textContent.includes('-6.0 dB'), false, 'expanded label should not show overridden flat gain_db');
+
+  // Clearing keyframes restores flat gain_db in both views
+  model.setAudioClipMix(clip, { volume_keyframes: [] });
+  lanes.renderLanes(800);
+  expanded.render();
+
+  const compactRestored = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-label') && n.textContent?.includes('@audio4'));
+  const expandedRestored = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-meta') && n.textContent?.includes('@audio4'));
+  assert.ok(compactRestored.textContent.includes('-6.0 dB'));
+  assert.equal(compactRestored.textContent.includes(' kf'), false);
+  assert.ok(expandedRestored.textContent.includes('-6.0 dB'));
+  assert.equal(expandedRestored.textContent.includes(' kf'), false);
+});
+
+test('disjoint multi-segment clips keep segStart keyframes, preserve overlayOpts on fade drag, and guard live.duration < segStart', () => {
+  // 1) Disjoint segments [0, 4] and [6, 10] with keyframe right at segStart = 6.0
+  const state = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},  // 0..4s
+      {id: 'b2', frames: 48, exact: true},  // 4..6s (silent gap)
+      {id: 'b3', frames: 96, exact: true},  // 6..10s
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: {type: 'input', filename: 'music.wav'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 12,
+        box_windows: {
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 4},
+            b3: {offset: 0, source_start: 6, duration: 4},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 1.0, gain_db: -6},
+          {t_sec: 6.0, gain_db: -18},
+          {t_sec: 8.0, gain_db: 0},
+        ],
+      },
+    ],
+  }));
+  const editor = {
+    state,
+    readOnly: [],
+    playheadFrame: 0,
+    host: { connected: () => ({audios: []}), viewUrl: () => '', undoStep() {} },
+    commit() { lanes.render(240); },
+    inspect() {},
+    promptDraftsReady: () => true,
+  };
+  const lanes = new AudioLanes(editor);
+  lanes.render(240);
+  const segEls = all(lanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(segEls.length, 2);
+
+  const seg1Kfs = all(segEls[1]).filter((n) => n.dataset?.mixHandle === 'keyframe');
+  assert.equal(seg1Kfs.length, 2, 'disjoint segment 1 includes keyframe at segStart (6.0s) and 8.0s');
+  assert.equal(seg1Kfs[0].dataset.kfIndex, '1');
+  assert.equal(seg1Kfs[0].style.left, '0.00%');
+
+  // Fade-out drag on segment 1 preserves overlayOpts (keyframe curve stays in segment 1 coordinates, not offset 0)
+  const prevWin = globalThis.window;
+  const winListeners = new Map();
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    dispatchEvent(evt) { for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt); return true; },
+  };
+  try {
+    segEls[1].getBoundingClientRect = () => ({left: 0, top: 0, width: 400, height: 42});
+    const ptsBeforeFade = segEls[1]._mixOverlay.gainCurve.getAttribute('points');
+    const fadeOutHandle = all(segEls[1]).find((n) => n.dataset?.mixHandle === 'fade-out');
+    fadeOutHandle.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 12, clientX: 400, clientY: 10, preventDefault() {}, stopPropagation() {}});
+    lanes.root.dispatchEvent({type: 'pointermove', pointerId: 12, clientX: 350, clientY: 10, preventDefault() {}});
+    const ptsDuringFade = segEls[1]._mixOverlay.gainCurve.getAttribute('points');
+    // At x=0.00 (t=6.0s), gain is -18 dB -> (24 - (-18)) / 84 * 100 = 50.00%, NOT -6 dB (35.71% from offset 0)
+    assert.ok(ptsDuringFade.startsWith('0.00,50.00'), `fade drag on segment 1 should keep segStart=6s offset, got: ${ptsDuringFade}`);
+    globalThis.window.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
+    assert.equal(segEls[1]._mixOverlay.gainCurve.getAttribute('points'), ptsBeforeFade, 'Escape restores segment 1 curve with overlayOpts');
+  } finally {
+    globalThis.window = prevWin;
+  }
+
+  // Guard: when live.duration < segStart, Alt-click on segment 1 does not insert an out-of-segment keyframe
+  state.audio_clips[0].duration = 5;
+  const countBeforeGuard = state.audio_clips[0].volume_keyframes.length;
+  segEls[1].dispatchEvent({
+    type: 'pointerdown',
+    button: 0,
+    altKey: true,
+    clientX: 100,
+    clientY: 21,
+    target: segEls[1],
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(state.audio_clips[0].volume_keyframes.length, countBeforeGuard, 'Alt-click guarded when live.duration < segStart');
+
+  // 2) Contiguous segments [0, 4] and [4, 8] with keyframe at seam t_sec = 4.0 render it on segment 0 only
+  const contigState = model.parseState(JSON.stringify({
+    requires: ['box-audio-windows-1', model.AUDIO_MIX_FEATURE],
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio4',
+        file: {type: 'input', filename: 'music.wav'},
+        start: 0,
+        source_start: 0,
+        duration: 8,
+        source_duration: 10,
+        box_windows: {
+          by_box: {
+            b1: {offset: 0, source_start: 0, duration: 4},
+            b2: {offset: 0, source_start: 4, duration: 4},
+          },
+        },
+        volume_keyframes: [
+          {t_sec: 4.0, gain_db: -6},
+          {t_sec: 6.0, gain_db: -12},
+        ],
+      },
+    ],
+  }));
+  const contigEditor = { ...editor, state: contigState, commit() { contigLanes.render(192); } };
+  const contigLanes = new AudioLanes(contigEditor);
+  contigLanes.render(192);
+  const contigSegs = all(contigLanes.lanes).filter((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.equal(all(contigSegs[0]).filter((n) => n.dataset?.mixHandle === 'keyframe').length, 1, 'seam keyframe renders on segment 0');
+  assert.equal(all(contigSegs[1]).filter((n) => n.dataset?.mixHandle === 'keyframe').length, 1, 'contiguous segment 1 excludes seam keyframe at 4.0s');
+});
+
+test('SequencePlayer reschedules volume_keyframes automation on clearRegion() while playing and on updatePlaylist()', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const createdGains = [];
+  class FakeAudioContext {
+    constructor() {
+      this.currentTime = 10;
+      this.state = 'running';
+      this.destination = {kind: 'destination'};
+    }
+    createMediaElementSource(el) { return {el, connect() {}, disconnect() {}}; }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1,
+          setCalls: [],
+          cancelCalls: [],
+          rampCalls: [],
+          cancelScheduledValues(t) { this.cancelCalls.push(t); },
+          setValueAtTime(v, t) { this.value = v; this.setCalls.push([v, t]); },
+          linearRampToValueAtTime(v, t) { this.rampCalls.push([v, t]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+      createdGains.push(node);
+      return node;
+    }
+    close() { return Promise.resolve(); }
+  }
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const kfs = [
+      {t_sec: 0, gain_db: 0},
+      {t_sec: 1, gain_db: -12},
+      {t_sec: 3, gain_db: -12},
+      {t_sec: 4, gain_db: 0},
+    ];
+    const playlist = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, volume_keyframes: kfs},
+    ]);
+    const player = new SequencePlayer(playlist);
+    // Play a region [0, 2]: ramps should stop at t=2s (ctxTime=12)
+    player.playRegion({start: 0, end: 2, loop: false});
+    const g = createdGains[0].gain;
+    assert.equal(g.rampCalls.some(([, t]) => t > 12.01), false, 'region caps ramps at region.end');
+
+    // clearRegion() while playing should reschedule ramps past 2s up to duration (4s -> ctxTime=14)
+    g.rampCalls.length = 0;
+    const cancelsBeforeClear = g.cancelCalls.length;
+    player.clearRegion();
+    assert.ok(g.cancelCalls.length > cancelsBeforeClear, 'clearRegion cancels old region-capped ramps');
+    assert.ok(g.rampCalls.some(([, t]) => Math.abs(t - 13) < 1e-3), 'reschedules t=3s ramp after clearRegion');
+    assert.ok(g.rampCalls.some(([, t]) => Math.abs(t - 14) < 1e-3), 'reschedules t=4s ramp after clearRegion');
+
+    // updatePlaylist() with same active segment reschedules ramps after updating region/horizon
+    const nextPlaylist = makePlaylistWithMix([
+      {slot: 'audio4', file: {filename: 'music.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, volume_keyframes: [
+        {t_sec: 0, gain_db: 0},
+        {t_sec: 2.5, gain_db: -6},
+      ]},
+    ]);
+    nextPlaylist.key = `${playlist.key}-updated`;
+    g.rampCalls.length = 0;
+    const cancelsBeforeUpdate = g.cancelCalls.length;
+    player.updatePlaylist(nextPlaylist);
+    assert.ok(g.cancelCalls.length > cancelsBeforeUpdate, 'updatePlaylist cancels old ramps');
+    assert.ok(g.rampCalls.some(([, t]) => Math.abs(t - 12.5) < 1e-3), 'updatePlaylist reschedules updated keyframe ramp at 2.5s');
+
+    player.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+  }
+});
+
+test('updateMixOverlay preserves keyframe and fade steppers across re-renders while closing hidden gainBar stepper', () => {
+  try {
+    const {lanes, state} = makeEditor();
+    const clip = state.audio_clips[0];
+    model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 2, gain_db: -12}]});
+    lanes.renderLanes(800);
+
+    // 1) Open keyframe node inline stepper and click '+' twice across re-renders
+    const kfNode = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'keyframe' && n.dataset.audioSlot === 'audio4');
+    assert.ok(kfNode, 'keyframe handle rendered');
+    const kfHandleKey = kfNode.dataset.handleKey;
+    kfNode.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    const kfStepper = getActiveHandleStepper();
+    assert.ok(kfStepper, 'clicking keyframe node opens inline stepper');
+    assert.equal(kfStepper.dataset.forHandle, kfHandleKey);
+
+    const incBtn = all(kfStepper).find((n) => n.dataset?.step === 'inc');
+    assert.ok(incBtn, 'stepper has + increment button');
+    incBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(clip.volume_keyframes[0].gain_db, -11, 'first + click raises keyframe gain by 1 dB');
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, kfHandleKey, 'keyframe stepper stays open after first + click re-render');
+
+    incBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(clip.volume_keyframes[0].gain_db, -10, 'second + click raises keyframe gain by another 1 dB');
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, kfHandleKey, 'keyframe stepper stays open across repeated + clicks');
+
+    // 2) Fade handle stepper on a keyframed clip also survives audio lane re-renders
+    const fadeInHandle = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'fade-in' && n.dataset.audioSlot === 'audio4');
+    assert.ok(fadeInHandle, 'fade-in handle rendered');
+    const fadeHandleKey = fadeInHandle.dataset.handleKey;
+    fadeInHandle.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, fadeHandleKey);
+    lanes.renderLanes(800);
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, fadeHandleKey, 'fade stepper survives keyframed clip re-render');
+
+    // 3) Hiding an open gainBar stepper when keyframes are added closes it
+    model.setAudioClipMix(clip, {volume_keyframes: []});
+    lanes.renderLanes(800);
+    const gainBar = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+    assert.ok(gainBar, 'gainBar rendered when clip has no keyframes');
+    gainBar.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    assert.equal(getActiveHandleStepper()?.dataset?.forHandle, gainBar.dataset.handleKey, 'clicking gainBar opens its inline stepper');
+
+    model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 3, gain_db: -6}]});
+    lanes.renderLanes(800);
+    assert.equal(getActiveHandleStepper(), null, 'hiding gainBar closes its open stepper');
+  } finally {
+    closeHandleStepper();
+  }
+});
+

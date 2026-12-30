@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=996477a2e302';
+import { parseState, serialize } from '../../web/h3c_timeline_model.mjs?v=c3bf39c62a91';
 
 const boxes = [{id: 'a', frames: 124, prompt: 'p'}];
 
