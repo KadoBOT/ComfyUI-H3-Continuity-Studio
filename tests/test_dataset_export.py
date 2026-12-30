@@ -939,6 +939,393 @@ class DatasetExportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             dataset_export.export_sequence_dataset(seq_dir, os.path.join(self.tmp.name, "exports", "empty_kind"), include_kinds=[])
 
+    def test_active_manifest_arrays_exported_and_excluded_kinds_accounted(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "active_arrays_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        seg_box = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Active box clip",
+            "created": "2026-11-06T10:00:00",
+            "timeline": {"box": "b1", "seed": 11},
+        }
+        active_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Active layer clip",
+            "created": "2026-11-06T10:01:00",
+            "timeline": {"box": "b1", "layer": "l1", "seed": 12},
+        }
+        active_bridge = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "trim_start_frames": 2,
+            "description": "Active bridge clip",
+            "created": "2026-11-06T10:02:00",
+            "timeline": {"bridge": "b2", "seed": 13},
+        }
+        active_patch_full = {
+            "patch": "p_full",
+            "box": "b1",
+            "stem": "patch_p_full",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "description": "Active full patch",
+            "created": "2026-11-06T10:03:00",
+            "timeline": {"box": "b1", "patch": "p_full", "seed": 14},
+        }
+        active_patch_partial = {
+            "patch": "p_partial",
+            "box": "b1",
+            "stem": "patch_p_partial",
+            "frames": 33,
+            "context_frames": 8,
+            "played": 81,
+            "latent_is_full_clip": False,
+            "description": "Active partial patch",
+            "created": "2026-11-06T10:04:00",
+            "timeline": {"box": "b1", "patch": "p_partial", "seed": 15},
+        }
+        manifest = {
+            "version": 1,
+            "name": "active_arrays_seq",
+            "segments": [seg_box],
+            "layers": [active_layer],
+            "bridges": [active_bridge],
+            "patches": [active_patch_full, active_patch_partial],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+
+        for entry in (seg_box, active_layer, active_bridge, active_patch_full, active_patch_partial):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        archived_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Archived layer take",
+            "created": "2026-11-06T09:55:00",
+            "timeline": {"box": "b1", "layer": "l1", "seed": 10},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-06T09-55-00", "layer_l1.safetensors"),
+            archived_layer,
+        )
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-06T10:00:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:01:00": {"rating": 4, "tag": "keeper"},
+                "2026-11-06T10:02:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:03:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T10:04:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T09:55:00": {"rating": 4, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        # 1. Default export (box, layer) matches active box + active layer + archived layer,
+        # and reports active bridge & active full patch as excluded_kind.
+        out_default = os.path.join(self.tmp.name, "exports", "active_default")
+        res_default = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_default,
+            min_rating=4,
+            required_tags=["keeper"],
+        )
+        self.assertEqual(res_default["sample_count"], 3)
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        self.assertEqual(
+            [(r["source"], r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in default_records],
+            [
+                ("active", "seg_0001", "box", "b1", None),
+                ("active", "layer_l1", "layer", "b1", "l1"),
+                ("take", "layer_l1", "layer", "b1", "l1"),
+            ],
+        )
+        skipped_by_stem = {item["stem"]: item for item in res_default["skipped"]}
+        self.assertEqual(set(skipped_by_stem), {"bridge@b2", "patch_p_full", "patch_p_partial"})
+        self.assertEqual(skipped_by_stem["bridge@b2"]["reason"], "excluded_kind")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["source"], "active")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["kind"], "bridge")
+        self.assertEqual(skipped_by_stem["bridge@b2"]["box_id"], "b2")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["reason"], "excluded_kind")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["source"], "active")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["kind"], "patch")
+        self.assertEqual(skipped_by_stem["patch_p_full"]["box_id"], "b1")
+        self.assertEqual(skipped_by_stem["patch_p_partial"]["reason"], "partial_patch_latent")
+
+        # 2. Active-only export for ("layer", "bridge", "patch") returns all three active non-box samples.
+        out_non_box = os.path.join(self.tmp.name, "exports", "active_non_box")
+        res_non_box = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_non_box,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+        )
+        self.assertEqual(res_non_box["sample_count"], 3)
+        non_box_records = self._read_jsonl(res_non_box["manifest_path"])
+        self.assertEqual(
+            [(r["source"], r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in non_box_records],
+            [
+                ("active", "layer_l1", "layer", "b1", "l1"),
+                ("active", "bridge@b2", "bridge", "b2", None),
+                ("active", "patch_p_full", "patch", "b1", None),
+            ],
+        )
+        for rec in non_box_records:
+            self.assertTrue(os.path.isfile(os.path.join(out_non_box, rec["files"]["latent"])))
+        non_box_skips = {(item["source"], item["stem"]): item["reason"] for item in res_non_box["skipped"]}
+        self.assertEqual(
+            non_box_skips,
+            {
+                ("active", "seg_0001"): "excluded_kind",
+                ("active", "patch_p_partial"): "partial_patch_latent",
+                ("take", "layer_l1"): "active_only",
+            },
+        )
+
+        # 3. Active-only export for ("bridge", "patch") with partial patches enabled includes both patches.
+        out_bp = os.path.join(self.tmp.name, "exports", "active_bridge_patch")
+        res_bp = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_bp,
+            active_only=True,
+            include_kinds=("bridge", "patch"),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_bp["sample_count"], 3)
+        bp_records = self._read_jsonl(res_bp["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["latent_is_full_clip"]) for r in bp_records],
+            [
+                ("bridge@b2", "bridge", True),
+                ("patch_p_full", "patch", True),
+                ("patch_p_partial", "patch", False),
+            ],
+        )
+
+    def test_active_manifest_entries_without_timeline_classify_by_collection_and_fallback_keys(self):
+        # Direct unit checks on _classify_take_kind with top-level keys and default_kind
+        self.assertEqual(dataset_export._classify_take_kind({"layer": "l1"}), "layer")
+        self.assertEqual(dataset_export._classify_take_kind({"patch": "p1"}), "patch")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b2"}, default_kind="bridge"), "bridge")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}, default_kind="layer"), "layer")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}, default_kind="patch"), "patch")
+        self.assertEqual(dataset_export._classify_take_kind({"box": "b1"}), "box")
+
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "no_timeline_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        layer_top = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T11:01:00",
+        }
+        layer_bare = {
+            "box": "b1",
+            "stem": "layer_bare",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T11:02:00",
+        }
+        bridge_bare = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T11:03:00",
+        }
+        patch_top = {
+            "patch": "p1",
+            "box": "b1",
+            "stem": "patch_p1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T11:04:00",
+        }
+        patch_bare = {
+            "box": "b3",
+            "stem": "patch_bare",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T11:05:00",
+        }
+        manifest = {
+            "version": 1,
+            "name": "no_timeline_seq",
+            "segments": [],
+            "layers": [layer_top, layer_bare],
+            "bridges": [bridge_bare],
+            "patches": [patch_top, patch_bare],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (layer_top, layer_bare, bridge_bare, patch_top, patch_bare):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Default export keeps only the two layers and skips bridge + patches as excluded_kind (not box!)
+        out_default = os.path.join(self.tmp.name, "exports", "no_tl_default")
+        res_default = dataset_export.export_sequence_dataset(seq_dir, out_default, active_only=True)
+        self.assertEqual(res_default["sample_count"], 2)
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in default_records],
+            [
+                ("layer_l1", "layer", "b1", "l1"),
+                ("layer_bare", "layer", "b1", None),
+            ],
+        )
+        skipped_map = {item["stem"]: (item["kind"], item["box_id"], item["reason"]) for item in res_default["skipped"]}
+        self.assertEqual(
+            skipped_map,
+            {
+                "bridge@b2": ("bridge", "b2", "excluded_kind"),
+                "patch_p1": ("patch", "b1", "excluded_kind"),
+                "patch_bare": ("patch", "b3", "excluded_kind"),
+            },
+        )
+
+        # Exporting all non-box kinds preserves collection kind and top-level box/layer metadata
+        out_all = os.path.join(self.tmp.name, "exports", "no_tl_all")
+        res_all = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_all,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+        )
+        self.assertEqual(res_all["sample_count"], 5)
+        all_records = self._read_jsonl(res_all["manifest_path"])
+        self.assertEqual(
+            [(r["stem"], r["kind"], r["box_id"], r["layer_id"]) for r in all_records],
+            [
+                ("layer_l1", "layer", "b1", "l1"),
+                ("layer_bare", "layer", "b1", None),
+                ("bridge@b2", "bridge", "b2", None),
+                ("patch_p1", "patch", "b1", None),
+                ("patch_bare", "patch", "b3", None),
+            ],
+        )
+
+    def test_active_non_box_deduplication_and_lineage_parent_promotion(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "active_non_box_lineage_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        active_layer = {
+            "layer": "l1",
+            "box": "b1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T12:00:00",
+        }
+        # Low-rated active bridge parent without timeline dict
+        bridge_parent = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T12:01:00",
+        }
+        # High-rated active bridge continuation referencing bridge_parent
+        bridge_child = {
+            "box": "b3",
+            "stem": "bridge@b3",
+            "frames": 55,
+            "context_frames": 16,
+            "played": 39,
+            "carried_from": "2026-11-06T12:01:00",
+            "created": "2026-11-06T12:02:00",
+        }
+        manifest = {
+            "version": 1,
+            "name": "active_non_box_lineage_seq",
+            "segments": [],
+            "layers": [active_layer],
+            "bridges": [bridge_parent, bridge_child],
+            "patches": [],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (active_layer, bridge_parent, bridge_child):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Duplicate archived take sharing active_layer's created timestamp
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-06T12-00-00", "layer_l1.safetensors"),
+            active_layer,
+        )
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-06T12:00:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-06T12:01:00": {"rating": 1, "tag": "draft"},
+                "2026-11-06T12:02:00": {"rating": 5, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "non_box_lineage")
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_dir,
+            min_rating=4,
+            include_kinds=("layer", "bridge"),
+            include_lineage_parents=True,
+        )
+        self.assertEqual(res["sample_count"], 3)
+        self.assertEqual(res["lineage_parent_count"], 1)
+        self.assertEqual(res["verified_pair_count"], 1)
+        records = self._read_jsonl(res["manifest_path"])
+        by_created = {r["created"]: r for r in records}
+        self.assertEqual(by_created["2026-11-06T12:00:00"]["source"], "active")
+        self.assertEqual(by_created["2026-11-06T12:00:00"]["kind"], "layer")
+        self.assertEqual(by_created["2026-11-06T12:02:00"]["sample_role"], "primary")
+        self.assertEqual(by_created["2026-11-06T12:02:00"]["kind"], "bridge")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["sample_role"], "lineage_parent")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["kind"], "bridge")
+        self.assertEqual(by_created["2026-11-06T12:01:00"]["box_id"], "b2")
+        self.assertEqual(
+            [(s["source"], s["stem"], s["reason"]) for s in res["skipped"]],
+            [("take", "layer_l1", "duplicate_created")],
+        )
+
     def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
         os.makedirs(seq_dir, exist_ok=True)
