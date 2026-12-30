@@ -9,7 +9,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'single',
     label: 'Single key',
-    description: 'Single-character keys (J, K, L, I, O, S, M, ?) are active outside text fields.',
+    description: 'Single-character keys (J, K, L, I, O, S, D, M, ?) are active outside text fields.',
   }),
   Object.freeze({
     id: 'modifier',
@@ -31,6 +31,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   markIn: Object.freeze({ key: 'i', code: 'KeyI', allowShiftInSingle: false }),
   markOut: Object.freeze({ key: 'o', code: 'KeyO', allowShiftInSingle: false }),
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
+  toggleDisable: Object.freeze({ key: 'd', code: 'KeyD', allowShiftInSingle: false }),
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
   prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, modifierKey: 'p', modifierCode: 'KeyP' }),
   grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
@@ -75,6 +76,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['O']), characterKey: true, action: 'markOut', description: 'Mark Out point at playhead' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
+      Object.freeze({ keys: Object.freeze(['D']), characterKey: true, action: 'toggleDisable', description: 'Enable or disable selected clip, audio clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'M']), modifierKeys: Object.freeze(['Alt', 'Shift', 'P']), characterKey: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
