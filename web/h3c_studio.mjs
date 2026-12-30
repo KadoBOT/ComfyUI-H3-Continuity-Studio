@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=b054f9741100';
-import {LibraryManager} from './h3c_library_manager.mjs?v=5528be7037a0';
+import {LibraryManager} from './h3c_library_manager.mjs?v=4810ed0f1193';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=37f1e711e8cd';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=2be190c53fe5';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e8c0c4a0de9';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=6875efc78a0f';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=c471f21b824b';
 import {historyShortcut} from './h3c_history.mjs?v=4c05d0cc546f';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
