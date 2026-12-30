@@ -148,6 +148,15 @@ class VisualBoxesMcpTests(unittest.TestCase):
             }],
             # bbox too small
             [{'id': 1, 'intent': 'change', 'keyframes': [{'frame': 0, 'bbox': [0.1, 0.1, 0.005, 0.2], 'visible': True}]}],
+            # > MAX_VISUAL_BOX_KEYFRAMES keyframes on one box
+            [{
+                'id': 1,
+                'intent': 'change',
+                'keyframes': [
+                    {'frame': f, 'bbox': [0.1, 0.1, 0.2, 0.2], 'visible': True}
+                    for f in range(513)
+                ],
+            }],
         ]
         for idx, bad_boxes in enumerate(invalid_cases):
             with self.subTest(tool='h3_story_run', case=idx):
