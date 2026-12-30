@@ -598,4 +598,80 @@ test('Studio New Project, Project Error, History, and Shortcuts dialogs use .h3c
   errDialog.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
 });
 
+test('all 16 RC.1 web modules migrate CSS to design tokens, call ensureThemeStyle(), avoid outline:none, and omit z-index on native <dialog>', () => {
+  const rc1Modules = [
+    'h3c_beat_edit.mjs',
+    'h3c_checkpoint_diff.mjs',
+    'h3c_continuity_badges.mjs',
+    'h3c_continuity_preflight.mjs',
+    'h3c_continuity_presence.mjs',
+    'h3c_continuity_sheet.mjs',
+    'h3c_cutaway_assistant.mjs',
+    'h3c_eyeline_axis.mjs',
+    'h3c_frame_capture.mjs',
+    'h3c_join_repair.mjs',
+    'h3c_nle_export.mjs',
+    'h3c_rough_cut_advisor.mjs',
+    'h3c_seam_inspector.mjs',
+    'h3c_shortcuts_modal.mjs',
+    'h3c_take_compare.mjs',
+    'h3c_transcript_panel.mjs',
+  ];
+
+  const dialogModules = [
+    'h3c_checkpoint_diff.mjs',
+    'h3c_continuity_sheet.mjs',
+    'h3c_cutaway_assistant.mjs',
+    'h3c_nle_export.mjs',
+    'h3c_rough_cut_advisor.mjs',
+    'h3c_seam_inspector.mjs',
+    'h3c_shortcuts_modal.mjs',
+    'h3c_take_compare.mjs',
+  ];
+
+  const hexViolations = [];
+  const outlineViolations = [];
+  const dialogZIndexViolations = [];
+
+  for (const file of rc1Modules) {
+    const src = readWeb(file);
+    assert.match(src, /ensureThemeStyle\(\)/, `${file} must call ensureThemeStyle()`);
+
+    // Extract Studio stylesheet CSS template literal (const CSS / STYLE / STYLE_TEXT / MODAL_CSS = `...`)
+    const cssMatch = /(?:const\s+(?:CSS|STYLE|STYLE_TEXT|MODAL_CSS)\s*=\s*`)([\s\S]*?)(`;)/.exec(src);
+    assert.ok(cssMatch, `${file} must declare a CSS/STYLE template literal`);
+    const css = cssMatch[1];
+
+    assert.match(css, /var\(--h3[cb]-/, `${file} CSS must consume --h3c-* / --h3b-* tokens`);
+
+    const hexes = [...css.matchAll(/#[0-9a-fA-F]{3,8}\b/g)].map((m) => m[0]);
+    if (hexes.length) {
+      hexViolations.push(`${file}: ${[...new Set(hexes)].join(', ')}`);
+    }
+
+    if (/outline\s*:\s*(?:none|0)\b/i.test(css)) {
+      outlineViolations.push(file);
+    }
+
+    if (dialogModules.includes(file)) {
+      assert.match(src, /data-h3c-surface/, `${file} dialog must carry data-h3c-surface`);
+      // Native top-layer <dialog> rules must not declare redundant z-index overrides
+      for (const ruleMatch of css.matchAll(/([^{}]*dialog[^{}]*)\{([^}]*)\}/gi)) {
+        if (/\bz-index\s*:/i.test(ruleMatch[2])) {
+          dialogZIndexViolations.push(`${file}: ${ruleMatch[1].trim()}`);
+        }
+      }
+    }
+  }
+
+  assert.deepEqual(hexViolations, [], `Hardcoded hex literals found in RC.1 CSS:\n${hexViolations.join('\n')}`);
+  assert.deepEqual(outlineViolations, [], `Forbidden outline:none found in RC.1 CSS: ${outlineViolations.join(', ')}`);
+  assert.deepEqual(dialogZIndexViolations, [], `Redundant z-index on native <dialog> rules: ${dialogZIndexViolations.join(', ')}`);
+
+  // Verify popover surface attributes and SeamInspector typo fix
+  assert.match(readWeb('h3c_frame_capture.mjs'), /data-h3c-surface/);
+  assert.doesNotMatch(readWeb('h3c_seam_inspector.mjs'), /var\(--h3c-accent\)/);
+  assert.match(readWeb('h3c_seam_inspector.mjs'), /var\(--h3b-accent\)/);
+});
+
 

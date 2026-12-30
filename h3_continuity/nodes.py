@@ -166,6 +166,7 @@ UNSAVED = (
     "flatten_meta",
     "loop_trim",
     "unfreeze_ending",
+    "generative_extend_stitch",
 )
 # Sentinel distinguishing an omitted/unconnected optional lazy socket from a connected unevaluated one (None).
 _UNCONNECTED = object()
@@ -230,6 +231,7 @@ class SequenceRef:
     base: dict | None
     video: torch.Tensor | None
     audio: torch.Tensor | None
+    freenoise_window: int = 0
 
 
 @dataclass
@@ -258,9 +260,12 @@ class SegmentPlan:
     bridge_splicer: object = None
     protection_source: dict | None = None
     protection_receipt: object | None = None
+    scene_lora_source: dict | None = None
     audio_vae: object = None
     patch_meta: dict | None = None
     audio_continuation: str = "freeze"
+    soft_prefix: object = None
+    freenoise_window: int = 0
     lora_overrides: list = field(default_factory=list)
 
     def get(self, key: str, default=None):
@@ -280,19 +285,31 @@ def _plural(count, word):
 
 
 def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None, negative=None, node="H3 Continue", *, audio_context_frames=0,
-                    noise_vae=None, audio_feather=0, audio_continuation="freeze"):
+                    noise_vae=None, audio_feather=0, audio_continuation="freeze",
+                    soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3):
     """Carries the end of the previous segment into `latent`. Returns the latent, the conditionings
     without guides inside the carried frames, the SegmentPlan for H3 Save Segment and the number of
     removed guides. Without a previous latent nothing is carried and `latent` is returned as is."""
+    from . import soft_prefix_subspace
+    soft_sigma, soft_tail, _ = soft_prefix_subspace.validate_soft_prefix_params(
+        soft_prefix_sigma, soft_prefix_tail_tokens, node=node
+    )
     video, audio = latents.split_h3_latent(latent, node)
     frames = timing.frames_for_tokens(video.shape[2])
     size = tuple(video.shape[3:])
+    fn_win = int(getattr(sequence, "freenoise_window", 0) or 0)
     if sequence.video is None:
-        return latent, positive, negative, SegmentPlan(sequence, 0, 0, frames, size, None, None), 0
+        return latent, positive, negative, SegmentPlan(sequence, 0, 0, frames, size, None, None,
+                                                       freenoise_window=fn_win), 0
     context = int(context_frames)
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
         noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation)
+    soft_cfg = None
+    if soft_sigma > 0.0:
+        out, soft_cfg = soft_prefix_subspace.build_soft_prefix_latent(
+            out, carried_video, soft_prefix_sigma=soft_sigma, tail_tokens=soft_tail, node=node
+        )
     positive, removed_positive = latents.drop_guides_before(positive, context)
     negative, removed_negative = latents.drop_guides_before(negative, context)
     if carry_audio and audio_continuation == "guide" and sequence.audio is not None:
@@ -304,7 +321,9 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
         )
         positive = latents.inject_audio_guide(positive, guide_audio, target_start, max_ticks=int(audio.shape[-1]))
     plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio,
-                       audio_continuation=audio_continuation if carry_audio else "freeze")
+                       audio_continuation=audio_continuation if carry_audio else "freeze",
+                       soft_prefix=soft_cfg,
+                       freenoise_window=fn_win)
     plan.carried_audio_start = timing.ticks_for_frames(context) - ticks if ticks else 0
     return out, positive, negative, plan, max(removed_positive, removed_negative)
 
@@ -329,6 +348,9 @@ class H3C_Sequence(io.ComfyNode):
                 io.Image.Input("start_image", optional=True,
                                tooltip="Returned as last_frame when there is no previous segment, so segment 1 "
                                        "can use the same wiring."),
+                io.Int.Input("freenoise_window", default=0, min=0, max=2000, step=17, optional=True, advanced=True,
+                             tooltip="Optional FreeNoise base window in 24 fps frames (snapped to 17f H3 5-token "
+                                     "cycles; 0 = disabled / exact pass-through)."),
             ],
             outputs=[
                 SequenceType.Output(display_name="sequence"),
@@ -339,17 +361,23 @@ class H3C_Sequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name=None, continue_from=None, **kwargs):
+    def fingerprint_inputs(cls, name=None, continue_from=None, freenoise_window=0, **kwargs):
         if not isinstance(name, str) or continue_from is None:
             return float("nan")
+        fn_win = int(freenoise_window or 0)
         return validation.safe_fingerprint(
-            lambda: f"{store.manifest_fingerprint(store.sequence_dir(sequences_root(), name))}:{continue_from}"
+            lambda: (
+                f"{store.manifest_fingerprint(store.sequence_dir(sequences_root(), name))}:{continue_from}"
+                + (f":fn{fn_win}" if fn_win > 0 else "")
+            )
         )
 
     @classmethod
-    def validate_inputs(cls, name=None, continue_from=None, **kwargs):
+    def validate_inputs(cls, name=None, continue_from=None, freenoise_window=None, **kwargs):
         checks = [
             validation.validate_int_range(continue_from, label="continue_from", min_value=-1, max_value=9999,
+                                          node="H3 Sequence"),
+            validation.validate_int_range(freenoise_window, label="freenoise_window", min_value=0, max_value=2000,
                                           node="H3 Sequence"),
         ]
         if name is not None:
@@ -360,9 +388,12 @@ class H3C_Sequence(io.ComfyNode):
         return validation.first_error(*checks)
 
     @classmethod
-    def execute(cls, name, continue_from, start_image=None) -> io.NodeOutput:
+    def execute(cls, name, continue_from, start_image=None, freenoise_window=0) -> io.NodeOutput:
         from .timeline_api.service import authorize_sequence, sequence_owner
         authorize_sequence(name, sequence_owner(cls), "sequence")
+        fn_win = int(freenoise_window or 0)
+        if fn_win < 0:
+            raise ValueError(f"H3 Sequence: freenoise_window must be >= 0, got {fn_win}")
         folder = store.sequence_dir(sequences_root(), name)
         name = os.path.basename(folder)
         manifest = store.load_manifest(folder)
@@ -385,7 +416,7 @@ class H3C_Sequence(io.ComfyNode):
         if index <= count:
             moved = f"segments {index}-{count}" if count > index else f"segment {index}"
             info += f" Saving it moves {moved} to takes/."
-        return io.NodeOutput(SequenceRef(name, folder, index, base, video, audio), last_frame, description, info)
+        return io.NodeOutput(SequenceRef(name, folder, index, base, video, audio, fn_win), last_frame, description, info)
 
 
 class H3C_Continue(io.ComfyNode):
@@ -417,6 +448,10 @@ class H3C_Continue(io.ComfyNode):
                              tooltip='Incoming audio context in 24 fps frames; 0 follows video. Longer requests are bounded to the video context. Ending pins stay full length.'),
                 io.Combo.Input('audio_continuation', options=['freeze', 'guide'], default='freeze', optional=True,
                                tooltip='freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.'),
+                io.Float.Input('soft_prefix_sigma', optional=True, default=0.0, min=0.0, max=0.08, step=0.005,
+                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save.'),
+                io.Int.Input('soft_prefix_tail_tokens', optional=True, default=3, min=1, max=16,
+                             tooltip='Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0.'),
             ],
             outputs=[
                 io.Latent.Output(display_name="latent"),
@@ -428,21 +463,28 @@ class H3C_Continue(io.ComfyNode):
         )
 
     @classmethod
-    def validate_inputs(cls, context_frames=None, audio_context_frames=None, audio_continuation=None, **kwargs):
+    def validate_inputs(cls, context_frames=None, audio_context_frames=None, audio_continuation=None,
+                        soft_prefix_sigma=None, soft_prefix_tail_tokens=None, **kwargs):
         return validation.first_error(
             validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node="H3 Continue"),
             validation.validate_int_range(audio_context_frames, label="audio_context_frames", min_value=0,
                                           node="H3 Continue"),
             validation.validate_choice(audio_continuation, ("freeze", "guide"), label="audio_continuation",
                                        node="H3 Continue"),
+            validation.validate_float_range(soft_prefix_sigma, label="soft_prefix_sigma", min_value=0.0, max_value=0.08,
+                                            node="H3 Continue"),
+            validation.validate_int_range(soft_prefix_tail_tokens, label="soft_prefix_tail_tokens", min_value=1,
+                                          max_value=16, node="H3 Continue"),
         )
 
     @classmethod
     def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
-                audio_context_frames=0, audio_continuation="freeze") -> io.NodeOutput:
+                audio_context_frames=0, audio_continuation="freeze",
+                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3) -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
             sequence, latent, context_frames, carry_audio, positive, negative,
-            audio_context_frames=audio_context_frames, audio_continuation=audio_continuation)
+            audio_context_frames=audio_context_frames, audio_continuation=audio_continuation,
+            soft_prefix_sigma=soft_prefix_sigma, soft_prefix_tail_tokens=soft_prefix_tail_tokens)
         frames = plan.frames
         if sequence.video is None:
             info = (f"Segment {sequence.index}: first segment, nothing carried; "
@@ -457,6 +499,9 @@ class H3C_Continue(io.ComfyNode):
             info += f" Removed {removed} {_plural(removed, 'guide')} inside the carried frames."
         if plan.carried_audio_start:
             info += f" Audio frozen at target ticks {plan.carried_audio_start}–{plan.carried_audio_start + ticks}."
+        if plan.soft_prefix is not None:
+            tail_n = plan.soft_prefix.effective_tail_tokens
+            info += f" Soft-prefix micro-uncertainty {plan.soft_prefix.sigma:.3f} on last {tail_n} prefix {_plural(tail_n, 'token')}."
         return io.NodeOutput(out, positive, negative, plan, info)
 
 
@@ -493,12 +538,15 @@ def _lookup_dynprompt_node(dynprompt, unique_id):
 class H3C_ContinuationModel(io.ComfyNode):
     @classmethod
     def define_schema(cls):
+        from . import continuity_stg
         return io.Schema(
             node_id="H3C_ContinuationModel",
             display_name="H3 Continuation Model",
             category=CATEGORY,
             description="Samples boxes that continue the box before (and bridges) with continuation_model, for "
-                        "example the model with a LoRA trained for continuations, and every other box with model.",
+                        "example the model with a LoRA trained for continuations, and every other box with model. "
+                        "Optionally applies Veda-compatible Context-Contrastive Spatio-Temporal Guidance (STG) "
+                        "when stg_scale > 0.",
             inputs=[
                 io.Model.Input("model", tooltip="The model for boxes that start fresh or cut."),
                 SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
@@ -511,18 +559,53 @@ class H3C_ContinuationModel(io.ComfyNode):
                 io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
                                  tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
                                          "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
+                io.Float.Input("stg_scale", default=continuity_stg.DEFAULT_STG_SCALE, min=0.0, max=5.0, step=0.05,
+                               optional=True,
+                               tooltip="Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 "
+                                       "(0.0 = off, exact pass-through; try 0.5-1.2)."),
+                io.Combo.Input("stg_mode", options=list(continuity_stg.STG_MODES),
+                               default=continuity_stg.DEFAULT_STG_MODE, optional=True,
+                               tooltip="context_contrast: steers toward strict prefix continuity and away from "
+                                       "unanchored pop-ins. temporal_skip: classic video STG residual skip on "
+                                       "generated tokens. hybrid: combines prefix contrast and temporal skip."),
+                io.String.Input("stg_blocks", default=continuity_stg.DEFAULT_STG_BLOCKS, optional=True,
+                                tooltip="DiT double_block indices or ranges perturbed during STG (default '28')."),
+                io.Float.Input("stg_start", default=continuity_stg.DEFAULT_STG_START, min=0.0, max=1.0, step=0.01,
+                               optional=True,
+                               tooltip="Normalized step/sigma progress where STG begins (default 0.10)."),
+                io.Float.Input("stg_end", default=continuity_stg.DEFAULT_STG_END, min=0.0, max=1.0, step=0.01,
+                               optional=True,
+                               tooltip="Normalized step/sigma progress where STG ends (default 0.38; ~2 of 8 steps)."),
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
 
     @classmethod
-    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+    def validate_inputs(cls, stg_scale=None, stg_mode=None, stg_start=None, stg_end=None,
+                        seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+        from . import continuity_stg
         scoped_err = (
             f"H3 Continuation Model: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
             if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
             else None
         )
         return validation.first_error(
+            validation.validate_float_range(
+                stg_scale, label="stg_scale", min_value=0.0, max_value=5.0,
+                node="H3 Continuation Model",
+            ),
+            validation.validate_choice(
+                stg_mode, continuity_stg.STG_MODES, label="stg_mode",
+                node="H3 Continuation Model",
+            ),
+            validation.validate_float_range(
+                stg_start, label="stg_start", min_value=0.0, max_value=1.0,
+                node="H3 Continuation Model",
+            ),
+            validation.validate_float_range(
+                stg_end, label="stg_end", min_value=0.0, max_value=1.0,
+                node="H3 Continuation Model",
+            ),
             validation.validate_float_range(
                 seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
                 node="H3 Continuation Model",
@@ -535,10 +618,26 @@ class H3C_ContinuationModel(io.ComfyNode):
         return _seam_lora_fingerprint(seam_lora_strength)
 
     @classmethod
-    def execute(cls, model, segment, continuation_model=None,
-                seam_lora_strength=0.0, seam_lora_scoped=False) -> io.NodeOutput:
-        continues = segment.carried_video is not None
+    def execute(
+        cls,
+        model,
+        segment,
+        continuation_model=None,
+        stg_scale=0.0,
+        stg_mode="context_contrast",
+        stg_blocks="28",
+        stg_start=0.10,
+        stg_end=0.38,
+        seam_lora_strength=0.0,
+        seam_lora_scoped=False,
+    ) -> io.NodeOutput:
+        from . import continuity_stg
+        continues = getattr(segment, "carried_video", None) is not None
         selected = continuation_model if continues and continuation_model is not None else model
+        fn_win = int(getattr(segment, "freenoise_window", 0) or 0)
+        if fn_win > 0 and hasattr(selected, "clone"):
+            from . import freenoise
+            selected = freenoise.patch_model_freenoise(selected, window_frames=fn_win)
         if continues and float(seam_lora_strength or 0.0) > 0.0:
             from . import learned_continuity
             selected = learned_continuity.apply_seam_continuity_lora(
@@ -546,7 +645,16 @@ class H3C_ContinuationModel(io.ComfyNode):
                 strength=float(seam_lora_strength),
                 seam_scoped=bool(seam_lora_scoped),
             )
-        return io.NodeOutput(selected)
+        guided = continuity_stg.apply_continuity_stg(
+            selected,
+            segment,
+            stg_scale=stg_scale,
+            stg_mode=stg_mode,
+            stg_blocks=stg_blocks,
+            stg_start=stg_start,
+            stg_end=stg_end,
+        )
+        return io.NodeOutput(guided)
 
 
 def _iter_router_loras(lora_stack=None, lora_overrides=None):
@@ -933,6 +1041,13 @@ class H3C_SaveSegment(io.ComfyNode):
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
                              "received its latent.")
+        if getattr(segment, "soft_prefix", None) is not None:
+            from . import soft_prefix_subspace
+            latent = soft_prefix_subspace.restore_exact_carried_prefix(
+                latent, segment.carried_video, segment.carried_audio,
+                audio_start=segment.carried_audio_start,
+                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
+            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
         notes = []
         if video.shape[0] > 1:
             notes.append(f"Batch of {video.shape[0]}: saved the first item only.")
@@ -987,22 +1102,58 @@ class H3C_SaveSegment(io.ComfyNode):
                 archived = store.archive_from(folder, manifest, sequence.index, now, only=segment.preserve_following)
                 stem = store.stem(sequence.index)
             context = segment.context_frames
+            carried_audio_flag = segment.carried_ticks > 0
+            audio_pin_rec = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks} if segment.carried_audio_start else None
+            carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
+            ge_applied_rec = None
+            ge_stitch = (segment.timeline or {}).get("generative_extend_stitch")
+            if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
+                from . import generative_extend
+                base_stub = {"stem": ge_stitch["base_stem"]}
+                base_video, base_audio = store.load_segment_latents(folder, base_stub)
+                stitched = generative_extend.stitch_extended_latents(
+                    base_video,
+                    base_audio,
+                    video,
+                    audio_latent,
+                    direction=ge_stitch["direction"],
+                    context_frames=int(ge_stitch["anchor_context_frames"]),
+                )
+                video = stitched["video"]
+                audio_latent = stitched["audio"]
+                frames = int(stitched["stitched_frames"])
+                context = int(ge_stitch.get("base_context_frames") or 0)
+                carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
+                audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
+                carried_from_rec = ge_stitch.get("base_carried_from")
+                ge_applied_rec = {
+                    "direction": ge_stitch["direction"],
+                    "added_frames": int(stitched["added_frames"]),
+                    "anchor_context_frames": int(ge_stitch["anchor_context_frames"]),
+                    "anchor_max_diff": round(float(stitched["anchor_max_diff"]), 8),
+                }
+                notes.append(
+                    f"Stitched generative {ge_stitch['direction']} extend (+{stitched['added_frames']}f, "
+                    f"total {frames}f, carryErr=0.0)."
+                )
             width, height = latents.pixel_size(video)
             entry = {
                 "index": sequence.index, "stem": stem, "frames": frames,
-                "context_frames": context, "carried_audio": segment.carried_ticks > 0,
+                "context_frames": context, "carried_audio": carried_audio_flag,
                 "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
                 "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
             }
-            if segment.carried_audio_start:
-                entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
+            if audio_pin_rec:
+                entry['audio_pin'] = audio_pin_rec
+            if getattr(segment, "audio_continuation", "freeze") != "freeze" and carried_audio_flag:
                 entry['audio_continuation'] = segment.audio_continuation
-            if segment.carried_video is not None and (sequence.base or {}).get("created"):
+            if carried_from_rec:
                 # the render this box continued, for takes and lineage
-                entry["carried_from"] = sequence.base["created"]
+                entry["carried_from"] = carried_from_rec
             if segment.timeline:
                 entry["timeline"] = {key: value for key, value in segment.timeline.items() if key not in UNSAVED}
+                if ge_applied_rec is not None:
+                    entry["timeline"]["generative_extend_applied"] = ge_applied_rec
             # A box that drops generated frames plays only its first `played` new frames; its latent keeps them all.
             played = (segment.timeline or {}).get("played")
             if played is not None:
@@ -2542,7 +2693,8 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None, delivery=None, check_cancel=None, layout_spliced=None):
+                       timeline=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
+                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
     `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
@@ -2562,6 +2714,14 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
     if preset is None:
         preset = "medium" if kind == "full" else "veryfast"
     effective_loop_trim = bool(loop_trim) and kind in ("full", "draft")
+    from . import sequence_mastering
+    mastering_opts = sequence_mastering.normalize_options(
+        mastering,
+        color_match=color_match,
+        loudness_preset=loudness_preset,
+        declick_seams=declick_seams,
+        balance_clips=balance_clips,
+    )
     from .timeline_api.service import authorize_sequence
     authorize_sequence(name, managed_owner, "full_video")
     if restack is not None:
@@ -2573,6 +2733,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         record, building, note = track_output.ensure(
             folder, name, manifest['_track_timeline'], manifest, effective_crf, mode, quality=quality,
             active_bridges={e['box'] for e in spliced} if spliced is not None else None,
+            mastering=mastering_opts,
             delivery=spec,
             check_cancel=check_cancel,
         )
@@ -2587,19 +2748,19 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
                 sources = ()
             existing_master = store.current_full_video(folder, manifest, [*spliced, *replaced], sources,
                                                        key="full_video", blend_seams=True,
-                                                       loop_trim=effective_loop_trim, cut_transitions=ct_fp)
+                                                       loop_trim=effective_loop_trim, mastering=mastering_opts, cut_transitions=ct_fp)
             if existing_master is not None:
                 return f"Full video: {os.path.join(folder, existing_master['file'])}."
         if background:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec,
-                                          layout_spliced=layout_spliced)
+                                          loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts,
+                                          delivery=spec, layout_spliced=layout_spliced)
         else:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec,
-                                          layout_spliced=layout_spliced)
+                                          loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts,
+                                          delivery=spec, layout_spliced=layout_spliced)
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
@@ -2659,12 +2820,13 @@ def wait_full_video(folder, timeout=None):
 
 def _start_full_video(plan):
     key = (os.path.normcase(plan["folder"]), plan.get("kind", "full"))
+    build_fp = plan.get("build_fingerprint") or plan["fingerprint"]
     with _BUILDS_LOCK:
         build = _BUILDS.get(key) or {}
         thread = build.get("thread")
         if thread is not None and thread.is_alive():
             return BUILDING
-        if build.get("error") and build.get("fingerprint") == plan["fingerprint"]:
+        if build.get("error") and build.get("fingerprint") == build_fp:
             return build["error"]  # the same segments failed already; a change to them tries again
 
         def run():
@@ -2674,11 +2836,11 @@ def _start_full_video(plan):
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
                 error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                _BUILDS[key] = {"fingerprint": plan["fingerprint"], "thread": None, "error": error}
+                _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(plan["name"])
 
         thread = threading.Thread(target=run, name=f"h3c-{plan.get('kind', 'full')}-video-{plan['name']}", daemon=True)
-        _BUILDS[key] = {"fingerprint": plan["fingerprint"], "thread": thread, "error": None}
+        _BUILDS[key] = {"fingerprint": build_fp, "thread": thread, "error": None}
         thread.start()
     return BUILDING
 
@@ -2695,10 +2857,11 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, delivery=None,
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, mastering=None, delivery=None,
                      layout_spliced=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
-    from . import subtitles as _subtitles
+    from . import sequence_mastering, subtitles as _subtitles
+    mastering_opts = sequence_mastering.normalize_options(mastering)
     active_bridge_ids = {
         e["box"]
         for e in (layout_spliced if layout_spliced is not None else spliced)
@@ -2807,6 +2970,23 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
+    if audio is not None and sequence_mastering.is_audio_active(mastering_opts):
+        seam_samples, clip_spans = sequence_mastering.audio_layout_for_ordered_parts(
+            ordered, audio[1], timeline=timeline, has_soundtrack=bool(soundtrack)
+        )
+        audio, _ = sequence_mastering.master_audio(
+            audio,
+            loudness_preset=mastering_opts["loudness_preset"],
+            declick_seams=mastering_opts["declick_seams"],
+            balance_clips=mastering_opts["balance_clips"] and not bool(soundtrack),
+            seam_samples=seam_samples,
+            clip_spans=clip_spans,
+        )
+    window_scenes = (
+        sequence_mastering.window_scenes_for_ordered_parts(ordered, timeline=timeline)
+        if sequence_mastering.is_video_active(mastering_opts)
+        else None
+    )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_ordered_parts(
         ordered,
@@ -2817,6 +2997,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
+            "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts),
+            "mastering": mastering_opts, "window_scenes": window_scenes,
+            "has_soundtrack": bool(soundtrack), "ordered": copy.deepcopy(ordered), "timeline": timeline,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
@@ -2912,6 +3095,8 @@ def _finish_full_video(plan):
     else:
         suffix = base_suffix
     loop_trim = bool(plan.get("loop_trim", False))
+    from . import sequence_mastering
+    mastering_opts = sequence_mastering.normalize_options(plan.get("mastering"))
     audio = plan["audio"]
     gen_audio = plan.get("_generated_audio")
     slot_audios = plan.get("_slot_audios") or {}
@@ -2939,6 +3124,18 @@ def _finish_full_video(plan):
             )
         except ValueError as error:
             return _not_rebuilt(error)
+        if audio is not None and sequence_mastering.is_audio_active(mastering_opts):
+            seam_samples, clip_spans = sequence_mastering.audio_layout_for_ordered_parts(
+                ordered, audio[1], timeline=deferred_timeline, has_soundtrack=bool(soundtrack)
+            )
+            audio, _ = sequence_mastering.master_audio(
+                audio,
+                loudness_preset=mastering_opts["loudness_preset"],
+                declick_seams=mastering_opts["declick_seams"],
+                balance_clips=mastering_opts["balance_clips"] and not bool(soundtrack),
+                seam_samples=seam_samples,
+                clip_spans=clip_spans,
+            )
     from . import subtitles as _subtitles
     caption_renderer = (
         _subtitles.make_burn_in_renderer(
@@ -2975,6 +3172,9 @@ def _finish_full_video(plan):
     }
     if seams and any(item is not None for item in seams):
         kwargs["seams"] = seams
+    if sequence_mastering.is_video_active(mastering_opts):
+        kwargs["color_match"] = mastering_opts["color_match"]
+        kwargs["window_scenes"] = plan.get("window_scenes")
     if transitions and any(item is not None for item in transitions):
         kwargs["transitions"] = transitions
     if caption_renderer is not None:
@@ -3022,7 +3222,8 @@ def _finish_full_video(plan):
             kept_subtitles = _kept_manifest_subtitles(latest)
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp) is not None:
+                key="full_video", blend_seams=True, loop_trim=loop_trim,
+                mastering=mastering_opts, cut_transitions=ct_fp) is not None:
             discarded_written = True
             kept_stems = _kept_manifest_stems(latest)
             kept_subtitles = _kept_manifest_subtitles(latest)
@@ -3051,6 +3252,8 @@ def _finish_full_video(plan):
                     note = (note + " " + replace_note).strip()
             key, suffix = target_key, target_suffix
             record = {"file": os.path.basename(written), "sources": expected_fp}
+            if sequence_mastering.is_active(mastering_opts):
+                record["mastering"] = mastering_opts
             if isinstance(report.get("frames"), int) and report["frames"] > 0:
                 record["output_frames"] = int(report["frames"])
             if key == "preview_video":
@@ -3064,9 +3267,15 @@ def _finish_full_video(plan):
             if subtitles_out:
                 record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
             latest[key] = record
+            pruned_superseded_master = False
             if key == "full_video":
                 latest.pop("draft_video", None)
                 plan["manifest"].pop("draft_video", None)
+            elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
+                if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
+                    latest.pop("full_video", None)
+                    plan["manifest"].pop("full_video", None)
+                    pruned_superseded_master = True
             store.write_manifest(folder, latest)
             plan["manifest"][key] = record
             kept_stems = _kept_manifest_stems(latest)
@@ -3093,6 +3302,8 @@ def _finish_full_video(plan):
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
+    elif pruned_superseded_master:
+        _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None)
     _prune_video_stem_files(folder, name, keep_files=kept_stems)
     _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
     seam_boundaries = plan.get("seam_boundaries") or []

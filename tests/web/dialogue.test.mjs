@@ -224,3 +224,165 @@ test('selected moments at a speaking cut add the moment before it', () => {
     [chosen, before]);
   assert.deepEqual(model.memorySources(cutState([cue({start: 5.6, end: 7.9})], {memory: 'selected'}), 1), [before]);
 });
+
+test('cuesFromTranscript parses SRT and WebVTT with speaker extraction, tag stripping, and error rejection', () => {
+  const srt = '\uFEFF1\r\n00:00:01,000 --> 00:00:02,500\r\nElena: <i>Hello</i> there.\r\n\r\n2\r\n00:03.000 --> 00:04.250\r\nPlain line.\r\n';
+  const fromSrt = dialogue.cuesFromTranscript(srt, clip(), [], {filename: 'scene.srt'});
+  assert.equal(fromSrt.skipped, 0);
+  assert.deepEqual(fromSrt.cues, [
+    {id: 'c1', recording: {slot: 'audio1', file: wav}, start: 1, end: 2.5, text: 'Hello there.',
+      speaker: 'Elena', portrayal: 'unknown', origin: 'transcript'},
+    {id: 'c2', recording: {slot: 'audio1', file: wav}, start: 3, end: 4.25, text: 'Plain line.',
+      speaker: '', portrayal: 'unknown', origin: 'transcript'},
+  ]);
+
+  const vtt = 'WEBVTT\n\nNOTE ignore me\n\n00:00.500 --> 00:02.000 align:start\n<v Marcus>Tom &amp; <b>Jerry</b></v>\n';
+  const fromVtt = dialogue.cuesFromTranscript(vtt, clip(), [cue({id: 'c1'})], {filename: 'scene.vtt'});
+  assert.deepEqual(fromVtt.cues, [
+    {id: 'c2', recording: {slot: 'audio1', file: wav}, start: 0.5, end: 2, text: 'Tom & Jerry',
+      speaker: 'Marcus', portrayal: 'unknown', origin: 'transcript'},
+  ]);
+
+  assert.throws(
+    () => dialogue.cuesFromTranscript('1\n00:00:02,000 --> 00:00:01,000\nReversed\n', clip(), [], {filename: 'bad.srt'}),
+    /must be after start/,
+  );
+  assert.throws(
+    () => dialogue.cuesFromTranscript('WEBVTT\n\n00:00.000 --> 00:01.000\n<d>No tokens</d>\n', clip(), [], {filename: 'bad.vtt'}),
+    /control token/,
+  );
+});
+
+test('DialoguePanel accepts .json/.srt/.vtt uploads and drag-and-drop and preserves state on error', async () => {
+  const {installDom} = await import('./fake_dom.mjs');
+  installDom();
+  let commits = 0;
+  const editor = {
+    state: {audio_clips: [clip()], dialogue: {version: 1, cues: []}},
+    stale: false,
+    status: {},
+    host: {context: () => 0},
+    commit() { commits += 1; },
+  };
+  const panel = new dialogue.DialoguePanel(editor);
+  assert.ok(panel.upload.accept.includes('.json'));
+  assert.ok(panel.upload.accept.includes('.srt'));
+  assert.ok(panel.upload.accept.includes('.vtt'));
+  assert.match(panel.importButton.title, /SRT/i);
+  assert.match(panel.importButton.title, /WebVTT/i);
+
+  // Import SRT via importTranscript
+  await panel.importTranscript({
+    name: 'take1.srt',
+    type: 'application/x-subrip',
+    text: async () => '1\n00:00:00,500 --> 00:00:01,500\nElena: Action!\n',
+  });
+  assert.equal(editor.state.dialogue.cues.length, 1);
+  assert.equal(editor.state.dialogue.cues[0].speaker, 'Elena');
+  assert.equal(editor.state.dialogue.cues[0].text, 'Action!');
+  assert.equal(commits, 1);
+
+  // Drop WebVTT onto DialoguePanel root
+  let dropDone;
+  const origAdd = panel.add.bind(panel);
+  panel.add = (...args) => { origAdd(...args); dropDone?.(); };
+  await new Promise((resolve) => {
+    dropDone = resolve;
+    panel.root.dispatchEvent({
+      type: 'drop',
+      target: panel.root,
+      dataTransfer: {
+        types: ['Files'],
+        files: [{
+          name: 'take2.vtt',
+          type: 'text/vtt',
+          text: async () => 'WEBVTT\n\n00:02.000 --> 00:03.500\n<v Marcus>Cut!</v>\n',
+        }],
+      },
+      preventDefault() {},
+      stopPropagation() {},
+    });
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  assert.equal(editor.state.dialogue.cues[1].speaker, 'Marcus');
+  assert.equal(editor.state.dialogue.cues[1].text, 'Cut!');
+
+  // Malformed file shows status message and leaves existing cues unchanged
+  await panel.importTranscript({
+    name: 'broken.vtt',
+    type: 'text/vtt',
+    text: async () => 'WEBVTT\n\n00:05.000 --> 00:01.000\nBad range\n',
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  assert.match(panel.message.textContent, /must be after start/);
+
+  // Oversized file rejected before reading
+  await panel.importTranscript({
+    name: 'huge.srt',
+    size: 11 * 1024 * 1024,
+    text: async () => { throw new Error('should not read'); },
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  assert.match(panel.message.textContent, /exceeds maximum size/);
+
+  // Read-only editor ignores drop and importTranscript
+  editor.readOnly = ['Read only'];
+  await panel.importTranscript({
+    name: 'ignored.srt',
+    text: async () => '1\n00:00:00,000 --> 00:00:01,000\nIgnored\n',
+  });
+  assert.equal(editor.state.dialogue.cues.length, 2);
+  editor.readOnly = [];
+
+  // State change across await file.text() aborts import safely
+  await panel.importTranscript({
+    name: 'stale.srt',
+    text: async () => {
+      editor.state = {audio_clips: [clip()], dialogue: {version: 1, cues: []}};
+      return '1\n00:00:00,000 --> 00:00:01,000\nLate\n';
+    },
+  });
+  assert.equal(editor.state.dialogue.cues.length, 0);
+  assert.match(panel.message.textContent, /project changed/i);
+});
+
+test('VTT parser resists ReDoS, gates <v> speaker on extractSpeakers, unescapes speaker entities, and rejects speaker control tokens', async () => {
+  const timedText = await import('../../web/h3c_timed_text.mjs');
+  for (const payload of [
+    `<v${'.'.repeat(100)}! Hello`,
+    `<v${' '.repeat(50000)}`,
+    `${'<v '.repeat(10000)}Hello`,
+    `${'<v.'.repeat(10000)}Hello`,
+    `${'<i.'.repeat(10000)}Hello`,
+  ]) {
+    const t0 = Date.now();
+    const evilCues = timedText.parseVtt(`WEBVTT\n\n00:00.000 --> 00:01.000\n${payload}\n`);
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(evilCues.length, 1);
+  }
+
+  for (const payload of [
+    `<font${' '.repeat(50000)}`,
+    `${'<font '.repeat(10000)}Hello`,
+  ]) {
+    const t0 = Date.now();
+    const evilCues = timedText.parseSrt(`1\n00:00:00,000 --> 00:00:01,000\n${payload}\n`);
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(evilCues.length, 1);
+  }
+
+  const vttVoice = 'WEBVTT\n\n00:00.000 --> 00:01.000\n<v Tom &amp; Jerry>Hi</v>\n';
+  assert.equal(timedText.parseVtt(vttVoice, {extractSpeakers: true})[0].speaker, 'Tom & Jerry');
+  assert.equal(timedText.parseVtt(vttVoice, {extractSpeakers: false})[0].speaker, '');
+
+  const nlVoice = timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v Line1\nLine2>Hi\n', {extractSpeakers: true});
+  assert.equal(nlVoice[0].speaker, '');
+
+  const leadingNlVoice = timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v\nSpeaker>Hi\n', {extractSpeakers: true});
+  assert.equal(leadingNlVoice[0].speaker, '');
+
+  assert.throws(
+    () => timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v &lt;d&gt;Evil&lt;/d&gt;>Hi</v>\n'),
+    /control token/,
+  );
+});

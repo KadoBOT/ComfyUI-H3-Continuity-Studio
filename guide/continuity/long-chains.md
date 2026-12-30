@@ -27,6 +27,7 @@ How stabilization works:
   - `mode = "full"` (**default**): aligns 24-channel mean, upper std, and dual-scale HF.
   - `mode = "photometric"`: anchors only the **3D linear RGB** highlight (`p95`) and one-sided dark-shadow floor (`y_p15`, strictly below 25% luminance) through the Tikhonov pseudoinverse of H3's RGB matrix—leaving all 21 orthogonal geometry/motion channels untouched and auto-gating smoothly off across large scene shifts (`[0.22, 0.42]`). Useful when you want gentler seam luminance steps or pure highlight/shadow anchoring on cuts.
   - `mode = "contrast_only"`: keeps free mean exposure unpulled while capping contrast and dual-scale HF overshoot (best for dark-into-bright camera pans).
+  - `mode = "wavelet_ot"`: decomposes each H3 temporal phase into a 2-level 2D orthonormal Haar wavelet pyramid (`LL2`, `L2`, `L1`), aligns `LL2` midtones (`[p10..p85]`, smoothly gating out `> p88` newly entering bright windows/highlights) via 16-direction 3D linear RGB Sliced-Wasserstein Optimal Transport, equalizes radial corner vignette creep (`r > 0.75` vs `r < 0.45`) without touching the 21 orthogonal geometry/motion channels, and applies stronger anisotropic soft-knee damping to `HH1` diagonal checkerboard crackle while preserving sharp `LH1`/`HL1` structural edges.
   - `strength` defaults to `0.70` (`0` disables latent stabilization).
 - **Veda-compatible DiT Feature Guard (`feature_guard`, default `0.55`):** Attaches via ComfyUI's `double_block` replace hook on mid-late DiT blocks (`26, 29, 32, 35, 38, 41, 44, 47`)—running cleanly before attention so it works identically on **Veda Sparse Attention** and native dense attention with zero extra SDPA passes or NFE. Applies tapered 3×3 spatial high-frequency damping strictly to carried prefix hidden tokens (`1.0×` oldest -> `0.35×` seam-adjacent, exact spatial mean preserved), leaving generated, text, and audio tokens untouched and chaining cleanly with other `double_block` patches (`0` disables).
 - **Opt-in zero-VAE `tail_noise_aug` (default `0.0`, range `0.0–0.30`):** Injects tapered in-loop Flow-Matching noise (`1.8×` oldest -> `0.2×` seam-adjacent) into carried prefix tokens inside `WrappersMP.DIFFUSION_MODEL` with an honest per-token timestep mask (`1 - eff_sigma_t`) and real sampler seed propagation, while keeping outer carried frames bit-exact (`carryErr = 0.0`). Leave at `0.0` by default; try `0.04–0.10` if long chains develop sluggish motion.
@@ -135,6 +136,8 @@ A node for your graph (`BasicScheduler → H3 Sigmas Tail → the sampler's sigm
 
 Routes continuing clips (and bridges) to a different model, for a LoRA trained for continuations. The public H3 Anti-Burn LoRA did not help on FastH3 int8 and cut to a close-up at 0.5 ([first table](#what-was-measured)). On MiniMax's REF2VA model with the turbo LoRA, the base its authors tested it on, 0.5 caused no cut and kept later clips from climbing ([The model matters most](#the-model-matters-most)), though that model burns little without it. On FastH3 v2 it did not change that model's cut at the first join.
 
+It also offers opt-in Veda-compatible **Context-Contrastive Spatio-Temporal Guidance (STG)** (`stg_scale > 0`, default `0.0` off) for CFG=1 distilled H3: during early structural steps (`stg_start = 0.10` to `stg_end = 0.38`, ~2 of 8 steps on DiT `double_block` `stg_blocks = "28"`), `stg_mode = "context_contrast"` contrasts the clean prediction against a sub-pass whose inherited prefix hidden tokens are pooled to their spatiotemporal mean (plus `"temporal_skip"` and `"hybrid"` modes), rescaling velocity variance per phase/channel and leaving frozen carried prefix tokens untouched (`carryErr = 0.0`). See [Nodes](../reference/nodes.md#h3-continuation-model).
+
 ## In the Studio
 
 **Project settings → Long continuing chains** holds these Timeline settings.
@@ -153,6 +156,27 @@ They apply to every continuing clip; a split video applies to every clip that me
 **VAE round-trip calibrator** (`vae_calibrator_strength`, `0.0–1.0`, default `0.0`) applies the bundled `CalibratedVAEWrapper` inverse round-trip calibrator to `H3C_Timeline` pixel re-encodes (composited tail carries, bridges, GPU flatten, imported clips, and off-grid windows) while leaving first-generation external `@image*`/`@video*`/guide encodes and paired differential `context_noise` raw. Studio's Continuous Export inherits this setting unless overridden per export, and `H3C_ExportContinuousLatent` / `H3C_ContextAVDecode` expose matching `vae_calibrator_strength` inputs.
 
 **Audio continuation** defaults to **`freeze`** (the carried audio stays frozen in the target latent; **Audio feather** lets its last 0–16 ticks regenerate smoothly). Switch to **`guide`** (`"audio_continuation": "guide"`) when continuing clips introduce external `@audio*` references, voice clips, or uploaded audio lanes: video carry stays frozen (`carryErr = 0.0`), while target audio stays free (`audio_mask = 1.0`) and is conditioned via H3's native `cond_audio` keyframe so new voices/music do not collide with a frozen audio prefix. **Audio feather** is ignored in `guide` mode.
+
+## H3 Scene Memory LoRA
+
+For multi-scene timelines (`Scene A -> Scene B -> Scene A`) that return to earlier locations or setups without spending extra reference tokens, wire **`H3C_SceneMemoryLoRA`** between your model chain and `H3C_ContinuityProtection` / the guider (`model` + `segment` -> `model`). On each newly rendered scene root, it performs fast online Rectified-Flow test-time low-rank adaptation (`rank = 4`, `steps = 6`, `blocks = "24-44"`, `targets = "attn"`, `spatial_crop = 24`) with all base DiT weights frozen (`O(1)` VRAM, FP8/INT8/BF16-safe FP32 hooks), caches the adapter atomically under `<sequence>/scene_anchors/*.safetensors`, and automatically hot-swaps matching scene anchors on continuations, same-scene cuts, and Story Bible `schedule.place` returns while passing Clip 1 and fresh unrendered roots through untouched. Set `lora_path` to load an exported Scene LoRA directly across projects. See [Nodes](../reference/nodes.md#h3-scene-memory-lora).
+
+## H3 Learned Continuity and Seam Latent Polish
+
+Two first-class ComfyUI V3 nodes expose the bundled Colab-trained `.safetensors` continuity suite (`h3_continuity/weights/`, also wired in `examples/default_workflow_v3.1.0_rc1_continuity.json`):
+
+- **H3 Learned Continuity (`H3C_LearnedContinuity`):** Wraps the connected Video `VAE` in `CalibratedVAEWrapper` (`h3_vae_roundtrip_calibrator_v1.safetensors`, `calibrator_blend = 1.0`, bypassing single-frame `T < 2` encodes so still guides stay untouched) to compensate cumulative multi-hop 24-channel encode blur and CIELAB drift, and patches `model` with the Rank-4 H3 DiT seam-continuity LoRA (`h3_seam_continuity_lora_v1.safetensors`, `seam_lora_strength = 0.65`, `seam_scoped = true` keeping Clip 1 bit-identical).
+- **H3 Seam Latent Polish (`H3C_SeamLatentPolish`):** Placed post-sampler ahead of `H3C_DiskCache` / `H3C_SaveSegment`, runs three carry-safe polishers while keeping all frozen carried video tokens (`:ctx_tok`), ending pins, spatial-lock pixels, and carried 40 Hz audio ticks bit-identical (`carryErr = 0.0`): the bundled `H3SeamTransitionAdapter` (`seam_adapter_strength = 0.60`), the 5-token Phase-0 pulse notch & zero-phase RTS photometric deflicker (`deflicker_strength = 0.35`, operating strictly in the 3D linear-RGB subspace), and the 40 Hz BigVGAN audio latent drift stabilizer (`audio_stabilizer_strength = 0.50`).
+
+See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights) and [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish).
+
+## Long-horizon sampling controls (RIFLEx, FreeNoise, and Soft-Prefix)
+
+Three opt-in sampling controls target ultra-long windows and multi-hop chains (all off by default for exact v3.0.x pass-through):
+
+- **`riflex_extrapolation` (`H3C_ContextWindows`):** Set `riflex_extrapolation = "auto"` (or `"on"`) when sampling single windows longer than H3's 362-frame native training horizon to apply RIFLEx intrinsic temporal RoPE frequency extrapolation without periodic motion looping.
+- **`freenoise_window` (`H3C_Sequence` / `H3C_ContextWindows.freenoise`):** Phase-stratified (`t % 5`) local noise window rescheduling that preserves H3's `(1, 4, 4, 4, 4)` temporal phase structure while keeping background texture coherent across 30–60+ second continuations.
+- **`soft_prefix_sigma` & `soft_prefix_tail_tokens` (`H3C_Continue` + `H3C_ContinuityProtection`):** Setting `soft_prefix_sigma` in `(0.0, 0.08]` (typically `0.02–0.05` over the last `soft_prefix_tail_tokens = 3` carried tokens) applies CausVid-style monotone tail-ramped prefix micro-uncertainty during denoising paired with the 21-D orthogonal nullspace drift damper inside `H3C_ContinuityProtection`, while `H3C_SaveSegment` unconditionally restores the exact original carried prefix before save (`carryErr = 0.0`).
 
 ## Continuous latent export & Halo AV decode
 

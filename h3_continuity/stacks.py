@@ -14,6 +14,7 @@ import math
 import os
 import re
 import tempfile
+from collections import OrderedDict
 from fractions import Fraction
 
 import av
@@ -540,6 +541,94 @@ def _dilate_mask_array(arr: np.ndarray, radius: int) -> np.ndarray:
     return win_x.max(axis=-1)
 
 
+EVALUATED_MASK_CACHE_MAX_ENTRIES = 16
+
+
+def _get_lru_bucket(cache: dict, bucket_key: str) -> OrderedDict:
+    bucket = cache.get(bucket_key)
+    if not isinstance(bucket, OrderedDict):
+        bucket = OrderedDict()
+        cache[bucket_key] = bucket
+    return bucket
+
+
+def _lru_get(bucket: OrderedDict, key):
+    if key in bucket:
+        bucket.move_to_end(key)
+        return bucket[key]
+    return None
+
+
+def _lru_put(
+    bucket: OrderedDict,
+    key,
+    value,
+    max_entries: int = EVALUATED_MASK_CACHE_MAX_ENTRIES,
+) -> None:
+    bucket[key] = value
+    bucket.move_to_end(key)
+    while len(bucket) > max_entries:
+        bucket.popitem(last=False)
+
+
+def _resolve_spatial_mask_key(
+    spatial_mask: dict,
+    width: int,
+    height: int,
+    frame: float | None = None,
+    *,
+    apply_feather: bool = True,
+    apply_dilation: bool = False,
+    ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
+    image_cache: dict | None = None,
+) -> tuple[dict, str, tuple]:
+    """Resolve the active mask path and exact transform/filter cache key tuple."""
+    resolved = patches.resolve_spatial_mask_at_frame(
+        spatial_mask,
+        frame,
+        ordered_keyframes=ordered_keyframes,
+    )
+    file_ref = resolved["file"]
+    if image_cache is not None and isinstance(file_ref, dict):
+        path_key = (
+            file_ref.get("filename"),
+            "" if file_ref.get("subfolder") is None else file_ref.get("subfolder"),
+            "output" if file_ref.get("type") is None else file_ref.get("type"),
+        )
+        path_cache = image_cache.get("_path_cache")
+        if not isinstance(path_cache, dict):
+            path_cache = {}
+            image_cache["_path_cache"] = path_cache
+        mask_path = path_cache.get(path_key)
+        if mask_path is None:
+            mask_path = shot_preview.resolve_patch_mask_path(file_ref)
+            path_cache[path_key] = mask_path
+    else:
+        mask_path = shot_preview.resolve_patch_mask_path(file_ref)
+    tx = float(resolved["tx"])
+    ty = float(resolved["ty"])
+    sx = float(resolved["sx"])
+    sy = float(resolved["sy"])
+    rot_deg = float(resolved["rot_deg"])
+    invert = bool(spatial_mask.get("invert"))
+    dilation_px = float(spatial_mask.get("dilation_px") or 0.0) if apply_dilation else 0.0
+    feather_px = float(spatial_mask.get("feather_px") or 0.0) if apply_feather else 0.0
+    eval_key = (
+        mask_path,
+        width,
+        height,
+        tx,
+        ty,
+        sx,
+        sy,
+        rot_deg,
+        invert,
+        dilation_px,
+        feather_px,
+    )
+    return resolved, mask_path, eval_key
+
+
 def evaluate_spatial_mask_luma(
     spatial_mask: dict,
     width: int,
@@ -549,10 +638,31 @@ def evaluate_spatial_mask_luma(
     apply_feather: bool = True,
     apply_dilation: bool = False,
     _image_cache: dict | None = None,
+    _ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
+    _resolved_params: tuple[dict, str, tuple] | None = None,
+    _copy_cached: bool = True,
 ) -> Image.Image:
     """Evaluate a patch `spatial_mask` at clip-local `frame` and size `(width, height)` as an 8-bit `L` image."""
-    resolved = patches.resolve_spatial_mask_at_frame(spatial_mask, frame)
-    mask_path = shot_preview.resolve_patch_mask_path(resolved["file"])
+    if _resolved_params is None:
+        resolved, mask_path, eval_key = _resolve_spatial_mask_key(
+            spatial_mask,
+            width,
+            height,
+            frame=frame,
+            apply_feather=apply_feather,
+            apply_dilation=apply_dilation,
+            ordered_keyframes=_ordered_keyframes,
+            image_cache=_image_cache,
+        )
+    else:
+        resolved, mask_path, eval_key = _resolved_params
+
+    luma_cache = _get_lru_bucket(_image_cache, "_luma_cache") if _image_cache is not None else None
+    if luma_cache is not None:
+        cached_luma = _lru_get(luma_cache, eval_key)
+        if cached_luma is not None:
+            return cached_luma.copy() if _copy_cached else cached_luma
+
     cache_key = (mask_path, width, height)
     mask_img = _image_cache.get(cache_key) if _image_cache is not None else None
     if mask_img is None:
@@ -596,6 +706,10 @@ def evaluate_spatial_mask_luma(
         if feather_px > 0.0:
             mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
 
+    if luma_cache is not None:
+        _lru_put(luma_cache, eval_key, mask_img)
+        return mask_img.copy() if _copy_cached else mask_img
+
     return mask_img
 
 
@@ -606,9 +720,27 @@ def _load_spatial_mask_yuv420(
     *,
     frame: float | None = None,
     _image_cache: dict | None = None,
+    _ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
 ) -> np.ndarray:
     """Load a patch spatial_mask PNG, apply per-frame affine transform, invert, and Gaussian feathering,
     and pack into 4:2:0 `[H * 3 // 2, W]` float32 alpha."""
+    resolved_params = _resolve_spatial_mask_key(
+        spatial_mask,
+        width,
+        height,
+        frame=frame,
+        apply_feather=True,
+        apply_dilation=False,
+        ordered_keyframes=_ordered_keyframes,
+        image_cache=_image_cache,
+    )
+    eval_key = resolved_params[2]
+    yuv_cache = _get_lru_bucket(_image_cache, "_yuv420_cache") if _image_cache is not None else None
+    if yuv_cache is not None:
+        cached_yuv = _lru_get(yuv_cache, eval_key)
+        if cached_yuv is not None:
+            return cached_yuv
+
     mask_img = evaluate_spatial_mask_luma(
         spatial_mask,
         width,
@@ -617,6 +749,9 @@ def _load_spatial_mask_yuv420(
         apply_feather=True,
         apply_dilation=False,
         _image_cache=_image_cache,
+        _ordered_keyframes=_ordered_keyframes,
+        _resolved_params=resolved_params,
+        _copy_cached=False,
     )
     alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
     # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
@@ -627,7 +762,11 @@ def _load_spatial_mask_yuv420(
         + alpha_y[1:height:2, 1:width:2]
     ) * 0.25
     packed = np.concatenate((alpha_y.reshape(-1), alpha_uv.reshape(-1), alpha_uv.reshape(-1)))
-    return packed.reshape((height * 3 // 2, width))
+    packed = packed.reshape((height * 3 // 2, width))
+    if yuv_cache is not None:
+        packed.setflags(write=False)
+        _lru_put(yuv_cache, eval_key, packed)
+    return packed
 
 
 def _blend_patch_yuv(
@@ -802,7 +941,9 @@ def waiting(folder, timeline, manifest, count, *, indices=None):
     return [
         f"Clip {index + 1}'s video {layers.label(timeline, index, video)} has no take yet."
         for index, clip in enumerate(timeline.boxes[:count])
-        if (indices is None or index in indices) and clip.id in timeline.layers
+        if (indices is None or index in indices)
+        and not rules.clip_disabled(timeline, index)
+        and clip.id in timeline.layers
         for video in _takes(folder, timeline, manifest, clip.id)[1]
     ]
 
@@ -1016,7 +1157,7 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
 
 def restacker(timeline, count, partial=False):
     """`substitute` bound to a Timeline, for nodes.rebuild_full_video: (folder, manifest, crf, make) -> manifest."""
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or rules.has_disabled_clips(timeline):
         from . import track_output
         return track_output.restacker(timeline)
     return lambda folder, manifest, crf, make=True: substitute(folder, timeline, manifest, count, crf, partial, make)[0]
@@ -1737,13 +1878,16 @@ def build(
             if spatial_mask is None:
                 spatial_alpha = None
                 mask_cache = None
+                ordered_kfs = None
             elif spatial_mask.get("keyframes"):
                 spatial_alpha = None
                 mask_cache = {}
+                ordered_kfs = sorted(spatial_mask["keyframes"], key=lambda kf: kf["frame"])
             else:
                 spatial_alpha = _load_spatial_mask_yuv420(spatial_mask, width, height)
                 mask_cache = None
-            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache))
+                ordered_kfs = None
+            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache, ordered_kfs))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1770,7 +1914,7 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter, spatial_alpha, mask_cache in patch_streams:
+                    for patch, p_iter, spatial_alpha, mask_cache, ordered_kfs in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
@@ -1783,6 +1927,7 @@ def build(
                                 height,
                                 frame=frame_time,
                                 _image_cache=mask_cache,
+                                _ordered_keyframes=ordered_kfs,
                             )
                         picture = _blend_patch_yuv(picture, incoming, weight, frame_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
