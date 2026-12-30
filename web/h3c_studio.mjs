@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=40f45c44e9f2';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=81b17aa99320';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=d2292a682aec';
-import { addPictures } from './h3c_pictures.mjs?v=92abcd1ea11c';
-import * as tracks from './h3c_tracks.mjs?v=0510228c7c38';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, setAudioClipMix, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=9c7c0549dc54';
+import { addPictures } from './h3c_pictures.mjs?v=4a988d30a4d7';
+import * as tracks from './h3c_tracks.mjs?v=9f03acfb8934';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=86f0085c2bbf';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=9e9bc52a35fc';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c4e3a80ef82c';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=15bf79400cbd';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,14 +27,14 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=93dfba1e25f7';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=44d6e20985ad';
+import {StageTransport} from './h3c_transport.mjs?v=5a84b7659b13';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3a4786fa5a41';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2051cf597450';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=5d194d0ed418';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=2e0dd10b5ee6';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=30f4c89d53aa';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -52,7 +52,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=0d882402d846';
+} from './h3c_shortcuts.mjs?v=b1fcb79dedc4';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -5925,6 +5925,7 @@ export class Studio {
         };
       }
 
+      const disabledIds = new Set(boxes.filter((b) => b?.disabled === true).map((b) => b.id));
       let activeIds = null;
       if (isRangeScope) {
         activeIds = new Set();
@@ -5939,7 +5940,7 @@ export class Studio {
           const tlEnd = span.start + (hi - span.outputStart);
           tlIntervals.push([tlStart, tlEnd]);
           for (const vs of visible) {
-            if (vs.id && vs.start < tlEnd && vs.end > tlStart) {
+            if (vs.id && !disabledIds.has(vs.id) && vs.start < tlEnd && vs.end > tlStart) {
               activeIds.add(vs.id);
             }
           }
@@ -5947,6 +5948,7 @@ export class Studio {
         if (tracks.enabled(editor.state) && Array.isArray(editor.state.overlap_switches) && tlIntervals.length) {
           for (const sw of editor.state.overlap_switches) {
             if (!sw || !Number.isFinite(sw.at)) continue;
+            if (disabledIds.has(sw.from) || disabledIds.has(sw.to)) continue;
             const a = layout.trackIndex.placementById.get(sw.from);
             const b = layout.trackIndex.placementById.get(sw.to);
             if (!a || !b) continue;
@@ -5958,10 +5960,10 @@ export class Studio {
             const fadeEnd = sw.at + Math.ceil(fade / 2);
             for (const [tlStart, tlEnd] of tlIntervals) {
               if (fade > 0 && fadeStart < tlEnd && fadeEnd > tlStart) {
-                if (sw.from) activeIds.add(sw.from);
-                if (sw.to) activeIds.add(sw.to);
+                if (sw.from && !disabledIds.has(sw.from)) activeIds.add(sw.from);
+                if (sw.to && !disabledIds.has(sw.to)) activeIds.add(sw.to);
               }
-              if (sw.sound && sw.sound !== 'screen' && ovStart < tlEnd && ovEnd > tlStart) {
+              if (sw.sound && sw.sound !== 'screen' && !disabledIds.has(sw.sound) && ovStart < tlEnd && ovEnd > tlStart) {
                 activeIds.add(sw.sound);
               }
             }
@@ -5973,6 +5975,7 @@ export class Studio {
             const afterIdx = layout.trackIndex.indexById.get(br.before);
             const beforeIdx = afterIdx != null ? tracks.previousIndex(editor.state, afterIdx, true, layout.trackIndex) : null;
             if (afterIdx == null || beforeIdx == null) continue;
+            if (boxes[beforeIdx]?.disabled === true || boxes[afterIdx]?.disabled === true) continue;
             const cut = layout.trackIndex.placements[afterIdx]?.start ?? 0;
             const brStatus = resolveBridgeStatus(br.before, currentStatus);
             const leftN = Math.max(0, Number(br.left ?? brStatus?.left) || 0);
@@ -6011,7 +6014,7 @@ export class Studio {
       if (hasBoxStatusSource) {
         for (let i = 0; i < boxes.length; i++) {
           const box = boxes[i];
-          if (!box) continue;
+          if (!box || box.disabled === true) continue;
           if (activeIds && !activeIds.has(box.id)) continue;
           const boxStatus = resolveBoxStatus(box);
           const rendered = boxStatus?.status === 'done'
@@ -9330,6 +9333,12 @@ export class Studio {
           this.splitAtPlayhead();
           return;
         }
+        if (matchesCharacterShortcut(event, 'toggleDisable', shortcutMode) && !event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.toggleSelectedDisabled();
+          return;
+        }
         if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
           event.preventDefault();
           event.stopPropagation();
@@ -9405,6 +9414,52 @@ export class Studio {
       }
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
+  }
+
+  toggleSelectedDisabled() {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length || editor.promptDraftsReady?.() === false) return false;
+    if (this.isTimelineExpanded?.()) {
+      const et = editor.expandedTimeline;
+      if (et?.isCalmDeselected?.()) return false;
+      const audioSlot = et?.selectedAudioSlot?.();
+      if (audioSlot) {
+        const clip = (editor.state?.audio_clips ?? []).find((c) => c && c.slot === audioSlot);
+        if (!clip) return false;
+        this.host?.undoStep?.();
+        setAudioClipMix(clip, { muted: clip.muted !== true });
+        editor.commit();
+        this.host?.undoStep?.();
+        return true;
+      }
+      const bridgeBefore = et?.selectedBridgeBefore?.();
+      if (bridgeBefore) {
+        const bridge = (editor.state?.bridges ?? []).find((b) => b && b.before === bridgeBefore);
+        if (!bridge) return false;
+        this.host?.undoStep?.();
+        if (bridge.bypass === true) delete bridge.bypass;
+        else bridge.bypass = true;
+        editor.commit();
+        this.host?.undoStep?.();
+        return true;
+      }
+    }
+    if (this.inspectorTarget?.kind === 'patch' && this.inspectorTarget.boxId && this.inspectorTarget.patchId) {
+      return Boolean(editor.togglePatchBypass?.(this.inspectorTarget.boxId, this.inspectorTarget.patchId));
+    }
+    if (this.inspectorTarget?.kind === 'audio' && this.inspectorTarget.slot) {
+      const clip = (editor.state?.audio_clips ?? []).find((c) => c && c.slot === this.inspectorTarget.slot);
+      if (!clip) return false;
+      this.host?.undoStep?.();
+      setAudioClipMix(clip, { muted: clip.muted !== true });
+      editor.commit();
+      this.host?.undoStep?.();
+      return true;
+    }
+    if (this.inspectorTarget?.kind === 'clip' || !this.inspectorTarget?.kind) {
+      return Boolean(editor.toggleSelectedClipsDisabled?.());
+    }
+    return false;
   }
 
   // Stage Transport & NLE Playback Helpers

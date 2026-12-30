@@ -159,9 +159,20 @@ export function endFrame(state, id, durationOrIndex = null) {
   return 0;
 }
 export function visibleSpans(state, durationOrIndex = null) {
-  const spans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
+  const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
     ? durationOrIndex.placements
     : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
+  const boxes = state?.boxes;
+  let disabledIds = null;
+  if (Array.isArray(boxes)) {
+    for (let i = 0; i < boxes.length; i++) {
+      if (boxes[i]?.disabled === true) {
+        if (!disabledIds) disabledIds = new Set();
+        disabledIds.add(boxes[i].id);
+      }
+    }
+  }
+  const spans = disabledIds ? allSpans.filter((p) => !disabledIds.has(p.id)) : allSpans;
   const trackList = state.tracks;
   const priority = new Map();
   if (trackList) {
@@ -172,12 +183,13 @@ export function visibleSpans(state, durationOrIndex = null) {
   const result = [];
   const switches = state.overlap_switches;
   const switchCount = switches ? switches.length : 0;
+  const allSpanCount = allSpans.length;
   const spanCount = spans.length;
-  const boundaries = new Float64Array(1 + spanCount * 2 + switchCount);
+  const boundaries = new Float64Array(1 + allSpanCount * 2 + switchCount);
   let bLen = 0;
   boundaries[bLen++] = 0;
-  for (let i = 0; i < spanCount; i++) {
-    const p = spans[i];
+  for (let i = 0; i < allSpanCount; i++) {
+    const p = allSpans[i];
     boundaries[bLen++] = p.start;
     boundaries[bLen++] = p.end;
   }
@@ -300,8 +312,18 @@ export function followingIndex(state, index, durationOrIndex = null) {
 }
 export function outputSpans(state, durationOrIndex = null) {
   const idx = typeof durationOrIndex === 'function' ? buildIndex(state, durationOrIndex) : (durationOrIndex ?? buildIndex(state));
+  const disabledIds = new Set((state?.boxes ?? []).filter(b => b?.disabled === true).map(b => b.id));
+  const bridgeAdjacentDisabled = (b) => {
+    if (!disabledIds.size) return false;
+    const bid = b?.before;
+    if (disabledIds.has(bid)) return true;
+    const afterIdx = idx.indexById.get(bid);
+    if (afterIdx == null) return false;
+    const prevIdx = previousIndex(state, afterIdx, true, idx);
+    return prevIdx != null && disabledIds.has(state.boxes[prevIdx]?.id);
+  };
   const events=(state.bridges??[])
-    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true)
+    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true && !bridgeAdjacentDisabled(b))
     .map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before}))
     .sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
