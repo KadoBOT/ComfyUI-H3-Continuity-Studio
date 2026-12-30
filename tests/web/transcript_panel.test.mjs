@@ -289,6 +289,50 @@ test('conformTimedText handles razor-split source_box trims, box_windows, and th
   );
 });
 
+test('conformTimedText ignores V2-occluded V1 inserting bridges in multi-track mode', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['tracks-1', 'join-bridges-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'a1', frames: 24, exact: true, cut: true, track: 'v1', start: 0, prompt: 'A1'},
+      {id: 'a2', frames: 24, exact: true, cut: true, track: 'v1', start: 24, prompt: 'A2'},
+      {id: 'c1', frames: 24, exact: true, cut: true, track: 'v2', start: 12, prompt: 'Cutaway'},
+    ],
+    bridges: [
+      {before: 'a2', mode: 'insert', frames: 12, prompt: 'V1 bridge'},
+    ],
+    timed_text: makeTimedText({
+      duration: 2.0,
+      cues: [
+        {id: 'after_cut', start: 1.5, end: 2.0, text: 'After occluded cut'},
+      ],
+    }),
+  };
+  const occludedState = model.parseState(JSON.stringify(doc));
+  const occluded = conformTimedText(occludedState);
+  assert.equal(occluded.totalOutputSec, 2.0);
+  assert.deepEqual(
+    occluded.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
+    [['after_cut', 1.5, 2.0]],
+  );
+
+  // Disabling the V2 cutaway exposes the V1 seam, so the +0.5s bridge shifts the cue
+  const unoccludedDoc = structuredClone(doc);
+  unoccludedDoc.boxes[2].disabled = true;
+  const unoccludedState = model.parseState(JSON.stringify(unoccludedDoc));
+  const unoccluded = conformTimedText(unoccludedState);
+  assert.equal(unoccluded.totalOutputSec, 2.5);
+  assert.deepEqual(
+    unoccluded.cues.map((c) => [c.id, Number(c.outputStartSec.toFixed(3)), Number(c.outputEndSec.toFixed(3))]),
+    [['after_cut', 2.0, 2.5]],
+  );
+});
+
 test('AudioLanes.renderText mounts interactive TranscriptPanel, preserves error display, and supports search & karaoke sync', () => {
   const whisper = importWhisper({
     segments: [

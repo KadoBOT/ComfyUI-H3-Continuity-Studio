@@ -49,6 +49,55 @@ def _placements_by_id(parsed):
     return {p['id']: p for p in tracks.placements(tracks.document(parsed))}
 
 
+def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None, placements=None, placement_by_id=None, priority=None):
+    """Return validated, non-occluded `insert`/`flf2va` bridge IDs for multi-track output."""
+    if data is None:
+        data = tracks.document(parsed)
+    if placements is None:
+        placements = tracks.placements(data)
+    if placement_by_id is None:
+        placement_by_id = {p['id']: p for p in placements}
+    if priority is None:
+        priority = {t['id']: i for i, t in enumerate(data['tracks'])}
+    disabled_ids = {b['id'] for b in data.get('boxes', []) if b.get('disabled') is True}
+    active_set = set(active_bridges) if active_bridges is not None else None
+    result = set()
+    for br in parsed.bridges:
+        mode = br.get('mode', 'insert')
+        if mode not in ('insert', 'flf2va') or br.get('bypass') is True:
+            continue
+        bid = br['before']
+        if active_set is not None and bid not in active_set:
+            continue
+        if disabled_ids and (bid in disabled_ids or tracks.predecessor(data, bid) in disabled_ids):
+            continue
+        b_entry = entries.get('bridge:' + bid)
+        if b_entry is None:
+            continue
+        b_rec = b_entry.get('timeline') or {}
+        if b_rec.get('mode', 'insert') != mode:
+            continue
+        frames = int(br.get('frames') or 0)
+        if frames <= 0 or store.played_frames(b_entry) != frames:
+            continue
+        if b_rec.get('layout') is not None and b_rec.get('layout') != bridges.layout(parsed, br):
+            continue
+        after_p = placement_by_id.get(bid)
+        if after_p is None:
+            continue
+        if tracks.bridge_occluded(
+            data,
+            bid,
+            spans=placements,
+            placement_by_id=placement_by_id,
+            disabled_ids=disabled_ids,
+            priority=priority,
+        ):
+            continue
+        result.add(bid)
+    return result
+
+
 def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridges=None, in_frame=None, out_frame=None):
     data = tracks.document(parsed)
     placements = tracks.placements(data)
@@ -157,7 +206,16 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
     b_ptr = 0
     prev_span_end = None
 
-    for span in tracks.output_spans(data):
+    active_inserting = _active_inserting_bridges(
+        parsed,
+        entries,
+        active_bridges=active_bridges,
+        data=data,
+        placements=placements,
+        placement_by_id=placement_by_id,
+        priority=priority,
+    )
+    for span in tracks.output_spans(data, active_bridges=active_inserting):
         if span['bridgeId']:
             count = span['outputEnd']-span['outputStart']
             append(span['start'], span['start']+count, span['outputStart'],
@@ -412,8 +470,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     if ct_fp:
         payload['cut_transitions'] = ct_fp
     from . import subtitles as _subtitles
+    fp_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    active_inserting = _active_inserting_bridges(parsed, fp_entries, active_bridges=active_bridges)
     effective_delivery = (
-        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_bridges)
+        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_inserting)
         if delivery else delivery
     )
     dkey = media.delivery_fingerprint_key(effective_delivery)
@@ -605,9 +665,10 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     clip_spans = None
     if soundtrack:
         doc = tracks.document(parsed)
-        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc) if s['bridgeId']}
+        active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges, data=doc)
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc, active_bridges=active_inserting) if s['bridgeId']}
         if has_range:
-            movie_offset = tracks.timeline_frame(doc, in_frame)['frame']
+            movie_offset = tracks.timeline_frame(doc, in_frame, active_bridges=active_inserting)['frame']
         priority = {t['id']: i for i, t in enumerate(doc['tracks'])}
 
         def _rows_to_coverage(row_list, own_list=None):
@@ -720,17 +781,20 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         check_cancel()
     opts = sequence_mastering.normalize_options(mastering)
     from . import subtitles as _subtitles
+    raw_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    raw_active_inserting = _active_inserting_bridges(parsed, raw_entries, active_bridges=active_bridges)
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=active_bridges)
+    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=raw_active_inserting)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
-    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_bridges)
     view, entries, rows, loop_trim, note = _prepare_rows(
         folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
     if rows is None:
         return None, note
+    active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges)
+    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_inserting)
     source = manifest.get('source')
     used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
     if not used and parsed.boxes and all(_clip_disabled(parsed, i) for i in range(len(parsed.boxes))):
@@ -1060,7 +1124,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             f'{name}_tracks_{key[:8]}',
             parsed,
             spec,
-            active_bridges=active_bridges,
+            active_bridges=active_inserting,
         )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
@@ -1083,6 +1147,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
     out_frame = spec.get('out_frame')
+    clock_spans = tracks.output_spans(tracks.document(parsed), active_bridges=active_inserting)
     if in_frame is not None and out_frame is not None:
         clock = [
             [
@@ -1091,12 +1156,12 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 s['start'] + (0 if s['bridgeId'] else max(in_frame, s['outputStart']) - s['outputStart']),
                 0 if s['bridgeId'] else 1,
             ]
-            for s in tracks.output_spans(tracks.document(parsed))
+            for s in clock_spans
             if s['outputEnd'] > in_frame and s['outputStart'] < out_frame
         ]
     else:
         clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
-                 for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
+                 for s in clock_spans if s['outputStart']<frames]
     record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
                   fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
