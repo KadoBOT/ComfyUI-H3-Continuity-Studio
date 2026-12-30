@@ -472,5 +472,61 @@ test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked 
   );
 });
 
+test('setVisibleFramesByTrim & maxVisibleFramesByTrim scale by speed and honor reverse without wiping retime', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 't1', name: 'V1', type: 'video' }],
+    boxes: [
+      { id: 'fwd2', track: 't1', start: 0, frames: 90, exact: true, speed: 2.0, audio_pitch_preserve: false, prompt: 'Forward 2x' },
+      { id: 'slow', track: 't1', start: 100, frames: 90, exact: true, cut: true, speed: 0.5, prompt: 'Forward 0.5x' },
+      { id: 'rev2', track: 't1', start: 300, frames: 90, exact: true, cut: true, trim_in: 10, trim_out: 70, speed: 2.0, reverse: true, audio_pitch_preserve: false, prompt: 'Reversed 2x trimmed' },
+      { id: 'frz', track: 't1', start: 400, frames: 90, cut: true, freeze: { source_take: 'T1', source_frame: 5, frames: 48 }, prompt: 'Freeze' },
+    ],
+  }));
+
+  // 1. Forward 2x untrimmed: 90 rendered -> max 45 visible frames
+  assert.equal(model.maxVisibleFramesByTrim(state, 0), 45);
+  const fwdRes = model.setVisibleFramesByTrim(state, 0, 24);
+  assert.equal(fwdRes.trim_in, 0);
+  assert.equal(fwdRes.trim_out, 48);
+  assert.equal(fwdRes.visible, 24);
+  assert.equal(state.boxes[0].frames, 90);
+  assert.equal(state.boxes[0].speed, 2.0);
+  assert.equal(state.boxes[0].audio_pitch_preserve, false);
+  // Extending back to max clears trim_out
+  model.setVisibleFramesByTrim(state, 0, 50);
+  assert.equal('trim_out' in state.boxes[0], false);
+  assert.equal(model.visibleFrames(state, 0), 45);
+
+  // 2. Forward 0.5x untrimmed: 90 rendered -> max 180 visible frames
+  assert.equal(model.maxVisibleFramesByTrim(state, 1), 180);
+  const slowRes = model.setVisibleFramesByTrim(state, 1, 48); // 48 * 0.5 = 24 source frames
+  assert.equal(slowRes.trim_out, 24);
+  assert.equal(slowRes.visible, 48);
+  assert.equal(state.boxes[1].speed, 0.5);
+  assert.equal(state.boxes[1].frames, 90);
+
+  // 3. Reversed 2x trimmed [10, 70): max source = trim_out (70) -> max visible = 35; anchors start on right-edge trim
+  assert.equal(model.maxVisibleFramesByTrim(state, 2), 35);
+  const origStart = state.boxes[2].start;
+  const revRes = model.setVisibleFramesByTrim(state, 2, 24); // 24 * 2 = 48 source -> trim_in = 70 - 48 = 22
+  assert.equal(revRes.trim_in, 22);
+  assert.equal(revRes.trim_out, 70);
+  assert.equal(revRes.visible, 24);
+  assert.equal(state.boxes[2].start, origStart, 'Reversed right-edge trim anchors clip start in tracks mode');
+  assert.equal(state.boxes[2].speed, 2.0);
+  assert.equal(state.boxes[2].reverse, true);
+  assert.equal(state.boxes[2].audio_pitch_preserve, false);
+  assert.equal(state.boxes[2].frames, 90);
+  // Extending reversed clip to max clears trim_in to 0 (omitted) while keeping trim_out = 70
+  model.setVisibleFramesByTrim(state, 2, 40);
+  assert.equal('trim_in' in state.boxes[2], false);
+  assert.equal(state.boxes[2].trim_out, 70);
+  assert.equal(model.visibleFrames(state, 2), 35);
+
+  // 4. Freeze clip maxVisibleFramesByTrim ignores speed/reverse and trims normally
+  assert.equal(model.maxVisibleFramesByTrim(state, 3), 48);
+});
 
 

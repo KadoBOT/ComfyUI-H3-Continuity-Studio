@@ -8,8 +8,8 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=c0230cfe0499';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=48c91a586488';
+} from './h3c_timeline_model.mjs?v=03d660b5c3a4';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=3335dc0d3e1a';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=54af1ded95e3';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
