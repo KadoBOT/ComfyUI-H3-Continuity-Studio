@@ -45,7 +45,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=e81e237a1617';
+import { studio } from './h3c_studio.mjs?v=59e03212f5c3';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=ad595d6495a0';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3877,9 +3877,13 @@ export class TimelineHost {
           })),
       );
     }
-    this.editor?.chain?.render?.();
-    this.editor?.renderClipLorasSection?.();
-    this.editor?.bulkInspector?.render?.();
+    if (typeof this.editor?._refreshLoraInspectors === 'function') {
+      this.editor._refreshLoraInspectors();
+    } else if (!this.editor?._destroyed) {
+      this.editor?.chain?.render?.();
+      this.editor?.renderClipLorasSection?.();
+      if (this.editor?.selectedIds?.size > 1) this.editor?.bulkInspector?.render?.();
+    }
     return list;
   }
 
