@@ -201,6 +201,17 @@ class TransportTest(unittest.TestCase):
         self.assertIn(b'original-media', body)
         self.assertNotIn(str(source).encode(), body)
 
+    def test_import_project_archive_rejects_missing_or_directory_path(self):
+        with self.assertRaises(transport.StudioError) as missing_err:
+            self.client.import_project_archive(self.root / 'does_not_exist.h3c-archive.zip')
+        self.assertEqual(missing_err.exception.code, 'invalid_arguments')
+
+        subdir = self.root / 'a_directory'
+        subdir.mkdir()
+        with self.assertRaises(transport.StudioError) as dir_err:
+            self.client.import_project_archive(subdir)
+        self.assertEqual(dir_err.exception.code, 'invalid_arguments')
+
 
 if __name__ == '__main__':
     unittest.main()

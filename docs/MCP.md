@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (73 tools)
+## Tool catalog (80 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -110,6 +110,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `GET /h3c/projects/{id}/export`
 - **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
 
+#### `h3_project_export_archive`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `project_id`, `destination` (workspace-contained `.h3c-archive.zip` path), `include_archived_takes` (default `false`)
+- **Routes**: `GET /h3c/projects/{id}/export-archive`
+- **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`, optionally including `takes/` when `include_archived_takes=true`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.
+
 #### `h3_export_dataset`
 - **Safety**: `DESTRUCTIVE`
 - **Parameters**: `project_id?` (single project), `project_ids?` (list of project IDs for multi-project corpus), `folder?` (Library folder name for multi-project corpus; supply exactly one of `project_id`, `project_ids`, or `folder`), `output_dir?` (relative or contained path under host `output/h3_datasets`), `min_rating` (`0`–`5`, default `0`), `required_tags?` (list of strings), `excluded_tags?` (list of strings), `active_only` (default `false`), `continuation_only` (default `false`), `include_lineage_parents` (default `true`; automatically pulls missing immediate `carried_from` parents as context-only `sample_role: "lineage_parent"` records without video/overlap sidecars), `include_kinds?` (list of `box` | `bridge` | `layer` | `patch`; default `["box", "layer"]`), `include_partial_patches` (default `false`), `include_video` (default `true`), `include_overlap` (default `true`), `link_mode` (`hardlink` | `copy`, default `hardlink`), `overwrite` (default `false`), `dry_run` (default `false`; preview counts, lineage pair counts, splits, and skip reasons without writing files), `test_fraction` (`0.0`–`0.5`, default `0.25`, used for corpus exports), `split_seed` (int, default `42`, used for corpus exports)
@@ -121,6 +127,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `archive_json`, `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
 - **Routes**: `POST /h3c/projects/import`
 - **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project (placed in `folder` when given, otherwise the archive's `folder` or `"General"`) and returns its new native target.
+
+#### `h3_project_import_archive`
+- **Safety**: `WRITE`
+- **Parameters**: `archive_path` (workspace-contained `.h3c-archive.zip` path), `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
+- **Routes**: `POST /h3c/projects/import-archive`
+- **Behavior**: Streams a `.h3c-archive.zip` upload via multipart form data, validates archive entries against path traversal and symlinks, restores sequence files and external assets with rewritten paths into a non-colliding sequence folder, saves the new independent native project (rolling back all files and SQLite rows on failure), and returns `{project, summary, target}`.
 
 #### `h3_project_manage`
 - **Safety**: `DESTRUCTIVE`
@@ -190,7 +202,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
   - `add_patch` (`box_id`, `patch` including optional `spatial_mask` `{file, feather_px?, invert?, bbox?, keyframes?}`, `visual_boxes` [1..8 normalized keyframed Stage boxes `{id: 1..8, intent: "change"|"keep", note?, keyframes: [{frame, bbox, visible}]}`], and `lock_to_boxes` boolean on `ai_chunk`/`keyframe_chunk`; when `lock_to_boxes=true` without an explicit `spatial_mask`, auto-compiles `spatial_mask` from `"change"` boxes via `POST /h3c/patches/mask-from-boxes` using project `settings.width`/`height`, rejecting `"keep"`-only boxes or `audio_patch`), `update_patch` (`box_id`, `patch_id`, `patch` — setting `lock_to_boxes=false` without a new `spatial_mask` on a box-locked patch clears `spatial_mask` to `null` while preserving `visual_boxes`), `remove_patch` (`box_id`, `patch_id`)
   - `add_marker` (`marker`), `remove_marker` (`marker_id`)
   - `upsert_layer` (`box_id`, `layer_id`, `layer`, `switch?`), `remove_layer` (`box_id`, `layer_id`) — enforces the same `400 invalid_arguments` write-conflict guard if a differing raw `prompt` is sent onto an existing `prompt_spec`-backed layer without updating or detaching `prompt_spec`
-  - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`; optional per-clip mixing fields `gain_db` [`-60..+24`, default `0`], `fade_in_sec` [`>= 0`], `fade_out_sec` [`>= 0`, with `fade_in_sec + fade_out_sec <= duration`], `muted` [bool], and `solo` [bool] automatically manage `audio-mix-1` in `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
+  - `upsert_audio_clip` (`audio_clip` — uploaded clips with `file` auto-allocate `@audio4+` when `slot` is omitted and reject new uploads on wired `@audio1..3`; `"through_bridges": true` keeps the recording running while inserted bridges play and adds `audio-through-bridges-1` to `requires`; optional per-clip mixing fields `gain_db` [`-60..+24`, default `0`], `fade_in_sec` [`>= 0`], `fade_out_sec` [`>= 0`, with `fade_in_sec + fade_out_sec <= duration`], `volume_keyframes` [sorted list of up to 256 `{"t_sec": 0..duration, "gain_db": -60..+24}` clip-local automation points; pass `[]` or `null` to clear], `muted` [bool], and `solo` [bool] automatically manage `audio-mix-1` in `requires`), `remove_audio_clip` (`audio_clip_id?` or `audio_slot?`)
   - `set_scene_map` (`box_id`, `scene_map`)
   - `upsert_cast_entity` (`entity_id?`, `name?`, `kind?`: `character` | `place` | `prop`, `description?`, `voice?`, `pictures?`, `looks?`) — creates or updates an entity in `timeline.bible.entities`, auto-allocating `e{next}` and incrementing `bible.next` on insert while preserving unspecified fields on update
   - `remove_cast_entity` (`entity_id?` or `name?`) — removes an entity from `timeline.bible.entities` and cleans stale references from every box's `cast` and `schedule`
@@ -230,6 +242,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `target` (native or managed), `expected_revision`, `format` (`srt` | `vtt`, default `srt`), `source` (`dialogue` | `timed_text` | `both`, default `both`), `include_speakers` (default `false`), `in_frame?` (int >= 0), `out_frame?` (int > `in_frame`)
 - **Routes**: `POST /h3c/timeline/export/subtitles`, `POST /h3c/api/v1/projects/{project_id}/export`
 - **Behavior**: Exports sequence-aligned UTF-8 SubRip (`.srt`) or WebVTT (`.vtt`) sidecar subtitle files from bound dialogue cues (`dialogue`) and/or enabled timed text (`timed_text`) without re-encoding video. Supports optional speaker prefixes (`include_speakers=true`) and optional `[in_frame, out_frame)` clipping that shifts surviving timestamps to zero relative to `in_frame / 24`. On managed targets, snapshots verified `.srt`/`.vtt` artifacts via `/h3c/api/v1/projects/{project_id}/export` (`kind: "subtitles"`).
+
+#### `h3_import_subtitles`
+- **Safety**: `WRITE`
+- **Parameters**: `target` (native or managed), `expected_revision`, `content?` (UTF-8 subtitle text), `path?` (local UTF-8 `.srt`, `.vtt`, or `.json` file path; provide either `content` or `path`), `filename?`, `format` (`auto` | `srt` | `vtt` | `json`, default `auto`), `target_type` (`timed_text` | `dialogue`, default `timed_text`), `audio_slot` (default `audio1`), `recording_file?` (required for `dialogue` when not resolved from a native timeline audio clip on `audio_slot`), `existing_ids?` (list of existing dialogue cue IDs), `upload_asset` (bool, default `false`; on managed targets with `path`, also uploads the original subtitle bytes via `POST /h3c/api/v1/assets` with `kind: "whisper"`)
+- **Routes**: `POST /h3c/timeline/import/subtitles`, `POST /h3c/api/v1/assets`
+- **Behavior**: Parses and validates UTF-8 SubRip (`.srt`), WebVTT (`.vtt`), or Whisper JSON subtitle files into either a schema v1 `timed_text` attachment (`target_type="timed_text"`) or validated `dialogue` cues (`target_type="dialogue"`). Supports UTF-8 BOM, CRLF/LF endings, `HH:MM:SS,mmm` and `MM:SS.mmm` timestamps, multi-line cues, WebVTT headers/`NOTE`/`STYLE`/`REGION` blocks/cue settings, inline tag stripping (`<v Speaker>`, `<i>`, etc.), speaker prefix extraction (`Speaker: text` or `<v Speaker>text`) for dialogue cues, and strict rejection of reversed/negative timestamps, empty cues, or H3 control tokens (`<d>`, `<|...|>`, `<scenetrans>`, `<cutoff>`).
 
 #### `h3_export_stems`
 - **Safety**: `WRITE`, `IDEM`
@@ -518,6 +536,32 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `preset_id`
 - **Routes**: `DELETE /h3c/prompt-presets/{id}`
 - **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
+
+### Workspace Cast library tools
+
+#### `h3_list_cast_assets`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q?`, `kind` (`""` | `character` | `place` | `prop`, default `""`), `tag?`
+- **Routes**: `GET /h3c/cast-assets`
+- **Behavior**: Lists workspace-persisted Cast assets (characters, places, and props with descriptions, voice notes, tags, reference pictures, and voice clips) stored in `studio.sqlite3` with optional substring search, kind filter, and tag filter.
+
+#### `h3_save_cast_asset`
+- **Safety**: `WRITE`
+- **Parameters**: `name?`, `kind` (`character` | `place` | `prop`, optional), `description?`, `voice?`, `tags?` (list of strings), `asset_id?` (pass to update an existing workspace asset's metadata via `PUT`), `target?` + `entity_id?` (with optional `expected_revision`; copies an existing Cast entity and its reference pictures and voice clip from a saved project into persistent workspace media storage), `pictures?`, `voice_clip?`
+- **Routes**: `POST /h3c/cast-assets`, `PUT /h3c/cast-assets/{id}`
+- **Behavior**: Creates a workspace Cast asset (from a project entity or directly) or updates an existing workspace asset's metadata. Copied media lives under the workspace `cast_assets/` folder so it survives source project deletion; updates never mutate projects that previously imported the asset.
+
+#### `h3_delete_cast_asset`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `asset_id`
+- **Routes**: `DELETE /h3c/cast-assets/{id}`
+- **Behavior**: Permanently deletes a workspace Cast asset and its stored workspace media without affecting or mutating projects that previously imported it.
+
+#### `h3_import_cast_assets`
+- **Safety**: `WRITE`
+- **Parameters**: `asset_ids` (non-empty list of workspace Cast asset IDs), `target`, `expected_revision`
+- **Routes**: `POST /h3c/cast-assets/import`
+- **Behavior**: Imports one or more workspace Cast assets into a saved project as independent snapshot copies with fresh entity IDs (`eN`), copied media files in ComfyUI's `input/h3c_cast_imports/` folder, unused Studio picture slots (`image17+`), and unused voice clip slots (`audio4+`), while keeping all existing clip prompts and occupied slots unchanged.
 
 ## MCP Prompts (3)
 
