@@ -1,12 +1,13 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=8cbfd4ee86e3';
-import * as videoLayers from './h3c_layers.mjs?v=8cbfd4ee86e3';
+import * as model from './h3c_timeline_model.mjs?v=c283b01a53c8';
+import * as videoLayers from './h3c_layers.mjs?v=c283b01a53c8';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
+import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
   createLoraRouterBanner,
@@ -1276,8 +1277,10 @@ export class BulkInspector {
         scWrap: el('label', 'h3ct-lora-field'),
         scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
         scInput: el('input', 'h3ct-lora-strength'),
+        weightBadge: el('span', 'h3ct-lora-weight-badge'),
         removeBtn: null,
       };
+      item.weightBadge.hidden = true;
       const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
       item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
@@ -1336,7 +1339,7 @@ export class BulkInspector {
         next.splice(item.index, 1);
         this._applyLoras(next);
       });
-      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      item.row.append(item.toggle, item.select, item.weightBadge, item.smWrap, item.scWrap, item.removeBtn);
       this._loraRowPool.push(item);
     }
     return this._loraRowPool[index];
@@ -1502,6 +1505,9 @@ export class BulkInspector {
       const common = commonLoras;
       hasAnyLoras = common.length > 0;
       const choices = editor.loraChoices ?? [];
+      const weights = typeof editor.continuityWeights === 'function'
+        ? editor.continuityWeights()
+        : (typeof editor.host?.continuityWeights === 'function' ? editor.host.continuityWeights() : null);
       const choicesLoaded = Array.isArray(editor.loraChoices) && !editor.loraLoading;
       const normalizedChoices = buildLoraChoiceSet(choices);
       const missingNames = [];
@@ -1529,6 +1535,17 @@ export class BulkInspector {
         item.row.classList.toggle('is-missing', resolved.isMissing);
         item.select.classList.toggle('is-missing', resolved.isMissing);
         item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
+        const matchedWeight = findContinuityWeight(weights, entry.name, { kind: 'dit_lora' });
+        const badgeInfo = describeContinuityLoraBadge(matchedWeight, { isMissingFromLoras: resolved.isMissing });
+        if (badgeInfo) {
+          item.weightBadge.hidden = false;
+          const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;
+          if (item.weightBadge.className !== badgeClass) item.weightBadge.className = badgeClass;
+          setText(item.weightBadge, badgeInfo.label);
+          if (item.weightBadge.title !== badgeInfo.title) item.weightBadge.title = badgeInfo.title;
+        } else {
+          item.weightBadge.hidden = true;
+        }
         const desiredSm = String(entry.strength_model ?? 1.0);
         item.smInput.disabled = blocked || noLoraEligible;
         if (activeEl !== item.smInput && item.smInput.value !== desiredSm) item.smInput.value = desiredSm;

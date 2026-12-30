@@ -1,9 +1,9 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=b87dac0e55c9';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=715add89bdcf';
+import { freshProject } from './h3c_new_project.mjs?v=e37653132015';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=c3e2794531cf';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=42d35ee11f90';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -14,6 +14,7 @@ import {
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import {
@@ -45,22 +46,22 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=9dc46a7a3338';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=7a3e17d5e4ea';
+import { studio } from './h3c_studio.mjs?v=7ef18f05f29e';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=28a147110b38';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3eb63f496d52';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=8cbfd4ee86e3';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=dc10057b1d28';
-import { pictureRefs } from './h3c_pictures.mjs?v=829497bf73c1';
-import { voiceRefs } from './h3c_voices.mjs?v=305d987fb13b';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c77da66740cc';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c283b01a53c8';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=4a070ddd4bfa';
+import { pictureRefs } from './h3c_pictures.mjs?v=f73ce87dce7a';
+import { voiceRefs } from './h3c_voices.mjs?v=c5cfe8e1c57c';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=d021e5b97b55';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=5023df66af9b';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=05182e72a8c7';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=f307724dbc44';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=5250b425894f';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=a1be6796585e';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=2a3cc3afaf2b';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=d940c18f65d1';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=2b83b1dc4104';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
@@ -478,6 +479,7 @@ export class TimelineHost {
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
       listLoras: () => this.loadLoras(),
+      continuityWeights: () => this.continuityWeights ?? null,
       confirmAudioUnlock: () => this.confirmAudioUnlock(),
       isManaged: () => Boolean(this.project),
       feeding: () => this.feeding(),
@@ -3864,6 +3866,16 @@ export class TimelineHost {
         ? result.entries.map((item) => item?.name).filter((item) => typeof item === 'string' && item)
         : [];
     this.loraChoices = list;
+    this.continuityWeights = freezeContinuityWeights(result?.continuity_weights);
+    if (!this.editor?._loraLoadPromise) {
+      if (typeof this.editor?._refreshLoraInspectors === 'function') {
+        this.editor._refreshLoraInspectors();
+      } else if (!this.editor?._destroyed) {
+        this.editor?.chain?.render?.();
+        this.editor?.renderClipLorasSection?.();
+        if (this.editor?.selectedIds?.size > 1) this.editor?.bulkInspector?.render?.();
+      }
+    }
     return list;
   }
 

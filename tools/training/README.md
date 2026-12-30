@@ -14,8 +14,8 @@ pip install -r requirements-training.txt
 
 | Recipe | Output Weight | Storage | Loader / Node |
 |---|---|---|---|
-| `configs/training/seam_continuity_lora.yaml` | `h3_seam_continuity_lora_v1.safetensors` | Bundled (`2.53 MB`) | `LoraLoaderModelOnly` / `H3C_ContinuationModel` |
-| `configs/training/antiburn_universal_lora.yaml` | `h3_antiburn_universal_v1.safetensors` | External (`> 5 MB` budget) | `LoraLoaderModelOnly` / `H3C_ContinuationModel` |
+| `configs/training/seam_continuity_lora.yaml` | `h3_seam_continuity_lora_v1.safetensors` | Bundled (`2.53 MB`) | `LoraLoaderModelOnly` / `H3C_ContinuationModel` / `H3C_ClipLoraRouter` |
+| `configs/training/antiburn_universal_lora.yaml` | `h3_antiburn_universal_v1.safetensors` | External (`> 5 MB` budget) | `LoraLoaderModelOnly` / `H3C_ContinuationModel` / `H3C_ClipLoraRouter` |
 | `configs/training/vae_roundtrip_calibrator.yaml` | `h3_vae_roundtrip_calibrator_v1.safetensors` | Bundled (`0.075 MB`) | `learned_continuity` / `H3C_ContextAVDecode` |
 | `configs/training/seam_transition_adapter.yaml` | `h3_seam_transition_adapter_v1.safetensors` | Bundled (`0.024 MB`) | `learned_continuity` / `H3C_ContinuityProtection` |
 
