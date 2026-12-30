@@ -2424,6 +2424,8 @@ class NonTrackVideoDeliveryTest(unittest.TestCase):
         tn.rules.is_imported = lambda *a, **kw: False
         tn.rules.render_order = lambda p: list(range(len(p.boxes)))
         tn.rules.is_loop_trim_active = lambda _p: False
+        tn.rules.has_disabled_clips = lambda _p: False
+        tn.rules.clip_disabled = lambda _p, _i: False
 
     def test_expected_video_export_non_track_default_and_custom_delivery(self):
         import types

@@ -4,18 +4,27 @@ import copy
 import json
 
 from . import timeline as rules
+from . import timing
 
 
 def _error(message):
     return ValueError(f"H3 Timeline: {message}")
 
 
-def merge_continuing(text, first_id, last_id):
+def merge_continuing(text, first_id, last_id, *, deflicker=None):
     """Timeline JSON text with the boxes from `first_id` to `last_id` merged into one box that keeps `first_id`.
 
     Every box after the first must continue the one before it (not a cut) and play its generated frames exactly, so
     the merged box is the same movie time on the 17k+5 grid. Prompts join in order; picture previews and plate
-    changes move by the frames played before them; the Timeline's `max_frames` rises to hold the box."""
+    changes move by the frames played before them; the Timeline's `max_frames` rises to hold the box.
+
+    When `deflicker` is None or False (default), output JSON is 100% identical to classic `merge_continuing`.
+    When opted in (`True`, `'all'`, `'phase'`, `'rts'`, or a config dict), attaches normalized
+    `latent_deflicker` settings on the merged box."""
+    cfg = None
+    if deflicker is not None and deflicker is not False:
+        from .latent_deflicker import normalize_deflicker_config
+        cfg = normalize_deflicker_config(deflicker)
     parsed = rules.parse(text)
     data = json.loads(text)
     ids = [box.id for box in parsed.boxes]
@@ -44,6 +53,8 @@ def merge_continuing(text, first_id, last_id):
     merged["prompt"] = "\n\n".join(parsed.boxes[index].prompt.strip() for index in range(start, end + 1)
                                    if parsed.boxes[index].prompt.strip())
     merged["last"] = raw[end].get("last", "")
+    if cfg is not None:
+        merged["latent_deflicker"] = cfg
     offset = 0
     for position, index in enumerate(range(start, end + 1)):
         if position:
@@ -72,6 +83,71 @@ def merge_continuing(text, first_id, last_id):
     return result
 
 
+def merge_chain_latents(parts, *, deflicker=False, deflicker_hook=None):
+    """Stitch continuing `(video, audio, context_frames)` segments with opt-in latent deflickering.
+
+    Default (`deflicker=False, deflicker_hook=None`) is a 100% bit-exact pass-through to
+    `latents.stitch_scene_latents(parts)`. When `deflicker` is opted in (`True`, `'all'`, `'phase'`,
+    `'rts'`, or a config dict) and/or `deflicker_hook` is supplied, removes 5-token phase breathing
+    and/or multi-clip photometric jitter in H3's 3D linear-RGB subspace while keeping audio untouched."""
+    from . import latents
+    video, audio, stats = latents.stitch_scene_latents(parts)
+    cfg = None
+    if deflicker is not None and deflicker is not False:
+        from .latent_deflicker import deflicker_h3_latent, normalize_deflicker_config
+        cfg = normalize_deflicker_config(deflicker)
+        if cfg is not None:
+            kwargs = {
+                k: cfg[k]
+                for k in (
+                    "phase_pulse",
+                    "rts_photometry",
+                    "strength",
+                    "contrast_strength",
+                    "stat",
+                    "huber_delta",
+                    "cut_threshold",
+                    "ridge_lambda",
+                    "obs_noise",
+                    "accel_noise",
+                    "freeze_start",
+                    "freeze_end",
+                )
+                if k in cfg
+            }
+            video = deflicker_h3_latent(video, **kwargs)
+    if deflicker_hook is not None:
+        video = deflicker_hook(video)
+    if cfg is not None or deflicker_hook is not None:
+        stats = dict(stats, deflickered=True)
+    return video, audio, stats
+
+
 def seam_count(timeline):
     """Continuing boxes in `timeline`: each one is a seam a windowed merge could remove."""
     return sum(1 for index in range(len(timeline.boxes)) if not rules.is_fresh(timeline, index))
+
+
+def seam_positions(timeline, first_id=None, last_id=None):
+    """Played-frame, H3-token, and 40 Hz audio-tick offsets of continuing seams across `first_id`..`last_id`."""
+    if not timeline.boxes:
+        return []
+    ids = [box.id for box in timeline.boxes]
+    start = 0 if first_id is None else ids.index(first_id)
+    end = (len(ids) - 1) if last_id is None else ids.index(last_id)
+    if start > end:
+        raise _error("seam_positions needs first_id no later than last_id")
+    seams = []
+    played_offset = 0
+    for index in range(start, end + 1):
+        if index > start and not rules.is_fresh(timeline, index):
+            token = timing.tokens_for_frames(played_offset) if (played_offset >= 5 and played_offset % 17 == 5) else None
+            seams.append({
+                "box_index": index,
+                "box_id": timeline.boxes[index].id,
+                "frame": played_offset,
+                "token": token,
+                "audio_tick": timing.ticks_for_frames(played_offset),
+            })
+        played_offset += rules.played_frames(timeline, index)
+    return seams
