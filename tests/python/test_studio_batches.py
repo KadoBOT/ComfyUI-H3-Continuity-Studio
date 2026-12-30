@@ -586,6 +586,221 @@ class StudioBatchesTest(unittest.TestCase):
         project_store.delete_project("p_shared_2")
         self.assertEqual(studio_batches.get_batch(shared_batch["id"])["state"], "cancelled")
 
+    def test_takes_busy_detects_background_video_builds_and_draft_tasks(self):
+        from h3_continuity import nodes, partial_video, track_output
+
+        seq = "seq_bg_busy"
+        pid = "proj_bg_busy"
+        user_dir = self.root / "user"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        seq_root = self.root / "output" / "h3_sequences"
+        folder = store.sequence_dir(str(seq_root), seq)
+        os.makedirs(folder, exist_ok=True)
+        (Path(folder) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current(
+            pid,
+            title="BG Busy Project",
+            sequence=seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+
+        # 1) nodes._BUILDS active thread blocks takes.busy and delete_project(delete_media=True).
+        gate = threading.Event()
+        worker = threading.Thread(target=gate.wait, daemon=True)
+        worker.start()
+        build_key = (os.path.normcase(folder), "draft")
+        try:
+            with nodes._BUILDS_LOCK:
+                nodes._BUILDS[build_key] = {"fingerprint": "fp", "thread": worker, "error": None}
+            self.assertTrue(nodes.has_active_video_build(folder))
+            self.assertTrue(takes.busy(folder))
+            with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+                project_store.delete_project(pid, delete_media=True)
+            self.assertIsNotNone(project_store.load_current(pid))
+            self.assertTrue(os.path.isdir(folder))
+        finally:
+            gate.set()
+            worker.join(timeout=5.0)
+            with nodes._BUILDS_LOCK:
+                nodes._BUILDS.pop(build_key, None)
+        self.assertFalse(takes.busy(folder))
+
+        # 2) partial_video._JOBS active thread blocks takes.busy.
+        gate_partial = threading.Event()
+        worker_partial = threading.Thread(target=gate_partial.wait, daemon=True)
+        worker_partial.start()
+        partial_key = os.path.normcase(folder)
+        try:
+            with partial_video._LOCK:
+                partial_video._JOBS[partial_key] = {"fingerprint": "fp", "thread": worker_partial, "error": None}
+            self.assertTrue(nodes.has_active_video_build(folder))
+            self.assertTrue(takes.busy(folder))
+        finally:
+            gate_partial.set()
+            worker_partial.join(timeout=5.0)
+            with partial_video._LOCK:
+                partial_video._JOBS.pop(partial_key, None)
+        self.assertFalse(takes.busy(folder))
+
+        # 3) track_output._JOBS active thread blocks takes.busy.
+        gate_track = threading.Event()
+        worker_track = threading.Thread(target=gate_track.wait, daemon=True)
+        worker_track.start()
+        track_key = (os.path.normcase(folder), "full", "draft")
+        try:
+            with track_output._LOCK:
+                track_output._JOBS[track_key] = {"key": "fp", "thread": worker_track, "error": ""}
+            self.assertTrue(nodes.has_active_video_build(folder))
+            self.assertTrue(takes.busy(folder))
+        finally:
+            gate_track.set()
+            worker_track.join(timeout=5.0)
+            with track_output._LOCK:
+                track_output._JOBS.pop(track_key, None)
+        self.assertFalse(takes.busy(folder))
+
+        # 3b) In-flight request_video_build tracking blocks takes.busy.
+        req_key = nodes._begin_video_build_request(folder)
+        try:
+            self.assertTrue(nodes.has_active_video_build(folder))
+            self.assertTrue(takes.busy(folder))
+        finally:
+            nodes._end_video_build_request(req_key)
+        self.assertFalse(takes.busy(folder))
+
+        # 4) StudioBatchRunner._draft_tasks unfinished task blocks takes.busy and delete_project.
+        class _FakeTask:
+            def __init__(self):
+                self._done = False
+
+            def done(self):
+                return self._done
+
+        fake_prompt_queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], []))
+        fake_instance = types.SimpleNamespace(send_sync=lambda *a, **kw: None, prompt_queue=fake_prompt_queue)
+        runner = studio_batches.StudioBatchRunner(fake_instance)
+        fake_instance._h3c_studio_batches = runner
+        fake_server_mod = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=fake_instance))
+        fake_task = _FakeTask()
+        with runner._draft_tasks_lock:
+            runner._draft_tasks[seq] = {(fake_task, threading.Event())}
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod}),
+            mock.patch("folder_paths.get_user_directory", return_value=str(user_dir)),
+            mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None),
+        ):
+            self.assertTrue(studio_batches.has_active_draft_build(folder))
+            self.assertTrue(takes.busy(folder))
+            with self.assertRaisesRegex(ValueError, takes.BUSY.rstrip(".")):
+                project_store.delete_project(pid, delete_media=True)
+            self.assertIsNotNone(project_store.load_current(pid))
+            self.assertTrue(os.path.isdir(folder))
+
+            # Once the draft task finishes, takes.busy returns False and delete_project succeeds.
+            fake_task._done = True
+            self.assertFalse(studio_batches.has_active_draft_build(folder))
+            self.assertFalse(takes.busy(folder))
+            res = project_store.delete_project(pid, delete_media=True)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["media_deleted"])
+            self.assertIsNone(project_store.load_current(pid))
+            self.assertFalse(os.path.exists(folder))
+
+    def test_delete_project_cancels_paused_batch_and_emits_ws_updates(self):
+        seq = "seq_ws_cancel"
+        pid = "proj_ws_cancel"
+        user_dir = self.root / "user"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        seq_root = self.root / "output" / "h3_sequences"
+        folder = store.sequence_dir(str(seq_root), seq)
+        os.makedirs(folder, exist_ok=True)
+        (Path(folder) / "seg_0001.mp4").write_bytes(b"video")
+
+        project_store.save_current(
+            pid,
+            title="WS Cancel Project",
+            sequence=seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+        batch, _ = studio_batches.insert_batch(
+            _sample_record(sequence=seq, project_id=pid, state="paused")
+        )
+
+        emitted = []
+        fake_prompt_queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], []))
+        fake_instance = types.SimpleNamespace(
+            send_sync=lambda event, payload, sid=None: emitted.append((event, payload, sid)),
+            prompt_queue=fake_prompt_queue,
+        )
+        runner = studio_batches.StudioBatchRunner(fake_instance)
+        fake_instance._h3c_studio_batches = runner
+        fake_server_mod = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=fake_instance))
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod}),
+            mock.patch("folder_paths.get_user_directory", return_value=str(user_dir)),
+            mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None),
+        ):
+            res = project_store.delete_project(pid, delete_media=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["media_deleted"])
+        self.assertFalse(os.path.exists(folder))
+        after = studio_batches.get_batch(batch["id"])
+        self.assertEqual(after["state"], "cancelled")
+        ws_events = [payload for event, payload, _sid in emitted if event == "h3c-batch-updated"]
+        self.assertEqual(len(ws_events), 1)
+        self.assertEqual(ws_events[0]["batch_id"], batch["id"])
+        self.assertEqual(ws_events[0]["state"], "cancelled")
+        self.assertEqual(ws_events[0]["sequence"], seq)
+        self.assertEqual((ws_events[0]["error"] or {}).get("code"), "project_deleted")
+
+    def test_delete_project_ws_emit_error_does_not_leak_staged_delete(self):
+        seq = "seq_ws_emit_err"
+        pid = "proj_ws_emit_err"
+        user_dir = self.root / "user"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        seq_root = self.root / "output" / "h3_sequences"
+        folder = store.sequence_dir(str(seq_root), seq)
+        os.makedirs(folder, exist_ok=True)
+        (Path(folder) / "seg_0001.mp4").write_bytes(b"video")
+
+        project_store.save_current(
+            pid,
+            title="WS Emit Error Project",
+            sequence=seq,
+            timeline={"prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p", "seed": 1}]},
+        )
+        batch, _ = studio_batches.insert_batch(
+            _sample_record(sequence=seq, project_id=pid, state="paused")
+        )
+
+        def _broken_send(*args):
+            if len(args) == 3:
+                raise TypeError("2-arg only")
+            raise RuntimeError("ws transport failed")
+
+        fake_prompt_queue = types.SimpleNamespace(get_current_queue_volatile=lambda: ([], []))
+        fake_instance = types.SimpleNamespace(send_sync=_broken_send, prompt_queue=fake_prompt_queue)
+        runner = studio_batches.StudioBatchRunner(fake_instance)
+        fake_instance._h3c_studio_batches = runner
+        fake_server_mod = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=fake_instance))
+
+        with (
+            mock.patch.dict(sys.modules, {"server": fake_server_mod}),
+            mock.patch("folder_paths.get_user_directory", return_value=str(user_dir)),
+            mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None),
+        ):
+            res = project_store.delete_project(pid, delete_media=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["media_deleted"])
+        self.assertFalse(os.path.exists(folder))
+        self.assertEqual(studio_batches.get_batch(batch["id"])["state"], "cancelled")
+        with project_store.LOCK:
+            self.assertEqual(len(project_store._ACTIVE_STAGED_DELETES), 0)
+
 
 # ---------------------------------------------------------------------------
 # Task 2: StudioBatchRunner coordinator, recovery, isolation, & HTTP routes

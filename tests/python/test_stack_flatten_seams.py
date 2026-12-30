@@ -1,5 +1,6 @@
 """Tests for preserving seam metadata, carried audio prefixes, and overlap assets on stack and CPU-flattened entries."""
 
+import copy
 import json
 import os
 import shutil
@@ -609,6 +610,549 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertIsNotNone(meta)
         self.assertEqual(meta["file"], "takes/2026-12-01/seg_0002_overlap.mp4")
         self.assertNotIn("\\", meta["file"])
+
+    def test_audio_source_take_non_carried_override_omits_audio_continuity_and_avoids_silence_dip(self):
+        t1 = "2026-12-01T12:00:00"
+        t2 = "2026-12-01T12:01:00"
+        t_alt = "2026-12-01T12:02:00"
+        f1, f2, ctx = 56, 34, 22
+
+        w1 = torch.full((2, timing.sample_at_frame(f1, RATE)), 0.5, dtype=torch.float32)
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE), w1,
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        w2 = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.5, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.2, dtype=torch.float32),
+        ], dim=1)
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE), w2,
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin={"start_tick": 1, "ticks": 4}, with_overlap=True,
+        )
+        w_alt = torch.full((2, timing.sample_at_frame(f2, RATE)), 0.6, dtype=torch.float32)
+        alt_fresh = _write_segment(
+            self.folder, "seg_0002_alt", coded(f2, 2, SIZE), w_alt,
+            created=t_alt, index=99, box_id="b", context_frames=0, played=f2,
+            carried_audio=False,
+        )
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "First.", cut=True, exact=True),
+                box("b", f2, "Second.", cut=False, exact=True, audio_source_take=t_alt),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        manifest = {"version": 1, "name": "seq_swap_fresh", "segments": [seg1, seg2, alt_fresh], "patches": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        view, _ = stacks.substitute(self.folder, tl, manifest, 2, 16)
+        stack_b = view["segments"][1]
+
+        # Video continuity & overlap preserved; incoming audio continuity omitted.
+        self.assertEqual(stack_b["context_frames"], ctx)
+        self.assertEqual(stack_b.get("carried_from"), t1)
+        self.assertTrue(store.has_overlap_video(self.folder, stack_b))
+        self.assertTrue(media.continuation_seam_eligible(seg1, stack_b))
+        self.assertNotIn("carried_audio", stack_b)
+        self.assertNotIn("audio_pin", stack_b)
+        self.assertNotIn("audio_carried_from", stack_b)
+
+        # Split outgoing lineage: video points to seg2, audio points to alt_fresh with -ctx offset.
+        self.assertEqual(stack_b.get("base_created"), t2)
+        self.assertEqual(stack_b.get("base_frames"), seg2["frames"])
+        self.assertEqual(stack_b.get("audio_base_created"), t_alt)
+        self.assertEqual(stack_b.get("audio_base_frames"), alt_fresh["frames"])
+        self.assertEqual(stack_b.get("audio_base_offset_frames"), -ctx)
+
+        # Export audio must NOT dip into the zero-filled prefix for 60ms, and must de-click the cut.
+        items = [
+            (seg1, 0, f1, f1, store.load_waveform(self.folder, seg1), RATE, False),
+            (stack_b, 0, f2, f2, store.load_waveform(self.folder, stack_b), RATE, False),
+        ]
+        join1 = timing.sample_at_frame(f1, RATE)
+        with mock.patch.object(media, "_declick_cut", wraps=media._declick_cut) as spy_declick:
+            assembled, out_sr = media.assemble_entry_audio(items)
+        self.assertEqual(out_sr, RATE)
+        declick_starts = [call.args[1] for call in spy_declick.call_args_list]
+        self.assertIn(join1, declick_starts)
+        # 30ms before the join (inside what would have been the 60ms crossfade into silence) must remain 0.5.
+        probe_before = join1 - round(0.030 * RATE)
+        probe_after = join1 + round(0.020 * RATE)
+        self.assertAlmostEqual(float(assembled[0, probe_before]), 0.5, places=4)
+        self.assertAlmostEqual(float(assembled[0, probe_after]), 0.6, places=4)
+
+    def test_audio_source_take_carried_override_stamps_override_pin_and_aligns_40hz(self):
+        t1 = "2026-12-01T13:00:00"
+        t2 = "2026-12-01T13:01:00"
+        t_alt = "2026-12-01T13:02:00"
+        t_other_prev = "2026-12-01T12:55:00"
+        f1, f2, ctx = 56, 34, 22
+        override_pin = {"start_tick": 3, "ticks": 8}
+
+        w1 = torch.full((2, timing.sample_at_frame(f1, RATE)), 0.3, dtype=torch.float32)
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE), w1,
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        w2 = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.3, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.2, dtype=torch.float32),
+        ], dim=1)
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE), w2,
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin={"start_tick": 1, "ticks": 4}, with_overlap=True,
+        )
+        w_alt = torch.cat([
+            torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.3, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.7, dtype=torch.float32),
+        ], dim=1)
+        alt_carried = _write_segment(
+            self.folder, "seg_0002_alt_carried", coded(f2, 2, SIZE), w_alt,
+            created=t_alt, index=99, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin=override_pin,
+        )
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "First.", cut=True, exact=True),
+                box("b", f2, "Second.", cut=False, exact=True, audio_source_take=t_alt),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        manifest = {"version": 1, "name": "seq_swap_carried", "segments": [seg1, seg2, alt_carried], "patches": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        view, _ = stacks.substitute(self.folder, tl, manifest, 2, 16)
+        stack_b = view["segments"][1]
+
+        self.assertTrue(stack_b.get("carried_audio"))
+        self.assertEqual(stack_b.get("audio_pin"), override_pin)
+        self.assertEqual(stack_b.get("audio_carried_from"), t1)
+        self.assertEqual(stack_b.get("carried_from"), t1)
+
+        # 40 Hz alignment uses the override take's audio_pin (distinct from seg2's pin).
+        end1 = timing.sample_at_frame(f1, RATE)
+        expected_local = media.carried_local_sample(seg1, end1, alt_carried, 0, RATE)
+        stack_local = media.carried_local_sample(seg1, end1, stack_b, 0, RATE)
+        self.assertIsNotNone(expected_local)
+        self.assertEqual(stack_local, expected_local)
+
+        # When the carried audio override came from a different predecessor, audio alignment is rejected while video stays eligible.
+        alt_other = dict(alt_carried, created="2026-12-01T13:03:00", carried_from=t_other_prev)
+        out_other = {"video": {"file": "stack@b.mp4", "fps": 24, "color_space": "sRGB", "codec": "H.264"}}
+        stacks._apply_continuity_metadata(
+            out_other,
+            self.folder,
+            self.folder,
+            seg2,
+            visible=f2,
+            trim_in=0,
+            out_ctx=ctx,
+            incoming_audio_intact=True,
+            video_tail_intact=True,
+            audio_tail_intact=True,
+            audio_entry=alt_other,
+        )
+        self.assertEqual(out_other.get("carried_from"), t1)
+        self.assertEqual(out_other.get("audio_carried_from"), t_other_prev)
+        self.assertTrue(media.continuation_seam_eligible(seg1, out_other))
+        self.assertIsNone(media.carried_local_sample(seg1, end1, out_other, 0, RATE))
+
+    def test_outgoing_seam_after_audio_swapped_stack_keeps_video_overlap_and_gates_audio_lineage(self):
+        t1, t2, t3 = "2026-12-01T14:00:00", "2026-12-01T14:01:00", "2026-12-01T14:02:00"
+        t_alt = "2026-12-01T14:03:00"
+        f1, f2, f3, ctx = 56, 34, 34, 22
+
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE),
+            torch.full((2, timing.sample_at_frame(f1, RATE)), 0.3, dtype=torch.float32),
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE),
+            torch.full((2, timing.sample_at_frame(ctx + f2, RATE)), 0.4, dtype=torch.float32),
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, with_overlap=True,
+        )
+        alt_fresh = _write_segment(
+            self.folder, "seg_0002_alt", coded(f2, 2, SIZE),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.6, dtype=torch.float32),
+            created=t_alt, index=99, box_id="b", context_frames=0, played=f2,
+            carried_audio=False,
+        )
+        seg3 = _write_segment(
+            self.folder, "seg_0003", coded(f3, 0, SIZE),
+            torch.full((2, timing.sample_at_frame(ctx + f3, RATE)), 0.5, dtype=torch.float32),
+            created=t3, index=3, box_id="c", context_frames=ctx, played=f3,
+            carried_audio=True, carried_from=t2, with_overlap=True,
+        )
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, audio_source_take=t_alt),
+                box("c", f3, "Three.", cut=False, exact=True),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        manifest = {"version": 1, "name": "seq_out_mismatch", "segments": [seg1, seg2, seg3, alt_fresh], "patches": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        view, _ = stacks.substitute(self.folder, tl, manifest, 3, 16)
+        stack2 = view["segments"][1]
+
+        # Clip 3 video overlap remains eligible (video tail untouched), but 40 Hz audio alignment is disabled (audio lineage differs).
+        self.assertTrue(media.continuation_seam_eligible(stack2, seg3))
+        end2 = timing.sample_at_frame(ctx + f2, RATE)
+        self.assertIsNone(media.carried_local_sample(stack2, end2, seg3, 0, RATE))
+
+        # If Clip 3b carried audio from alt_fresh, 40 Hz alignment succeeds using negative audio_base_offset_frames (-22).
+        seg3_matching_audio = dict(seg3, audio_carried_from=t_alt)
+        aligned_via_stack = media.carried_local_sample(stack2, end2, seg3_matching_audio, 0, RATE)
+        aligned_native = media.carried_local_sample(alt_fresh, timing.sample_at_frame(f2, RATE), seg3_matching_audio, 0, RATE)
+        self.assertIsNotNone(aligned_via_stack)
+        self.assertAlmostEqual(aligned_via_stack, aligned_native, delta=1)
+
+        # An audio-only patch touching the tail preserves video overlap lineage (base_created) while disabling 40 Hz audio alignment.
+        tail_mute = {"id": "p_tail_mute", "kind": "audio_patch", "in_frame": 20, "out_frame": f2, "audio_mode": "mute"}
+        tl_tail_audio = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, patches=[tail_mute]),
+                box("c", f3, "Three.", cut=False, exact=True),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_tail_audio, _ = stacks.substitute(self.folder, tl_tail_audio, manifest, 3, 16)
+        stack2_tail_audio = view_tail_audio["segments"][1]
+        self.assertEqual(stack2_tail_audio.get("base_created"), t2)
+        self.assertNotIn("audio_base_created", stack2_tail_audio)
+        self.assertTrue(media.continuation_seam_eligible(stack2_tail_audio, seg3))
+        self.assertIsNone(media.carried_local_sample(stack2_tail_audio, end2, seg3, 0, RATE))
+
+        # Legacy stack predecessor without split audio lineage fields still falls back to base_created / base_frames.
+        legacy_stack = {
+            "stack": "b",
+            "frames": ctx + f2,
+            "context_frames": ctx,
+            "base_created": t2,
+            "base_frames": seg2["frames"],
+        }
+        self.assertEqual(
+            media.carried_local_sample(legacy_stack, end2, seg3, 0, RATE),
+            media.carried_local_sample(seg2, end2, seg3, 0, RATE),
+        )
+
+    def test_zero_prefix_crossfade_suppressed_when_carried_audio_falsy_and_jl_cuts_preserved(self):
+        f1, f2, f3, ctx, head3 = 30, 30, 30, 22, 4
+        w1 = torch.full((2, timing.sample_at_frame(f1, RATE)), 0.8, dtype=torch.float32)
+        # Zero-filled prefix followed by 0.8 played audio, with carried_audio=False.
+        w2 = torch.cat([
+            torch.zeros((2, timing.sample_at_frame(ctx, RATE)), dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(f2, RATE)), 0.8, dtype=torch.float32),
+        ], dim=1)
+        w3 = torch.full((2, timing.sample_at_frame(head3 + f3, RATE)), 0.4, dtype=torch.float32)
+
+        e1 = {"context_frames": 0, "frames": f1, "played": f1, "created": "t1"}
+        e2 = {"context_frames": ctx, "frames": ctx + f2, "played": f2, "created": "t2", "carried_audio": False}
+        e3 = {"context_frames": 0, "frames": head3 + f3, "played": head3 + f3, "created": "t3"}
+
+        # 1. Standard path (no cut_audio): suppresses 60ms pre-roll crossfade into zeros and calls _declick_cut.
+        join1 = timing.sample_at_frame(f1, RATE)
+        with mock.patch.object(media, "_declick_cut", wraps=media._declick_cut) as spy_declick:
+            out_std, _ = media.assemble_entry_audio([
+                (e1, 0, f1, f1, w1, RATE, False),
+                (e2, 0, f2, f2, w2, RATE, False),
+            ])
+        self.assertIn(join1, [c.args[1] for c in spy_declick.call_args_list])
+        self.assertAlmostEqual(float(out_std[0, join1 - round(0.030 * RATE)]), 0.8, places=4)
+        self.assertAlmostEqual(float(out_std[0, join1 + round(0.020 * RATE)]), 0.8, places=4)
+
+        # 2. Mixed timeline with an explicit J/L cut on boundary 2->3: boundary 1->2 still avoids silence dip,
+        #    while boundary 2->3 preserves its J/L cut crossfade using e3's real head handle.
+        cut_audio = [None, None, {"offset_frames": -2, "crossfade_frames": 4}]
+        out_jl, _ = media.assemble_entry_audio(
+            [
+                (e1, 0, f1, f1, w1, RATE, False),
+                (e2, 0, f2, f2, w2, RATE, False),
+                (e3, head3, f3, head3 + f3, w3, RATE, True),
+            ],
+            cut_audio=cut_audio,
+        )
+        self.assertAlmostEqual(float(out_jl[0, join1 - round(0.030 * RATE)]), 0.8, places=4)
+        self.assertAlmostEqual(float(out_jl[0, join1 + round(0.020 * RATE)]), 0.8, places=4)
+        # J-cut shifted boundary 2->3 earlier by 2 frames; at the original cut position, w3 (0.4) dominates.
+        join2_orig = timing.sample_at_frame(f1 + f2, RATE)
+        self.assertLess(float(out_jl[0, join2_orig]), 0.5)
+
+        # 3. J/L cut_audio directly on a (context_frames > 0, carried_audio=False) boundary with first == 0:
+        #    curr_head_handle and avail_l are clamped to head_floor so J-cut/crossfade NEVER dips into the zero prefix.
+        out_jl_non_carried, _ = media.assemble_entry_audio(
+            [
+                (e1, 0, f1, f1, w1, RATE, False),
+                (e2, 0, f2, f2, w2, RATE, False),
+            ],
+            cut_audio=[None, {"offset_frames": -2, "crossfade_frames": 4}],
+        )
+        # Neither pre-join nor post-join should dip toward 0.0 (both w1 and w2 played are 0.8).
+        self.assertGreater(float(out_jl_non_carried[0, join1 - round(0.030 * RATE)]), 0.78)
+        self.assertGreater(float(out_jl_non_carried[0, join1 - 10]), 0.78)
+        self.assertGreater(float(out_jl_non_carried[0, join1 + 10]), 0.78)
+        self.assertGreater(float(out_jl_non_carried[0, join1 + round(0.020 * RATE)]), 0.78)
+
+        # 4. Cutaway / edit-bridge with context_frames > 0, carried_audio=False, and first > 0:
+        #    Real played samples in [context .. context + first) ARE usable for standard pre-roll and J-cut handles,
+        #    while [0 .. context) zero prefix remains off-limits.
+        first2 = 4
+        ctx_s2 = timing.sample_at_frame(ctx, RATE)
+        first_end_s2 = timing.sample_at_frame(ctx + first2, RATE)
+        total_s2 = timing.sample_at_frame(ctx + f2, RATE)
+        w2_cutaway = torch.cat([
+            torch.zeros((2, ctx_s2), dtype=torch.float32),
+            torch.full((2, first_end_s2 - ctx_s2), 0.2, dtype=torch.float32),
+            torch.full((2, total_s2 - first_end_s2), 0.6, dtype=torch.float32),
+        ], dim=1)
+        out_cutaway_std, _ = media.assemble_entry_audio([
+            (e1, 0, f1, f1, w1, RATE, False),
+            (e2, first2, f2 - first2, f2, w2_cutaway, RATE, False),
+        ])
+        # Standard 60ms pre-roll blends w1 (0.8) with real played pre-roll w2_cutaway[ctx..ctx+first2] (0.2) -> ~0.5 at midpoint.
+        fade_samples = round(media.CROSSFADE_SECONDS * RATE)
+        self.assertAlmostEqual(float(out_cutaway_std[0, join1 - fade_samples // 2]), 0.5, delta=0.03)
+
+        # J-cut requesting -6 frames is clamped to real head handle (first2 = 4 frames) and never dips into 0.0 zeros.
+        out_cutaway_jl, _ = media.assemble_entry_audio(
+            [
+                (e1, 0, f1, f1, w1, RATE, False),
+                (e2, first2, f2 - first2, f2, w2_cutaway, RATE, False),
+            ],
+            cut_audio=[None, {"offset_frames": -6, "crossfade_frames": 2}],
+        )
+        # At 2 frames before join1 (inside the 4-frame real J-cut shift), real w2_cutaway handle (0.2) is heard;
+        # no sample across the cut window drops below 0.19 (zeros are never touched).
+        self.assertAlmostEqual(float(out_cutaway_jl[0, join1 - timing.sample_at_frame(2, RATE)]), 0.2, delta=0.03)
+        self.assertGreaterEqual(float(out_cutaway_jl[:, :join1 + timing.sample_at_frame(4, RATE)].min()), 0.19)
+
+    def test_stack_format_version_3_invalidates_v2_cached_stack(self):
+        self.assertEqual(stacks.STACK_FORMAT_VERSION, 3)
+        duck_patch = {"id": "p_duck", "kind": "audio_patch", "in_frame": 4, "out_frame": 20, "audio_mode": "duck", "gain_db": -6.0}
+        tl, manifest, _, seg2 = self._two_clip_continuing_setup(clip2_patches=[duck_patch])
+        v3_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
+        self.assertIsNotNone(v3_digest)
+        with mock.patch.object(stacks, "STACK_FORMAT_VERSION", 2):
+            v2_digest = stacks.sources(self.folder, tl, 1, seg2, manifest=manifest)
+        self.assertNotEqual(v2_digest, v3_digest)
+
+    def test_archived_takes_mismatched_length_and_silent_audio_source_take(self):
+        t1 = "2026-12-01T15:00:00"
+        t2 = "2026-12-01T15:01:00"
+        t_arch = "2026-12-01T15:02:00"
+        t_short = "2026-12-01T15:03:00"
+        t_silent = "2026-12-01T15:04:00"
+        f1, f2, ctx = 56, 34, 22
+
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE),
+            torch.full((2, timing.sample_at_frame(f1, RATE)), 0.3, dtype=torch.float32),
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE),
+            torch.cat([
+                torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.3, dtype=torch.float32),
+                torch.full((2, timing.sample_at_frame(f2, RATE)), 0.4, dtype=torch.float32),
+            ], dim=1),
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin={"start_tick": 1, "ticks": 4}, with_overlap=True,
+        )
+        seg3 = _write_segment(
+            self.folder, "seg_0003", coded(f2, 0, SIZE),
+            torch.full((2, timing.sample_at_frame(ctx + f2, RATE)), 0.5, dtype=torch.float32),
+            created="2026-12-01T15:05:00", index=3, box_id="c", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t_short, with_overlap=True,
+        )
+
+        # 1. Archived take in takes/ subfolder used as audio_source_take.
+        arch_rel = "takes/2026-12-01T15-02-00"
+        arch_dir = os.path.join(self.folder, arch_rel)
+        os.makedirs(arch_dir, exist_ok=True)
+        arch_entry = _write_segment(
+            arch_dir, "seg_0002", coded(f2, 2, SIZE),
+            torch.cat([
+                torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.3, dtype=torch.float32),
+                torch.full((2, timing.sample_at_frame(f2, RATE)), 0.75, dtype=torch.float32),
+            ], dim=1),
+            created=t_arch, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin={"start_tick": 3, "ticks": 6},
+        )
+        # 2. Mismatched-length audio_source_take (20 frames vs clip's 34 frames).
+        short_entry = _write_segment(
+            self.folder, "seg_0002_short", coded(20, 2, SIZE),
+            torch.full((2, timing.sample_at_frame(20, RATE)), 0.65, dtype=torch.float32),
+            created=t_short, index=98, box_id="b", context_frames=0, played=20,
+            carried_audio=False,
+        )
+        # 3. Silent / unloadable audio_source_take (audio_sample_rate=None, no waveform).
+        silent_entry = _write_segment(
+            self.folder, "seg_0002_silent", coded(f2, 2, SIZE), None,
+            created=t_silent, index=99, box_id="b", context_frames=0, played=f2,
+            carried_audio=False,
+        )
+        manifest = {
+            "version": 1,
+            "name": "seq_arch_misc",
+            "segments": [seg1, seg2, seg3, short_entry, silent_entry],
+            "patches": [],
+            "takes": [{"box": "b", "archived": t_arch, "folder": arch_rel, "entry": arch_entry}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # Case 1: Archived takes/ audio_source_take resolves cleanly and stamps override pin/lineage.
+        tl_arch = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, audio_source_take=t_arch),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_arch, _ = stacks.substitute(self.folder, tl_arch, manifest, 2, 16)
+        st_arch = view_arch["segments"][1]
+        self.assertTrue(st_arch.get("carried_audio"))
+        self.assertEqual(st_arch.get("audio_pin"), {"start_tick": 3, "ticks": 6})
+        self.assertEqual(st_arch.get("audio_carried_from"), t1)
+        self.assertEqual(st_arch.get("audio_base_created"), t_arch)
+        w_arch = store.load_waveform(self.folder, st_arch)
+        self.assertAlmostEqual(float(w_arch[0, timing.sample_at_frame(ctx + 10, RATE)]), 0.75, places=4)
+
+        # Case 2: Mismatched-length audio_source_take -> audio_tail_intact=False, no audio_base_frames, carried_local_sample=None.
+        tl_short = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, audio_source_take=t_short),
+                box("c", f2, "Three.", cut=False, exact=True),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_short, _ = stacks.substitute(self.folder, tl_short, manifest, 3, 16)
+        st_short = view_short["segments"][1]
+        self.assertEqual(st_short.get("base_created"), t2)
+        self.assertNotIn("audio_base_created", st_short)
+        self.assertNotIn("audio_base_frames", st_short)
+        self.assertIs(st_short.get("audio_tail_intact"), False)
+        self.assertIsNone(media.carried_local_sample(st_short, timing.sample_at_frame(ctx + f2, RATE), seg3, 0, RATE))
+
+        # Case 3: Silent/unloadable audio_override falls back to main_entry for both waveform AND continuity metadata.
+        tl_silent = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, audio_source_take=t_silent),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        view_silent, _ = stacks.substitute(self.folder, tl_silent, manifest, 2, 16)
+        st_silent = view_silent["segments"][1]
+        self.assertTrue(st_silent.get("carried_audio"))
+        self.assertEqual(st_silent.get("audio_pin"), {"start_tick": 1, "ticks": 4})
+        self.assertEqual(st_silent.get("audio_base_created"), t2)
+        w_silent = store.load_waveform(self.folder, st_silent)
+        self.assertAlmostEqual(float(w_silent[0, timing.sample_at_frame(ctx + 10, RATE)]), 0.4, places=4)
+
+    def test_sound_passes_base_context_frames_for_legacy_audio_window(self):
+        ctx, played = 22, 34
+        tl, manifest, seg1, seg2 = self._two_clip_continuing_setup(clip2_played=played, ctx=ctx)
+        # Legacy audio_window without context_frames key: output_start_l == main_ctx means origin == 0.
+        seg2_legacy = copy.deepcopy(seg2)
+        seg2_legacy["audio_window"] = {"is_full_clip": False, "output_start_l": ctx}
+        sound = stacks._sound(
+            self.folder,
+            "b",
+            None,
+            {"b": seg2_legacy},
+            played,
+            entry_dirs={"b": self.folder},
+            keep_context=True,
+        )
+        self.assertIsNotNone(sound)
+        wave, sr = sound
+        ctx_s = timing.sample_at_frame(ctx, sr)
+        played_s = timing.sample_at_frame(played, sr)
+        self.assertEqual(wave.shape[1], ctx_s + played_s)
+        # Carried prefix [0:ctx_s] is preserved (0.25) and played audio [ctx_s:] starts immediately at 0.60 (not shifted right).
+        self.assertTrue(torch.allclose(wave[:, :ctx_s], torch.full((2, ctx_s), 0.25)))
+        self.assertTrue(torch.allclose(wave[:, ctx_s:], torch.full((2, played_s), 0.60)))
+
+    def test_flatten_instant_cpu_persists_distinct_audio_carried_from(self):
+        t1 = "2026-12-01T16:00:00"
+        t_other_prev = "2026-12-01T15:55:00"
+        t2 = "2026-12-01T16:01:00"
+        t_alt = "2026-12-01T16:02:00"
+        ctx, f1, f2 = 22, 56, 34
+
+        seg1 = _write_segment(
+            self.folder, "seg_0001", coded(f1, 0, SIZE),
+            torch.full((2, timing.sample_at_frame(f1, RATE)), 0.3, dtype=torch.float32),
+            created=t1, index=1, box_id="a", context_frames=0, played=f1,
+        )
+        seg2 = _write_segment(
+            self.folder, "seg_0002", coded(f2, 1, SIZE),
+            torch.cat([
+                torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.3, dtype=torch.float32),
+                torch.full((2, timing.sample_at_frame(f2, RATE)), 0.5, dtype=torch.float32),
+            ], dim=1),
+            created=t2, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t1, audio_pin={"start_tick": 1, "ticks": 4}, with_overlap=True,
+        )
+        # 1. Archived take in takes/ subfolder used as audio_source_take for CPU flatten.
+        alt_rel = "takes/2026-12-01T16-02-00"
+        alt_dir = os.path.join(self.folder, alt_rel)
+        os.makedirs(alt_dir, exist_ok=True)
+        alt_carried = _write_segment(
+            alt_dir, "seg_0002", coded(f2, 2, SIZE),
+            torch.cat([
+                torch.full((2, timing.sample_at_frame(ctx, RATE)), 0.2, dtype=torch.float32),
+                torch.full((2, timing.sample_at_frame(f2, RATE)), 0.7, dtype=torch.float32),
+            ], dim=1),
+            created=t_alt, index=2, box_id="b", context_frames=ctx, played=f2,
+            carried_audio=True, carried_from=t_other_prev, audio_pin={"start_tick": 3, "ticks": 8},
+        )
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", f1, "One.", cut=True, exact=True),
+                box("b", f2, "Two.", cut=False, exact=True, audio_source_take=t_alt),
+            ],
+            requires=["clip-edits-1"],
+        )))
+        manifest = {
+            "version": 1,
+            "name": "seq_flat_cf",
+            "segments": [seg1, seg2],
+            "patches": [],
+            "takes": [{"box": "b", "archived": t_alt, "folder": alt_rel, "entry": alt_carried}],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # Direct resolve_flatten_continuity check (shared by CPU and GPU flatten).
+        cont = flatten.resolve_flatten_continuity(self.folder, seg2, alt_carried, 0, [])
+        self.assertTrue(cont.incoming_video_intact)
+        self.assertTrue(cont.incoming_audio_intact)
+        self.assertEqual(cont.carried_from, t1)
+        self.assertEqual(cont.audio_carried_from, t_other_prev)
+        self.assertEqual(cont.audio_pin, {"start_tick": 3, "ticks": 8})
+
+        res = flatten.flatten_instant_cpu(self.folder, tl, manifest, 1, crf=16)
+        self.assertTrue(res["ok"])
+        flat_entry = res["entry"]
+        self.assertEqual(flat_entry.get("carried_from"), t1)
+        self.assertTrue(flat_entry.get("carried_audio"))
+        self.assertEqual(flat_entry.get("audio_carried_from"), t_other_prev)
+        self.assertEqual(flat_entry.get("audio_pin"), {"start_tick": 3, "ticks": 8})
+        # Video overlap still eligible against seg1, while 40 Hz audio alignment rejects mismatching predecessor.
+        self.assertTrue(media.continuation_seam_eligible(seg1, flat_entry))
+        self.assertIsNone(media.carried_local_sample(seg1, timing.sample_at_frame(f1, RATE), flat_entry, 0, RATE))
 
 
 class _FakeVideoVAE:
@@ -1382,6 +1926,61 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
         self.assertEqual(cont.out_ctx, 22)
         self.assertTrue(cont.incoming_audio_intact)
         self.assertEqual(cont.audio_pin, {"start_tick": 1, "ticks": 4})
+
+    def test_gpu_flatten_persists_distinct_audio_carried_from(self):
+        manifest, seg1, seg2, _, _ = self._setup_continuing_pair(clip2_played=34, ctx=22, with_overlap=True)
+        t_other_prev = "2026-12-02T09:50:00"
+        t_alt = "2026-12-02T10:02:00"
+        alt_wave = torch.cat([
+            torch.full((2, timing.sample_at_frame(22, RATE)), 0.2, dtype=torch.float32),
+            torch.full((2, timing.sample_at_frame(34, RATE)), 0.7, dtype=torch.float32),
+        ], dim=1)
+        alt_rel = "takes/2026-12-02T10-02-00"
+        alt_dir = os.path.join(self.folder, alt_rel)
+        os.makedirs(alt_dir, exist_ok=True)
+        alt_carried = _write_segment(
+            alt_dir, "seg_0002", coded(34, 2, SIZE), alt_wave,
+            created=t_alt, index=2, box_id="b", context_frames=22, played=34,
+            carried_audio=True, carried_from=t_other_prev, audio_pin={"start_tick": 3, "ticks": 8},
+        )
+        manifest["takes"].append({"box": "b", "archived": t_alt, "folder": alt_rel, "entry": alt_carried})
+        store.write_manifest(self.folder, manifest)
+        self._add_visual_patch(manifest, seg2, patch_id="p_mask", frames=34)
+        spatial_patch = {
+            "id": "p_mask",
+            "kind": "ai_chunk",
+            "in_frame": 4,
+            "out_frame": 20,
+            "audio_mode": "keep_original",
+            "spatial_mask": self.spatial_mask,
+        }
+        tl_doc = document(
+            [
+                box("a", 56, "First.", cut=True, exact=True),
+                box("b", 34, "Second.", cut=False, exact=True, audio_source_take=t_alt, patches=[spatial_patch]),
+            ],
+            requires=[patches.FEATURE],
+        )
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=_FakeVideoVAE(fill=0.77),
+            audio_vae=_FakeAudioVAE(fill=0.66),
+            name="seq_gpu",
+            width=SIZE,
+            height=SIZE,
+            context_frames=22,
+            carry_audio=True,
+            timeline=json.dumps({**tl_doc, "render_flatten": "b"}),
+        )
+        nodes.H3C_SaveSegment.execute(out.args[3], out.args[2], 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+
+        flat_entry = store.load_manifest(self.folder)["segments"][1]
+        self.assertEqual(flat_entry.get("carried_from"), seg1["created"])
+        self.assertTrue(flat_entry.get("carried_audio"))
+        self.assertEqual(flat_entry.get("audio_carried_from"), t_other_prev)
+        self.assertEqual(flat_entry.get("audio_pin"), {"start_tick": 3, "ticks": 8})
+        self.assertIsNone(media.carried_local_sample(seg1, timing.sample_at_frame(56, RATE), flat_entry, 0, RATE))
 
 
 if __name__ == "__main__":
