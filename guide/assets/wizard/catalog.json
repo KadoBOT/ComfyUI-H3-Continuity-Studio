@@ -2704,6 +2704,10 @@
     {
       "id": "presets",
       "label": "Prompt Presets"
+    },
+    {
+      "id": "cast_library",
+      "label": "Cast Library"
     }
   ],
   "tools": [
@@ -2823,6 +2827,22 @@
         "request_key"
       ],
       "description": "Create a managed project with a ready profile and durable idempotency request_key."
+    },
+    {
+      "name": "h3_delete_cast_asset",
+      "category": "cast_library",
+      "category_label": "Cast Library",
+      "routes": [
+        "DELETE /h3c/cast-assets/{id}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "asset_id"
+      ],
+      "description": "Delete a workspace Cast asset and its stored workspace media by id without affecting projects that previously imported it."
     },
     {
       "name": "h3_delete_prompt_preset",
@@ -3078,6 +3098,24 @@
       "description": "Generate, regenerate, edit, clear, or clear_all cached image descriptions."
     },
     {
+      "name": "h3_import_cast_assets",
+      "category": "cast_library",
+      "category_label": "Cast Library",
+      "routes": [
+        "POST /h3c/cast-assets/import"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "asset_ids",
+        "target",
+        "expected_revision"
+      ],
+      "description": "Import one or more workspace Cast assets into a saved project as independent copies with fresh entity IDs and unused image17+/audio4+ slots, preserving all existing clip prompts."
+    },
+    {
       "name": "h3_import_video",
       "category": "media",
       "category_label": "Media & visual review",
@@ -3244,6 +3282,24 @@
         "archived"
       ],
       "description": "Update Library metadata (title, non-empty folder, pinned, archived) for a project."
+    },
+    {
+      "name": "h3_list_cast_assets",
+      "category": "cast_library",
+      "category_label": "Cast Library",
+      "routes": [
+        "GET /h3c/cast-assets"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "q",
+        "kind",
+        "tag"
+      ],
+      "description": "List workspace-saved Cast assets (characters, places, props) with optional search, kind, and tag filters."
     },
     {
       "name": "h3_list_loras",
@@ -3633,6 +3689,33 @@
         "job"
       ],
       "description": "Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."
+    },
+    {
+      "name": "h3_save_cast_asset",
+      "category": "cast_library",
+      "category_label": "Cast Library",
+      "routes": [
+        "POST /h3c/cast-assets",
+        "PUT /h3c/cast-assets/{id}"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "name",
+        "kind",
+        "description",
+        "voice",
+        "tags",
+        "asset_id",
+        "target",
+        "expected_revision",
+        "entity_id",
+        "pictures",
+        "voice_clip"
+      ],
+      "description": "Create a workspace Cast asset (directly or from a saved project entity with its reference pictures and voice clip) or update an existing workspace asset's metadata."
     },
     {
       "name": "h3_save_project",
@@ -4796,7 +4879,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 119
+    "route_count": 126
   },
   "guided": {
     "goals": [
@@ -5036,7 +5119,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (73 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (77 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -5263,7 +5346,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "73 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "77 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",

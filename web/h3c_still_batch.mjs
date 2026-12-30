@@ -1,7 +1,7 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=63a367caf033';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=292bfd03e4a1';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=c13e9b1f9434';
@@ -371,7 +371,8 @@ export function stillBatchProgressText(batch, watch = null, options = {}) {
     }
   }
   if (accepted > 0) parts.push(`${accepted} accepted`);
-  if (batch.stop) parts.push('stopping after current…');
+  if (batch.cancelling) parts.push('cancelling…');
+  else if (batch.stop) parts.push('stopping after current…');
   if (includeStatus) {
     const statusOpts = {nowMs: now};
     if (options?.stallMs != null) statusOpts.stallMs = options.stallMs;
@@ -475,11 +476,20 @@ export class StillBatchClient {
     if (!batch || !promptId) return;
     if (typeof this.interruptPrompt === 'function') {
       batch._interruptingPromptIds ??= new Set();
-      if (!batch._interruptingPromptIds.has(promptId)) {
+      batch._interruptedPromptIds ??= new Set();
+      if (!batch._interruptingPromptIds.has(promptId) && !batch._interruptedPromptIds.has(promptId)) {
         batch._interruptingPromptIds.add(promptId);
         Promise.resolve()
           .then(() => this.interruptPrompt(promptId))
-          .catch(() => {})
+          .then(() => {
+            batch._interruptedPromptIds?.add(promptId);
+          })
+          .catch(() => {
+            if (this.batch === batch) {
+              batch.cancelling = false;
+              this.onChange();
+            }
+          })
           .finally(() => {
             batch._interruptingPromptIds?.delete(promptId);
             if (this.batch === batch && batch.currentPromptId === promptId) {
@@ -500,6 +510,7 @@ export class StillBatchClient {
     const batch = this.batch;
     const promptId = batch.currentPromptId;
     batch.stop = true;
+    batch.cancelling = true;
     if (promptId) {
       this._requestInterrupt(batch, promptId);
     }
@@ -534,6 +545,8 @@ export class StillBatchClient {
     batch.error = '';
     batch.errorState = '';
     batch.stop = false;
+    batch.cancelling = false;
+    batch._interruptedPromptIds?.clear();
     batch.currentPromptId = null;
     this._settledPromptIds.clear();
     this.onChange();
@@ -551,6 +564,8 @@ export class StillBatchClient {
     batch.error = '';
     batch.errorState = '';
     batch.stop = false;
+    batch.cancelling = false;
+    batch._interruptedPromptIds?.clear();
     batch.current = null;
     batch.currentPromptId = null;
     this._settledPromptIds.clear();
@@ -564,6 +579,7 @@ export class StillBatchClient {
     this._settledPromptIds.clear();
     wake?.();
     batch.state = 'paused';
+    batch.cancelling = false;
     batch.current = item;
     batch.currentPromptId = null;
     batch.failedItem = item;
@@ -760,6 +776,7 @@ export class StillBatchClient {
       currentPromptId: null,
       autoAccept: Boolean(autoAccept),
       stop: false,
+      cancelling: false,
       warnings: [],
       failedItem: null,
       error: '',
@@ -1391,6 +1408,16 @@ export class StillBatchControl {
     pill.classList.toggle('is-stalled', status?.state === 'stalled');
   }
 
+  _shiftFocusIfUnavailable(target, willBeUnavailable, fallbacks) {
+    if (!willBeUnavailable || !target || typeof document === 'undefined' || document.activeElement !== target) return;
+    for (const candidate of fallbacks) {
+      if (candidate && candidate !== target && !candidate.hidden && !candidate.disabled) {
+        candidate.focus?.();
+        return;
+      }
+    }
+  }
+
   render() {
     const ctx = this.host?.referenceContext?.();
     if (ctx !== this.context) {
@@ -1429,12 +1456,58 @@ export class StillBatchControl {
       this.button.title = isPaused
         ? 'Open paused batch still generation to retry, skip, or cancel'
         : 'Open batch still generation progress';
-      this.stopButton.hidden = isPaused;
-      this.stopButton.disabled = Boolean(batch.stop);
+      const canCancel = typeof this.host?.cancelStillBatch === 'function';
+      const isCancelling = !isPaused && Boolean(batch.cancelling);
+      const stopHidden = isPaused;
+      const stopDisabled = Boolean(batch.stop);
+      const cancelHidden = !canCancel;
+      const cancelDisabled = isCancelling;
+      const retryHidden = !isPaused;
+      const skipHidden = !isPaused;
+      if (!cancelHidden && !cancelDisabled) {
+        this.cancelButton.hidden = false;
+        this.cancelButton.disabled = false;
+      }
+      if (!retryHidden) this.retryButton.hidden = false;
+      if (!skipHidden) this.skipButton.hidden = false;
+      if (!stopHidden && !stopDisabled) {
+        this.stopButton.hidden = false;
+        this.stopButton.disabled = false;
+      }
+      this._shiftFocusIfUnavailable(this.stopButton, stopHidden || stopDisabled, [
+        !cancelHidden && !cancelDisabled && this.cancelButton,
+        !retryHidden && this.retryButton,
+        this.button,
+        this.root,
+      ]);
+      this._shiftFocusIfUnavailable(this.cancelButton, cancelHidden || cancelDisabled, [
+        !stopHidden && !stopDisabled && this.stopButton,
+        this.button,
+        this.root,
+      ]);
+      this._shiftFocusIfUnavailable(this.retryButton, retryHidden, [
+        !cancelHidden && !cancelDisabled && this.cancelButton,
+        this.button,
+        this.root,
+      ]);
+      this._shiftFocusIfUnavailable(this.skipButton, skipHidden, [
+        !cancelHidden && !cancelDisabled && this.cancelButton,
+        this.button,
+        this.root,
+      ]);
+      this.stopButton.hidden = stopHidden;
+      this.stopButton.disabled = stopDisabled;
       setText(this.stopButton, batch.stop ? 'Stopping…' : 'Stop after current');
-      this.retryButton.hidden = !isPaused;
-      this.skipButton.hidden = !isPaused;
-      this.cancelButton.hidden = !isPaused;
+      this.retryButton.hidden = retryHidden;
+      this.skipButton.hidden = skipHidden;
+      this.cancelButton.hidden = cancelHidden;
+      this.cancelButton.disabled = cancelDisabled;
+      setText(this.cancelButton, isPaused ? 'Cancel' : (isCancelling ? 'Cancelling…' : 'Cancel now'));
+      this.cancelButton.title = isPaused
+        ? 'Cancel remaining stills in this batch'
+        : isCancelling
+          ? 'Cancelling the active still render…'
+          : 'Interrupt the active still render and cancel the batch now';
       this._syncWarnPill(this.toolbarWarnEl, isPaused ? null : status);
       this.statusEl.hidden = false;
       setText(
@@ -1455,6 +1528,9 @@ export class StillBatchControl {
           : missing > 0
             ? `Batch generate stills (${missing} missing across the Timeline)`
             : 'Batch generate stills across clips';
+      for (const btn of [this.stopButton, this.retryButton, this.skipButton, this.cancelButton]) {
+        this._shiftFocusIfUnavailable(btn, true, [this.button, this.root]);
+      }
       this.stopButton.hidden = true;
       this.retryButton.hidden = true;
       this.skipButton.hidden = true;
@@ -1632,14 +1708,71 @@ export class StillBatchControl {
         `${count} selected` + (disabledCount ? ` · ${disabledCount} continuous Last disabled` : ''),
       );
     }
-    this.dialogStopButton.hidden = !busy || isPaused;
-    this.dialogStopButton.disabled = Boolean(batch?.stop);
+    const canCancel = typeof this.host?.cancelStillBatch === 'function';
+    const isCancelling = !isPaused && Boolean(batch?.cancelling);
+    const stopHidden = !busy || isPaused;
+    const stopDisabled = Boolean(batch?.stop);
+    const cancelHidden = !busy || !canCancel;
+    const cancelDisabled = isCancelling;
+    const skipHidden = !isPaused;
+    const retryHidden = !isPaused;
+    const runHidden = isPaused;
+    const runDisabled = busy || readonly || count === 0;
+    if (!cancelHidden && !cancelDisabled) {
+      this.dialogCancelButton.hidden = false;
+      this.dialogCancelButton.disabled = false;
+    }
+    if (!retryHidden) this.dialogRetryButton.hidden = false;
+    if (!skipHidden) this.dialogSkipButton.hidden = false;
+    if (!stopHidden && !stopDisabled) {
+      this.dialogStopButton.hidden = false;
+      this.dialogStopButton.disabled = false;
+    }
+    if (!runHidden && !runDisabled) {
+      this.runButton.hidden = false;
+      this.runButton.disabled = false;
+    }
+    this._shiftFocusIfUnavailable(this.dialogStopButton, stopHidden || stopDisabled, [
+      !cancelHidden && !cancelDisabled && this.dialogCancelButton,
+      !retryHidden && this.dialogRetryButton,
+      !runHidden && !runDisabled && this.runButton,
+      this.closeTopButton,
+    ]);
+    this._shiftFocusIfUnavailable(this.dialogCancelButton, cancelHidden || cancelDisabled, [
+      !stopHidden && !stopDisabled && this.dialogStopButton,
+      !runHidden && !runDisabled && this.runButton,
+      this.closeTopButton,
+    ]);
+    this._shiftFocusIfUnavailable(this.dialogRetryButton, retryHidden, [
+      !cancelHidden && !cancelDisabled && this.dialogCancelButton,
+      !runHidden && !runDisabled && this.runButton,
+      this.closeTopButton,
+    ]);
+    this._shiftFocusIfUnavailable(this.dialogSkipButton, skipHidden, [
+      !cancelHidden && !cancelDisabled && this.dialogCancelButton,
+      !runHidden && !runDisabled && this.runButton,
+      this.closeTopButton,
+    ]);
+    this._shiftFocusIfUnavailable(this.runButton, runHidden || runDisabled, [
+      !cancelHidden && !cancelDisabled && this.dialogCancelButton,
+      !stopHidden && !stopDisabled && this.dialogStopButton,
+      this.closeTopButton,
+    ]);
+    this.dialogStopButton.hidden = stopHidden;
+    this.dialogStopButton.disabled = stopDisabled;
     setText(this.dialogStopButton, batch?.stop ? 'Stopping…' : 'Stop after current');
-    this.dialogCancelButton.hidden = !isPaused;
-    this.dialogSkipButton.hidden = !isPaused;
-    this.dialogRetryButton.hidden = !isPaused;
-    this.runButton.hidden = isPaused;
-    this.runButton.disabled = busy || readonly || count === 0;
+    this.dialogCancelButton.hidden = cancelHidden;
+    this.dialogCancelButton.disabled = cancelDisabled;
+    setText(this.dialogCancelButton, isPaused ? 'Cancel' : (isCancelling ? 'Cancelling…' : 'Cancel now'));
+    this.dialogCancelButton.title = isPaused
+      ? 'Cancel remaining stills in this batch'
+      : isCancelling
+        ? 'Cancelling the active still render…'
+        : 'Interrupt the active still render and cancel the batch now';
+    this.dialogSkipButton.hidden = skipHidden;
+    this.dialogRetryButton.hidden = retryHidden;
+    this.runButton.hidden = runHidden;
+    this.runButton.disabled = runDisabled;
     setText(this.runButton, busy ? 'Generating…' : count === 1 ? 'Generate 1 still' : `Generate ${count} stills`);
   }
 
