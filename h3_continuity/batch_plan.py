@@ -543,8 +543,10 @@ def inspect(
     store.align(manifest, [box.id for box in parsed.boxes])
     entries = {entry["index"]: entry for entry in manifest["segments"]}
     stale_cache = {}
+    take_index = stacks.TakeIndex(folder) if folder else None
     is_done, reasons = timeline_node.status_test(
-        parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest,
+        parsed, folder, entries, known, context,
+        stale_cache=stale_cache, manifest=manifest, take_index=take_index,
     )
 
     count = len(parsed.boxes)
@@ -556,7 +558,7 @@ def inspect(
         if i in status_done or i in kept:
             continue
         if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
-            resolved_base = stacks._resolve_base_entry(folder, parsed, manifest, i)
+            resolved_base = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
             if (
                 resolved_base is not None
                 and resolved_base[1].get("video")
@@ -697,7 +699,10 @@ def inspect(
         trigger_words=known.get("trigger_words"),
     )
     found_bridges = (
-        bridges.states(folder, parsed, manifest, taken, bridge_known, pin_target_audio=bool(pin_target_audio))
+        bridges.states(
+            folder, parsed, manifest, taken, bridge_known,
+            pin_target_audio=bool(pin_target_audio), take_index=take_index,
+        )
         if parsed.bridges else []
     )
     bridge_by_id = {state.bridge["before"]: state for state in found_bridges}
