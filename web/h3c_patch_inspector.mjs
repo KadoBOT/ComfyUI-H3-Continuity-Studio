@@ -3,17 +3,18 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=8b7c2fca1593';
-import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=0fdeaedb1086';
+import * as model from './h3c_timeline_model.mjs?v=c4c941dbe750';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=3d93c2fceef1';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=2b83b1dc4104';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -1939,12 +1940,11 @@ export class PatchInspector {
     const rectControls = el('div', 'h3cp-mask-rect-controls');
     rectControls.setAttribute('role', 'group');
     rectControls.setAttribute('aria-label', 'Numeric rectangle mask controls');
-    const makeRectInput = (key, shortLabel, ariaLabel, initialVal) => {
+    const makeRectInput = (key, shortLabel, description, initialVal) => {
       const wrap = el('label', 'h3cp-mask-rect-field');
       const input = el('input', 'h3ct-number h3cp-mask-rect-num');
       Object.assign(input, {type: 'number', min: '0', max: '100', step: '1', value: String(initialVal)});
       input.dataset.maskRectField = key;
-      input.setAttribute('aria-label', ariaLabel);
       input.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
@@ -1957,6 +1957,7 @@ export class PatchInspector {
         }
       });
       wrap.append(el('span', null, shortLabel), input);
+      bindLabeledControl({label: wrap, control: input, description});
       return {wrap, input};
     };
     const xField = makeRectInput('x', 'X%', 'Rectangle X percent', 25);
@@ -3260,7 +3261,6 @@ export class PatchInspector {
     this.promptWrapEl = el('div', 'h3cp-group');
     this.promptEl = el('textarea', 'h3ct-text h3cp-prompt');
     this.promptEl.rows = 4;
-    this.promptEl.setAttribute('aria-label', 'Patch prompt');
     this.promptEl.placeholder = 'Describe what to change in this part of the clip…';
     this.promptEl.addEventListener('input', () => {
       this._update({prompt: this.promptEl.value}, {typing: true});
@@ -3272,6 +3272,7 @@ export class PatchInspector {
     const promptField = el('label', 'h3cp-field');
     this.promptLabelEl = el('span', 'h3cp-group-title', 'What should change?');
     promptField.append(this.promptLabelEl, this.promptEl);
+    bindLabeledControl({label: promptField, control: this.promptEl, description: 'Patch prompt'});
 
     this.refsDetailsEl = el('details', 'h3cp-refs-details');
     this.refsSummaryEl = el('summary', 'h3cp-refs-summary', 'Insert reference');
@@ -3284,7 +3285,6 @@ export class PatchInspector {
     aiTitle.append(icon('sparkles'), 'AI Assist');
     const visionField = el('label', 'h3cp-vision-field');
     this.mediaModeSelect = el('select', 'h3ct-select h3cp-select-compact');
-    this.mediaModeSelect.setAttribute('aria-label', 'Chunk media mode');
     for (const [value, label] of CHUNK_MEDIA_MODES) this.mediaModeSelect.append(option(value, label));
     this.mediaModeSelect.value = this.mediaMode;
     this.mediaModeSelect.addEventListener('change', () => {
@@ -3295,6 +3295,7 @@ export class PatchInspector {
       setText(this.mediaRouteEl, formatMediaRouteCaption(this._effectiveMediaRoute(), this.mediaMode));
     });
     visionField.append(el('span', null, 'Vision input'), this.mediaModeSelect);
+    bindLabeledControl({label: visionField, control: this.mediaModeSelect, description: 'Chunk media mode'});
     aiHead.append(aiTitle, visionField);
 
     this.mediaRouteEl = el('p', 'h3cp-media-route', formatMediaRouteCaption(null, this.mediaMode));
@@ -3370,7 +3371,6 @@ export class PatchInspector {
       step: '1',
       value: String(this._boxFeatherPx),
     });
-    this.boxFeatherInput.setAttribute('aria-label', 'Region lock feather radius in pixels');
     this.boxFeatherInput.addEventListener('change', () => {
       const parsed = Number(this.boxFeatherInput.value);
       const val = Number.isFinite(parsed) ? Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, parsed)) : 16;
@@ -3382,6 +3382,7 @@ export class PatchInspector {
       }
     });
     boxFeatherWrap.append(el('span', 'h3cp-label', 'Feather px'), this.boxFeatherInput);
+    bindLabeledControl({label: boxFeatherWrap, control: this.boxFeatherInput, description: 'Region lock feather radius in pixels'});
     this.lockToBoxesRowEl.append(lockLabel, boxFeatherWrap);
 
     this.lockChunkTipEl = el(
@@ -3417,13 +3418,13 @@ export class PatchInspector {
     const brushWrap = el('label', 'h3cp-fade-item');
     this.maskBrushInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.maskBrushInput, {type: 'number', min: '2', max: '160', step: '2', value: String(this._maskBrushSize)});
-    this.maskBrushInput.setAttribute('aria-label', 'Mask brush size');
     this.maskBrushInput.addEventListener('change', () => {
       const val = Math.max(2, Math.min(160, Math.round(Number(this.maskBrushInput.value) || 28)));
       this._maskBrushSize = val;
       this.maskBrushInput.value = String(val);
     });
     brushWrap.append(el('span', 'h3cp-label', 'Brush px'), this.maskBrushInput);
+    bindLabeledControl({label: brushWrap, control: this.maskBrushInput, description: 'Mask brush size'});
 
     const featherWrap = el('label', 'h3cp-fade-item');
     this.maskFeatherInput = el('input', 'h3ct-number h3cp-num');
@@ -3434,7 +3435,6 @@ export class PatchInspector {
       step: '1',
       value: String(this._maskFeatherPx),
     });
-    this.maskFeatherInput.setAttribute('aria-label', 'Mask feather radius in pixels');
     this.maskFeatherInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_MASK_FEATHER_PX, Number(this.maskFeatherInput.value) || 0));
       this._maskFeatherPx = val;
@@ -3445,6 +3445,7 @@ export class PatchInspector {
       }
     });
     featherWrap.append(el('span', 'h3cp-label', 'Feather px'), this.maskFeatherInput);
+    bindLabeledControl({label: featherWrap, control: this.maskFeatherInput, description: 'Mask feather radius in pixels'});
 
     const dilationWrap = el('label', 'h3cp-fade-item');
     this.maskDilationInput = el('input', 'h3ct-number h3cp-num');
@@ -3629,7 +3630,6 @@ export class PatchInspector {
     this.settingsBlendTitleEl = el('p', 'h3cp-group-title', 'Blending & continuity');
 
     this.exitSelect = el('select', 'h3ct-select');
-    this.exitSelect.setAttribute('aria-label', 'Exit mode');
     this.exitSelect.append(
       option('keep_ending', 'Keep original ending'),
       option('continue_to_end', 'Continue to end of clip'),
@@ -3647,19 +3647,20 @@ export class PatchInspector {
     this.exitFieldEl = el('div', 'h3cp-field');
     const exitLabelWrap = el('label', 'h3cp-field');
     exitLabelWrap.append(el('span', 'h3cp-label', 'After this patch'), this.exitSelect);
+    bindLabeledControl({label: exitLabelWrap, control: this.exitSelect, description: 'Exit mode'});
     this.exitHintEl = el('p', 'h3cp-note', EXIT_MODE_HINTS.keep_ending);
     this.exitFieldEl.append(exitLabelWrap, this.exitHintEl);
 
     // Shared audio block: mounted in Edit tab for audio_patch ("Audio action") or Settings tab for visual patches ("Soundtrack")
     this.audioBlockEl = el('div', 'h3cp-group');
     this.audioSelect = el('select', 'h3ct-select');
-    this.audioSelect.setAttribute('aria-label', 'Audio mode');
     this.audioSelect.addEventListener('change', () => {
       this._update({audio_mode: this.audioSelect.value});
     });
     this.audioLabelEl = el('span', 'h3cp-label', 'Soundtrack');
     this.audioFieldEl = el('label', 'h3cp-field');
     this.audioFieldEl.append(this.audioLabelEl, this.audioSelect);
+    bindLabeledControl({label: this.audioFieldEl, control: this.audioSelect, description: 'Audio mode'});
     this.audioHintEl = el('p', 'h3cp-note');
     this.audioExtraEl = el('div', 'h3cp-audio-mode-extra');
     this.audioExtraEl.hidden = true;
@@ -3670,7 +3671,6 @@ export class PatchInspector {
 
     this.fadeInInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeInInput.setAttribute('aria-label', 'Fade In');
     markCommittedNumberInput(this.fadeInInput);
     this.fadeInInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
@@ -3681,7 +3681,6 @@ export class PatchInspector {
 
     this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
     markCommittedNumberInput(this.fadeOutInput);
     this.fadeOutInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
@@ -3694,20 +3693,22 @@ export class PatchInspector {
     const fadeInputsRow = el('div', 'h3cp-fade-row');
     const fadeInField = el('label', 'h3cp-fade-item');
     fadeInField.append(el('span', 'h3cp-label', 'Fade In'), this.fadeInInput, el('span', 'h3cp-label', 'f'));
+    bindLabeledControl({label: fadeInField, control: this.fadeInInput, description: 'Fade in frames'});
     const fadeOutField = el('label', 'h3cp-fade-item');
     fadeOutField.append(el('span', 'h3cp-label', 'Fade Out'), this.fadeOutInput, el('span', 'h3cp-label', 'f'));
+    bindLabeledControl({label: fadeOutField, control: this.fadeOutInput, description: 'Fade out frames'});
     fadeInputsRow.append(fadeInField, fadeOutField);
     this.fadeRowEl.append(el('span', 'h3cp-label', 'Edge blend'), fadeInputsRow);
 
     this.loosenInput = el('input');
     this.loosenInput.type = 'checkbox';
-    this.loosenInput.setAttribute('aria-label', 'Loosen / drop @chunk ref');
     this.loosenInput.addEventListener('change', () => {
       this._update({ref_mode: this.loosenInput.checked ? 'no_video_ref' : 'video_ref'});
     });
     this.loosenFieldEl = el('label', 'h3cp-loosen-field');
     this.loosenFieldEl.title = 'Omit the original @chunk video reference so H3 can change dialogue lip-sync or major blocking freely';
     this.loosenFieldEl.append(this.loosenInput, el('span', null, 'Allow major motion or lip-sync changes (drop @chunk video lock)'));
+    bindLabeledControl({label: this.loosenFieldEl, control: this.loosenInput, description: this.loosenFieldEl.title});
 
     this.settingsEl.append(this.settingsBlendTitleEl, this.exitFieldEl, this.settingsAudioSlotEl, this.fadeRowEl, this.loosenFieldEl);
 
@@ -4648,9 +4649,12 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       const promptField = el('label', 'h3cp-field');
       const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
       stillPromptEl.rows = 2;
-      stillPromptEl.setAttribute('aria-label', 'Still fix prompt');
       stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to motion prompt if blank)…';
       promptField.append(el('span', 'h3cp-label', 'Still edit prompt'), stillPromptEl);
+      bindLabeledControl({
+        label: promptField,
+        control: stillPromptEl,
+      });
 
       // 4. Clear action row: [Fix with AI] [Upload still] [Download frame]
       const controlsRow = el('div', 'h3cp-kf-actions');
