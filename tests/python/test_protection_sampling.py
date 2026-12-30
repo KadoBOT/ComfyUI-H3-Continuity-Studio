@@ -1110,6 +1110,140 @@ class ProtectionSamplingTest(unittest.TestCase):
         self.assertEqual(out_segment.protection_receipt.descriptor['strength'], 0.70)
         self.assertIs(out_segment.protection_receipt.descriptor['windowed_protection'], True)
 
+    def test_windowed_ref_cache_preserves_per_window_keyframes_and_sliced_refs(self):
+        import gc
+        from h3_continuity import timing
+        torch.manual_seed(575)
+        latent_413, seg_413, front_413 = self._carried_long(total_frames=413, context=39)
+        base = patcher()
+        base.model.diffusion_model.blocks = range(48)
+        base.model_options['context_handler'] = object()
+        base.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+
+        # Distinct per-window keyframes (with different latent_t) and distinct per-window user @video slices,
+        # sharing the same h3c_memory ref tensor at the same index (kf_count=1, user ref=1, h3c_memory at idx=2).
+        kf_w0 = torch.randn(1, 24, 1, 4, 4) + 1.0
+        kf_w1 = torch.randn(1, 24, 2, 4, 4) - 2.0
+        user_vid_w0 = torch.randn(1, 24, 3, 4, 4) + 3.0
+        user_vid_w1 = torch.randn(1, 24, 3, 4, 4) - 4.0
+        shared_mem_ref = torch.randn(1, 24, 5, 4, 4) * 3.0 + 4.0
+
+        # Ephemeral per-window sliced h3c_memory refs (same shape, distinct spatial content, GC'd between windows).
+        full_mem_source = torch.cat([
+            torch.randn(1, 24, 4, 4, 4) * 2.0 + 3.0,
+            torch.randn(1, 24, 4, 4, 4) * 2.0 - 3.0,
+        ], dim=2)
+        seen_by_window = []
+        seen_sliced = []
+
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front_413, front_413, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            out_model, out_latent, out_segment, _ = protection.H3C_ContinuityProtection.execute(
+                base, latent_413, seg_413, strength=0.70, on_context_windows='auto',
+            ).args
+            fn = out_model.model_options['model_function_wrapper']
+            guider = CpuGuider(out_model)
+            core = out_model.model
+
+            def multi_window_outer(noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
+                                   disable_pbar=False, seed=None, latent_shapes=None):
+                x = latent_image
+                vx, ax = protection._streams(x, latent_shapes)
+                sub_v = vx[:, :, :10]
+                sub_a = ax[..., :timing.ticks_for_frames(timing.frames_for_tokens(10))]
+                sub_x, sub_shapes = comfy.utils.pack_latents((sub_v, sub_a))
+                w0 = types.SimpleNamespace(index_list=list(range(10)))
+                w1 = types.SimpleNamespace(index_list=list(range(10, 20)))
+
+                sigma = float(sigmas[0])
+                # 1. Window 0 & Window 1 with distinct keyframes/user @video refs + shared h3c_memory ref.
+                for win, kf_t, u_ref in ((w0, kf_w0, user_vid_w0), (w1, kf_w1, user_vid_w1)):
+                    payload = {
+                        'keyframes': [{'latent': kf_t}],
+                        'refs': [
+                            {'latent': u_ref, 'kind': 'video'},
+                            {'latent': shared_mem_ref, 'h3c_memory': True, 'kind': 'video'},
+                        ],
+                        'cond_video_latents': [kf_t, u_ref, shared_mem_ref],
+                    }
+
+                    def predict(xx, tt, **cc):
+                        seen_by_window.append(list(cc['minimax_payload']['cond_video_latents']))
+                        return xx.clone()
+
+                    fn(predict, dict(
+                        input=sub_x,
+                        timestep=torch.full((sub_x.shape[0],), sigma),
+                        c=dict(latent_shapes=sub_shapes, minimax_payload=payload,
+                               transformer_options={'context_window': win}),
+                        cond_or_uncond=[0],
+                    ))
+
+                # 2. Ephemeral per-window sliced h3c_memory refs (same shape, GC'd between windows).
+                for slice_start, win in ((0, w0), (4, w1)):
+                    ephemeral_slice = full_mem_source[:, :, slice_start:slice_start + 4].clone()
+                    payload = {
+                        'keyframes': [],
+                        'refs': [{'latent': ephemeral_slice, 'h3c_memory': True, 'kind': 'video'}],
+                        'cond_video_latents': [ephemeral_slice],
+                    }
+
+                    def predict_slice(xx, tt, **cc):
+                        seen_sliced.append(cc['minimax_payload']['cond_video_latents'][0].clone())
+                        return xx.clone()
+
+                    fn(predict_slice, dict(
+                        input=sub_x,
+                        timestep=torch.full((sub_x.shape[0],), sigma),
+                        c=dict(latent_shapes=sub_shapes, minimax_payload=payload,
+                               transformer_options={'context_window': win}),
+                        cond_or_uncond=[0],
+                    ))
+                    del ephemeral_slice, payload
+                    gc.collect()
+
+                # 3. Same tensor values cast to different dtype must not collide in ref_cache.
+                fp16_ref = shared_mem_ref.to(dtype=torch.float16)
+                payload_fp16 = {
+                    'keyframes': [],
+                    'refs': [{'latent': fp16_ref, 'h3c_memory': True, 'kind': 'video'}],
+                    'cond_video_latents': [fp16_ref],
+                }
+                fn(lambda xx, tt, **cc: (seen_sliced.append(cc['minimax_payload']['cond_video_latents'][0]), xx.clone())[1],
+                   dict(
+                       input=sub_x,
+                       timestep=torch.full((sub_x.shape[0],), sigma),
+                       c=dict(latent_shapes=sub_shapes, minimax_payload=payload_fp16,
+                              transformer_options={'context_window': w0}),
+                       cond_or_uncond=[0],
+                   ))
+                return core.process_latent_out(x)
+
+            guider.outer_sample = multi_window_outer
+            noise = types.SimpleNamespace(
+                seed=7,
+                generate_noise=lambda lat: NestedTensor([torch.zeros_like(t) for t in lat['samples'].tensors]),
+            )
+            with mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                SamplerCustomAdvanced.execute(noise, guider, object(), torch.linspace(1, 0, 3), out_latent)
+
+        # Window 0 and Window 1 must retain their own keyframes and user @video refs untouched,
+        # while sharing the single cached stabilized h3c_memory ref tensor.
+        self.assertEqual(len(seen_by_window), 2)
+        self.assertIs(seen_by_window[0][0], kf_w0)
+        self.assertIs(seen_by_window[0][1], user_vid_w0)
+        self.assertIs(seen_by_window[1][0], kf_w1)
+        self.assertIs(seen_by_window[1][1], user_vid_w1)
+        self.assertEqual(tuple(seen_by_window[1][0].shape), tuple(kf_w1.shape))
+        self.assertFalse(torch.equal(seen_by_window[0][2], shared_mem_ref))
+        self.assertIs(seen_by_window[0][2], seen_by_window[1][2])
+
+        # Ephemeral per-window sliced h3c_memory refs must not reuse stale cache entries across windows.
+        self.assertEqual(len(seen_sliced), 3)
+        self.assertFalse(torch.allclose(seen_sliced[0], seen_sliced[1]))
+        self.assertEqual(seen_sliced[2].dtype, torch.float16)
+
     def test_post_cfg_safely_bypasses_sub_window_tensors(self):
         from h3_continuity import timing
         latent_413, seg_413, front_413 = self._carried_long(total_frames=413, context=39)

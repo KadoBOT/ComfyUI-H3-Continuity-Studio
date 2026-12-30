@@ -1630,6 +1630,117 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         run(self._graph(fresh=False, frames=107, prot_strength=0.4, manifest="j"))
         self.assertIn("TestComboSampler", RAN)
 
+    def test_downstream_context_windows_hash_bump_and_legacy_windowed_receipt_eviction(self):
+        from h3_continuity import protection
+
+        def downstream_graph(*, frames=209, prot_enabled=True, prot_strength=0.7, cw_class="H3C_ContextWindows"):
+            graph = self._graph(
+                fresh=False,
+                frames=frames,
+                prot_enabled=prot_enabled,
+                prot_strength=prot_strength,
+                manifest="down",
+            )
+            # Wire Protection -> ContextWindows -> Sampler (downstream Context Windows).
+            graph["protect"]["inputs"]["model"] = ["model", 0]
+            graph["win"]["class_type"] = cw_class
+            graph["win"]["inputs"]["model"] = ["protect", 0]
+            if cw_class != "H3C_ContextWindows":
+                graph["win"]["inputs"] = {"model": ["protect", 0], "context_length": 124, "context_overlap": 39}
+            graph["s1"]["inputs"]["model"] = ["win", 0]
+            return graph
+
+        # 1. Active downstream H3C_ContextWindows bumps hash when upstream H3C_ContinuityProtection is active,
+        #    and does not bump when H3C_ContextWindows skips (single-window clip) or protection is disabled.
+        class _FakePrompt:
+            def __init__(self, g):
+                self._g = g
+            def has_node(self, nid):
+                return nid in self._g
+            def get_node(self, nid):
+                return self._g[nid]
+
+        tl_multi = nodes.NODE_CLASS_MAPPINGS["TestComboTimeline"]().go(
+            width=64, box=1, manifest="down", fresh=False, frames=209, cut_memory=False
+        )
+        tl_single = nodes.NODE_CLASS_MAPPINGS["TestComboTimeline"]().go(
+            width=64, box=1, manifest="down", fresh=False, frames=107, cut_memory=False
+        )
+
+        def hash_win(g, tl_out):
+            hasher = disk_cache.GraphHasher(_FakePrompt(g), {"tl"}, lambda nid: tl_out if nid == "tl" else None)
+            return hasher.node("win")
+
+        g_multi_active = downstream_graph(frames=209, prot_enabled=True, prot_strength=0.7)
+        g_multi_zero = downstream_graph(frames=209, prot_enabled=True, prot_strength=0.0)
+        g_multi_disabled = downstream_graph(frames=209, prot_enabled=False, prot_strength=0.7)
+        g_single_active = downstream_graph(frames=107, prot_enabled=True, prot_strength=0.7)
+        g_minimax_active = downstream_graph(frames=209, prot_enabled=True, prot_strength=0.7, cw_class="MiniMaxH3ContextWindows")
+
+        with mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {
+            "MiniMaxH3ContextWindows": stand_in(
+                "MiniMaxH3ContextWindows",
+                {"model": "MODEL", "context_length": "INT", "context_overlap": "INT"},
+                ("MODEL",),
+                lambda model, context_length, context_overlap: (model,),
+            )
+        }):
+            h_active = hash_win(g_multi_active, tl_multi)
+            h_zero = hash_win(g_multi_zero, tl_multi)
+            self.assertNotEqual(h_active, h_zero)
+
+            # Verify downstream H3C_ContextWindows with active protection differs from unbumped hash.
+            with mock.patch.object(
+                disk_cache.GraphHasher,
+                "_upstream_active_protection_windowed_stabilization",
+                return_value=None,
+            ):
+                h_active_unbumped = hash_win(g_multi_active, tl_multi)
+                h_disabled_unbumped = hash_win(g_multi_disabled, tl_multi)
+                h_single_unbumped = hash_win(g_single_active, tl_single)
+                h_minimax_unbumped = hash_win(g_minimax_active, tl_multi)
+
+            self.assertNotEqual(h_active, h_active_unbumped)
+            self.assertEqual(hash_win(g_multi_disabled, tl_multi), h_disabled_unbumped)
+            self.assertEqual(hash_win(g_single_active, tl_single), h_single_unbumped)
+            self.assertNotEqual(hash_win(g_minimax_active, tl_multi), h_minimax_unbumped)
+
+        # 2. disk_cache.validate_entry() / has() rejects and auto-evicts legacy self-inconsistent windowed receipts
+        #    (windowed_protection=True with descriptor.strength=0.0 != prepared.strength=0.70), while accepting
+        #    consistent windowed receipts (including strength=0.0 == 0.0).
+        ns = "legacy_win_test"
+        samples = torch.randn(1, 24, 5, 4, 4)
+        digest = disk_cache.content_digest(samples)
+
+        def make_receipt(desc_strength, prep_strength):
+            rec = protection.ProtectionReceipt()
+            rec.complete = True
+            rec.accepted = {digest}
+            rec.descriptor = {
+                "method": protection.METHOD,
+                "windowed_protection": True,
+                "strength": desc_strength,
+            }
+            rec.prepared = {"strength": prep_strength}
+            return rec
+
+        valid_key = "a" * 64
+        disk_cache.save(ns, valid_key, {"samples": samples, protection.RECEIPT_KEY: make_receipt(0.7, 0.7)}, {})
+        self.assertTrue(disk_cache.has(ns, valid_key))
+
+        zero_key = "b" * 64
+        disk_cache.save(ns, zero_key, {"samples": samples, protection.RECEIPT_KEY: make_receipt(0.0, 0.0)}, {})
+        self.assertTrue(disk_cache.has(ns, zero_key))
+
+        legacy_key = "c" * 64
+        disk_cache.save(ns, legacy_key, {"samples": samples, protection.RECEIPT_KEY: make_receipt(0.0, 0.7)}, {})
+        legacy_path, _ = disk_cache.entry_paths(ns, legacy_key)
+        self.assertTrue(os.path.isfile(legacy_path))
+        with self.assertRaisesRegex(ValueError, "legacy windowed protection receipt strength mismatch"):
+            disk_cache.validate_entry(ns, legacy_key)
+        self.assertFalse(disk_cache.has(ns, legacy_key))
+        self.assertFalse(os.path.isfile(legacy_path))
+
 
 class HardeningTest(unittest.TestCase):
     def setUp(self):

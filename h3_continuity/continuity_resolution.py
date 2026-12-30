@@ -928,7 +928,7 @@ def protection_skips_for_context_windows(
         strength_val = float(raw_strength)
     except (TypeError, ValueError):
         return False
-    if not math.isfinite(strength_val) or strength_val > 0.0:
+    if not math.isfinite(strength_val) or strength_val != 0.0:
         return False
     length, overlap = upstream_window_settings
     fits_one, _, _ = context_windows_fit(segment_frames, length, overlap)

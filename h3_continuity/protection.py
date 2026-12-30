@@ -4,6 +4,7 @@ import copy
 import math
 import os
 import threading
+import weakref
 from dataclasses import is_dataclass, replace
 from typing import NamedTuple
 
@@ -2647,14 +2648,18 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 video_indices = [kf_count + i for i, r in enumerate(ref_entries)
                                  if r.get('h3c_memory') and r.get('kind') in ('video', 'video_audio')]
                 if video_indices:
-                    cache_key = tuple((idx, id(cond_lats[idx]), tuple(cond_lats[idx].shape)) for idx in video_indices)
-                    if cache_key not in ref_cache:
-                        new_cond_lats = list(cond_lats)
-                        eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
-                        short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
-                        for idx in video_indices:
-                            ref_t = new_cond_lats[idx]
-                            if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                    new_cond_lats = list(cond_lats)
+                    eff_ref_w = min(1.0, strength * REF_STRENGTH_MULTIPLIER)
+                    short_mean_w = min(SHORT_REF_MEAN_CAP, strength * 0.35)
+                    changed = False
+                    for idx in video_indices:
+                        ref_t = new_cond_lats[idx]
+                        if isinstance(ref_t, torch.Tensor) and ref_t.ndim == 5 and ref_t.shape[1] == 24:
+                            ref_key = (id(ref_t), tuple(ref_t.shape), str(ref_t.device), ref_t.dtype)
+                            cached_entry = ref_cache.get(ref_key)
+                            if cached_entry is not None and cached_entry[0]() is ref_t:
+                                stab_out = cached_entry[1]
+                            else:
                                 ref_mean_w = short_mean_w if ref_t.shape[2] <= SHORT_REF_TOKENS else eff_ref_w
                                 ref_in = core.latent_format.process_in(ref_t.float())
                                 if wavelet_mode:
@@ -2672,13 +2677,19 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                         phase1_std_headroom=PHASE1_STD_HEADROOM,
                                         photometric=photometric,
                                     )
-                                new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
-                        if len(ref_cache) >= 16:
-                            ref_cache.clear()
-                        ref_cache[cache_key] = new_cond_lats
-                    new_payload = dict(payload)
-                    new_payload['cond_video_latents'] = ref_cache[cache_key]
-                    conditions['minimax_payload'] = new_payload
+                                stab_out = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
+                                if len(ref_cache) >= 16:
+                                    for dead_k in [k for k, (wref, _) in ref_cache.items() if wref() is None]:
+                                        ref_cache.pop(dead_k, None)
+                                    if len(ref_cache) >= 16:
+                                        ref_cache.clear()
+                                ref_cache[ref_key] = (weakref.ref(ref_t), stab_out)
+                            new_cond_lats[idx] = stab_out
+                            changed = True
+                    if changed:
+                        new_payload = dict(payload)
+                        new_payload['cond_video_latents'] = new_cond_lats
+                        conditions['minimax_payload'] = new_payload
 
         packed = call_model(apply_model, dict(args, c=conditions))
 

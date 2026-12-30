@@ -1188,6 +1188,14 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                     has_windowed_work=False,
                 )
             )
+            self.assertFalse(
+                continuity_resolution.protection_skips_for_context_windows(
+                    {"on_context_windows": "auto", "strength": -0.5},
+                    209,
+                    (124, 39),
+                    has_windowed_work=False,
+                )
+            )
             self.assertTrue(
                 continuity_resolution.protection_skips_for_context_windows(
                     {"on_context_windows": "auto", "strength": 0.0},
