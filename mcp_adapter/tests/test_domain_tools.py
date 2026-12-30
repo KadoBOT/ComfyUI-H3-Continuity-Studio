@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 79)
+        self.assertEqual(len(defs), 80)
         self.assertTrue(defs['h3_list_cast_assets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_delete_cast_asset'].annotations.destructive_hint)
         self.assertFalse(defs['h3_import_cast_assets'].annotations.read_only_hint)
