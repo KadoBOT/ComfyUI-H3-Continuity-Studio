@@ -2365,6 +2365,68 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(row["title"], "Disk Legacy Project")
         self.assertIn(real_path, studio_db._MIGRATED_PATHS)
 
+    def test_delete_project_media_quarantine_rename_failure_aborts_without_sqlite_delete(self):
+        folder = self._seq_folder("seq_rename_fail")
+        marker = Path(folder) / "seg_0001.mp4"
+        marker.write_bytes(b"video")
+        project_store.save_current(
+            "p-rename-fail",
+            title="Rename Fail",
+            sequence="seq_rename_fail",
+            timeline=document([box("a", 22)]),
+        )
+
+        with mock.patch("os.rename", side_effect=OSError("file in use")):
+            with self.assertRaises(OSError):
+                project_store.delete_project("p-rename-fail", delete_media=True)
+
+        # SQLite project row and media folder remain intact.
+        self.assertIsNotNone(project_store.load_current("p-rename-fail"))
+        self.assertTrue(os.path.isdir(folder))
+        self.assertEqual(marker.read_bytes(), b"video")
+
+    def test_delete_project_media_quarantine_sqlite_failure_restores_folder(self):
+        from h3_continuity import studio_db
+
+        folder = self._seq_folder("seq_sqlite_fail")
+        marker = Path(folder) / "seg_0001.mp4"
+        marker.write_bytes(b"video")
+        project_store.save_current(
+            "p-sqlite-fail",
+            title="SQLite Fail",
+            sequence="seq_sqlite_fail",
+            timeline=document([box("a", 22)]),
+        )
+
+        with mock.patch(
+            "h3_continuity.studio_db.fts_delete_in_tx",
+            side_effect=sqlite3.OperationalError("simulated sqlite failure"),
+        ):
+            with self.assertRaises((studio_db.StudioStorageError, sqlite3.Error)):
+                project_store.delete_project("p-sqlite-fail", delete_media=True)
+
+        # Staged folder was restored back to original path and SQLite row remains intact.
+        self.assertIsNotNone(project_store.load_current("p-sqlite-fail"))
+        self.assertTrue(os.path.isdir(folder))
+        self.assertEqual(marker.read_bytes(), b"video")
+        leftovers = [p for p in self.sequences_dir.iterdir() if p.name.startswith(".deleting_")]
+        self.assertEqual(leftovers, [])
+
+    def test_deleting_staging_folders_ignored_in_scans_and_cleaned_up(self):
+        active_folder = self._seq_folder("seq_active_scan")
+        stale_folder = self.sequences_dir / ".deleting_seq_old_deadbeef1234"
+        stale_folder.mkdir(parents=True, exist_ok=True)
+        (stale_folder / "seg_0001.mp4").write_bytes(b"stale")
+
+        used = project_store._all_used_sequences()
+        self.assertIn(os.path.normcase("seq_active_scan"), used)
+        self.assertNotIn(os.path.normcase(stale_folder.name), used)
+
+        removed = project_store.cleanup_stale_deleting_media()
+        self.assertEqual(removed, 1)
+        self.assertFalse(stale_folder.exists())
+        self.assertTrue(os.path.isdir(active_folder))
+
 
 if __name__ == "__main__":
     unittest.main()

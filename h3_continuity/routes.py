@@ -2413,6 +2413,10 @@ def register():
 
         async def _batches_start(app):
             await runner.start()
+            try:
+                await asyncio.to_thread(project_store.cleanup_stale_deleting_media)
+            except Exception:
+                pass
 
         async def _batches_close(app):
             await runner.close()

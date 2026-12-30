@@ -73,8 +73,7 @@ def _queue():
 
 
 def busy(folder):
-    """Whether a running or waiting prompt may render into sequence `folder`: it has an H3 Timeline or H3 Sequence
-    node named for the folder, or whose name is linked."""
+    """Whether a running or waiting prompt, active studio batch, or background video build may write into `folder`."""
     running, waiting = _queue()
     for item in [*running, *waiting]:
         for node in item[2].values():
@@ -88,8 +87,10 @@ def busy(folder):
                     return True
             except ValueError:
                 continue
+    if continuity.has_active_video_build(folder):
+        return True
     from . import studio_batches
-    return studio_batches.has_active_batch(folder)
+    return studio_batches.has_active_batch(folder) or studio_batches.has_active_draft_build(folder)
 
 
 def read_entry(path, *, _stat=None):

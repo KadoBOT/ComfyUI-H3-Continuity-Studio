@@ -28,6 +28,8 @@ _SNAPSHOT_FILE = "workflow_snapshot.json"
 _CHECKPOINTS_DIR = "checkpoints"
 _AI_SETTINGS_FILE = "_ai_settings.json"
 _IMAGE_DESCRIPTIONS_FILE = "_image_descriptions.json"
+_DELETING_PREFIX = ".deleting_"
+_ACTIVE_STAGED_DELETES: set[str] = set()
 _MAX_TITLE = 120
 
 
@@ -606,6 +608,8 @@ def _all_used_sequences() -> set[str]:
     seq_root = nodes.sequences_root()
     if os.path.isdir(seq_root):
         for name in os.listdir(seq_root):
+            if name.startswith(_DELETING_PREFIX):
+                continue
             used.add(os.path.normcase(name))
     return used
 
@@ -1711,6 +1715,62 @@ def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None
     return real_seq, None
 
 
+def _stage_media_deletion(media_target: str) -> str:
+    """Rename `media_target` to a sibling `.deleting_<seq>_<uuid>` folder inside `sequences_root()`."""
+    parent = os.path.dirname(media_target)
+    base = os.path.basename(media_target)
+    staged_path = os.path.join(parent, f"{_DELETING_PREFIX}{base}_{uuid.uuid4().hex[:12]}")
+    os.rename(media_target, staged_path)
+    with LOCK:
+        _ACTIVE_STAGED_DELETES.add(os.path.normcase(os.path.abspath(staged_path)))
+    return staged_path
+
+
+def _untrack_staged_deletion(staged_path: str) -> None:
+    with LOCK:
+        _ACTIVE_STAGED_DELETES.discard(os.path.normcase(os.path.abspath(staged_path)))
+
+
+def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
+    """Best-effort removal of leftover `.deleting_*` staging folders under `sequences_root()`."""
+    try:
+        seq_root = os.path.realpath(nodes.sequences_root())
+    except OSError:
+        return 0
+    if not os.path.isdir(seq_root):
+        return 0
+    exclude_norm = os.path.normcase(os.path.abspath(exclude)) if exclude else None
+    removed = 0
+    try:
+        entries = list(os.scandir(seq_root))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith(_DELETING_PREFIX):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        entry_norm = os.path.normcase(os.path.abspath(entry.path))
+        if exclude_norm and entry_norm == exclude_norm:
+            continue
+        with LOCK:
+            if entry_norm in _ACTIVE_STAGED_DELETES:
+                continue
+        try:
+            shutil.rmtree(entry.path)
+            removed += 1
+        except OSError:
+            logger.debug(
+                "project_store: could not remove leftover staging folder %r",
+                entry.path,
+                exc_info=True,
+            )
+    return removed
+
+
 def delete_project(project_id, *, delete_media: bool = False) -> dict:
     """Delete a project from studio.sqlite3 (cascading checkpoints/refs/meta/FTS).
 
@@ -1763,33 +1823,52 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
             if delete_media:
                 media_target, media_kept_reason = _evaluate_media_deletion(pid, seq)
 
-            with studio_db.transaction() as db:
-                cp_rows = db.execute(
-                    "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
-                ).fetchall()
-                cp_ids = [r["id"] for r in cp_rows]
-                db.execute(
-                    "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
-                    (pid,),
-                )
-                if cp_ids:
-                    placeholders = ",".join("?" for _ in cp_ids)
+            staged_media_target: str | None = None
+            if delete_media and media_target and os.path.isdir(media_target):
+                staged_media_target = _stage_media_deletion(media_target)
+
+            try:
+                with studio_db.transaction() as db:
+                    cp_rows = db.execute(
+                        "SELECT id FROM project_checkpoints WHERE project_id = ?", (pid,)
+                    ).fetchall()
+                    cp_ids = [r["id"] for r in cp_rows]
                     db.execute(
-                        f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
-                        cp_ids,
+                        "DELETE FROM project_take_refs WHERE owner_kind = 'project' AND owner_id = ?",
+                        (pid,),
                     )
-                db.execute("DELETE FROM projects WHERE id = ?", (pid,))
-                db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
-                studio_db.fts_delete_in_tx(db, pid)
-                other_shared = (
-                    db.execute(
-                        "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
-                        (seq,),
-                    ).fetchone()
-                    is not None
-                    if seq
-                    else False
-                )
+                    if cp_ids:
+                        placeholders = ",".join("?" for _ in cp_ids)
+                        db.execute(
+                            f"DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id IN ({placeholders})",
+                            cp_ids,
+                        )
+                    db.execute("DELETE FROM projects WHERE id = ?", (pid,))
+                    db.execute("DELETE FROM library_meta WHERE project_key = ?", (pid,))
+                    studio_db.fts_delete_in_tx(db, pid)
+                    other_shared = (
+                        db.execute(
+                            "SELECT 1 FROM projects WHERE sequence = ? AND revision > 0 LIMIT 1",
+                            (seq,),
+                        ).fetchone()
+                        is not None
+                        if seq
+                        else False
+                    )
+            except BaseException:
+                if staged_media_target is not None:
+                    try:
+                        if media_target and os.path.exists(staged_media_target):
+                            os.rename(staged_media_target, media_target)
+                    except OSError:
+                        logger.exception(
+                            "project_store: failed to restore staged media folder %r -> %r after SQLite error",
+                            staged_media_target,
+                            media_target,
+                        )
+                    finally:
+                        _untrack_staged_deletion(staged_media_target)
+                raise
 
             if seq and not other_shared:
                 from . import studio_batches
@@ -1797,14 +1876,26 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
                 studio_batches.cancel_paused_for_sequence(seq)
 
             media_deleted = False
-            if delete_media and media_target and os.path.isdir(media_target):
-                shutil.rmtree(media_target)
-                media_deleted = True
+            if staged_media_target is not None:
+                rmtree_failed = False
                 try:
-                    from . import library_service
-                    library_service.invalidate_disk_bytes_cache(media_target)
-                except Exception:
-                    pass
+                    shutil.rmtree(staged_media_target)
+                except OSError:
+                    rmtree_failed = True
+                    logger.warning(
+                        "project_store: failed to remove staged media folder %r after SQLite delete; will retry cleanup later",
+                        staged_media_target,
+                        exc_info=True,
+                    )
+                finally:
+                    _untrack_staged_deletion(staged_media_target)
+                    try:
+                        from . import library_service
+                        library_service.invalidate_disk_bytes_cache(media_target)
+                    except Exception:
+                        pass
+                media_deleted = True
+                cleanup_stale_deleting_media(exclude=staged_media_target if rmtree_failed else None)
 
             result = {"ok": True, "id": pid, "media_deleted": media_deleted}
             if delete_media and not media_deleted and media_kept_reason:

@@ -2749,6 +2749,54 @@ def full_video_state(folder, kind="full"):
                 "error": build.get("error")}
 
 
+def _same_folder(a, b):
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+        return True
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+def has_active_video_build(folder):
+    """Return True if any background video build thread is alive for sequence `folder`."""
+    if not isinstance(folder, str) or not folder.strip():
+        return False
+    import sys
+
+    with _BUILDS_LOCK:
+        for key, build in _BUILDS.items():
+            build_folder = key[0] if isinstance(key, tuple) and key else key
+            if _same_folder(build_folder, folder):
+                thread = (build or {}).get("thread")
+                if thread is not None and thread.is_alive():
+                    return True
+
+    pkg = __package__ or "h3_continuity"
+    partial_video = sys.modules.get(f"{pkg}.partial_video")
+    if partial_video is not None:
+        with partial_video._LOCK:
+            for job_folder, job in partial_video._JOBS.items():
+                if _same_folder(job_folder, folder):
+                    thread = (job or {}).get("thread")
+                    if thread is not None and thread.is_alive():
+                        return True
+
+    track_output = sys.modules.get(f"{pkg}.track_output")
+    if track_output is not None:
+        with track_output._LOCK:
+            for key, job in track_output._JOBS.items():
+                job_folder = key[0] if isinstance(key, tuple) and key else key
+                if _same_folder(job_folder, folder):
+                    thread = (job or {}).get("thread")
+                    if thread is not None and thread.is_alive():
+                        return True
+
+    return False
+
+
 def wait_full_video(folder, timeout=None):
     """Waits for the background builds of `folder`, if any (tests and shutdown)."""
     deadline = None if timeout is None else time.monotonic() + timeout
