@@ -1,13 +1,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=e6198f96ea1a';
+import {LibraryManager} from './h3c_library_manager.mjs?v=8ee986e37a1b';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=f72552cd29ee';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a21f960584ad';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -17,7 +17,7 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=124f67c6cc5c';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
@@ -3505,6 +3505,11 @@ export class Studio {
           if (!host) return null;
           const pid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
           return pid || host.projectStore?.projectId || host.existingProjectId?.() || null;
+        },
+        currentFolder: () => {
+          const host = this.host;
+          if (!host) return '';
+          return String(host._pendingFolder || host._currentFolder || host.projectStore?.lastLoaded?.folder || '').trim();
         },
         canOpen: () => true,
         supportsDeleteMediaOption: () => true,
@@ -11796,10 +11801,12 @@ export class Studio {
       view: 'compare',
       box: boxId,
       bridge: chosen?.bridge ? '1' : '',
+      patch: chosen?.patch ? String(chosen.patch) : '',
       stacked: stacked ? '1' : '',
     };
     let player = this.comparePlayer;
     let mountedFresh = false;
+    let sameClip = false;
     if (!player || this.screen.firstElementChild !== player.root) {
       player = new ComparePlayer({
         srcA,
@@ -11815,12 +11822,21 @@ export class Studio {
         dataset,
         onTimeChange: () => this.syncPlayhead(player),
         onStateChange: () => {
+          if (!player.paused && (this.shuttleSpeed ?? 0) < 0) {
+            this._stopReverseShuttle?.();
+          }
           const wasShuttle = (this.shuttleSpeed ?? 0) > 0;
           if (player.paused && wasShuttle) {
             this.shuttleSpeed = 0;
             player.playbackRate = this._effectivePlaybackRate();
           }
           this.syncTransport?.();
+        },
+        onStep: () => {
+          if ((this.shuttleSpeed ?? 0) < 0) {
+            this._stopReverseShuttle?.();
+            this.syncTransport?.();
+          }
         },
         onUseTakeB: () => this.useComparedTake(),
         onExit: () => this.exitCompare(),
@@ -11837,7 +11853,10 @@ export class Studio {
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
-      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
+      sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
+        && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '')
+        && (player.dataset?.patch ?? '') === (dataset.patch ?? '');
+      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime: sameClip});
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
@@ -11853,7 +11872,7 @@ export class Studio {
       player.seek(Number.isFinite(resume.time) ? resume.time : 0);
       if (resume.playing) player.play();
     }
-    if (mountedFresh || resume) this.syncPlayhead(player);
+    if (mountedFresh || resume || !sameClip) this.syncPlayhead(player);
     return player;
   }
 
