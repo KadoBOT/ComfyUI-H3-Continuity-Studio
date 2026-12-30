@@ -2299,19 +2299,26 @@ async def prompt_presets_delete(request):
 
 async def diagnostics_bundle(request):
     """Return a redacted JSON diagnostics bundle as a downloadable attachment."""
-    project_id = (request.query.get("project_id") or "").strip() or None
-    bundle = await _run(_FAST_EXECUTOR, diagnostics.collect_diagnostics_bundle, project_id)
-    filename = diagnostics.format_diagnostics_filename(bundle.get("generated_at"))
-    payload = json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8")
-    return web.Response(
-        body=payload,
-        content_type="application/json",
-        charset="utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
-        },
-    )
+    try:
+        project_id = (request.query.get("project_id") or "").strip() or None
+        bundle = await _run(_FAST_EXECUTOR, diagnostics.collect_diagnostics_bundle, project_id)
+        filename = diagnostics.format_diagnostics_filename(bundle.get("generated_at"))
+        payload = json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8")
+        return web.Response(
+            body=payload,
+            content_type="application/json",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except Exception as error:
+        return web.json_response(
+            {"ok": False, "error": diagnostics.redact_text(f"{type(error).__name__}: {error}")},
+            status=500,
+            headers={"Cache-Control": "no-store"},
+        )
 
 
 def register():

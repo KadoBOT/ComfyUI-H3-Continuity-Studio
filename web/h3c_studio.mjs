@@ -656,6 +656,8 @@ const CSS = `
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:2px; }
 .h3cx-shortcuts-head-actions { display:inline-flex; align-items:center; gap:8px; flex:0 0 auto; }
 .h3cx-studio .h3cx-diagnostics-btn { min-height:var(--h3c-target-min,24px); padding:4px 10px; font-size:12px; font-weight:600; white-space:nowrap; }
+.h3cx-shortcuts-diagnostics-status { margin:6px 0 0; padding:6px 10px; border:1px solid var(--h3c-border,#2c313c); border-radius:var(--h3c-control-radius,6px); background:var(--h3c-surface-low,#181c23); color:var(--h3c-text-strong,#f0f3f8); font-size:12px; line-height:1.35; }
+.h3cx-shortcuts-diagnostics-status.is-error { border-color:var(--h3c-danger-border,#8c3b46); background:var(--h3c-danger-surface,#2d1b20); color:var(--h3c-danger-text,#ffd6dc); }
 .h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
   margin:8px 0 6px; padding:7px 10px; border:1px solid var(--h3c-border,#2c313c); border-radius:var(--h3c-control-radius,6px); background:var(--h3c-surface-low,#181c23); }
 .h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:var(--h3c-text-muted,#9ca5b5); }
@@ -3351,11 +3353,23 @@ export class Studio {
     return typeof pid === 'string' && pid.trim() ? pid.trim() : null;
   }
 
+  _setShortcutsDiagnosticsStatus(message = '', { isError = false } = {}) {
+    const elStatus = this.shortcutsDiagnosticsStatus;
+    if (!elStatus) return;
+    const text = typeof message === 'string' ? message.trim() : '';
+    elStatus.textContent = text;
+    elStatus.hidden = !text;
+    elStatus.classList?.toggle?.('is-error', Boolean(text && isError));
+    elStatus.setAttribute?.('role', isError ? 'alert' : 'status');
+  }
+
   async downloadDiagnostics({ buttonEl = null } = {}) {
     this._diagnosticsLock ??= createAsyncLock();
     return runAsyncAction(
       { button: buttonEl, busyLabel: 'Downloading…', lock: this._diagnosticsLock },
       async () => {
+        const inShortcutsDialog = Boolean(this.shortcutsDialog?.open || buttonEl === this.shortcutsDiagnosticsBtn);
+        if (inShortcutsDialog) this._setShortcutsDiagnosticsStatus('');
         try {
           const basePath = '/h3c/diagnostics/bundle';
           const projectId = this._activeDiagnosticsProjectId();
@@ -3392,16 +3406,27 @@ export class Studio {
               if (typeof URL.revokeObjectURL === 'function') {
                 const timer = setTimeout(() => {
                   try { URL.revokeObjectURL(objectUrl); } catch {}
-                }, 0);
+                }, 1000);
                 timer?.unref?.();
               }
             }
           } else {
             this._downloadFileUrl(url, filename);
           }
+          if (inShortcutsDialog) {
+            this._setShortcutsDiagnosticsStatus('Diagnostics bundle downloaded.');
+          }
           this.showStatusToast?.('Diagnostics bundle downloaded.');
           return { ok: true, filename };
         } catch (error) {
+          if (inShortcutsDialog) {
+            const detail = formatUserError(error, 'Something went wrong. Please try again.');
+            const prefix = 'Could not download diagnostics';
+            const message = !detail.toLowerCase().startsWith(prefix.toLowerCase())
+              ? `${prefix}: ${detail}`
+              : detail;
+            this._setShortcutsDiagnosticsStatus(message, { isError: true });
+          }
           this._showRecoveryError('Could not download diagnostics', error);
           return { ok: false, error };
         }
@@ -4407,9 +4432,14 @@ export class Studio {
     modeGroup.setAttribute('aria-labelledby', modeLabel.id);
     modeBar.append(modeLabel, modeGroup);
 
+    const diagStatus = this.shortcutsDiagnosticsStatus = el('p', 'h3cx-shortcuts-diagnostics-status');
+    diagStatus.hidden = true;
+    diagStatus.setAttribute('role', 'status');
+    diagStatus.setAttribute('aria-live', 'polite');
+
     const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
     const header = el('div', 'h3c-dialog-head h3cx-shortcuts-header');
-    header.append(head, modeBar, note);
+    header.append(head, diagStatus, modeBar, note);
     const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
     this._renderShortcutsDialogContent();
     const body = this._shortcutsBody = el('div', 'h3c-dialog-body h3cx-shortcuts-body');
@@ -4434,6 +4464,7 @@ export class Studio {
     const dialog = this.shortcutsDialog;
     if (!dialog || dialog.open) return;
     ensureThemeStyle();
+    this._setShortcutsDiagnosticsStatus('');
     this._shortcutsModeRadio?.sync?.(this.shortcutMode());
     this._renderShortcutsDialogContent();
     this._shortcutsController = openAccessibleModalDialog(dialog, {

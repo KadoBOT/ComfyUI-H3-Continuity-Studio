@@ -170,9 +170,11 @@ test('Download diagnostics button appears in Help dialog header and fetches bund
 
   const calls = [];
   const downloads = [];
+  const revokeDelays = [];
   const prevFetch = globalThis.fetch;
   const prevCreateObjectURL = URL.createObjectURL;
   const prevRevokeObjectURL = URL.revokeObjectURL;
+  const prevSetTimeout = globalThis.setTimeout;
 
   studio._downloadFileUrl = (url, filename) => { downloads.push({url, filename}); };
   globalThis.fetch = async (url, init) => {
@@ -186,8 +188,13 @@ test('Download diagnostics button appears in Help dialog header and fetches bund
   };
   URL.createObjectURL = () => 'blob:h3c-diag-test';
   URL.revokeObjectURL = () => {};
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms === 1000) revokeDelays.push(ms);
+    return prevSetTimeout(fn, ms, ...args);
+  };
 
   try {
+    studio.shortcutsDialog.showModal();
     const result = await studio.downloadDiagnostics({buttonEl: shortcutsBtn});
     assert.equal(result.ok, true);
     assert.equal(calls.length, 1);
@@ -196,9 +203,14 @@ test('Download diagnostics button appears in Help dialog header and fetches bund
     assert.equal(downloads.length, 1);
     assert.equal(downloads[0].url, 'blob:h3c-diag-test');
     assert.equal(downloads[0].filename, 'h3c-diagnostics-20261229T163000Z.json');
+    assert.deepEqual(revokeDelays, [1000]);
     assert.match(studio.statusToastText.textContent, /Diagnostics bundle downloaded/i);
     assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.shortcutsDiagnosticsStatus.hidden, false);
+    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Diagnostics bundle downloaded/i);
+    assert.equal(studio.shortcutsDiagnosticsStatus.classList.contains('is-error'), false);
   } finally {
+    globalThis.setTimeout = prevSetTimeout;
     globalThis.fetch = prevFetch;
     URL.createObjectURL = prevCreateObjectURL;
     URL.revokeObjectURL = prevRevokeObjectURL;
@@ -261,11 +273,16 @@ test('Download diagnostics surfaces a concise error notice when the request fail
   });
 
   try {
+    studio.shortcutsDialog.showModal();
     const result = await studio.downloadDiagnostics({buttonEl: studio.shortcutsDiagnosticsBtn});
     assert.equal(result.ok, false);
     assert.equal(studio.errorToast.hidden, false);
     assert.match(studio.errorToastText.textContent, /Could not download diagnostics/i);
     assert.match(studio.errorToastText.textContent, /Diagnostics collector temporarily unavailable/i);
+    assert.equal(studio.shortcutsDiagnosticsStatus.hidden, false);
+    assert.equal(studio.shortcutsDiagnosticsStatus.classList.contains('is-error'), true);
+    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Could not download diagnostics/i);
+    assert.match(studio.shortcutsDiagnosticsStatus.textContent, /Diagnostics collector temporarily unavailable/i);
   } finally {
     globalThis.fetch = prevFetch;
   }

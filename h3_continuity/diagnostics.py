@@ -92,6 +92,7 @@ _PATH_KEY_NAMES = frozenset({
 
 # Regexes for redacting secrets, tokens, absolute filesystem paths, and inline prompt literals.
 _BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}")
+_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)([^\s/@?#]+@)")
 _KNOWN_API_KEY_RE = re.compile(
     r"\b(?:"
     r"sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}"
@@ -106,12 +107,22 @@ _KNOWN_API_KEY_RE = re.compile(
     r")\b"
 )
 _KV_SECRET_RE = re.compile(
-    r"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|passwd|authorization)"
-    r"(\s*[:=]\s*)(?!(?:Bearer|Basic)\s+)(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
+    r"""(?i)(?<!\w)(["']?)(x[_-]?api[_-]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret[_-]?key|secret|password|passwd|authorization|private[_-]?key)\1"""
+    r"""(\s*[:=]\s*)(?!(?:Bearer|Basic)\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)"""
 )
 _KV_PROMPT_RE = re.compile(
-    r"(?i)\b(negative_prompt|still_prompt|compiled_prompt|raw_prompt|system_prompt|user_prompt|prompt)"
-    r"(\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*')"
+    r"""(?i)(?<!\w)(["']?)(negative_prompt|still_prompt|compiled_prompt|raw_prompt|positive_prompt|system_prompt|user_prompt|prompt)\1"""
+    r"""(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+)
+# file:// URIs (quoted with possible spaces, or unquoted).
+_QUOTED_FILE_URI_RE = re.compile(r"""(?i)(["'])file://[^"'\r\n]+?\1""")
+_FILE_URI_RE = re.compile(r"""(?i)\bfile://[^\s"'<>|;,)}\]]+""")
+# Quoted Windows/Unix absolute filesystem paths (may contain spaces, e.g. tracebacks or JSON strings).
+_QUOTED_WIN_PATH_RE = re.compile(
+    r"""(["'])(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+[\\/])[^"'\r\n]+?\1"""
+)
+_QUOTED_UNIX_PATH_RE = re.compile(
+    r"""(["'])/(?:Users|home|root|tmp|var|opt|etc|mnt|srv|app|Volumes|private|usr|Library|System|proc|sys|dev|run)(?:/[^"'\r\n]*)\1"""
 )
 # Windows drive paths (e.g. C:\Users\alice\file.txt or C:/Users/alice/file.txt) and UNC paths.
 _WIN_PATH_RE = re.compile(r"(?<!\w)(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+[\\/])[^\s\"'<>|;,)}\]]+")
@@ -123,14 +134,75 @@ _UNIX_PATH_RE = re.compile(
 )
 
 
+def _dynamic_path_roots() -> tuple[str, ...]:
+    """Collect runtime home and ComfyUI folder_paths root directories for path redaction."""
+    candidates: list[str] = []
+    try:
+        home = os.path.expanduser("~")
+        if isinstance(home, str) and home and home != "~":
+            candidates.append(home)
+    except Exception:
+        pass
+
+    fp = sys.modules.get("folder_paths")
+    if fp is not None:
+        for attr in (
+            "get_system_user_directory",
+            "get_input_directory",
+            "get_output_directory",
+            "get_temp_directory",
+        ):
+            fn = getattr(fp, attr, None)
+            if callable(fn):
+                try:
+                    val = fn()
+                    if isinstance(val, str) and val:
+                        candidates.append(val)
+                except Exception:
+                    pass
+        base_path = getattr(fp, "base_path", None)
+        if isinstance(base_path, str) and base_path:
+            candidates.append(base_path)
+
+    roots: set[str] = set()
+    for raw in candidates:
+        cleaned = raw.rstrip("/\\")
+        if len(cleaned) < 3 or cleaned in ("/", "\\"):
+            continue
+        roots.add(cleaned)
+        if "\\" in cleaned:
+            roots.add(cleaned.replace("\\", "/"))
+    return tuple(sorted(roots, key=len, reverse=True))
+
+
+def _redact_dynamic_roots(text: str) -> str:
+    roots = _dynamic_path_roots()
+    if not roots:
+        return text
+    out = text
+    for root in roots:
+        if root not in out:
+            continue
+        escaped = re.escape(root)
+        out = re.sub(r"""(["'])""" + escaped + r"""(?:[\\/][^"'\r\n]*)?\1""", r"\1[REDACTED_PATH]\1", out)
+        out = re.sub(escaped + r"""(?:[\\/][^\s"'<>|;,)}\]]*)?""", "[REDACTED_PATH]", out)
+    return out
+
+
 def redact_text(text: str) -> str:
-    """Redact API keys, bearer tokens, absolute filesystem paths, and inline prompt literals."""
+    """Redact API keys, bearer tokens, URL credentials, absolute filesystem paths, and inline prompt literals."""
     if not isinstance(text, str) or not text:
         return "" if text is None else str(text)
     out = _BEARER_RE.sub(r"\1 [REDACTED]", text)
+    out = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", out)
     out = _KNOWN_API_KEY_RE.sub("[REDACTED_KEY]", out)
-    out = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", out)
-    out = _KV_PROMPT_RE.sub(r"\1\2[REDACTED_PROMPT]", out)
+    out = _KV_SECRET_RE.sub(r"\1\2\1\3[REDACTED]", out)
+    out = _KV_PROMPT_RE.sub(r"\1\2\1\3[REDACTED_PROMPT]", out)
+    out = _QUOTED_FILE_URI_RE.sub(r"\1[REDACTED_PATH]\1", out)
+    out = _FILE_URI_RE.sub("[REDACTED_PATH]", out)
+    out = _redact_dynamic_roots(out)
+    out = _QUOTED_WIN_PATH_RE.sub(r"\1[REDACTED_PATH]\1", out)
+    out = _QUOTED_UNIX_PATH_RE.sub(r"\1[REDACTED_PATH]\1", out)
     out = _WIN_PATH_RE.sub("[REDACTED_PATH]", out)
     out = _UNIX_PATH_RE.sub("[REDACTED_PATH]", out)
     return out
@@ -203,10 +275,12 @@ class DiagnosticsLogHandler(logging.Handler):
             self._records.append(entry)
 
     def snapshot(self, limit: int | None = None) -> list[dict[str, Any]]:
+        if limit is not None and limit <= 0:
+            return []
         with self._lock:
             items = list(self._records)
-        if limit is not None and limit >= 0:
-            items = items[-limit:] if limit > 0 else []
+        if limit is not None:
+            items = items[-limit:]
         return [dict(item) for item in items]
 
     def clear(self) -> None:
@@ -215,7 +289,7 @@ class DiagnosticsLogHandler(logging.Handler):
 
 
 _HANDLER_LOCK = threading.Lock()
-_INSTALLED_HANDLER: DiagnosticsLogHandler | None = None
+_INSTALLED_HANDLERS: dict[str, DiagnosticsLogHandler] = {}
 
 
 def install_log_handler(
@@ -224,30 +298,35 @@ def install_log_handler(
     max_records: int = DEFAULT_LOG_CAPACITY,
     level: int = logging.WARNING,
 ) -> DiagnosticsLogHandler:
-    """Attach the bounded DiagnosticsLogHandler once to the target logger hierarchy."""
-    global _INSTALLED_HANDLER
+    """Attach a bounded DiagnosticsLogHandler once per target logger hierarchy."""
     target_logger = logging.getLogger(logger_name)
     with _HANDLER_LOCK:
-        if _INSTALLED_HANDLER is None:
-            _INSTALLED_HANDLER = DiagnosticsLogHandler(max_records=max_records, level=level)
-        if _INSTALLED_HANDLER not in target_logger.handlers:
-            target_logger.addHandler(_INSTALLED_HANDLER)
-        return _INSTALLED_HANDLER
+        handler = _INSTALLED_HANDLERS.get(logger_name)
+        if handler is None:
+            handler = DiagnosticsLogHandler(max_records=max_records, level=level)
+            _INSTALLED_HANDLERS[logger_name] = handler
+        if handler not in target_logger.handlers:
+            target_logger.addHandler(handler)
+        return handler
 
 
-def get_recent_logs(limit: int | None = DEFAULT_LOG_LIMIT) -> list[dict[str, Any]]:
+def get_recent_logs(
+    limit: int | None = DEFAULT_LOG_LIMIT,
+    *,
+    logger_name: str = "h3_continuity",
+) -> list[dict[str, Any]]:
     """Return recent redacted log entries captured in the in-memory ring buffer."""
     with _HANDLER_LOCK:
-        handler = _INSTALLED_HANDLER
+        handler = _INSTALLED_HANDLERS.get(logger_name)
     if handler is None:
         return []
     return handler.snapshot(limit=limit)
 
 
-def clear_recent_logs() -> None:
+def clear_recent_logs(*, logger_name: str = "h3_continuity") -> None:
     """Clear the in-memory diagnostics log ring buffer."""
     with _HANDLER_LOCK:
-        handler = _INSTALLED_HANDLER
+        handler = _INSTALLED_HANDLERS.get(logger_name)
     if handler is not None:
         handler.clear()
 
@@ -332,8 +411,16 @@ def _probe_delivery_capabilities() -> dict[str, Any]:
 def _open_readonly_sqlite(db_file: str) -> sqlite3.Connection:
     uri = Path(db_file).resolve().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=2000")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=2000")
+    except BaseException:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
     return conn
 
 
@@ -399,7 +486,7 @@ def _probe_sqlite_health() -> dict[str, Any]:
         jm_row = conn.execute("PRAGMA journal_mode").fetchone()
         if jm_row is not None:
             result["journal_mode"] = str(jm_row[0])
-        ic_rows = conn.execute("PRAGMA integrity_check").fetchall()
+        ic_rows = conn.execute("PRAGMA quick_check(10)").fetchall()
         ic_messages = [redact_text(str(row[0])) for row in ic_rows[:10]]
         result["integrity_check"] = ic_messages[0] if len(ic_messages) == 1 else ic_messages
         result["status"] = "ok" if ic_messages == ["ok"] else "degraded"
@@ -429,6 +516,7 @@ def _summarize_timeline_structure(timeline_json: str) -> dict[str, Any]:
         "box_count": 0,
         "bridge_count": 0,
         "audio_track_count": 0,
+        "audio_clip_count": 0,
         "video_layer_count": 0,
         "has_story": False,
         "has_bible": False,
@@ -451,18 +539,28 @@ def _summarize_timeline_structure(timeline_json: str) -> dict[str, Any]:
     boxes = data.get("boxes")
     if isinstance(boxes, list):
         summary["box_count"] = len(boxes)
+        summary["video_layer_count"] = sum(
+            len(box["layers"])
+            for box in boxes
+            if isinstance(box, dict) and isinstance(box.get("layers"), list)
+        )
+        summary["has_scene_map"] = any(
+            isinstance(box, dict) and bool(box.get("scene_map"))
+            for box in boxes
+        )
     bridges = data.get("bridges")
     if isinstance(bridges, list):
         summary["bridge_count"] = len(bridges)
     tracks = data.get("tracks")
     if isinstance(tracks, list):
-        summary["audio_track_count"] = len(tracks)
-    video_layers = data.get("video_layers")
-    if isinstance(video_layers, list):
-        summary["video_layer_count"] = len(video_layers)
+        summary["audio_track_count"] = sum(
+            1 for track in tracks if isinstance(track, dict) and track.get("type") == "audio"
+        )
+    audio_clips = data.get("audio_clips")
+    if isinstance(audio_clips, list):
+        summary["audio_clip_count"] = len(audio_clips)
     summary["has_story"] = bool(data.get("story"))
     summary["has_bible"] = bool(data.get("bible"))
-    summary["has_scene_map"] = bool(data.get("scene_map"))
     return summary
 
 
