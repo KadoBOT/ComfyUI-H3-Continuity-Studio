@@ -2,10 +2,10 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=b054f9741100';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {
@@ -1077,11 +1077,13 @@ export class LibraryManager {
         },
         onClose: () => {
           this._dialogController = null;
+          this.adapter.onOpenChange?.(false);
         },
       });
     } else {
       this.searchInput.focus?.();
     }
+    this.adapter.onOpenChange?.(true);
     const refreshPromise = this.refresh();
     const refreshSeq = this.requestSeq;
     const data = await refreshPromise;
@@ -1134,7 +1136,10 @@ export class LibraryManager {
       controller.close({restoreFocus: true});
     } else if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
-      else this.dialog.open = false;
+      else {
+        this.dialog.open = false;
+        this.adapter.onOpenChange?.(false);
+      }
     }
   }
 
@@ -2536,11 +2541,13 @@ export class LibraryManager {
         const menu = el('div', 'h3cl-menu');
         const dupBtn = makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () =>
           this.duplicateProject(project.id));
+        const exportArchiveBtn = makeButton('Export archive', 'h3cl-btn h3cl-btn-quiet', () =>
+          this.exportProjectArchive(project));
         const archiveBtn = makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
           this.setArchived(project.id, !project.archived));
         const trashBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () =>
           this.trashProject(project.id));
-        const items = [dupBtn, archiveBtn, trashBtn];
+        const items = [dupBtn, exportArchiveBtn, archiveBtn, trashBtn];
         menu.append(...items);
         actions.append(menu);
         this._activeMenuContext = {menu, row, trigger: moreBtn, projectId: project.id};
@@ -2807,6 +2814,51 @@ export class LibraryManager {
     return result;
   }
 
+  async exportProjectArchive(project, {includeArchivedTakes = false, button = null} = {}) {
+    if (!project?.id || this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    const result = await runAsyncAction({
+      button: trigger ?? button,
+      lock: this.mutationLock,
+    }, async () => {
+      this._clearMutationErrorStatus();
+      try {
+        if (typeof this.adapter.exportArchive === 'function') {
+          await this.adapter.exportArchive(project, {includeArchivedTakes});
+        } else {
+          const qs = `include_archived_takes=${includeArchivedTakes ? '1' : '0'}`;
+          const url = `/h3c/projects/${encodeURIComponent(project.id)}/export-archive?${qs}`;
+          const link = Object.assign(document.createElement('a'), {
+            href: url,
+            download: `${project.sequence || project.id}.h3c-archive.zip`,
+          });
+          document.body.append(link);
+          link.click();
+          link.remove();
+        }
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(`Exported archive for “${displayTitleOf(project)}”.`, false);
+      } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(error, true);
+      }
+    });
+    if (
+      restoreFocus
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body)
+    ) {
+      (this._findMoreButton(project.id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
+  }
+
   async duplicateProject(id, {button = null} = {}) {
     if (this.mutationLock.busy) return;
     const restoreFocus = this._isFocusInActiveMenu();
@@ -2995,6 +3047,11 @@ export class LibraryManager {
     event.stopPropagation();
     const target = event.target;
     if (event.key === 'Escape') return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(event.key ?? '').toLowerCase() === 'k') {
+      event.preventDefault();
+      this.close();
+      return;
+    }
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (

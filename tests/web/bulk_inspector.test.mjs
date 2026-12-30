@@ -491,7 +491,7 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
 });
 
-test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1260px and keeps state synchronized', () => {
+test('expanded timeline _renderControlBar() collapses secondary actions into More menu at or below 1320px and keeps state synchronized', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
   et.active = true;
@@ -527,10 +527,18 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(items[1].disabled, false);
 
-  // Widening above 1260px restores inline buttons, hides More, closes overflow menu,
+  // At 1260px and 1320px (<= COMPACT_BAR_WIDTH), compact mode stays active
+  for (const w of [1260, 1320]) {
+    et.controlBar.clientWidth = w;
+    et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+    assert.equal(et.controlBar.classList.contains('is-compact'), true, `clientWidth=${w} should stay compact`);
+    assert.equal(et._ctxMoreBtn.hidden, false, `clientWidth=${w} should keep More visible`);
+  }
+
+  // Widening above 1320px restores inline buttons, hides More, closes overflow menu,
   // and moves focus from the closed menu to a visible inline control instead of dropping it.
   assert.equal(pop.contains(document.activeElement), true);
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, true);
   assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
@@ -549,7 +557,7 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   et.active = true;
   editor.setSelectedIds(['b2', 'b3']);
 
-  // 1. Compact with closed popover, focus on More -> widen past 1260px -> moves focus to Copy Attrs
+  // 1. Compact with closed popover, focus on More -> widen past 1320px -> moves focus to Copy Attrs
   et.controlBar.clientWidth = 1200;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -557,15 +565,15 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   et._ctxMoreBtn.focus();
   assert.equal(document.activeElement, et._ctxMoreBtn);
 
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, true);
   assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
 
-  // 2. Wide with closed popover, focus on an inline secondary button -> narrow below 1260px -> moves focus to More
+  // 2. Wide with closed popover, focus on an inline secondary button -> narrow at/below 1320px -> moves focus to More
   et._ctxDupBtn.focus();
   assert.equal(document.activeElement, et._ctxDupBtn);
-  et.controlBar.clientWidth = 1200;
+  et.controlBar.clientWidth = 1260;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxDupBtn.hidden, true);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -577,16 +585,111 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   assert.equal(document.activeElement, et._ctxAddClipBtn);
 
   // 4. Wide with closed popover, focus on inline secondary button -> deselect -> moves focus to + Clip
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   et._ctxDelBtn.focus();
   assert.equal(document.activeElement, et._ctxDelBtn);
   et._renderControlBar(editor.state, null, null);
   assert.equal(et._ctxDelBtn.hidden, true);
   assert.equal(document.activeElement, et._ctxAddClipBtn);
+
+  // 5. Overflow fallback: even above 1320px, scrollWidth > clientWidth triggers compact mode and migrates focus to More
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1360;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  et._ctxDupBtn.focus();
+  assert.equal(document.activeElement, et._ctxDupBtn);
+  et.controlBar.scrollWidth = 1410;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et.controlBar.classList.contains('is-compact'), true);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
 });
 
-test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1280px collapses cleanly', () => {
+test('expanded timeline overflow-fallback caches hysteresis floor, ignores no-selection overflow, and preserves _ctxMoreBtn focus across resizes and re-renders', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.select(1);
+
+  // Without selection, scrollWidth > clientWidth must not flip _lastCompactBar = true
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1410;
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._lastCompactBar, false);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  assert.equal(et._compactOverflowWidth, 0);
+
+  // With selection, overflow fallback collapses and caches hysteresis floor (1410 + 16 = 1426)
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._lastCompactBar, true);
+  assert.equal(et.controlBar.classList.contains('is-compact'), true);
+  assert.equal(et._compactOverflowWidth, 1426);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+
+  // Focus More and simulate real-browser blur if hidden is toggled true
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+  let hiddenTrueCount = 0;
+  let moreHidden = et._ctxMoreBtn.hidden;
+  Object.defineProperty(et._ctxMoreBtn, 'hidden', {
+    configurable: true,
+    get() { return moreHidden; },
+    set(v) {
+      moreHidden = Boolean(v);
+      if (moreHidden) {
+        hiddenTrueCount += 1;
+        if (document.activeElement === et._ctxMoreBtn) document.activeElement = document.body;
+      }
+    },
+  });
+
+  // Repeated onViewportResize() within hysteresis floor must not re-render control bar or drop focus
+  let renderBarCalls = 0;
+  const origRenderBar = et._renderControlBar.bind(et);
+  et._renderControlBar = (...args) => {
+    renderBarCalls += 1;
+    return origRenderBar(...args);
+  };
+  for (const w of [1360, 1380, 1410, 1426]) {
+    et.controlBar.clientWidth = w;
+    et.onViewportResize();
+    assert.equal(et.controlBar.classList.contains('is-compact'), true);
+    assert.equal(document.activeElement, et._ctxMoreBtn);
+  }
+  assert.equal(renderBarCalls, 0);
+  assert.equal(hiddenTrueCount, 0);
+
+  // Direct re-render with unchanged clip/takes also stays in compact mode without hiding More or losing focus
+  et.controlBar.clientWidth = 1360;
+  origRenderBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(hiddenTrueCount, 0);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Switching to another clip that still overflows clears the cached floor, toggles hidden before scrollWidth flush,
+  // and restores focus back to _ctxMoreBtn after re-collapsing
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1405;
+  origRenderBar(editor.state, 0, editor.state.boxes[0]);
+  assert.equal(hiddenTrueCount, 1);
+  assert.equal(et._compactOverflowWidth, 1421);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Widening past the hysteresis floor (1422 > 1421) clears the floor, expands inline buttons, and migrates focus
+  et.controlBar.clientWidth = 1430;
+  et.controlBar.scrollWidth = 1430;
+  et.onViewportResize();
+  assert.equal(renderBarCalls, 1);
+  assert.equal(et._compactOverflowWidth, 0);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
+test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1340px collapses cleanly', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
   et.active = true;
@@ -604,8 +707,8 @@ test('expanded timeline raises compact-bar threshold when the Takes stepper is v
     },
   };
 
-  // At 1260px bar width (~1280px viewport) with Takes stepper visible, secondary actions collapse into More
-  et.controlBar.clientWidth = 1260;
+  // At 1340px bar width (above 1320px base threshold, below 1400px takes threshold) with Takes stepper visible, secondary actions collapse into More
+  et.controlBar.clientWidth = 1340;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxTakeGroup.hidden, false);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -620,8 +723,8 @@ test('expanded timeline raises compact-bar threshold when the Takes stepper is v
   assert.equal(et._ctxCopyAttrsBtn.hidden, false);
   assert.equal(et._ctxDelBtn.hidden, false);
 
-  // At 1260px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
-  et.controlBar.clientWidth = 1260;
+  // At 1340px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
+  et.controlBar.clientWidth = 1340;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   et._ctxMoreBtn.focus();
   assert.equal(document.activeElement, et._ctxMoreBtn);
@@ -1746,5 +1849,338 @@ test('bulk length, exact, and paste-length edits skip untrimmed retimed clips wi
   assert.equal(editor.state.boxes[3].speed, 0.5);
   assert.equal(editor.state.boxes[3].audio_pitch_preserve, false);
 });
+
+test('cold-load Bulk Inspector + Add LoRA awaits /h3c/loras, shows loading state, adds first LoRA on first click, and skips imported/freeze clips', async () => {
+  let resolveLoras = null;
+  let listCalls = 0;
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1 },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Clip 2', seed: 2 },
+      { id: 'imp', frames: 72, cut: true, imported: true, imported_frames: 72, prompt: 'Imported', seed: 3 },
+      { id: 'frz', frames: 48, cut: true, freeze: { source_take: 'take_a', source_frame: 0, frames: 48 }, prompt: 'Freeze', seed: 4 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc, {
+    listLoras: () => {
+      listCalls += 1;
+      return new Promise((resolve) => { resolveLoras = resolve; });
+    },
+  });
+  // Simulate cold session (loraChoices has never been loaded).
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b1', 'b2', 'imp', 'frz']);
+  assert.equal(listCalls, 0);
+
+  // First click enters loading state without false empty-library notice.
+  editor.bulkInspector.loraAddBtn.click();
+  assert.equal(listCalls, 1);
+  assert.equal(editor.bulkInspector.loraAddBtn.disabled, true);
+  assert.equal(editor.bulkInspector.loraAddBtn.textContent, 'Loading LoRAs…');
+  assert.equal(editor.bulkInspector.noticeEl.hidden, true);
+
+  // Second click while in-flight is ignored and does not trigger duplicate fetch.
+  editor.bulkInspector.loraAddBtn.click();
+  assert.equal(listCalls, 1);
+
+  resolveLoras(['style_first.safetensors', 'style_second.safetensors']);
+  await flush();
+
+  assert.equal(editor.bulkInspector.loraAddBtn.disabled, false);
+  assert.equal(editor.bulkInspector.loraAddBtn.textContent, '+ Add LoRA');
+  assert.equal(editor.state.boxes[0].lora_overrides?.[0]?.name, 'style_first.safetensors');
+  assert.equal(editor.state.boxes[1].lora_overrides?.[0]?.name, 'style_first.safetensors');
+  assert.equal(editor.state.boxes[2].lora_overrides, undefined, 'Imported clip must be skipped');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined, 'Freeze clip must be skipped');
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 2 imported\/freeze clips/);
+});
+
+test('cold-load Bulk Inspector + Add LoRA reports accurate notices on empty library or fetch failure', async () => {
+  // Empty list case
+  const { editor: emptyEditor } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: async () => [],
+  });
+  emptyEditor.loraChoices = null;
+  emptyEditor.setSelectedIds(['b4', 'b5']);
+  emptyEditor.bulkInspector.loraAddBtn.click();
+  await flush();
+  assert.equal(emptyEditor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(emptyEditor.bulkInspector.noticeEl.hidden, false);
+  assert.match(emptyEditor.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
+
+  // Fetch failure case
+  const { editor: failEditor } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: async () => { throw new Error('HTTP 500 from /h3c/loras'); },
+  });
+  failEditor.loraChoices = null;
+  failEditor.setSelectedIds(['b4', 'b5']);
+  failEditor.bulkInspector.loraAddBtn.click();
+  await flush();
+  assert.equal(failEditor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(failEditor.bulkInspector.noticeEl.hidden, false);
+  assert.match(failEditor.bulkInspector.noticeEl.textContent, /HTTP 500 from \/h3c\/loras/);
+  assert.equal(failEditor.bulkInspector.loraErrorEl.hidden, false);
+  assert.match(failEditor.bulkInspector.loraErrorEl.textContent, /HTTP 500 from \/h3c\/loras/);
+});
+
+test('cold-load Bulk Inspector + Add LoRA does not mutate clips if selection changes, clears, or enters read-only mode during fetch', async () => {
+  // 1. Selection changes while fetch is pending
+  let resolve1 = null;
+  const { editor: ed1 } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: () => new Promise((resolve) => { resolve1 = resolve; }),
+  });
+  ed1.loraChoices = null;
+  ed1.setSelectedIds(['b4', 'b5']);
+  ed1.bulkInspector.loraAddBtn.click();
+  ed1.setSelectedIds(['b3', 'b4']);
+  resolve1(['style_a.safetensors']);
+  await flush();
+  assert.equal(ed1.state.boxes[2].lora_overrides, undefined);
+  assert.equal(ed1.state.boxes[3].lora_overrides, undefined);
+  assert.equal(ed1.state.boxes[4].lora_overrides, undefined);
+
+  // 2. Selection clears to single clip while fetch is pending
+  let resolve2 = null;
+  const { editor: ed2 } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: () => new Promise((resolve) => { resolve2 = resolve; }),
+  });
+  ed2.loraChoices = null;
+  ed2.setSelectedIds(['b4', 'b5']);
+  ed2.bulkInspector.loraAddBtn.click();
+  ed2.bulkInspector.clearBtn.click();
+  resolve2(['style_a.safetensors']);
+  await flush();
+  assert.equal(ed2.state.boxes[3].lora_overrides, undefined);
+  assert.equal(ed2.state.boxes[4].lora_overrides, undefined);
+
+  // 3. Enters read-only mode while fetch is pending
+  let resolve3 = null;
+  const { editor: ed3 } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: () => new Promise((resolve) => { resolve3 = resolve; }),
+  });
+  ed3.loraChoices = null;
+  ed3.setSelectedIds(['b4', 'b5']);
+  ed3.bulkInspector.loraAddBtn.click();
+  ed3.state.requires = ['future-feature-99'];
+  resolve3(['style_a.safetensors']);
+  await flush();
+  assert.equal(ed3.state.boxes[3].lora_overrides, undefined);
+  assert.equal(ed3.state.boxes[4].lora_overrides, undefined);
+});
+
+test('opening Bulk Inspector on clips with saved LoRAs refreshes dropdown options once /h3c/loras finishes', async () => {
+  let resolveLoras = null;
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'p1', seed: 1, lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.8, enabled: true }] },
+      { id: 'b2', frames: 68, cut: false, prompt: 'p2', seed: 2, lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.8, enabled: true }] },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc, {
+    listLoras: () => new Promise((resolve) => { resolveLoras = resolve; }),
+  });
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b1', 'b2']);
+
+  // Before resolution, only the saved LoRA option is shown.
+  const selectBefore = findAll(editor.bulkInspector.loraListEl, (n) => n.tagName === 'SELECT')[0];
+  assert.equal(findAll(selectBefore, (n) => n.tagName === 'OPTION').length, 1);
+
+  resolveLoras(['style_a.safetensors', 'style_b.safetensors', 'style_c.safetensors']);
+  await flush();
+
+  // After resolution, Bulk Inspector automatically re-renders with all installed LoRAs.
+  const selectAfter = findAll(editor.bulkInspector.loraListEl, (n) => n.tagName === 'SELECT')[0];
+  const opts = findAll(selectAfter, (n) => n.tagName === 'OPTION').map((o) => o.value);
+  assert.deepEqual(opts, ['style_a.safetensors', 'style_b.safetensors', 'style_c.safetensors']);
+  assert.equal(selectAfter.value, 'style_a.safetensors');
+});
+
+test('Bulk Inspector normalizes Windows backslash LoRA paths, flags missing LoRA files without mutating saved names, and wires H3C_ClipLoraRouter', async () => {
+  let wired = false;
+  let wireCalls = 0;
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [
+      {
+        id: 'b1',
+        frames: 73,
+        cut: true,
+        prompt: 'p1',
+        seed: 1,
+        lora_overrides: [
+          { name: 'packs\\win_style.safetensors', strength_model: 0.7, enabled: true },
+          { name: 'deleted_pack.safetensors', strength_model: 0.5, enabled: true },
+        ],
+      },
+      {
+        id: 'b2',
+        frames: 68,
+        cut: false,
+        prompt: 'p2',
+        seed: 2,
+        lora_overrides: [
+          { name: 'packs\\win_style.safetensors', strength_model: 0.7, enabled: true },
+          { name: 'deleted_pack.safetensors', strength_model: 0.5, enabled: true },
+        ],
+      },
+    ],
+  };
+  const { editor, host } = makeHistoryEditor(doc, {
+    listLoras: async () => ['packs/win_style.safetensors', 'other.safetensors'],
+    hasClipLoraRouter: () => wired,
+    wireClipLoraRouter: () => {
+      wireCalls += 1;
+      wired = true;
+      return { ok: true, wired: true, fallback: false };
+    },
+  });
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b1', 'b2']);
+  await flush();
+
+  const rows = findAll(editor.bulkInspector.loraListEl, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 2);
+
+  // Row 0: Windows backslash saved name matches forward-slash installed name without missing warning.
+  assert.equal(rows[0].classList.contains('is-missing'), false);
+  const winSelect = findAll(rows[0], (n) => n.tagName === 'SELECT')[0];
+  assert.equal(winSelect.value, 'packs\\win_style.safetensors');
+  const winOptions = findAll(winSelect, (n) => n.tagName === 'OPTION');
+  assert.equal(winOptions[0].value, 'packs\\win_style.safetensors');
+  assert.equal(winOptions[0].textContent, 'packs\\win_style.safetensors');
+
+  // Row 1: Deleted LoRA is clearly marked missing while preserving the saved filename.
+  assert.equal(rows[1].classList.contains('is-missing'), true);
+  const missingSelect = findAll(rows[1], (n) => n.tagName === 'SELECT')[0];
+  assert.equal(missingSelect.classList.contains('is-missing'), true);
+  assert.equal(missingSelect.value, 'deleted_pack.safetensors');
+  const missingOptions = findAll(missingSelect, (n) => n.tagName === 'OPTION');
+  assert.equal(missingOptions[0].value, 'deleted_pack.safetensors');
+  assert.equal(missingOptions[0].textContent, 'deleted_pack.safetensors (missing)');
+
+  assert.equal(editor.bulkInspector.loraMissingEl.hidden, false);
+  assert.match(editor.bulkInspector.loraMissingEl.textContent, /Missing LoRA file in models\/loras: deleted_pack\.safetensors/);
+
+  // Saved timeline JSON preserves raw filenames untouched.
+  const saved = JSON.parse(host.read());
+  assert.equal(saved.boxes[0].lora_overrides[0].name, 'packs\\win_style.safetensors');
+  assert.equal(saved.boxes[0].lora_overrides[1].name, 'deleted_pack.safetensors');
+
+  // Disconnected H3C_ClipLoraRouter banner renders with working one-click wire button.
+  assert.equal(editor.bulkInspector.loraRouterWrap.hidden, false);
+  const warningCard = findAll(editor.bulkInspector.loraRouterWrap, (n) => n.classList?.contains?.('h3ct-lora-warning'))[0];
+  assert.ok(warningCard, 'Bulk Inspector must render router warning banner');
+  assert.equal(warningCard.classList.contains('connected'), false);
+  assert.match(warningCard.textContent, /H3 Clip LoRA Router not connected/);
+
+  const wireBtn = findAll(warningCard, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Insert H3 Clip LoRA Router'))[0];
+  assert.ok(wireBtn, 'Bulk Inspector must render Insert H3 Clip LoRA Router button');
+  assert.equal(wireBtn.classList.contains('h3ct-button'), true, 'Wire button must keep .h3ct-button styling');
+  assert.equal(wireBtn.classList.contains('h3ct-btn'), false);
+  wireBtn.click();
+
+  assert.equal(wireCalls, 1);
+  assert.equal(warningCard.classList.contains('connected'), true);
+  assert.match(warningCard.textContent, /H3 Clip LoRA Router connected/);
+});
+
+test('Bulk Inspector fetch failure with saved LoRAs does not loop, keeps alert visible, and retries on + Add LoRA click', async () => {
+  let listCalls = 0;
+  let shouldFail = true;
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'p1', seed: 1, lora_overrides: [{ name: 'saved.safetensors', strength_model: 0.8, enabled: true }] },
+      { id: 'b2', frames: 68, cut: false, prompt: 'p2', seed: 2, lora_overrides: [{ name: 'saved.safetensors', strength_model: 0.8, enabled: true }] },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc, {
+    listLoras: async () => {
+      listCalls += 1;
+      if (shouldFail) throw new Error('HTTP 502 Bad Gateway');
+      return ['saved.safetensors', 'fresh.safetensors'];
+    },
+  });
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b1', 'b2']);
+  await flush();
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Must not loop on /h3c/loras; error banner remains visible and + Add LoRA is enabled & not loading.
+  assert.equal(listCalls, 1, 'Failed /h3c/loras fetch must not trigger a Bulk Inspector retry loop');
+  assert.equal(editor.loraLoading, false);
+  assert.equal(editor.bulkInspector.loraErrorEl.hidden, false);
+  assert.equal(editor.bulkInspector.loraErrorEl.getAttribute('role'), 'alert');
+  assert.equal(editor.bulkInspector.loraMissingEl.getAttribute('aria-live'), 'polite');
+  assert.match(editor.bulkInspector.loraErrorEl.textContent, /HTTP 502 Bad Gateway/);
+  assert.equal(editor.bulkInspector.loraAddBtn.disabled, false);
+  assert.equal(editor.bulkInspector.loraAddBtn.textContent, '+ Add LoRA');
+  assert.equal(editor.bulkInspector.loraAddBtn.getAttribute('aria-busy'), null);
+
+  // Passive re-render must stay quiet.
+  editor.bulkInspector.render();
+  await flush();
+  assert.equal(listCalls, 1);
+
+  // Explicit + Add LoRA click retries with { force: true } and succeeds once endpoint recovers.
+  shouldFail = false;
+  editor.bulkInspector.loraAddBtn.click();
+  await flush();
+  assert.equal(listCalls, 2);
+  assert.equal(editor.bulkInspector.loraErrorEl.hidden, true);
+  assert.deepEqual(
+    editor.state.boxes[0].lora_overrides.map((o) => o.name),
+    ['saved.safetensors', 'fresh.safetensors'],
+  );
+  assert.deepEqual(
+    editor.state.boxes[1].lora_overrides.map((o) => o.name),
+    ['saved.safetensors', 'fresh.safetensors'],
+  );
+});
+
+test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed in-flight and does not leak stale loraError on empty list', async () => {
+  // 1. Destroyed while in-flight
+  let resolveFetch = null;
+  let writes = 0;
+  const { editor, host } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: () => new Promise((resolve) => { resolveFetch = resolve; }),
+  });
+  const origWrite = host.write.bind(host);
+  host.write = (text) => { writes += 1; origWrite(text); };
+  editor.loraChoices = null;
+  editor.setSelectedIds(['b4', 'b5']);
+  editor.bulkInspector.loraAddBtn.click();
+  assert.equal(editor.bulkInspector.loraAddBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(editor.bulkInspector._loraAddPending, true);
+
+  const writesBeforeDestroy = writes;
+  editor.destroy();
+  resolveFetch(['style_a.safetensors']);
+  await flush();
+
+  assert.equal(editor.bulkInspector._loraAddPending, false, 'finally block must reset _loraAddPending');
+  assert.equal(writes, writesBeforeDestroy, 'Destroyed editor must not write to host');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(editor.state.boxes[4].lora_overrides, undefined);
+
+  // 2. Empty loraChoices ([]) must show empty-library notice even if a stale loraError is present
+  const { editor: emptyEd } = makeHistoryEditor(makeFiveClipDoc(), {
+    listLoras: async () => [],
+  });
+  emptyEd.loraChoices = [];
+  emptyEd.loraError = 'Stale router warning';
+  emptyEd.setSelectedIds(['b4', 'b5']);
+  emptyEd.bulkInspector.loraAddBtn.click();
+  assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
+});
+
 
 

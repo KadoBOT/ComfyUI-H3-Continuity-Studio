@@ -19,12 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import timing
+from . import timing, weights_manifest
 
-WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
-SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
-SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
-VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
+_INITIAL_WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
+WEIGHTS_DIR = _INITIAL_WEIGHTS_DIR
+SEAM_LORA_FILENAME = weights_manifest.SEAM_LORA_FILENAME
+SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
+VAE_CALIBRATOR_FILENAME = weights_manifest.VAE_CALIBRATOR_FILENAME
 
 # Explicit per-node input classification for schema-drift guardrails.
 # Every input declared in `define_schema` for these continuity nodes MUST be listed here.
@@ -33,6 +34,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "model": "model_branch",
         "continuation_model": "model_branch",
         "segment": "segment_selector",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
     },
@@ -65,6 +71,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
+        "riflex_extrapolation": "window_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -259,11 +266,7 @@ def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | 
     Includes ``st_ctime_ns`` and ``st_ino`` alongside ``st_mtime_ns`` and ``st_size`` so
     atomic same-size replacements that preserve mtime still invalidate in-memory weight caches.
     """
-    try:
-        st = os.stat(path)
-        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
-    except OSError:
-        return (str(path), None, None, None, None)
+    return weights_manifest.file_stat_key(path)
 
 
 def is_link(value: Any) -> bool:
@@ -293,46 +296,69 @@ def _finite_float(value: Any) -> float | None:
     return None
 
 
-def seam_lora_filename() -> str:
+def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
+    """Resolve ``(filename, path)`` for bundled weight ``kind`` via ``weights_manifest``, preserving live monkeypatches."""
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    default_dir = weights_manifest.DEFAULT_WEIGHTS_DIR
+    default_filename = spec.default_filename
+
     lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "SEAM_LORA_FILENAME"):
-        return str(lc.SEAM_LORA_FILENAME)
-    return SEAM_LORA_FILENAME
+
+    weights_dir: Path | None = None
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR"):
+        lc_dir = Path(lc.WEIGHTS_DIR)
+        if lc_dir != _INITIAL_WEIGHTS_DIR:
+            weights_dir = lc_dir
+    if weights_dir is None and Path(WEIGHTS_DIR) != _INITIAL_WEIGHTS_DIR:
+        weights_dir = Path(WEIGHTS_DIR)
+    if weights_dir is None:
+        weights_dir = Path(default_dir)
+
+    patched_filename: str | None = None
+    if lc is not None and hasattr(lc, spec.filename_attr):
+        lc_name = str(getattr(lc, spec.filename_attr))
+        if lc_name != default_filename:
+            patched_filename = lc_name
+    if patched_filename is None:
+        self_mod = sys.modules.get(__name__)
+        if self_mod is not None and hasattr(self_mod, spec.filename_attr):
+            cr_name = str(getattr(self_mod, spec.filename_attr))
+            if cr_name != default_filename:
+                patched_filename = cr_name
+
+    if patched_filename is not None:
+        return patched_filename, weights_dir / patched_filename
+
+    filename, path, _ = weights_manifest.resolve_bundled_weight(
+        kind,
+        weights_dir=weights_dir,
+        fallback_filename=default_filename,
+    )
+    return filename, path
+
+
+def seam_lora_filename() -> str:
+    return _resolve_bundled_weight_location("seam_lora")[0]
 
 
 def seam_lora_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_LORA_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_LORA_FILENAME)
-    return WEIGHTS_DIR / SEAM_LORA_FILENAME
+    return _resolve_bundled_weight_location("seam_lora")[1]
 
 
 def seam_adapter_filename() -> str:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
-        return str(lc.SEAM_ADAPTER_FILENAME)
-    return SEAM_ADAPTER_FILENAME
+    return _resolve_bundled_weight_location("seam_adapter")[0]
 
 
 def seam_adapter_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_ADAPTER_FILENAME)
-    return WEIGHTS_DIR / SEAM_ADAPTER_FILENAME
+    return _resolve_bundled_weight_location("seam_adapter")[1]
 
 
 def vae_calibrator_filename() -> str:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
-        return str(lc.VAE_CALIBRATOR_FILENAME)
-    return VAE_CALIBRATOR_FILENAME
+    return _resolve_bundled_weight_location("vae_calibrator")[0]
 
 
 def vae_calibrator_path() -> Path:
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
-        return Path(lc.WEIGHTS_DIR) / str(lc.VAE_CALIBRATOR_FILENAME)
-    return WEIGHTS_DIR / VAE_CALIBRATOR_FILENAME
+    return _resolve_bundled_weight_location("vae_calibrator")[1]
 
 
 def bundled_weight_filename(kind: str) -> str:
@@ -343,11 +369,7 @@ def bundled_weight_filename(kind: str) -> str:
         return seam_adapter_filename()
     if kind == "vae_calibrator":
         return vae_calibrator_filename()
-    spec = BUNDLED_WEIGHT_SPECS[kind]
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, spec.filename_attr):
-        return str(getattr(lc, spec.filename_attr))
-    return spec.default_filename
+    return _resolve_bundled_weight_location(kind)[0]
 
 
 def bundled_weight_path(kind: str) -> Path:
@@ -358,11 +380,7 @@ def bundled_weight_path(kind: str) -> Path:
         return seam_adapter_path()
     if kind == "vae_calibrator":
         return vae_calibrator_path()
-    spec = BUNDLED_WEIGHT_SPECS[kind]
-    lc = sys.modules.get("h3_continuity.learned_continuity")
-    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, spec.filename_attr):
-        return Path(lc.WEIGHTS_DIR) / str(getattr(lc, spec.filename_attr))
-    return WEIGHTS_DIR / spec.default_filename
+    return _resolve_bundled_weight_location(kind)[1]
 
 
 def _timeline_json_float(inputs: dict[str, Any], field_name: str) -> Any:
@@ -544,6 +562,12 @@ def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> Resol
         return None
     active = active_model_input(inputs, continues)
     filtered = {key: value for key, value in inputs.items() if key == active}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:

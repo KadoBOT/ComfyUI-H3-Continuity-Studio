@@ -1,5 +1,5 @@
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import { isLoopTrimActive, totalFrames, FPS } from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
 // The video the Studio plays and downloads as the full video: the assembled full video; or, while a Timeline that
 // splits a video across clips still has clips to render, the partial video (rendered clips, the source for the rest);
 // or else the video so far (the clips rendered from the first one on, with the soundtrack), so timing can be checked
@@ -161,19 +161,270 @@ export function videoClock(state, duration) {
   return rows;
 }
 
-// Map a clip take's video playback time to its Timeline frame, honoring visibleFrames and raw-take trim_in offset.
-export function takeTimelineFrame(startFrame, visibleCount, trimIn, seconds, { trimmed = false, fps = 24 } = {}) {
-  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
-  const local = Math.max(0, (Number(seconds) || 0) * fps - offset);
-  return startFrame + Math.min(local, Math.max(0, visibleCount));
+export function clampPlaybackRate(rate) {
+  const num = Number(rate);
+  if (!Number.isFinite(num) || num <= 0) return 1;
+  return Math.min(16, Math.max(0.0625, num));
+}
+
+export function applyVideoPitchPreserve(video, preserve = true) {
+  if (!video) return;
+  const flag = preserve !== false;
+  for (const prop of ['preservesPitch', 'mozPreservesPitch', 'webkitPreservesPitch']) {
+    try { video[prop] = flag; } catch { /* ignore */ }
+  }
+}
+
+// Map a clip-local timeline frame offset to a source frame index, matching retimedFrames and SequencePlayer bounds.
+export function timelineOffsetToSourceFrame(
+  offsetFrames,
+  { trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, fps = FPS } = {},
+) {
+  void fps;
+  const offset = Math.max(0, Math.round(Number(offsetFrames) || 0));
+  if (stacked) {
+    if (Number.isFinite(trimOut) && trimOut > 0) {
+      const maxStacked = Math.max(0, Math.trunc(trimOut) - 1);
+      return Math.max(0, Math.min(maxStacked, offset));
+    }
+    return offset;
+  }
+  const tIn = Number.isFinite(trimIn) && trimIn > 0 ? Math.trunc(trimIn) : 0;
+  const hasTrimOut = Number.isFinite(trimOut) && trimOut >= tIn;
+  const tOut = hasTrimOut ? Math.trunc(trimOut) : null;
+  const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
+  const scaled = spd === 1 ? offset : Math.floor(offset * spd + 0.5);
+  if (reverse) {
+    if (tOut == null) return tIn;
+    const maxLocal = Math.max(tIn, tOut - 1);
+    return Math.max(tIn, Math.min(maxLocal, maxLocal - scaled));
+  }
+  const raw = tIn + scaled;
+  if (tOut != null) {
+    const maxLocal = Math.max(tIn, tOut - 1);
+    return Math.max(tIn, Math.min(maxLocal, raw));
+  }
+  return Math.max(tIn, raw);
+}
+
+// Map a clip video's playback seconds to its Timeline frame, honoring trimIn/trimOut, speed, reverse, and stacked baking.
+export function sourceSecondsToTimelineFrame(
+  seconds,
+  { startFrame = 0, visibleCount = null, trimIn = 0, trimOut = null, speed = 1, reverse = false, stacked = false, fps = FPS } = {},
+) {
+  const sec = Number(seconds) || 0;
+  const rateFps = (Number.isFinite(fps) && fps > 0) ? fps : FPS;
+  const hasVisible = Number.isFinite(visibleCount);
+  const maxVis = hasVisible ? Math.max(0, visibleCount) : null;
+  let local;
+  if (stacked) {
+    local = Math.max(0, sec * rateFps);
+  } else {
+    const tIn = Number.isFinite(trimIn) && trimIn > 0 ? trimIn : 0;
+    const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
+    if (reverse) {
+      const tOut = (Number.isFinite(trimOut) && trimOut > tIn)
+        ? trimOut
+        : (hasVisible ? tIn + maxVis * spd : tIn);
+      local = Math.max(0, (tOut - sec * rateFps) / spd);
+    } else {
+      local = Math.max(0, (sec * rateFps - tIn) / spd);
+    }
+  }
+  if (hasVisible) local = Math.min(local, maxVis);
+  return startFrame + local;
+}
+
+// Map a clip take's video playback time to its Timeline frame, honoring visibleFrames, trim, speed, and reverse.
+export function takeTimelineFrame(
+  startFrame,
+  visibleCount,
+  trimIn,
+  seconds,
+  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null } = {},
+) {
+  return sourceSecondsToTimelineFrame(seconds, {
+    startFrame,
+    visibleCount,
+    trimIn,
+    trimOut,
+    speed,
+    reverse,
+    stacked: trimmed,
+    fps,
+  });
 }
 
 // Map a Timeline frame inside a clip take back to the video's playback seconds, or null if outside [start, start + visible).
-export function takeVideoSeconds(startFrame, visibleCount, trimIn, frame, { trimmed = false, fps = 24 } = {}) {
+export function takeVideoSeconds(
+  startFrame,
+  visibleCount,
+  trimIn,
+  frame,
+  { trimmed = false, fps = 24, speed = 1, reverse = false, trimOut = null } = {},
+) {
   const count = Math.max(0, visibleCount);
   if (!Number.isFinite(frame) || frame < startFrame || frame >= startFrame + count) return null;
-  const offset = trimmed ? 0 : (Number.isInteger(trimIn) && trimIn > 0 ? trimIn : 0);
-  return (frame - startFrame + offset) / fps;
+  const rateFps = (Number.isFinite(fps) && fps > 0) ? fps : FPS;
+  const visOffset = frame - startFrame;
+  if (trimmed) return visOffset / rateFps;
+  const tIn = Number.isFinite(trimIn) && trimIn > 0 ? trimIn : 0;
+  const spd = (typeof speed === 'number' && Number.isFinite(speed) && speed > 0) ? speed : 1;
+  if (reverse) {
+    const tOut = (Number.isFinite(trimOut) && trimOut > tIn) ? trimOut : (tIn + count * spd);
+    const sourceFrames = Math.max(tIn, Math.min(tOut, tOut - visOffset * spd));
+    return sourceFrames / rateFps;
+  }
+  const rawFrames = tIn + visOffset * spd;
+  const clampedFrames = (Number.isFinite(trimOut) && trimOut > tIn)
+    ? Math.max(tIn, Math.min(trimOut, rawFrames))
+    : Math.max(tIn, rawFrames);
+  return clampedFrames / rateFps;
+}
+
+const _scheduleRaf = (fn) => (
+  typeof globalThis.requestAnimationFrame === 'function'
+    ? globalThis.requestAnimationFrame(fn)
+    : setTimeout(() => fn(performance.now()), 16)
+);
+const _cancelRaf = (handle) => {
+  if (handle == null) return;
+  if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(handle);
+  else clearTimeout(handle);
+};
+
+// Shared rAF reverse-stepping controller for unstacked reversed <video> previews.
+export function createReverseVideoStepper(
+  video,
+  { startSec = 0, endSec = null, getRate = () => 1, fps = FPS, loop = false, isActive = null, onFrame = null, onEnded = null } = {},
+) {
+  let cfg = { startSec, endSec, getRate, fps, loop, isActive, onFrame, onEnded };
+  let rafHandle = null;
+  let running = false;
+  let anchorPerfMs = 0;
+  let anchorSourceSec = 0;
+  let lastTargetSec = null;
+
+  const bounds = () => {
+    const lo = Math.max(0, Number(cfg.startSec) || 0);
+    const rawHi = Number.isFinite(cfg.endSec)
+      ? cfg.endSec
+      : (Number.isFinite(video?.duration) && video.duration > 0 ? video.duration : lo);
+    return { lo, hi: Math.max(lo, rawHi) };
+  };
+
+  const stop = () => {
+    running = false;
+    lastTargetSec = null;
+    if (rafHandle != null) {
+      _cancelRaf(rafHandle);
+      rafHandle = null;
+    }
+  };
+
+  const setTime = (sec) => {
+    if (!video) return;
+    try { video.currentTime = sec; } catch { /* ignore */ }
+  };
+
+  const schedule = () => {
+    if (!running || rafHandle != null) return;
+    rafHandle = _scheduleRaf(() => {
+      rafHandle = null;
+      tick();
+    });
+  };
+
+  const tick = () => {
+    if (!running) return;
+    if (!video || (typeof cfg.isActive === 'function' && !cfg.isActive())) {
+      stop();
+      return;
+    }
+    const { lo, hi } = bounds();
+    if (hi <= lo) {
+      stop();
+      cfg.onEnded?.();
+      return;
+    }
+    const now = performance.now();
+    const dtSec = Math.max(0, (now - anchorPerfMs) / 1000);
+    const rawRate = typeof cfg.getRate === 'function' ? cfg.getRate() : cfg.getRate;
+    const rate = clampPlaybackRate(rawRate);
+    const rateFps = (Number.isFinite(cfg.fps) && cfg.fps > 0) ? cfg.fps : FPS;
+    const target = anchorSourceSec - dtSec * rate;
+    if (target <= lo + 0.005) {
+      const shouldLoop = typeof cfg.loop === 'function' ? Boolean(cfg.loop()) : Boolean(cfg.loop);
+      if (shouldLoop) {
+        anchorSourceSec = hi;
+        lastTargetSec = hi;
+        anchorPerfMs = now;
+        setTime(hi);
+        cfg.onFrame?.(hi);
+        schedule();
+      } else {
+        lastTargetSec = lo;
+        setTime(lo);
+        cfg.onFrame?.(lo);
+        stop();
+        cfg.onEnded?.();
+      }
+      return;
+    }
+    lastTargetSec = target;
+    if (!video.seeking && Math.abs((Number(video.currentTime) || 0) - target) >= 0.5 / rateFps) {
+      setTime(target);
+    }
+    cfg.onFrame?.(target);
+    schedule();
+  };
+
+  const reanchor = (nextSourceSec = null) => {
+    const { lo, hi } = bounds();
+    let cur;
+    if (Number.isFinite(nextSourceSec)) {
+      cur = nextSourceSec;
+    } else if (video?.seeking && Number.isFinite(lastTargetSec)) {
+      cur = lastTargetSec;
+    } else {
+      const rawCur = video?.currentTime == null ? NaN : Number(video.currentTime);
+      cur = Number.isFinite(rawCur) ? rawCur : hi;
+    }
+    anchorSourceSec = Math.max(lo, Math.min(hi, cur));
+    lastTargetSec = anchorSourceSec;
+    anchorPerfMs = performance.now();
+  };
+
+  const start = (initialTime = null) => {
+    if (!video) return;
+    const { lo, hi } = bounds();
+    if (hi <= lo) return;
+    try { video.pause?.(); } catch { /* ignore */ }
+    const cur = Number.isFinite(initialTime) ? initialTime : (Number(video.currentTime) || 0);
+    const startAt = (cur <= lo + 0.01 || cur > hi + 0.01) ? hi : cur;
+    anchorSourceSec = startAt;
+    lastTargetSec = startAt;
+    anchorPerfMs = performance.now();
+    if (Math.abs((Number(video.currentTime) || 0) - startAt) >= 0.001) {
+      setTime(startAt);
+    }
+    running = true;
+    cfg.onFrame?.(startAt);
+    schedule();
+  };
+
+  const updateConfig = (patch = {}) => {
+    cfg = { ...cfg, ...patch };
+    if (running) reanchor();
+  };
+
+  return {
+    start,
+    stop,
+    reanchor,
+    updateConfig,
+    isRunning: () => running,
+  };
 }
 
 export const draftBadge = () => 'Draft preview · seams not blended';

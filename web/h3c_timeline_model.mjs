@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=8bade480d8dd';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=60e5fc4c3ded';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6bd4ca68a9ef';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6bd4ca68a9ef';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -167,6 +167,7 @@ export function isLoopTrimActive(state, trackIndex = null) {
   const rendered = renderedFrames(state, last);
   if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return false;
   if (clipReverse(box)) return false;
+  if (clipDisabled(box)) return false;
   const visible = visibleFrames(state, last);
   if (visible < 1) return false;
   return totalFrames(state, trackIndex) > 1;
@@ -268,6 +269,26 @@ export function clipReverse(box) {
 
 export function clipAudioPitchPreserve(box) {
   return box?.audio_pitch_preserve !== false;
+}
+
+export function clipDisabled(box) {
+  return box?.disabled === true;
+}
+
+export function setClipDisabled(state, indexOrIndices, disabled) {
+  const indices = Array.isArray(indexOrIndices) ? indexOrIndices : [indexOrIndices];
+  const want = Boolean(disabled);
+  let changed = false;
+  for (const idx of indices) {
+    const box = state?.boxes?.[idx];
+    if (!box) continue;
+    const was = box.disabled === true;
+    if (want === was) continue;
+    if (want) box.disabled = true;
+    else delete box.disabled;
+    changed = true;
+  }
+  return { changed, disabled: want };
 }
 
 export function isClipRetimed(box) {
@@ -1404,6 +1425,7 @@ function parseClipEdits(box) {
     ...(validSpeed ? { speed: rawSpeed } : {}),
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
+    ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
   };
 }
@@ -1423,6 +1445,7 @@ function serializeClipEdits(box) {
     ...(validSpeed ? { speed: rawSpeed } : {}),
     ...(box.reverse === true ? { reverse: true } : {}),
     ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
+    ...(box.disabled === true ? { disabled: true } : {}),
     ...(patches.length ? { patches } : {}),
   };
 }
@@ -1675,16 +1698,42 @@ export const CLIP_LORAS_FEATURE = 'clip-loras-1';
 export const AUDIO_MIX_FEATURE = 'audio-mix-1';
 export const AUDIO_GAIN_MIN_DB = -60;
 export const AUDIO_GAIN_MAX_DB = 24;
+export const AUDIO_VOLUME_KEYFRAMES_MAX = 256;
 // Reader features this editor writes into "requires" when the file depends on them, as timeline.REQUIRES lists them.
 export const OWN_FEATURES = ['dialogue-cues-1', 'replacement-bridges-1', JOIN_BRIDGES_FEATURE, AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, LAYERS_FEATURE, tracks.FEATURE,
   SCENE_MAP_FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE, AUDIO_MIX_FEATURE];
+
+export function normalizeVolumeKeyframes(raw, durationSec = null) {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const hasDur = durationSec !== null && durationSec !== undefined && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0;
+  const dur = hasDur ? Number(durationSec) : null;
+  const out = [];
+  for (const item of raw) {
+    if (!record(item)) continue;
+    if (typeof item.t_sec === 'boolean' || typeof item.gain_db === 'boolean') continue;
+    const rawT = Number(item.t_sec);
+    const rawDb = Number(item.gain_db);
+    if (!Number.isFinite(rawT) || !Number.isFinite(rawDb)) continue;
+    const clampedT = dur !== null ? Math.max(0, Math.min(dur, rawT)) : Math.max(0, rawT);
+    const roundedT = Number(clampedT.toFixed(4));
+    const safeT = Math.max(0, dur !== null ? Math.min(dur, roundedT) : roundedT);
+    const clampedDb = Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, rawDb));
+    out.push({
+      t_sec: safeT,
+      gain_db: Number(clampedDb.toFixed(3)),
+    });
+  }
+  out.sort((a, b) => a.t_sec - b.t_sec);
+  return out.length > AUDIO_VOLUME_KEYFRAMES_MAX ? out.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : out;
+}
 
 export function hasAudioClipMix(clip) {
   if (!record(clip)) return false;
   const gainDb = typeof clip.gain_db === 'number' && Number.isFinite(clip.gain_db) ? clip.gain_db : 0;
   const fadeIn = typeof clip.fade_in_sec === 'number' && Number.isFinite(clip.fade_in_sec) ? clip.fade_in_sec : 0;
   const fadeOut = typeof clip.fade_out_sec === 'number' && Number.isFinite(clip.fade_out_sec) ? clip.fade_out_sec : 0;
-  return gainDb !== 0 || fadeIn > 0 || fadeOut > 0 || clip.muted === true || clip.solo === true;
+  const hasKfs = Array.isArray(clip.volume_keyframes) && clip.volume_keyframes.length > 0;
+  return gainDb !== 0 || fadeIn > 0 || fadeOut > 0 || hasKfs || clip.muted === true || clip.solo === true;
 }
 
 export function clampAudioFades(fadeInSec, fadeOutSec, durationSec, changed = null) {
@@ -1731,6 +1780,11 @@ export function setAudioClipMix(clip, patch = {}) {
     else delete clip.fade_in_sec;
     if (clamped.fade_out_sec > 0) clip.fade_out_sec = clamped.fade_out_sec;
     else delete clip.fade_out_sec;
+  }
+  if (Object.hasOwn(patch, 'volume_keyframes')) {
+    const normalized = normalizeVolumeKeyframes(patch.volume_keyframes, dur > 0 ? dur : null);
+    if (normalized.length > 0) clip.volume_keyframes = normalized;
+    else delete clip.volume_keyframes;
   }
   if (Object.hasOwn(patch, 'muted')) {
     if (patch.muted === true) clip.muted = true;
@@ -1783,6 +1837,7 @@ export function hasClipEdits(state) {
     || box?.freeze != null
     || isClipRetimed(box)
     || box?.audio_pitch_preserve === false
+    || box?.disabled === true
     || (Array.isArray(box?.patches) && box.patches.length > 0));
 }
 
@@ -2710,10 +2765,12 @@ export function editAudioClip(clip, mode, delta) {
   if (mode !== 'move' && audioSourceDuration(clip) === null) throw Error('Source duration unavailable; read the audio file before trimming.');
   const result = {...clip};
   const minimum = Math.min(1 / FPS, clip.source_duration);
+  let leftTrimDelta = 0;
   if (mode === 'move') result.start = Math.max(0, clip.start + delta);
   else if (mode === 'left') {
     const trim = Math.max(-Math.min(clip.start, clip.source_start), Math.min(delta, clip.duration - minimum));
     result.start += trim; result.source_start += trim; result.duration -= trim;
+    leftTrimDelta = trim;
   } else {
     result.duration = Math.max(Math.min(minimum, clip.source_duration - clip.source_start), Math.min(clip.duration + delta, clip.source_duration - clip.source_start));
   }
@@ -2724,7 +2781,36 @@ export function editAudioClip(clip, mode, delta) {
     if (clamped.fade_out_sec > 0) result.fade_out_sec = clamped.fade_out_sec;
     else delete result.fade_out_sec;
   }
+  if (Array.isArray(result.volume_keyframes) && result.volume_keyframes.length > 0 && mode !== 'move') {
+    const kept = [];
+    for (const kf of result.volume_keyframes) {
+      if (!record(kf)) continue;
+      const t = Number(kf.t_sec) - leftTrimDelta;
+      const db = Number(kf.gain_db);
+      if (!Number.isFinite(t) || !Number.isFinite(db)) continue;
+      if (t < -1e-6 || t > result.duration + 1e-6) continue;
+      const clampedT = Math.max(0, Math.min(result.duration, t));
+      const roundedT = Number(clampedT.toFixed(4));
+      kept.push({
+        t_sec: Math.max(0, Math.min(result.duration, roundedT)),
+        gain_db: Number(Math.max(AUDIO_GAIN_MIN_DB, Math.min(AUDIO_GAIN_MAX_DB, db)).toFixed(3)),
+      });
+    }
+    kept.sort((a, b) => a.t_sec - b.t_sec);
+    const capped = kept.length > AUDIO_VOLUME_KEYFRAMES_MAX ? kept.slice(0, AUDIO_VOLUME_KEYFRAMES_MAX) : kept;
+    if (capped.length > 0) result.volume_keyframes = capped;
+    else delete result.volume_keyframes;
+  }
   return result;
+}
+
+export function applyAudioClipEdit(target, next) {
+  if (!record(target) || !record(next)) return target;
+  Object.assign(target, next);
+  for (const key of ['fade_in_sec', 'fade_out_sec', 'volume_keyframes']) {
+    if (!Object.hasOwn(next, key)) delete target[key];
+  }
+  return target;
 }
 
 export function soundtrackSlots(state) {
@@ -2966,6 +3052,85 @@ export function setJoin(state, index, kind, note, context) {
   const text = String(note ?? '').trim();
   if (kind === 'transition' || text) box.join = { kind, note: text };
   else delete box.join;
+}
+
+// Pure clip-control projection shared by TimelineEditor (Studio Inspector) and TimelineFace (node face).
+export function clipControlState(state, index, { readOnly = false, context = null, trackIndex = null } = {}) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  const hasClips = boxes.length > 0;
+  const clipValues = hasClips ? boxes.map((_, i) => `Clip ${i + 1}`) : ['No clips'];
+  const locked = Array.isArray(readOnly) ? readOnly.length > 0 : Boolean(readOnly);
+  const validIndex = Number.isInteger(index) && index >= 0 && index < boxes.length;
+  const box = validIndex ? boxes[index] : null;
+  if (!box) {
+    return {
+      hasBox: false,
+      hasClips,
+      locked,
+      isImported: false,
+      isFreeze: false,
+      isRetimed: false,
+      isFresh: false,
+      renderedFrames: 0,
+      visibleFrames: 0,
+      clip: { value: 'No clips', values: clipValues, disabled: !hasClips },
+      frames: { value: 1, min: 1, max: maxFrames(state), readOnly: false, disabled: true },
+      exact: { value: false, disabled: true },
+      join: { value: 'continue', disabled: true },
+      seed: { value: '', disabled: true },
+      newSeed: { disabled: true },
+      seedMode: { value: 'fixed', label: 'Fixed', disabled: true },
+      memory: { value: 'off', allowCast: Boolean(state?.bible), disabled: true },
+      refmods: { value: false, disabled: true },
+    };
+  }
+  const isImportedBox = isImported(state, index);
+  const isFreezeBox = Boolean(box.freeze);
+  const isRetimedBox = isClipRetimed(box);
+  const isFreshBox = isFresh(state, index, trackIndex);
+  const rendered = renderedFrames(state, index);
+  const visible = visibleFrames(state, index);
+  const framesValue = !isImportedBox && !isFreezeBox && isRetimedBox ? rendered : visible;
+  const ctx = context != null && Number.isFinite(Number(context)) ? Number(context) : 0;
+  const frameLimits = isImportedBox
+    ? { min: 1, max: IMPORTED_MAX_FRAMES }
+    : limits(isFreshBox, ctx, maxFrames(state));
+  const lengthDisabled = locked || isImportedBox || isFreezeBox || isRetimedBox;
+  const seedModeValue = box.seed_mode === 'randomize' ? 'randomize' : 'fixed';
+  return {
+    hasBox: true,
+    hasClips,
+    locked,
+    isImported: isImportedBox,
+    isFreeze: isFreezeBox,
+    isRetimed: isRetimedBox,
+    isFresh: isFreshBox,
+    renderedFrames: rendered,
+    visibleFrames: visible,
+    clip: { value: `Clip ${index + 1}`, values: clipValues, disabled: !hasClips },
+    frames: {
+      value: framesValue,
+      min: frameLimits.min,
+      max: frameLimits.max,
+      readOnly: isImportedBox,
+      disabled: lengthDisabled,
+    },
+    exact: { value: Boolean(box.exact), disabled: lengthDisabled },
+    join: { value: joinKind(box), disabled: locked || index === 0 },
+    seed: { value: String(box.seed ?? ''), disabled: locked },
+    newSeed: { disabled: locked },
+    seedMode: {
+      value: seedModeValue,
+      label: seedModeValue === 'randomize' ? 'Randomize' : 'Fixed',
+      disabled: locked,
+    },
+    memory: {
+      value: box.memory ?? 'off',
+      allowCast: Boolean(state?.bible || box.memory === 'cast'),
+      disabled: locked,
+    },
+    refmods: { value: Boolean(box.flf_refmods), disabled: locked },
+  };
 }
 
 // The file `slot` plays now, as reference_replacements.file_for resolves it: a replacement's own file or its source
@@ -4229,12 +4394,18 @@ export function describeBox(state, index, connected, context, renderIndex = null
     }
   }
   if (!switchFits(state, index)) problems.push(SWAPS_DONT_FIT);
-  if (index > 0 && state.boxes[index - 1].layers?.length && !fresh) {
-    const msg = `Clip ${index + 1} continues from clip ${index}. With several videos in clip ${index}, `
-      + `clip ${index + 1} must start with a Cut.`;
-    problems.push(msg);
-    const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
-    blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+  const prevAdj = tracks.previousIndex(state, index, true, ti ?? ((_, i) => visibleFrames(state, i)));
+  if (prevAdj !== null && state.boxes[prevAdj].layers?.length && !fresh) {
+    const prevBox = state.boxes[prevAdj];
+    const prevPlayed = playedFrames(prevBox.frames, prevBox.exact, isFresh(state, prevAdj, ti));
+    const prevClosing = (prevBox.switch?.cuts ?? []).reduce((cur, c) => (prevPlayed - 1 >= c.at ? c.to : cur), prevBox.id);
+    if (prevClosing !== prevBox.id) {
+      const msg = `Clip ${index + 1} continues from clip ${prevAdj + 1}. With several videos in clip ${prevAdj + 1}, `
+        + `clip ${index + 1} must start with a Cut.`;
+      problems.push(msg);
+      const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
+      blockers.push({ code: 'layer_continue_conflict', message: msg, action, actions: [action] });
+    }
   }
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
@@ -4706,6 +4877,50 @@ export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}
     visible: visibleFrames(state, index),
     ...(tracks.enabled(state) ? { start: box.start } : {}),
   };
+}
+
+// Maximum visible frames reachable on clip `index` via right-edge non-destructive trim
+// (keeping trim_in fixed on forward clips, or trim_out fixed on reversed clips).
+export function maxVisibleFramesByTrim(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return 1;
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) return 1;
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  if (box.freeze) return Math.max(1, rendered - curIn);
+  const spd = clipSpeed(box);
+  const rev = clipReverse(box);
+  const maxSource = rev ? Math.max(1, curOut) : Math.max(1, rendered - curIn);
+  return retimedFrames(maxSource, spd);
+}
+
+// Map a target visible frame count on a retimed or trimmed clip to non-destructive trimClip bounds.
+// Scales visible frames by clipSpeed(box), adjusts trim_out on forward clips, and adjusts trim_in
+// backward from trim_out on reversed clips (matching right-edge drag math).
+export function setVisibleFramesByTrim(state, index, targetVisibleFrames, { rippleMarkers } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const spd = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const rev = box.freeze ? false : clipReverse(box);
+  const targetVis = Math.max(1, Math.round(Number(targetVisibleFrames) || 1));
+  const targetSource = spd === DEFAULT_CLIP_SPEED ? targetVis : Math.max(1, Math.round(targetVis * spd));
+  if (rev) {
+    const nextIn = Math.max(0, Math.min(curOut - 1, curOut - targetSource));
+    return trimClip(state, index, {
+      trim_in: nextIn <= 0 ? null : nextIn,
+      ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+    });
+  }
+  const nextOut = Math.max(curIn + 1, Math.min(rendered, curIn + targetSource));
+  return trimClip(state, index, {
+    trim_out: nextOut >= rendered ? null : nextOut,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
 }
 
 // Slip a trimmed clip's [trim_in, trim_out) window within [0, rendered), keeping visible duration & box.start constant.
