@@ -1,6 +1,6 @@
 // NLE Pro Shuttle, Cut-Jump, Incoming Seam-Loop (`P`), and Unified Keyboard Shortcuts & Command Palette (`?` / `Ctrl+/`).
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
