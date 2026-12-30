@@ -2516,6 +2516,288 @@ test('Studio Stage mask preview stays responsive on single-video takes, re-align
   }
 });
 
+test('Studio Stage mask preview memoizes layout, render key, clip span, hidden clears, and in-flight loads across 60Hz ticks', async () => {
+  setupDomWithCanvas();
+  const origMatchMedia = globalThis.matchMedia;
+  const origMutationObserver = globalThis.MutationObserver;
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origInnerWidth = globalThis.innerWidth;
+  const origInnerHeight = globalThis.innerHeight;
+  const origAddEventListener = globalThis.addEventListener;
+  const origRemoveEventListener = globalThis.removeEventListener;
+  const origImage = globalThis.Image;
+
+  const observedTargets = [];
+  const unobservedTargets = [];
+  let disconnectedCount = 0;
+  const windowListeners = new Map();
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this._cb = cb; }
+    observe(target) { observedTargets.push({ target, cb: this._cb }); }
+    unobserve(target) { unobservedTargets.push(target); }
+    disconnect() { disconnectedCount += 1; }
+  };
+  globalThis.addEventListener = (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(fn);
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    windowListeners.get(type)?.delete(fn);
+  };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+  const { visibleFrames } = await import('../../web/h3c_timeline_model.mjs');
+  const tracks = await import('../../web/h3c_tracks.mjs');
+
+  let deferImages = false;
+  let imageInstantiations = 0;
+  const pendingImages = [];
+  globalThis.Image = class CountedImage {
+    constructor() { imageInstantiations += 1; }
+    set src(v) {
+      this._src = v;
+      if (deferImages) pendingImages.push(this);
+      else this.onload?.();
+    }
+    get src() { return this._src; }
+  };
+
+  try {
+    const patch = {
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 0,
+      out_frame: 60,
+      prompt: 'Memoized preview test',
+      audio_mode: 'keep_original',
+      bypass: false,
+      spatial_mask: {
+        file: { filename: 'memo_mask.png', subfolder: 'h3_previews', type: 'output' },
+        feather_px: 8,
+        invert: false,
+        keyframes: [
+          { frame: 0, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+          { frame: 24, tx: 24, ty: 12, sx: 1.2, sy: 1.2, rot_deg: 12 },
+        ],
+      },
+    };
+    const clip0 = { id: 'b0', frames: 24, patches: [] };
+    const clip1 = { id: 'b1', frames: 60, patches: [patch] };
+    const state = { version: 1, prompt: '', boxes: [clip0, clip1], settings: { width: 640, height: 360 } };
+
+    const clipStart = tracks.startFrame(state, 'b1', (item, i) => visibleFrames(state, i));
+    let playheadFrame = clipStart;
+    let currentTime = clipStart / 24;
+    let findIndexCalls = 0;
+    const origFindIndex = state.boxes.findIndex.bind(state.boxes);
+    state.boxes.findIndex = (...args) => {
+      findIndexCalls += 1;
+      return origFindIndex(...args);
+    };
+
+    const editor = {
+      state,
+      editRevision: 1,
+      status: {},
+      statusOf: () => ({}),
+      readOnly: [],
+      selected: 1,
+      get playheadFrame() { return playheadFrame; },
+      setPlayhead(f) { playheadFrame = f; },
+      box: () => clip1,
+      host: {
+        viewUrl: (f) => `/view?filename=${f.filename}`,
+        timelineSize: () => [640, 360],
+        connected: () => true,
+        context: () => 39,
+        runningBox: () => null,
+      },
+      commit: () => {},
+      sync: () => {},
+    };
+
+    const studio = new Studio();
+    studio.root.hidden = false;
+    studio.host = {
+      editor,
+      title: () => 'Test Project',
+      viewUrl: editor.host.viewUrl,
+      timelineSize: editor.host.timelineSize,
+      watch: () => ({ running: false, preview: null }),
+    };
+
+    const seqRoot = document.createElement('div');
+    seqRoot.className = 'h3csp-root';
+    const seqStage = document.createElement('div');
+    seqStage.className = 'h3csp-stage';
+    const slot0 = document.createElement('video');
+    slot0.className = 'h3csp-video h3csp-active';
+    slot0.videoWidth = 640;
+    slot0.videoHeight = 360;
+    seqStage.append(slot0);
+    seqRoot.append(seqStage);
+
+    let bcrCalls = 0;
+    let stageRect = { left: 10, top: 20, width: 800, height: 500 };
+    let seqStageRect = { left: 10, top: 20, width: 800, height: 460 };
+    studio.stage.getBoundingClientRect = () => { bcrCalls += 1; return stageRect; };
+    seqStage.getBoundingClientRect = () => { bcrCalls += 1; return seqStageRect; };
+
+    let styleWrites = 0;
+    const rawStyle = studio.stageMaskPreview.style;
+    studio.stageMaskPreview.style = new Proxy(rawStyle, {
+      set(target, prop, value) {
+        styleWrites += 1;
+        target[prop] = value;
+        return true;
+      },
+    });
+
+    let getContextCalls = 0;
+    const origGetContext = studio.stageMaskPreview.getContext.bind(studio.stageMaskPreview);
+    studio.stageMaskPreview.getContext = (...args) => {
+      getContextCalls += 1;
+      return origGetContext(...args);
+    };
+
+    const seqPlayer = {
+      root: seqRoot,
+      _stage: seqStage,
+      _activeSlot: () => slot0,
+      playlist: { segments: [] },
+      get currentTime() { return currentTime; },
+    };
+    studio.sequencePlayer = seqPlayer;
+    studio.screen.replaceChildren(seqRoot);
+    studio.view = 'full';
+
+    // 1. Inactive playback with hidden canvas executes 0 getContext('2d') and 0 clearRect calls
+    studio.inspectorTarget = { kind: 'clip', box: 'b1' };
+    studio.stageMaskPreview._ops.length = 0;
+    getContextCalls = 0;
+    for (let tick = 0; tick < 60; tick++) {
+      currentTime = (clipStart + Math.floor((tick * 24) / 60)) / 24;
+      studio.syncPlayhead(seqPlayer);
+    }
+    assert.equal(getContextCalls, 0, 'inactive playback skips getContext("2d") when canvas is already hidden');
+    assert.equal(studio.stageMaskPreview._ops.length, 0, 'inactive playback skips clearRect when already hidden');
+
+    // 2. Active animated 24fps playback at 60Hz: 0 steady getBoundingClientRect / style writes, <= 24 redraws, O(1) clip span cache
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
+    bcrCalls = 0;
+    styleWrites = 0;
+    getContextCalls = 0;
+    findIndexCalls = 0;
+    studio.stageMaskPreview._ops.length = 0;
+
+    let steadyBcr = 0;
+    let steadyStyle = 0;
+    for (let tick = 0; tick < 60; tick++) {
+      currentTime = (clipStart + Math.floor((tick * 24) / 60)) / 24;
+      const b0 = bcrCalls;
+      const s0 = styleWrites;
+      studio.syncPlayhead(seqPlayer);
+      if (tick > 0) {
+        steadyBcr += bcrCalls - b0;
+        steadyStyle += styleWrites - s0;
+      }
+    }
+    assert.equal(bcrCalls, 2, 'initial layout measures stage and sequence stage once');
+    assert.equal(steadyBcr, 0, '0 getBoundingClientRect calls per steady 60Hz tick');
+    assert.equal(steadyStyle, 0, '0 canvas.style writes per steady 60Hz tick');
+    const animatedDraws = studio.stageMaskPreview._ops.filter(([op]) => op === 'drawImage').length;
+    assert.equal(animatedDraws, 24, 'at most 24 redraws per second for 24fps animated mask');
+    assert.equal(findIndexCalls, 1, 'clip span cached for current editRevision and boxId');
+
+    // Bumping editRevision invalidates clip span cache
+    editor.editRevision = 2;
+    studio.syncStageMaskPreview();
+    assert.equal(findIndexCalls, 2, 'editRevision change invalidates clip span cache');
+
+    // 3. ResizeObserver observes seqStage and dirties layout when seqStage resizes
+    const seqObs = observedTargets.find((entry) => entry.target === seqStage);
+    assert.ok(seqObs, 'ResizeObserver observes sequence stage element');
+    seqStageRect = { left: 10, top: 20, width: 720, height: 405 };
+    bcrCalls = 0;
+    styleWrites = 0;
+    seqObs.cb();
+    assert.equal(bcrCalls, 2, 'sequence stage ResizeObserver re-measures layout');
+    assert.equal(studio.stageMaskPreview.style.width, '720px');
+    assert.equal(studio.stageMaskPreview.style.height, '405px');
+
+    // 4. Render-key invalidation on keyframe and invert changes, and no-op when unchanged
+    studio.stageMaskPreview._ops.length = 0;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview._ops.length, 0, 'unchanged render key skips redraw');
+
+    patch.spatial_mask.invert = true;
+    studio.syncStageMaskPreview();
+    assert.equal(
+      studio.stageMaskPreview._ops.filter(([op]) => op === 'drawImage').length,
+      1,
+      'toggling invert invalidates render key and redraws',
+    );
+
+    studio.stageMaskPreview._ops.length = 0;
+    patch.spatial_mask.keyframes[1].rot_deg = 25;
+    studio.syncStageMaskPreview();
+    assert.equal(
+      studio.stageMaskPreview._ops.filter(([op]) => op === 'drawImage').length,
+      1,
+      'changing keyframe rot_deg invalidates render key and redraws',
+    );
+
+    // 5. Slow-load in-flight deduplication over 10 ticks: 1 Image, 0 canceled loads, 1 draw with latest frame on onload
+    studio._clearStageMaskImageCache();
+    assert.equal(studio._stageMaskInFlight.size, 0);
+    assert.equal(studio._stageMaskLastRenderKey, null);
+    assert.equal(studio._stageMaskLayoutDirty, true);
+    studio._hideStageMaskPreview();
+
+    deferImages = true;
+    imageInstantiations = 0;
+    pendingImages.length = 0;
+    studio.stageMaskPreview._ops.length = 0;
+    const ticketBeforeSlow = studio._stageMaskLoadTicket;
+    for (let tick = 0; tick < 10; tick++) {
+      currentTime = (clipStart + Math.floor((tick * 24) / 60)) / 24;
+      studio.syncPlayhead(seqPlayer);
+    }
+    assert.equal(imageInstantiations, 1, 'slow load across 10 ticks instantiates exactly 1 Image');
+    assert.equal(pendingImages.length, 1, 'only 1 in-flight Image pending');
+    assert.equal(studio._stageMaskLoadTicket, ticketBeforeSlow + 1, 'ticket incremented once without restarting');
+
+    pendingImages[0].onload?.();
+    assert.equal(studio.stageMaskPreview.hidden, false, 'preview unhides when slow load completes');
+    assert.equal(
+      studio.stageMaskPreview._ops.filter(([op]) => op === 'drawImage').length,
+      1,
+      'single draw executes when onload fires',
+    );
+
+    // 6. Teardown disconnects ResizeObserver and removes window resize listener
+    const resizeHandler = studio._onStageMaskPreviewResize;
+    assert.equal(windowListeners.get('resize')?.has(resizeHandler), true, 'window resize listener registered');
+    studio.root.hidden = true;
+    studio.destroy();
+    assert.ok(disconnectedCount >= 1, 'Studio.destroy disconnects ResizeObserver');
+    assert.equal(windowListeners.get('resize')?.has(resizeHandler), false, 'Studio.destroy removes stage mask window resize listener');
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.MutationObserver = origMutationObserver;
+    globalThis.ResizeObserver = origResizeObserver;
+    globalThis.innerWidth = origInnerWidth;
+    globalThis.innerHeight = origInnerHeight;
+    globalThis.addEventListener = origAddEventListener;
+    globalThis.removeEventListener = origRemoveEventListener;
+  }
+});
+
 
 
 
