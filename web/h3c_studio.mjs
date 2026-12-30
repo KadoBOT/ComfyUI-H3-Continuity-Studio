@@ -6191,6 +6191,18 @@ export class Studio {
       return `${names} exporting in background. ${activeLabel} ready.`;
     };
 
+    let lastRenderedResultsKey = null;
+    const resultsRenderKey = (tabKey, links, loudness) => {
+      const linkSig = (links || []).map((item) => {
+        const f = item?.fileObj;
+        return `${item?.label ?? ''}|${item?.fallbackName ?? ''}|${f?.filename ?? ''}|${f?.subfolder ?? ''}|${f?.type ?? ''}`;
+      }).join('\n');
+      const loudSig = loudness && typeof loudness === 'object'
+        ? `${loudness.applied}|${loudness.output_lufs ?? ''}|${loudness.input_lufs ?? ''}|${loudness.gain_db ?? ''}|${loudness.peak_dbfs ?? ''}|${loudness.target_lufs ?? ''}`
+        : '';
+      return `${tabKey}\0${linkSig}\0${loudSig}`;
+    };
+
     const renderFooterForActiveTab = () => {
       const state = tabState[activeTab] || {text: '', error: false, links: [], loudness: null};
       let displayText = state.text;
@@ -6213,12 +6225,16 @@ export class Studio {
       }
       setText(statusLine, displayText);
       statusLine.classList.toggle('is-error', Boolean(displayError));
-      resultsBox.textContent = '';
-      for (const item of state.links) {
-        const a = renderLink(item.label, item.fileObj, item.fallbackName);
-        if (a) resultsBox.append(a);
+      const nextResultsKey = resultsRenderKey(activeTab, state.links, state.loudness);
+      if (nextResultsKey !== lastRenderedResultsKey) {
+        lastRenderedResultsKey = nextResultsKey;
+        resultsBox.textContent = '';
+        for (const item of state.links) {
+          const a = renderLink(item.label, item.fileObj, item.fallbackName);
+          if (a) resultsBox.append(a);
+        }
+        renderLoudnessSummary(state.loudness);
       }
-      renderLoudnessSummary(state.loudness);
     };
 
     const setTabStatus = (tabKey, text, {error = false, links = undefined, loudness = undefined} = {}) => {
@@ -6327,6 +6343,14 @@ export class Studio {
     let exportInterchangeBtn;
     let exportSubtitlesBtn;
     let cancelExportBtn;
+    let closeBtn;
+
+    const activePrimaryButton = () => ({
+      video: exportVideoBtn,
+      stems: exportStemsBtn,
+      interchange: exportInterchangeBtn,
+      subtitles: exportSubtitlesBtn,
+    }[activeTab] ?? null);
 
     const isSelectedInterchangeAvailable = () => {
       const spec = interchangeFormats[interchangeFormatSelect.value];
@@ -6366,6 +6390,10 @@ export class Studio {
       const activeLocked = isTabBusy(activeTab);
       const exportBlocked = isExportBlocked();
       const blockedTitle = exportBlocked ? buildReadinessMessages().title : '';
+      const activePrimaryBtn = activePrimaryButton();
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const cancelWasFocused = Boolean(cancelExportBtn && activeEl === cancelExportBtn);
+      const primaryWasFocused = Boolean(activePrimaryBtn && activeEl === activePrimaryBtn);
       if (exportVideoBtn) {
         exportVideoBtn.disabled = videoLocked || exportBlocked;
         exportVideoBtn.setAttribute('aria-busy', String(videoLocked));
@@ -6392,10 +6420,20 @@ export class Studio {
         exportSubtitlesBtn.setAttribute('aria-busy', String(subtitlesLocked));
       }
       if (cancelExportBtn) {
+        if (!activeLocked && cancelWasFocused) {
+          const fallback = (activePrimaryBtn && !activePrimaryBtn.hidden && !activePrimaryBtn.disabled && activePrimaryBtn)
+            || (closeBtn && !closeBtn.hidden && !closeBtn.disabled && closeBtn)
+            || dialog;
+          fallback?.focus?.();
+        }
         cancelExportBtn.hidden = !activeLocked;
+        cancelExportBtn.disabled = !activeLocked;
         cancelExportBtn.title = activeTab === 'video' && !tabState.video.busy && tabState.video.pending
           ? 'Stop waiting for background video delivery encode'
           : 'Cancel active export';
+        if (activeLocked && primaryWasFocused && !cancelExportBtn.hidden && !cancelExportBtn.disabled) {
+          cancelExportBtn.focus?.();
+        }
       }
       progressEl.hidden = !activeLocked;
       if (activeLocked) {
@@ -6436,7 +6474,6 @@ export class Studio {
       syncScopeNotes();
       syncRangeWarningVisibility();
       updateBusyState();
-      if (activeTab === 'video' || activeTab === 'stems' || activeTab === 'interchange') renderFooterForActiveTab();
     };
     scopeSelect.addEventListener('change', () => updateRangeReadiness());
     subtitleSourceSelect.addEventListener('change', syncSubtitleState);
@@ -6533,7 +6570,6 @@ export class Studio {
       if (isTabBusy('video') || isExportBlocked()) return;
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
-      detachedDelivery = false;
       const state = tabState.video;
       const controller = startTabRequest('video', 'Encoding delivery video');
       setTabStatus('video', 'Starting delivery export…', {error: false, links: []});
@@ -6551,6 +6587,7 @@ export class Studio {
           setTabStatus('video', formatUserError(res?.error, 'Delivery export failed.'), {error: true});
           return;
         }
+        detachedDelivery = false;
         const dv = res.delivery_video;
         if (dv?.building) {
           state.pending = true;
@@ -6586,8 +6623,12 @@ export class Studio {
           setTabStatus('video', 'Export started in background.');
         }
       } catch (error) {
-        if (dialogClosed || state.controller !== controller || controller.signal.aborted || error?.name === 'AbortError') return;
+        if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
         state.pending = false;
+        if (error?.name === 'AbortError') {
+          setTabStatus('video', 'Video delivery request cancelled.', {error: false});
+          return;
+        }
         setTabStatus('video', formatUserError(error, 'Delivery export failed.'), {error: true});
       } finally {
         if (!dialogClosed && state.controller === controller) {
@@ -6637,7 +6678,11 @@ export class Studio {
           {error: false, links, loudness: res?.loudness ?? null},
         );
       } catch (error) {
-        if (dialogClosed || state.controller !== controller || controller.signal.aborted || error?.name === 'AbortError') return;
+        if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
+        if (error?.name === 'AbortError') {
+          setTabStatus('stems', 'Audio stem export cancelled.', {error: false});
+          return;
+        }
         setTabStatus('stems', formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
         if (!dialogClosed && state.controller === controller) {
@@ -6699,7 +6744,11 @@ export class Studio {
           {error: false, links},
         );
       } catch (error) {
-        if (dialogClosed || state.controller !== controller || controller.signal.aborted || error?.name === 'AbortError') return;
+        if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
+        if (error?.name === 'AbortError') {
+          setTabStatus('interchange', 'Interchange export cancelled.', {error: false});
+          return;
+        }
         setTabStatus('interchange', formatUserError(error, 'Interchange export failed.'), {error: true});
       } finally {
         if (!dialogClosed && state.controller === controller) {
@@ -6751,7 +6800,11 @@ export class Studio {
           {error: false, links},
         );
       } catch (error) {
-        if (dialogClosed || state.controller !== controller || controller.signal.aborted || error?.name === 'AbortError') return;
+        if (dialogClosed || state.controller !== controller || controller.signal.aborted) return;
+        if (error?.name === 'AbortError') {
+          setTabStatus('subtitles', 'Subtitle export cancelled.', {error: false});
+          return;
+        }
         setTabStatus('subtitles', formatUserError(error, 'Subtitle export failed.'), {error: true});
       } finally {
         if (!dialogClosed && state.controller === controller) {
@@ -6795,9 +6848,10 @@ export class Studio {
     });
     cancelExportBtn.setAttribute('data-export-cancel', 'true');
     cancelExportBtn.hidden = true;
+    cancelExportBtn.disabled = true;
 
     const actions = el('div', 'h3cx-export-actions');
-    const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
+    closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
     actions.append(closeBtn, cancelExportBtn, exportVideoBtn, exportStemsBtn, exportInterchangeBtn, exportSubtitlesBtn);
     footerRow.append(statusLine, actions);
     footer.append(progressEl, resultsBox, footerRow);

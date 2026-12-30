@@ -35,7 +35,7 @@ import {
 } from './h3c_batch_client.mjs?v=6f3a2a304096';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=adafc67db76e';
+import { studio } from './h3c_studio.mjs?v=60145b7ed17d';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e4a0b7d0c88b';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -257,10 +257,17 @@ function isAbortError(error, signal) {
   return Boolean(signal?.aborted || error?.name === 'AbortError');
 }
 
-export async function parseExportResponse(response, fallback = 'Export failed') {
+export async function parseExportResponse(response, fallback = 'Export failed', {signal = null, cancelMessage = ''} = {}) {
+  const cancelledText = cancelMessage || `${fallback.replace(/\s+failed$/i, '')} cancelled.`;
+  if (signal?.aborted) {
+    return {ok: false, aborted: true, error: cancelledText};
+  }
   const status = Number(response?.status) || 0;
   const statusText = typeof response?.statusText === 'string' ? response.statusText.trim() : '';
-  const {data} = await readJsonResponseSafe(response, {parseJSON});
+  const {data, rawText} = await readJsonResponseSafe(response, {parseJSON});
+  if (signal?.aborted) {
+    return {ok: false, aborted: true, error: cancelledText};
+  }
   const hasObjectData = Boolean(data && typeof data === 'object' && !Array.isArray(data));
   const detail = hasObjectData && typeof data.error === 'string' ? data.error.trim() : '';
   const httpFailed = response?.ok === false || status >= 400;
@@ -280,10 +287,13 @@ export async function parseExportResponse(response, fallback = 'Export failed') 
   }
   if (!hasObjectData) {
     const statusSuffix = status ? ` (HTTP ${status})` : '';
+    const isEmptyBody = status === 204 || (typeof response?.text === 'function' && (!rawText || !rawText.trim()));
     return {
       ok: false,
-      status: status || 200,
-      error: `${fallback}: server returned an unexpected non-JSON response${statusSuffix}.`,
+      status,
+      error: isEmptyBody
+        ? `${fallback}: server returned an empty response${statusSuffix}.`
+        : `${fallback}: server returned an unexpected non-JSON response${statusSuffix}.`,
     };
   }
   return data;
@@ -4511,7 +4521,16 @@ export class TimelineHost {
         ...(signal ? {signal} : {}),
         body: stringifyJSON(payload),
       });
-      const status = await parseExportResponse(response, 'Video build failed');
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Video build cancelled.'};
+      }
+      const status = await parseExportResponse(response, 'Video build failed', {
+        signal,
+        cancelMessage: 'Video build cancelled.',
+      });
+      if (signal?.aborted || status?.aborted) {
+        return {ok: false, aborted: true, error: 'Video build cancelled.'};
+      }
       if (this.removed) return status;
       const building = Boolean(
         status?.video_export?.building
@@ -4523,9 +4542,10 @@ export class TimelineHost {
       if (status?.ok) {
         if (buildRequest === this.videoBuildRequest && unchanged()) {
           this.editor.setStatus(status);
-        }
-        if (building) {
-          this.schedule(15000, {force: true});
+          const hasActiveRefresh = Boolean(this.timer || (this.statusInFlight && !this.statusAbort?.signal?.aborted));
+          if (building && !hasActiveRefresh) {
+            this.schedule(15000, {force: true});
+          }
         }
       } else if (status && status.ok === false && buildRequest === this.videoBuildRequest && unchanged()) {
         const current = this.editor.status;
@@ -4563,7 +4583,13 @@ export class TimelineHost {
         ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await parseExportResponse(response, 'Stem export failed');
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Stem export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Stem export failed', {
+        signal,
+        cancelMessage: 'Stem export cancelled.',
+      });
     } catch (error) {
       if (isAbortError(error, signal)) {
         return {ok: false, aborted: true, error: 'Stem export cancelled.'};
@@ -4584,7 +4610,13 @@ export class TimelineHost {
         ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await parseExportResponse(response, 'Interchange export failed');
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Interchange export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Interchange export failed', {
+        signal,
+        cancelMessage: 'Interchange export cancelled.',
+      });
     } catch (error) {
       if (isAbortError(error, signal)) {
         return {ok: false, aborted: true, error: 'Interchange export cancelled.'};
@@ -4605,7 +4637,13 @@ export class TimelineHost {
         ...(signal ? {signal} : {}),
         body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
       });
-      return await parseExportResponse(response, 'Subtitle export failed');
+      if (signal?.aborted) {
+        return {ok: false, aborted: true, error: 'Subtitle export cancelled.'};
+      }
+      return await parseExportResponse(response, 'Subtitle export failed', {
+        signal,
+        cancelMessage: 'Subtitle export cancelled.',
+      });
     } catch (error) {
       if (isAbortError(error, signal)) {
         return {ok: false, aborted: true, error: 'Subtitle export cancelled.'};

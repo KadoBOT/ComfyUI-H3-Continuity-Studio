@@ -1834,3 +1834,237 @@ test('TimelineHost export handlers parse HTTP 502 HTML errors safely and surface
 
   studio.closeExportDialog();
 });
+
+test('parseExportResponse and TimelineHost export handlers handle abort during response.text(), unknown status 0, and empty 204 bodies', async () => {
+  const {TimelineHost, parseExportResponse} = await import('../../web/h3c_timeline.js');
+  comfyMock.reset();
+
+  // 1. Unknown status 0 is not coerced to 200; empty/204 body is distinguished from non-JSON body
+  const statusZero = await parseExportResponse({ok: true, status: 0, text: async () => '<html>oops</html>'}, 'Export failed');
+  assert.equal(statusZero.ok, false);
+  assert.equal(statusZero.status, 0);
+  assert.match(statusZero.error, /unexpected non-JSON response/i);
+
+  const empty204 = await parseExportResponse({ok: true, status: 204, text: async () => ''}, 'Export failed');
+  assert.equal(empty204.ok, false);
+  assert.equal(empty204.status, 204);
+  assert.match(empty204.error, /empty response \(HTTP 204\)/i);
+
+  // 2. Abort during response.text() returns {ok: false, aborted: true} without mutating editor.status or calling schedule()
+  const makeAbortingBodyFetch = (controller) => async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    text: async () => {
+      controller.abort();
+      throw Object.assign(new Error('Body read aborted'), {name: 'AbortError'});
+    },
+  });
+
+  const statuses = [];
+  const scheduled = [];
+  const host = Object.create(TimelineHost.prototype);
+  host.projectAttached = false;
+  host.project = null;
+  host.removed = false;
+  host.request = 0;
+  host.videoBuildRequest = 0;
+  host.timer = null;
+  host.statusInFlight = null;
+  host.node = {widgets: [{name: 'name', value: 'demo_seq'}]};
+  host.requestBody = () => ({name: 'demo_seq', timeline: '{"boxes":[]}', settings: {}});
+  host.editor = {
+    status: {ok: true, delivery_video: {building: false}},
+    setStatus(s) { this.status = s; statuses.push(s); },
+  };
+  host.schedule = (delay, opts) => { scheduled.push({delay, opts}); };
+
+  for (const [label, fn] of [
+    ['buildVideo', (signal) => host.buildVideo('master', {profile: 'h264_mp4'}, {signal})],
+    ['exportStems', (signal) => host.exportStems({stem_format: 'wav'}, {signal})],
+    ['exportInterchange', (signal) => host.exportInterchange({format: 'fcpxml'}, {signal})],
+    ['exportSubtitles', (signal) => host.exportSubtitles({format: 'srt'}, {signal})],
+  ]) {
+    const controller = new AbortController();
+    comfyMock.fetchHandler = makeAbortingBodyFetch(controller);
+    const res = await fn(controller.signal);
+    assert.equal(res.ok, false, `${label} should return ok: false on body-read abort`);
+    assert.equal(res.aborted, true, `${label} should return aborted: true on body-read abort`);
+    assert.doesNotMatch(res.error, /unexpected non-JSON/i, `${label} must not report non-JSON error on abort`);
+  }
+  assert.equal(statuses.length, 0, 'aborted buildVideo must not mutate editor.status');
+  assert.equal(scheduled.length, 0, 'aborted buildVideo must not call schedule()');
+});
+
+test('TimelineHost.buildVideo skips 15s fallback schedule when stale, edited, or a refresh timer/request is already active', async () => {
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  comfyMock.reset();
+
+  const makeHost = () => {
+    const statuses = [];
+    const scheduled = [];
+    let timelineText = '{"boxes":[]}';
+    const host = Object.create(TimelineHost.prototype);
+    host.projectAttached = false;
+    host.project = null;
+    host.removed = false;
+    host.request = 1;
+    host.videoBuildRequest = 0;
+    host.timer = null;
+    host.statusInFlight = null;
+    host.statusAbort = null;
+    host.node = {widgets: [{name: 'name', value: 'demo_seq'}]};
+    host.requestBody = () => ({name: 'demo_seq', timeline: timelineText, settings: {}});
+    host.editor = {
+      status: {ok: true},
+      setStatus(s) { this.status = s; statuses.push(s); },
+    };
+    host.schedule = (delay, opts) => { scheduled.push({delay, opts}); };
+    return {host, statuses, scheduled, setTimeline: (t) => { timelineText = t; }};
+  };
+
+  // 1. Stale buildVideo (superseded by newer videoBuildRequest) skips both setStatus and schedule
+  {
+    const {host, statuses, scheduled} = makeHost();
+    let resolveFirst;
+    comfyMock.fetchHandler = () => new Promise((resolve) => {
+      resolveFirst = () => resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ok: true, delivery_video: {building: true}}),
+      });
+    });
+    const p1 = host.buildVideo('master', {profile: 'h264_mp4'});
+    host.videoBuildRequest += 1;
+    resolveFirst();
+    await p1;
+    assert.equal(statuses.length, 0);
+    assert.equal(scheduled.length, 0);
+  }
+
+  // 2. Edited timeline (!unchanged()) skips both setStatus and schedule
+  {
+    const {host, statuses, scheduled, setTimeline} = makeHost();
+    let resolveFetch;
+    comfyMock.fetchHandler = () => new Promise((resolve) => {
+      resolveFetch = () => resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ok: true, delivery_video: {building: true}}),
+      });
+    });
+    const p = host.buildVideo('master', {profile: 'h264_mp4'});
+    setTimeline('{"boxes":[{"id":"edited"}]}');
+    resolveFetch();
+    await p;
+    assert.equal(statuses.length, 0);
+    assert.equal(scheduled.length, 0);
+  }
+
+  // 3. Active fast refresh timer (this.timer) or in-flight refresh (this.statusInFlight) prevents 15s schedule override
+  {
+    const {host, statuses, scheduled} = makeHost();
+    comfyMock.fetchHandler = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ok: true, delivery_video: {building: true}}),
+    });
+    host.timer = 123;
+    await host.buildVideo('master', {profile: 'h264_mp4'});
+    assert.equal(statuses.length, 1);
+    assert.equal(scheduled.length, 0, 'existing timer must not be overwritten by 15s fallback');
+
+    host.timer = null;
+    host.statusInFlight = {request: 1};
+    await host.buildVideo('master', {profile: 'h264_mp4'});
+    assert.equal(statuses.length, 2);
+    assert.equal(scheduled.length, 0, 'in-flight refresh must not be invalidated by 15s fallback');
+  }
+});
+
+test('Studio Export dialog manages focus across Cancel/primary button transitions, preserves detachedDelivery on failed retry, handles unexpected AbortError, and memoizes download links', async () => {
+  let resolveBuild;
+  let stemsReject;
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 0, total: 2},
+    delivery_video: {
+      building: false,
+      file: {filename: 'initial_master.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  });
+  studio.host.buildVideo = () => new Promise((resolve) => { resolveBuild = resolve; });
+  studio.host.exportStems = () => new Promise((_resolve, reject) => { stemsReject = reject; });
+
+  const dialog = studio.openExportDialog();
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  const cancelBtn = findAll(dialog, n => n.getAttribute?.('data-export-cancel') === 'true')[0];
+  const closeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Close')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+
+  // 1. Memoized resultsBox preserves <a> DOM node across unchanged status polls
+  const initialLink = findAll(resultsBox, n => n.tagName === 'A')[0];
+  assert.ok(initialLink);
+  studio.refreshPlayer(idleWatch());
+  assert.equal(findAll(resultsBox, n => n.tagName === 'A')[0], initialLink);
+
+  // 2. Focus handoff: locking moves focus from primary button to Cancel; cancelling moves focus back to primary button
+  exportVideoBtn.focus();
+  assert.equal(document.activeElement, exportVideoBtn);
+  click(exportVideoBtn);
+  assert.equal(cancelBtn.hidden, false);
+  assert.equal(document.activeElement, cancelBtn);
+
+  // Enter background building, then detach via Cancel while Cancel is focused -> focus returns to Export video
+  resolveBuild({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+  cancelBtn.focus();
+  click(cancelBtn);
+  assert.equal(cancelBtn.hidden, true);
+  assert.equal(document.activeElement, exportVideoBtn);
+
+  // 3. Deferred detachedDelivery reset: failing retry while prior encode is still building keeps tab detached
+  studio.host.buildVideo = async () => ({ok: false, status: 502, error: 'Video build failed: server returned HTTP 502.'});
+  click(exportVideoBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(statusLine.classList.contains('is-error'), true);
+  assert.match(statusLine.textContent, /HTTP 502/);
+
+  editor.status = {ok: true, delivery_video: {building: true}};
+  studio.refreshPlayer(idleWatch());
+  assert.equal(exportVideoBtn.disabled, false, 'failed retry must not clear detachedDelivery and re-lock on building: true poll');
+  assert.match(statusLine.textContent, /HTTP 502/, 'error status must not be overwritten by prior building poll');
+
+  // 4. Unexpected AbortError (when controller.signal.aborted is false) updates footer instead of leaving "Exporting..." stuck
+  click(tabs[1]);
+  exportStemsBtn.focus();
+  click(exportStemsBtn);
+  assert.equal(document.activeElement, cancelBtn);
+  stemsReject(Object.assign(new Error('Network aborted'), {name: 'AbortError'}));
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(exportStemsBtn.disabled, false);
+  assert.match(statusLine.textContent, /Audio stem export cancelled/i);
+  assert.equal(document.activeElement, exportStemsBtn);
+
+  // 5. Fallback to closeBtn when primary button is disabled on unlock
+  editor.state = {version: 1, boxes: [{id: 'c1', frames: 30}]};
+  editor.statusOf = () => ({status: 'empty'});
+  click(tabs[1]);
+  studio.host.exportStems = () => new Promise((_resolve, reject) => { stemsReject = reject; });
+  // Trigger unlock while primary is disabled due to readiness
+  editor.statusOf = () => ({status: 'done', video: {file: {filename: 'c1.mp4'}}});
+  studio.refreshPlayer(idleWatch());
+  click(exportStemsBtn);
+  cancelBtn.focus();
+  editor.statusOf = () => ({status: 'empty'});
+  studio.refreshPlayer(idleWatch());
+  click(cancelBtn);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(document.activeElement, closeBtn);
+
+  studio.closeExportDialog();
+});
