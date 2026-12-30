@@ -464,7 +464,7 @@ test('Studio Export dialog parses interchange_formats capabilities, disables inc
   const stGain = byField('soundtrack_gain_db');
 
   const formatValues = findAll(formatSel, n => n.tagName === 'OPTION').map(o => o.value);
-  assert.deepEqual(formatValues, ['fcpxml', 'edl']);
+  assert.deepEqual(formatValues, ['fcpxml', 'edl', 'otio', 'zip']);
   assert.equal(formatSel.value, 'fcpxml');
   assert.equal(pathModeSel.value, 'absolute');
   assert.equal(startTcInput.value, '0');
@@ -547,13 +547,13 @@ test('Studio Export dialog parses interchange_formats capabilities, disables inc
 });
 
 test('Studio Export dialog falls back to static interchange defaults, disables unavailable formats, and surfaces errors without locking', async () => {
-  // Missing delivery_capabilities falls back to static fcpxml + edl defaults
+  // Missing delivery_capabilities falls back to static fcpxml + edl + otio + zip defaults
   const fallback = makeExportStudio({ok: true});
   const fallbackDialog = fallback.studio.openExportDialog();
   const fallbackFormatSel = findAll(fallbackDialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
   assert.deepEqual(
     findAll(fallbackFormatSel, n => n.tagName === 'OPTION').map(o => o.value),
-    ['fcpxml', 'edl'],
+    ['fcpxml', 'edl', 'otio', 'zip'],
   );
   fallback.studio.closeExportDialog();
 
