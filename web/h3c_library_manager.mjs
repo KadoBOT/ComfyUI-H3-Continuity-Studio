@@ -781,6 +781,11 @@ export class LibraryManager {
     this.confirmFocus = createModalFocusManager({
       container: this.confirmBar,
       inertSiblingsOf: this.confirmBar,
+      inertExempt: (node) => (
+        node === this.announcer?.politeEl
+        || node === this.announcer?.assertiveEl
+        || Boolean(node?.getAttribute?.('data-h3c-live'))
+      ),
       clearAriaModalOnDeactivate: true,
       fallbackFocus: () => this.searchInput ?? this.dialog,
     });
@@ -1244,6 +1249,14 @@ export class LibraryManager {
     return controls;
   }
 
+  _isRestoreTargetVisible(target) {
+    for (let node = target; node && node !== this.dialog; node = node.parentNode) {
+      if (node.hidden || node.getAttribute?.('hidden') != null) return false;
+      if (node.inert || node.getAttribute?.('inert') != null) return false;
+    }
+    return true;
+  }
+
   _syncMutationControls() {
     const busy = Boolean(this.mutationLock?.busy);
     const controls = this._collectMutationControls();
@@ -1285,7 +1298,7 @@ export class LibraryManager {
           && inAllowedScope
           && restoreTarget.isConnected !== false
           && !restoreTarget.disabled
-          && !restoreTarget.hidden
+          && this._isRestoreTargetVisible(restoreTarget)
         ) {
           restoreTarget.focus?.();
         }
@@ -1358,7 +1371,11 @@ export class LibraryManager {
           shouldRestoreFocus
           && this._isActiveSession(sessionSeq)
           && typeof document !== 'undefined'
-          && (document.activeElement == null || document.activeElement === document.body)
+          && (
+            document.activeElement == null
+            || document.activeElement === document.body
+            || document.activeElement === this.dialog
+          )
         ) {
           this._restoreFocusAfterRetry('banner');
         }
@@ -1584,12 +1601,13 @@ export class LibraryManager {
       });
       const deleteAssetBtn = makeButton('Delete asset', 'h3cl-btn h3cl-btn-danger', () => {
         const sessionSeq = this._sessionSeq;
+        let succeeded = false;
         return runAsyncAction({
           button: deleteAssetBtn,
           busyLabel: 'Deleting…',
           lock: this.mutationLock,
           onBusyChange: (busy) => {
-            if (!busy && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
+            if (!busy && succeeded && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
               this.confirmState = null;
               this.renderConfirmBar();
             }
@@ -1600,10 +1618,10 @@ export class LibraryManager {
             await deleteCastAsset(this._castFetch(), asset.id);
             if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             if (this.editingCastAssetId === asset.id) this.editingCastAssetId = null;
-            this.confirmState = null;
-            this.renderConfirmBar();
             this.showStatus(`Deleted “${asset.name}” from Workspace Cast Library.`, false);
             await this.refresh();
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+            succeeded = true;
           } catch (error) {
             if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             this.showStatus(error, true);
@@ -1904,10 +1922,13 @@ export class LibraryManager {
     if (!this.castAssets.length) {
       if (this.loading) {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading workspace Cast assets…'));
+        this.announcer?.announce('Loading workspace Cast assets…', {politeness: 'polite', dedupe: true});
       } else if (this.loadError) {
+        this.announcer?.clear();
         this.listEl.append(this._renderInlineError(this.loadError));
         this._syncMutationControls();
       } else {
+        this.announcer?.clear();
         const msg = this.query.trim() || this.castKind
           ? 'No saved Cast assets match this filter.'
           : 'No saved Cast assets yet. Save any character, place, or prop from the Cast panel with “Save to Library”.';
@@ -1915,6 +1936,8 @@ export class LibraryManager {
       }
       return;
     }
+
+    if (!this.loading) this.announcer?.clear();
 
     for (const asset of this.castAssets) {
       const row = el('div', 'h3cl-cast-row');
@@ -2209,7 +2232,11 @@ export class LibraryManager {
         shouldRestoreFocus
         && this._isActiveSession(sessionSeq)
         && typeof document !== 'undefined'
-        && (document.activeElement == null || document.activeElement === document.body)
+        && (
+          document.activeElement == null
+          || document.activeElement === document.body
+          || document.activeElement === this.dialog
+        )
       ) {
         this._restoreFocusAfterRetry('list');
       }

@@ -8,7 +8,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCREENSHOT_PATH = os.environ.get('H3C_SCREENSHOT_LIBRARY', '/tmp/library_manager_focus_live.png')
+SCREENSHOT_PATH = os.environ.get('H3C_SCREENSHOT_LIBRARY', '')
 
 HTML = r"""<!doctype html>
 <html>
@@ -128,6 +128,11 @@ Object.assign(window, {
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def guess_type(self, path):
+        if str(path).endswith('.mjs'):
+            return 'application/javascript'
+        return super().guess_type(path)
 
     def do_GET(self):
         if self.path in ('/', '/index.html'):
@@ -253,8 +258,9 @@ def main():
             assert confirm_busy_focus['isBody'] is False, confirm_busy_focus
             assert confirm_busy_focus['isConfirmBar'] is True and confirm_busy_focus['inDialog'] is True, confirm_busy_focus
 
-            # Capture screenshot for visual verification
-            page.screenshot(path=SCREENSHOT_PATH)
+            # Capture screenshot only when explicitly requested via H3C_SCREENSHOT_LIBRARY
+            if SCREENSHOT_PATH:
+                page.screenshot(path=SCREENSHOT_PATH)
 
             # Resolve folder delete with error -> focus restores to confirm button inside confirmBar
             page.evaluate('() => window.resolveFolderDelete()')
@@ -276,6 +282,7 @@ def main():
             browser.close()
     finally:
         server.shutdown()
+        server.server_close()
 
     print('PASS: library_manager_focus_and_live_region')
 

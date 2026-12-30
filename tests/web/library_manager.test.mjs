@@ -169,6 +169,7 @@ function createHarness(overrides = {}) {
     },
     onCurrentRemoved: async (ids, action) => { removed.push({ids, action}); },
     onMutated: () => { mutated += 1; },
+    castFetch: overrides.castFetch,
     searchDebounceMs: 0,
   });
 
@@ -3493,4 +3494,227 @@ test('persistent polite live region announces project and folder loading states 
 
   h.manager.destroy();
   assert.equal(h.manager.dialog.querySelector('[data-h3c-live="polite"]'), null, 'destroy() removes live region');
+});
+
+test('statusBanner and inline error Retry restore focus even when mutationLock parked focus on dialog', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let resolveCreate = null;
+    let createAttempt = 0;
+    const h = createHarness({
+      createProject: async () => {
+        createAttempt += 1;
+        await new Promise((resolve) => { resolveCreate = resolve; });
+        throw new Error(`Create failed #${createAttempt}`);
+      },
+    });
+
+    await h.manager.open();
+    h.manager.newProjectButton.focus();
+    h.manager.newProjectButton.click();
+    resolveCreate();
+    await flush();
+
+    // First failure shows statusBanner with Retry button
+    const firstRetryBtn = h.manager.statusBanner.querySelector('.h3cl-retry-btn');
+    assert.ok(firstRetryBtn, 'statusBanner shows Retry button after failed createProject');
+    firstRetryBtn.focus();
+    assert.equal(document.activeElement, firstRetryBtn);
+
+    // Clicking Retry runs locked createProject -> focus parks on dialog while busy
+    firstRetryBtn.click();
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(document.activeElement, h.manager.dialog, 'focus parks on dialog during locked Retry');
+
+    // Repeat failure replaces retryBtn -> focus must restore to the new Retry button, not stay stranded on dialog
+    resolveCreate();
+    await flush();
+    const secondRetryBtn = h.manager.statusBanner.querySelector('.h3cl-retry-btn');
+    assert.ok(secondRetryBtn && secondRetryBtn !== firstRetryBtn);
+    assert.equal(document.activeElement, secondRetryBtn, 'focus restores to replacement Retry button in statusBanner');
+
+    // Inline error Retry: if focus is parked on dialog when refresh fails and replaces inline Retry, focus restores to new Retry
+    let failRefresh = true;
+    const h2 = createHarness({
+      request: async (path) => {
+        if (path.startsWith('/h3c/library/projects?') && failRefresh) {
+          throw new Error('Network error');
+        }
+        return undefined;
+      },
+    });
+    await h2.manager.open();
+    const inlineRetry1 = h2.manager.listEl.querySelector('.h3cl-retry-btn');
+    assert.ok(inlineRetry1);
+    inlineRetry1.focus();
+    assert.equal(document.activeElement, inlineRetry1);
+    // Simulate focus parked on dialog during retry replacement
+    const origRefresh = h2.manager.refresh.bind(h2.manager);
+    h2.manager.refresh = async () => {
+      h2.manager.dialog.focus();
+      return origRefresh();
+    };
+    inlineRetry1.click();
+    await flush();
+    const inlineRetry2 = h2.manager.listEl.querySelector('.h3cl-retry-btn');
+    assert.ok(inlineRetry2 && inlineRetry2 !== inlineRetry1);
+    assert.equal(document.activeElement, inlineRetry2, 'focus restores to replacement inline Retry button');
+
+    h.manager.destroy();
+    h2.manager.destroy();
+  });
+});
+
+test('Cast Assets mode announces loading, clears stale Projects loading announcement, and clears on error or empty', async () => {
+  const pendingProjects = [];
+  const pendingCast = [];
+  let castResponse = {ok: true, assets: [{id: 'c1', name: 'Hero', kind: 'character', tags: []}], counts: {all: 1, character: 1, place: 0, prop: 0}};
+  let failCast = false;
+
+  const h = createHarness({
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        await new Promise((resolve) => pendingProjects.push(resolve));
+      }
+      return undefined;
+    },
+    castFetch: async () => {
+      await new Promise((resolve) => pendingCast.push(resolve));
+      if (failCast) return {ok: false, status: 500, json: async () => ({ok: false, error: 'Cast load failed'})};
+      return {ok: true, status: 200, json: async () => castResponse};
+    },
+  });
+
+  const politeRegion = h.manager.dialog.querySelector('[data-h3c-live="polite"]');
+
+  // Start opening Projects (leaves live region on "Loading projects…")
+  const openPromise = h.manager.open();
+  assert.equal(politeRegion.textContent, 'Loading projects…');
+
+  // Switch to Cast Assets while Projects are still loading
+  h.manager.setMode('cast');
+  assert.equal(politeRegion.textContent, 'Loading workspace Cast assets…', 'switching to Cast replaces stale Projects announcement');
+
+  // Resolve Cast Assets load -> live region clears
+  pendingCast.shift()();
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears after Cast Assets finish loading');
+
+  // Empty state clears live region
+  h.manager.castAssets = [];
+  castResponse = {ok: true, assets: [], counts: {all: 0, character: 0, place: 0, prop: 0}};
+  h.manager.refresh();
+  assert.equal(politeRegion.textContent, 'Loading workspace Cast assets…');
+  pendingCast.shift()();
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears on empty Cast Assets');
+
+  // Error state clears live region
+  failCast = true;
+  h.manager.refresh();
+  assert.equal(politeRegion.textContent, 'Loading workspace Cast assets…');
+  pendingCast.shift()();
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears on Cast Assets error');
+
+  pendingProjects.forEach((fn) => fn());
+  await openPromise;
+  h.manager.destroy();
+});
+
+test('confirmFocus exempts live-region announcer from inert and delete-cast-asset preserves focus on error and success', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let resolveDelete = null;
+    let failDelete = true;
+    let assets = [{id: 'c1', name: 'Hero', kind: 'character', tags: []}];
+
+    const h = createHarness({
+      castFetch: async (url, init = {}) => {
+        if (init.method === 'DELETE') {
+          await new Promise((resolve) => { resolveDelete = resolve; });
+          if (failDelete) {
+            return {ok: false, status: 500, json: async () => ({ok: false, error: 'Delete asset failed'})};
+          }
+          assets = [];
+          return {ok: true, status: 200, json: async () => ({ok: true})};
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            assets,
+            counts: {all: assets.length, character: assets.length, place: 0, prop: 0},
+          }),
+        };
+      },
+    });
+
+    await h.manager.open();
+    h.manager.setMode('cast');
+    await flush();
+
+    const deleteTrigger = h.manager.listEl.querySelector('[data-action="delete-cast-asset"]');
+    assert.ok(deleteTrigger);
+    deleteTrigger.focus();
+    deleteTrigger.click();
+
+    // confirmBar is open: siblings like panelEl are inert, but live-region announcer nodes are exempt
+    assert.equal(h.manager.confirmBar.hidden, false);
+    assert.equal(h.manager.panelEl.inert, true, 'panelEl sibling is inert while confirmBar is open');
+    assert.notEqual(h.manager.announcer.politeEl.inert, true, 'polite live region is exempt from inert');
+    assert.notEqual(h.manager.announcer.assertiveEl.inert, true, 'assertive live region is exempt from inert');
+
+    const deleteAssetBtn = buttonNamed(h.manager.confirmBar, 'Delete asset');
+    deleteAssetBtn.focus();
+    assert.equal(document.activeElement, deleteAssetBtn);
+
+    // 1. Failure keeps confirmBar open and restores focus to Delete asset
+    deleteAssetBtn.click();
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(document.activeElement, h.manager.confirmBar, 'focus parks on confirmBar while deleting Cast asset');
+    resolveDelete();
+    await flush();
+    assert.equal(h.manager.mutationLock.busy, false);
+    assert.equal(h.manager.confirmBar.hidden, false, 'confirmBar stays open on delete-cast-asset failure');
+    assert.equal(document.activeElement, deleteAssetBtn, 'focus restores to Delete asset on failure');
+
+    // 2. Success closes confirmBar in onBusyChange(false) after lock releases, never dropping focus to body
+    failDelete = false;
+    deleteAssetBtn.click();
+    assert.equal(document.activeElement, h.manager.confirmBar);
+    resolveDelete();
+    await flush();
+    await flush();
+    assert.equal(h.manager.mutationLock.busy, false);
+    assert.equal(h.manager.confirmBar.hidden, true, 'confirmBar closes after successful delete-cast-asset');
+    assert.notEqual(document.activeElement, document.body, 'focus does not drop to document.body after Cast asset delete');
+    assert.equal(h.manager.dialog.contains(document.activeElement), true, 'focus remains inside dialog after Cast asset delete');
+
+    h.manager.destroy();
+  });
+});
+
+test('_syncMutationControls skips restoring focus to a control inside a hidden ancestor', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    const h = createHarness();
+    await h.manager.open();
+    // Expand General so we can select a row and populate bulkBar
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    await flush();
+    const cb = h.manager.listEl.querySelector('.h3cl-check');
+    cb.checked = true;
+    cb.dispatchEvent({type: 'change'});
+    const bulkBtn = h.manager.bulkBar.querySelector('button');
+    assert.ok(bulkBtn);
+    assert.equal(h.manager.bulkBar.hidden, false);
+
+    // Simulate parked focus with bulkBtn as restore target, then hide bulkBar (e.g. setMode('cast'))
+    h.manager._mutationFocusRestoreTarget = bulkBtn;
+    h.manager.dialog.focus();
+    h.manager.bulkBar.hidden = true;
+    h.manager._syncMutationControls();
+    assert.equal(document.activeElement, h.manager.dialog, 'does not restore focus into hidden bulkBar ancestor');
+
+    h.manager.destroy();
+  });
 });
