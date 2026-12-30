@@ -24,6 +24,7 @@ from h3_continuity import (  # noqa: E402
     extension,
     image_descriptions,
     llm,
+    story_backend,
     story_node,
     story_vram,
     story_writer,
@@ -36,6 +37,7 @@ def _reset_story_vram():
     with story_vram._STATE_LOCK:
         story_vram._RESIDENT = None
         story_vram._ACTIVE_AI_CALLS = 0
+        story_vram._FAST_AI_HANDLES.clear()
         story_vram._AI_IDLE.set()
         story_vram._RELEASE_DONE = None
         story_vram.RELEASES.clear()
@@ -52,6 +54,8 @@ class _FakeQueue:
     def __init__(self):
         self.running = []
         self.waiting = []
+        self.history = {}
+        self.deleted_queue = []
         self.puts = []
 
     def put(self, item):
@@ -59,8 +63,28 @@ class _FakeQueue:
         self.waiting.append(item)
         self.waiting.sort(key=lambda row: row[0])
 
+    def delete_queue_item(self, predicate):
+        kept = []
+        removed = False
+        for row in self.waiting:
+            if not removed and predicate(row):
+                self.deleted_queue.append(row[1])
+                removed = True
+            else:
+                kept.append(row)
+        self.waiting = kept
+        return removed
+
     def get_current_queue_volatile(self):
         return list(self.running), list(self.waiting)
+
+    def get_history(self, prompt_id=None):
+        if prompt_id is None:
+            return dict(self.history)
+        return {prompt_id: self.history[prompt_id]} if prompt_id in self.history else {}
+
+    def delete_history_item(self, prompt_id):
+        self.history.pop(prompt_id, None)
 
 
 class _FakePromptServer:
@@ -1160,6 +1184,221 @@ class TestSmartVramIntegration(unittest.TestCase):
         self.assertTrue(turn.interrupted.is_set())
         self.assertFalse(turn.in_process_gpu.is_set())
         self.assertFalse(turn.owns_gpu.is_set())
+
+    def test_interrupting_release_gate_prevents_gpu_prompt_and_aborts_fast_path_ai(self):
+        import comfy.model_management
+
+        class _InterruptExc(Exception):
+            pass
+
+        server = _FakePromptServer(number=10)
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = types.SimpleNamespace(instance=server)
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        gpu_graph = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+            "2": {"class_type": "KSampler", "inputs": {"model": ["1", 0]}},
+        }
+        events = []
+        interrupted = {"flag": False}
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                raise _InterruptExc("user interrupted")
+
+        async def run_scenario():
+            ai_started = asyncio.Event()
+            gate_started = asyncio.Event()
+
+            async def slow_complete(*args, **kwargs):
+                events.append("ai_start")
+                ai_started.set()
+                try:
+                    await asyncio.sleep(10.0)
+                    return "should not finish"
+                except asyncio.CancelledError:
+                    events.append("ai_cancelled")
+                    raise
+
+            async def prompt_worker():
+                while server.prompt_queue.waiting:
+                    item = server.prompt_queue.waiting.pop(0)
+                    server.prompt_queue.running.append(item)
+                    _, pid, prompt, _, _, _ = item
+                    try:
+                        if "h3c_release" in prompt:
+                            rel_id = prompt["h3c_release"]["inputs"]["release_id"]
+                            events.append(("gate_start", pid))
+                            gate_started.set()
+                            try:
+                                await story_node.H3C_ReleaseLocalAI.execute(rel_id)
+                                events.append(("gate_done", pid))
+                            except _InterruptExc:
+                                events.append(("gate_interrupted", pid))
+                        else:
+                            events.append(("gpu_start", pid))
+                    finally:
+                        server.prompt_queue.running.remove(item)
+
+            with (
+                mock.patch.dict("sys.modules", {"server": fake_server_mod}),
+                mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {story_vram.RELEASE: object()}),
+                mock.patch.object(comfy.model_management, "InterruptProcessingException", _InterruptExc),
+                mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", side_effect=check_interrupt),
+                mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "TURN_INTERRUPT_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+                mock.patch.object(vram_fit, "raw_free_vram", return_value=8 * vram_fit.GIB),
+                mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False),
+                mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
+                mock.patch.object(story_vram, "take_turn", side_effect=AssertionError("should use fast path")),
+                mock.patch.object(story_backend, "load_ai_settings", side_effect=story_backend._default_settings),
+                mock.patch.object(story_backend.story_keys, "key_for", return_value=None),
+                mock.patch.object(llm, "complete", side_effect=slow_complete),
+            ):
+                ai_task = asyncio.create_task(
+                    story_backend.generate_text("sys", "usr", settings=local_settings, comfy=story_vram.Comfy())
+                )
+                await asyncio.wait_for(ai_started.wait(), timeout=1.0)
+
+                target_id = str(uuid.uuid4())
+                payload = story_vram.on_prompt_handler({"prompt": gpu_graph, "prompt_id": target_id})
+                self.assertEqual(payload["prompt_id"], target_id)
+                server.prompt_queue.put((server.number, target_id, gpu_graph, {}, ["2"], {}))
+
+                worker_task = asyncio.create_task(prompt_worker())
+                await asyncio.wait_for(gate_started.wait(), timeout=1.0)
+                await asyncio.sleep(0.03)
+
+                # Trigger user interrupt while gate is blocked on _AI_IDLE
+                interrupted["flag"] = True
+                await asyncio.wait_for(worker_task, timeout=1.0)
+                with self.assertRaises(story_vram.TurnInterruptedError):
+                    await asyncio.wait_for(ai_task, timeout=1.0)
+                return target_id
+
+        target_id = asyncio.run(run_scenario())
+        self.assertIn("ai_cancelled", events)
+        self.assertTrue(any(ev[0] == "gate_interrupted" for ev in events if isinstance(ev, tuple)))
+        self.assertFalse(any(ev[0] == "gpu_start" for ev in events if isinstance(ev, tuple)))
+        self.assertIn(target_id, server.prompt_queue.deleted_queue)
+        self.assertEqual(server.prompt_queue.waiting, [])
+        # Local model remains marked resident so future GPU prompts still know it occupies VRAM
+        self.assertIsNotNone(story_vram.get_resident())
+        self.assertEqual(story_vram.get_resident().model, "qwen3")
+        self.assertFalse(story_vram.has_active_local_ai())
+        self.assertEqual(story_vram._FAST_AI_HANDLES, set())
+
+    def test_non_interrupted_gpu_queue_lets_fast_path_ai_finish_then_unloads_and_runs_target(self):
+        import comfy.model_management
+
+        server = _FakePromptServer(number=10)
+        fake_server_mod = types.ModuleType("server")
+        fake_server_mod.PromptServer = types.SimpleNamespace(instance=server)
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        gpu_graph = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "model.safetensors"}},
+            "2": {"class_type": "KSampler", "inputs": {"model": ["1", 0]}},
+        }
+        events = []
+
+        async def run_scenario():
+            ai_started = asyncio.Event()
+            allow_ai_finish = asyncio.Event()
+            gate_started = asyncio.Event()
+
+            async def slow_complete(*args, **kwargs):
+                events.append("ai_start")
+                ai_started.set()
+                await allow_ai_finish.wait()
+                events.append("ai_finish")
+                return "Fast path finished cleanly"
+
+            async def fake_unload(base_url, model, key=None):
+                events.append(("unload", model))
+                return "Unloaded."
+
+            async def prompt_worker():
+                while server.prompt_queue.waiting:
+                    item = server.prompt_queue.waiting.pop(0)
+                    server.prompt_queue.running.append(item)
+                    _, pid, prompt, _, _, _ = item
+                    try:
+                        if "h3c_release" in prompt:
+                            rel_id = prompt["h3c_release"]["inputs"]["release_id"]
+                            events.append(("gate_start", pid))
+                            gate_started.set()
+                            await story_node.H3C_ReleaseLocalAI.execute(rel_id)
+                            events.append(("gate_done", pid))
+                        else:
+                            events.append(("gpu_start", pid))
+                    finally:
+                        server.prompt_queue.running.remove(item)
+
+            with (
+                mock.patch.dict("sys.modules", {"server": fake_server_mod}),
+                mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {story_vram.RELEASE: object()}),
+                mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", lambda: None),
+                mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "TURN_INTERRUPT_POLL_SECONDS", 0.01),
+                mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+                mock.patch.object(story_vram, "unload", side_effect=fake_unload),
+                mock.patch.object(vram_fit, "raw_free_vram", return_value=8 * vram_fit.GIB),
+                mock.patch.object(vram_fit, "comfy_has_loaded_models", return_value=False),
+                mock.patch.object(vram_fit, "should_unload_local_llm", return_value=(True, "unload")),
+                mock.patch.object(story_vram, "take_turn", side_effect=AssertionError("should use fast path")),
+                mock.patch.object(story_backend, "load_ai_settings", side_effect=story_backend._default_settings),
+                mock.patch.object(story_backend.story_keys, "key_for", return_value=None),
+                mock.patch.object(llm, "complete", side_effect=slow_complete),
+            ):
+                ai_task = asyncio.create_task(
+                    story_backend.generate_text("sys", "usr", settings=local_settings, comfy=story_vram.Comfy())
+                )
+                await asyncio.wait_for(ai_started.wait(), timeout=1.0)
+
+                target_id = str(uuid.uuid4())
+                story_vram.on_prompt_handler({"prompt": gpu_graph, "prompt_id": target_id})
+                server.prompt_queue.put((server.number, target_id, gpu_graph, {}, ["2"], {}))
+
+                worker_task = asyncio.create_task(prompt_worker())
+                await asyncio.wait_for(gate_started.wait(), timeout=1.0)
+                await asyncio.sleep(0.03)
+
+                # Without interrupt, fast-path call must NOT be aborted
+                self.assertFalse(ai_task.done())
+                self.assertFalse(any(h.interrupted.is_set() for h in story_vram._FAST_AI_HANDLES))
+
+                allow_ai_finish.set()
+                reply = await asyncio.wait_for(ai_task, timeout=1.0)
+                await asyncio.wait_for(worker_task, timeout=1.0)
+                return reply, target_id
+
+        reply, target_id = asyncio.run(run_scenario())
+        self.assertEqual(reply, "Fast path finished cleanly")
+        self.assertIsNone(story_vram.get_resident())
+        self.assertFalse(story_vram.has_active_local_ai())
+        self.assertEqual(story_vram._FAST_AI_HANDLES, set())
+        idx_finish = events.index("ai_finish")
+        idx_unload = events.index(("unload", "qwen3"))
+        idx_gpu = events.index(("gpu_start", target_id))
+        self.assertLess(idx_finish, idx_unload)
+        self.assertLess(idx_unload, idx_gpu)
 
 
 if __name__ == "__main__":

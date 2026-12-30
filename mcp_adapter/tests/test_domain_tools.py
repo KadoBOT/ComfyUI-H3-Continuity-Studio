@@ -45,7 +45,13 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 73)
+        self.assertEqual(len(defs), 82)
+        self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.read_only_hint)
+        self.assertFalse(defs['h3_continuity_identity_matrix'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_continuity_identity_matrix'].annotations.idempotent_hint)
+        self.assertTrue(defs['h3_list_cast_assets'].annotations.read_only_hint)
+        self.assertTrue(defs['h3_delete_cast_asset'].annotations.destructive_hint)
+        self.assertFalse(defs['h3_import_cast_assets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_list_prompt_presets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_delete_prompt_preset'].annotations.destructive_hint)
         self.assertFalse(defs['h3_delete_prompt_preset'].annotations.idempotent_hint)
@@ -54,6 +60,9 @@ class DomainTest(unittest.TestCase):
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
         self.assertTrue(defs['h3_takes_delete'].annotations.destructive_hint)
         self.assertTrue(defs['h3_export_dataset'].annotations.destructive_hint)
+        self.assertFalse(defs['h3_project_export_archive'].annotations.read_only_hint)
+        self.assertFalse(defs['h3_project_export_archive'].annotations.destructive_hint)
+        self.assertTrue(defs['h3_project_export_archive'].annotations.idempotent_hint)
         self.assertTrue(defs['h3_library_search'].annotations.read_only_hint)
         self.assertTrue(defs['h3_prompt_convert'].annotations.read_only_hint)
         self.assertFalse(defs['h3_prompt_convert'].annotations.destructive_hint)
@@ -63,6 +72,7 @@ class DomainTest(unittest.TestCase):
         self.assertIn('GET /h3c/library/projects', routes)
         self.assertIn('POST /h3c/timeline/import-video', routes)
         self.assertIn('POST /h3c/timeline/flatten', routes)
+        self.assertIn('POST /h3c/timeline/export-nle', routes)
         self.assertIn('POST /h3c/prompt/field-assist', routes)
         self.assertIn('POST /h3c/prompts/convert', routes)
         self.assertIn('GET /h3c/prompt-presets', routes)
@@ -70,6 +80,10 @@ class DomainTest(unittest.TestCase):
         self.assertIn('PUT /h3c/prompt-presets/{id}', routes)
         self.assertIn('DELETE /h3c/prompt-presets/{id}', routes)
         self.assertIn('POST /h3c/projects/{id}/export-dataset', routes)
+        self.assertIn('POST /h3c/timeline/identity-matrix', routes)
+        self.assertIn('POST /h3c/projects/{id}/checkpoints/{cid}/diff', routes)
+        self.assertIn('POST /h3c/projects/{id}/checkpoints/{cid}/cherry-pick', routes)
+        self.assertIn('POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend', routes)
 
     def test_host_tools_need_no_dummy_target_and_filter_nodes(self):
         self.route('GET', '/h3c/api/v1/capabilities', {'profiles': [], 'readiness': {'render': True}})

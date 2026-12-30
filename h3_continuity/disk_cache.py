@@ -318,6 +318,43 @@ def _input_weight_fingerprint(name, value, class_type="", has_lora_list=False):
     return None
 
 
+def _extract_lora_stack_names(value, *, clip_linked=True):
+    """Extract ordered, deduplicated active LoRA filenames from a literal or evaluated LORA_STACK."""
+    names = []
+    seen = set()
+
+    def _walk(item):
+        if not isinstance(item, (list, tuple)):
+            return
+        if len(item) >= 2 and isinstance(item[0], str):
+            name = item[0].strip()
+            if not name or name == "None":
+                return
+            try:
+                sm = float(item[1])
+            except (TypeError, ValueError):
+                sm = None
+            if len(item) >= 3 and item[2] is not None:
+                try:
+                    sc = float(item[2])
+                except (TypeError, ValueError):
+                    sc = None
+            else:
+                sc = 0.0
+            eff_sc = sc if clip_linked else 0.0
+            if sm == 0.0 and eff_sc == 0.0:
+                return
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+            return
+        for sub in item:
+            _walk(sub)
+
+    _walk(value)
+    return tuple(names)
+
+
 def _links(node):
     for name, value in node.get("inputs", {}).items():
         if is_link(value):
@@ -336,6 +373,7 @@ def _ancestors(dynprompt, start):
 
 
 _SEGMENT_UNAVAILABLE = object()
+_STACK_UNAVAILABLE = object()
 
 
 def _protection_module():
@@ -345,10 +383,11 @@ def _protection_module():
 
 class GraphHasher:
     """Hashes the graph above a link. `keys` maps (source id, slot) to the key name it stands for; `outputs(id)`
-    returns a node's outputs from this run, or None."""
+    returns a node's outputs from this run, or None; `key_values` maps key names to their evaluated values."""
 
-    def __init__(self, dynprompt, keys, outputs):
+    def __init__(self, dynprompt, keys, outputs, key_values=None):
         self.dynprompt, self.keys, self.outputs = dynprompt, keys, outputs
+        self.key_values = key_values if key_values is not None else {}
         self.key_sources = {source for source, _ in keys}
         self.ran = _ancestors(dynprompt, self.key_sources)
         self.memo = {}
@@ -547,8 +586,10 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        scene_lora_desc = None
         extra_desc = None
         skip_is_changed = False
+        lora_stack_names = ()
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
@@ -619,18 +660,101 @@ class GraphHasher:
                         except (TypeError, ValueError, OSError) as err:
                             raise Uncacheable(f"continuity protection uncacheable: {err}") from None
                         inputs = continuity_resolution.filter_protection_active_inputs(inputs)
+        elif class_type == 'H3C_SceneMemoryLoRA':
+            from . import scene_lora
+            for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
+            enabled_flag = inputs.get('enabled', True) is not False
+            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+            segment = None
+            segment_link = inputs.get('segment')
+            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+            if enabled_flag:
+                try:
+                    scene_lora_desc = scene_lora.cache_descriptor(
+                        segment,
+                        strength=float(strength_val),
+                        rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
+                        steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
+                        lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
+                        blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
+                        targets=str(inputs.get('targets', 'attn')),
+                        spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
+                        lora_path=str(inputs.get('lora_path', '')),
+                    )
+                except (TypeError, ValueError, OSError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enabled', 'strength', 'rank', 'steps', 'lr',
+                                     'blocks', 'targets', 'spatial_crop', 'lora_path')}
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
+            fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (isinstance(stg_raw, (int, float)) and float(stg_raw) > 0.0)
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
             resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
+            if resolved is None:
+                raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
             inputs = resolved.inputs
+            skip_is_changed = True
         elif class_type == "H3C_ClipLoraRouter":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
             resolved = continuity_resolution.resolve_clip_lora_router(
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )
+            if resolved is None:
+                raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
             inputs = resolved.inputs
+            skip_is_changed = True
+            stack_input = inputs.get("lora_stack")
+            if is_link(stack_input):
+                src_id, src_slot = str(stack_input[0]), int(stack_input[1])
+                src_label = self.label(src_id) if self.dynprompt.has_node(src_id) else f"node {src_id}"
+                if src_id in self.ran:
+                    stack_val = _STACK_UNAVAILABLE
+                    src_outputs = self.outputs(src_id)
+                    if src_outputs is not None and 0 <= src_slot < len(src_outputs):
+                        stack_val = src_outputs[src_slot]
+                    elif (src_id, src_slot) in self.keys:
+                        key_name = self.keys[(src_id, src_slot)]
+                        if key_name in self.key_values:
+                            stack_val = self.key_values[key_name]
+                    if stack_val is not _STACK_UNAVAILABLE:
+                        lora_stack_names = _extract_lora_stack_names(
+                            stack_val, clip_linked=resolved.clip_linked
+                        )
+                    else:
+                        static_names = continuity_resolution.resolve_static_lora_stack_names(
+                            self.dynprompt, src_id
+                        )
+                        if static_names is None:
+                            raise Uncacheable(
+                                f"{self.label(node_id)} lora_stack output from {src_label} is not available; "
+                                "connect the lora_stack output to a cache key instead"
+                            )
+                        lora_stack_names = tuple(static_names)
+                else:
+                    static_names = continuity_resolution.resolve_static_lora_stack_names(
+                        self.dynprompt, src_id
+                    )
+                    if static_names is None:
+                        raise Uncacheable(
+                            f"{self.label(node_id)} dynamic lora_stack from {src_label} cannot be statically "
+                            "fingerprinted; connect the lora_stack output to a cache key instead"
+                        )
+                    lora_stack_names = tuple(static_names)
+            elif stack_input is not None:
+                lora_stack_names = _extract_lora_stack_names(
+                    stack_input, clip_linked=resolved.clip_linked
+                )
         elif class_type == "H3C_Timeline":
             segment_overrides = None
             values = self.outputs(node_id)
@@ -641,6 +765,69 @@ class GraphHasher:
                 if segment is not None and hasattr(segment, "lora_overrides"):
                     segment_overrides = getattr(segment, "lora_overrides", None)
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
+        elif class_type == 'H3C_LearnedContinuity':
+            from . import learned_continuity
+            for dyn_k in ('enable_vae_calibrator', 'calibrator_weights', 'calibrator_blend',
+                          'enable_seam_lora', 'lora_weights', 'seam_lora_strength', 'seam_scoped'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('learned continuity dynamic link inputs cannot be pre-hashed')
+            enable_seam_lora = inputs.get('enable_seam_lora', True) is not False
+            continues = None
+            segment_link = inputs.get('segment')
+            if enable_seam_lora and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('learned continuity requires evaluated Timeline segment')
+                continues = getattr(segment, 'carried_video', None) is not None
+            try:
+                extra_desc = learned_continuity.learned_continuity_cache_descriptor(
+                    enable_vae_calibrator=inputs.get('enable_vae_calibrator', True) is not False,
+                    calibrator_weights=str(inputs.get('calibrator_weights', learned_continuity.VAE_CALIBRATOR_FILENAME)),
+                    calibrator_blend=float(inputs.get('calibrator_blend', 1.0)),
+                    enable_seam_lora=enable_seam_lora,
+                    lora_weights=str(inputs.get('lora_weights', learned_continuity.SEAM_LORA_FILENAME)),
+                    seam_lora_strength=float(inputs.get('seam_lora_strength', 0.65)),
+                    seam_scoped=inputs.get('seam_scoped', True) is not False,
+                    continues=continues,
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'learned continuity uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_vae_calibrator', 'calibrator_weights',
+                                     'calibrator_blend', 'enable_seam_lora', 'lora_weights',
+                                     'seam_lora_strength', 'seam_scoped')}
+            skip_is_changed = True
+        elif class_type == 'H3C_SeamLatentPolish':
+            from . import learned_continuity
+            for dyn_k in ('enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                          'enable_phase_deflicker', 'deflicker_strength',
+                          'enable_audio_stabilizer', 'audio_stabilizer_strength'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('seam latent polish dynamic link inputs cannot be pre-hashed')
+            segment = None
+            segment_link = inputs.get('segment')
+            if is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('seam latent polish requires evaluated Timeline segment')
+            try:
+                extra_desc = learned_continuity.seam_polish_cache_descriptor(
+                    segment,
+                    enable_seam_adapter=inputs.get('enable_seam_adapter', True) is not False,
+                    adapter_weights=str(inputs.get('adapter_weights', learned_continuity.SEAM_ADAPTER_FILENAME)),
+                    seam_adapter_strength=float(inputs.get('seam_adapter_strength', 0.60)),
+                    enable_phase_deflicker=inputs.get('enable_phase_deflicker', True) is not False,
+                    deflicker_strength=float(inputs.get('deflicker_strength', 0.35)),
+                    enable_audio_stabilizer=inputs.get('enable_audio_stabilizer', True) is not False,
+                    audio_stabilizer_strength=float(inputs.get('audio_stabilizer_strength', 0.50)),
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'seam latent polish uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                                     'enable_phase_deflicker', 'deflicker_strength',
+                                     'enable_audio_stabilizer', 'audio_stabilizer_strength')}
+            skip_is_changed = True
         elif class_type == "H3C_ContextWindows":
             segment_link = inputs.get("segment")
             resolved_values = self._resolve_ran_inputs(
@@ -691,6 +878,8 @@ class GraphHasher:
                 ),
             )
         h = hashlib.sha256(b"class" + class_type.encode())
+        if scene_lora_desc is not None:
+            h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
         if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
@@ -752,6 +941,15 @@ class GraphHasher:
                     for item in resolved.clip_lora_overrides
                 ]
                 h.update(f"\0__clip_lora_overrides__={_literal(clip_overrides_payload)}".encode())
+        if lora_stack_names:
+            stack_weights_payload = [
+                {
+                    "name": lora_name,
+                    "weight": weight_fingerprint(lora_name, ("loras",)),
+                }
+                for lora_name in lora_stack_names
+            ]
+            h.update(f"\0__lora_stack_weights__={_literal(stack_weights_payload)}".encode())
         if extra_desc is not None:
             h.update(b"extra_desc" + _literal(extra_desc).encode())
         self.memo[node_id] = h.hexdigest()
@@ -882,9 +1080,21 @@ def stale_tmp_age_seconds():
     return _env_float(ENV_STALE_TMP_SECONDS, DEFAULT_STALE_TMP_SECONDS)
 
 
+class _NamespaceState:
+    __slots__ = ("entries", "total_bytes", "initialized", "last_tmp_sweep")
+
+    def __init__(self):
+        self.entries = {}
+        self.total_bytes = 0
+        self.initialized = False
+        self.last_tmp_sweep = 0.0
+
+
 _ACTIVE_TMP_PATHS = set()
 _ACTIVE_TMP_LOCK = threading.Lock()
-_EVICT_LOCK = threading.Lock()
+_NAMESPACE_REGISTRY_LOCK = threading.Lock()
+_NAMESPACE_LOCKS = {}
+_NAMESPACE_STATES = {}
 _TOUCH_LOCK = threading.Lock()
 _LAST_TOUCH_NS = 0
 _RECENT_KEYS = {}
@@ -896,8 +1106,78 @@ def _norm_path(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _namespace_scope(namespace):
-    return (_norm_path(cache_root()), namespace)
+def _namespace_scope(namespace, base_root=None):
+    root = cache_root() if base_root is None else base_root
+    return (_norm_path(root), os.path.normcase(namespace))
+
+
+def _namespace_lock_for_scope(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        lock = _NAMESPACE_LOCKS.get(scope)
+        if lock is None:
+            lock = threading.Lock()
+            _NAMESPACE_LOCKS[scope] = lock
+        return lock
+
+
+def _namespace_state(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        state = _NAMESPACE_STATES.get(scope)
+        if state is None:
+            state = _NamespaceState()
+            _NAMESPACE_STATES[scope] = state
+        return state
+
+
+def _entry_disk_size(path, sidecar):
+    size = 0
+    exists = False
+    for target in (path, sidecar):
+        try:
+            size += os.path.getsize(target)
+            exists = True
+        except OSError:
+            pass
+    return size, exists
+
+
+def _reconcile_namespace_entry_locked(state, key, path, sidecar):
+    size, exists = _entry_disk_size(path, sidecar)
+    prev = state.entries.get(key)
+    if not exists:
+        if prev is not None:
+            state.entries.pop(key, None)
+            state.total_bytes = max(0, state.total_bytes - prev)
+    else:
+        if prev is not None:
+            state.total_bytes = max(0, state.total_bytes - prev)
+        state.entries[key] = size
+        state.total_bytes += size
+
+
+def _record_namespace_entry(namespace, key, path, sidecar, *, only_if_missing=False):
+    scope = _namespace_scope(namespace)
+    if only_if_missing:
+        state = _NAMESPACE_STATES.get(scope)
+        if state is not None and key in state.entries:
+            return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+    with _namespace_lock_for_scope(scope):
+        state = _namespace_state(scope)
+        if only_if_missing and key in state.entries:
+            return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+        _reconcile_namespace_entry_locked(state, key, path, sidecar)
+        return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+
+
+def _forget_namespace_entry(namespace, key, path=None, sidecar=None):
+    scope = _namespace_scope(namespace)
+    if path is None or sidecar is None:
+        path, sidecar = entry_paths(namespace, key)
+    with _namespace_lock_for_scope(scope):
+        with _NAMESPACE_REGISTRY_LOCK:
+            state = _NAMESPACE_STATES.get(scope)
+        if state is not None:
+            _reconcile_namespace_entry_locked(state, key, path, sidecar)
 
 
 def _record_recent(namespace, key):
@@ -1040,6 +1320,7 @@ def remove(namespace, key):
             os.remove(target)
         except OSError:
             pass
+    _forget_namespace_entry(namespace, key, path, sidecar)
     folder = os.path.dirname(path)
     try:
         os.rmdir(folder)
@@ -1059,14 +1340,23 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
     byte_cap = max_cache_bytes() if max_bytes is None else max_bytes
     entry_cap = max_cache_entries() if max_entries is None else max_entries
     tmp_age = stale_tmp_age_seconds() if stale_tmp_seconds is None else stale_tmp_seconds
-    root = os.path.join(cache_root(), namespace)
-    if not os.path.isdir(root):
-        return 0
-    now = time.time()
+    base_root = cache_root()
+    scope = _namespace_scope(namespace, base_root=base_root)
+    root = os.path.join(base_root, namespace)
+    norm_root = _norm_path(root)
     evicted = 0
-    with _EVICT_LOCK:
+    with _namespace_lock_for_scope(scope):
+        now = time.time()
+        now_mono = time.monotonic()
+        if not os.path.isdir(root):
+            state = _namespace_state(scope)
+            state.entries = {}
+            state.total_bytes = 0
+            state.initialized = True
+            state.last_tmp_sweep = now_mono
+            return 0
         entries = {}
-        shard_dirs = set()
+        dirty_dirs = set()
         stack = [root]
         while stack:
             folder = stack.pop()
@@ -1079,7 +1369,6 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                     try:
                         if item.is_dir(follow_symlinks=False):
                             stack.append(item.path)
-                            shard_dirs.add(item.path)
                             continue
                         if not item.is_file(follow_symlinks=False):
                             continue
@@ -1093,19 +1382,23 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                                     os.remove(item.path)
                                 except OSError:
                                     pass
+                                else:
+                                    parent = os.path.dirname(item.path)
+                                    if _norm_path(parent) != norm_root:
+                                        dirty_dirs.add(parent)
                             continue
                         if name.endswith(".safetensors"):
                             stem = name[:-len(".safetensors")]
                             rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
                             rec["size"] += st.st_size
                             rec["mtime_ns"] = st.st_mtime_ns
-                            rec["paths"].append(item.path)
+                            rec["paths"].append((item.path, st.st_size))
                         elif name.endswith(".json"):
                             stem = name[:-len(".json")]
                             rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
                             rec["size"] += st.st_size
                             rec["sidecar_mtime_ns"] = st.st_mtime_ns
-                            rec["paths"].append(item.path)
+                            rec["paths"].append((item.path, st.st_size))
                     except OSError:
                         continue
 
@@ -1125,21 +1418,42 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
             for _, stem, rec in candidates:
                 if not ((entry_cap > 0 and total_count > entry_cap) or (byte_cap > 0 and total_bytes > byte_cap)):
                     break
-                _forget_recent(namespace, stem)
-                for p in rec["paths"]:
+                remaining_paths = []
+                removed_bytes = 0
+                for p, p_size in rec["paths"]:
                     try:
                         os.remove(p)
+                    except FileNotFoundError:
+                        removed_bytes += p_size
                     except OSError:
-                        pass
-                total_bytes -= rec["size"]
-                total_count -= 1
-                evicted += 1
+                        remaining_paths.append((p, p_size))
+                    else:
+                        removed_bytes += p_size
+                        parent = os.path.dirname(p)
+                        if _norm_path(parent) != norm_root:
+                            dirty_dirs.add(parent)
+                if removed_bytes:
+                    rec["size"] = max(0, rec["size"] - removed_bytes)
+                    total_bytes = max(0, total_bytes - removed_bytes)
+                if not remaining_paths:
+                    _forget_recent(namespace, stem)
+                    entries.pop(stem, None)
+                    total_count -= 1
+                    evicted += 1
+                else:
+                    rec["paths"] = remaining_paths
 
-        for folder in shard_dirs:
+        for folder in dirty_dirs:
             try:
                 os.rmdir(folder)
             except OSError:
                 pass
+
+        state = _namespace_state(scope)
+        state.entries = {stem: rec["size"] for stem, rec in entries.items()}
+        state.total_bytes = max(0, total_bytes)
+        state.initialized = True
+        state.last_tmp_sweep = now_mono
     return evicted
 
 
@@ -1152,16 +1466,25 @@ def save(namespace, key, value, record):
     _write_json_atomic(sidecar, record, prefix=prefix)
     _touch_path(path)
     _record_recent(namespace, key)
-    evict_namespace(namespace, keep_key=key)
+    entry_count, total_bytes, initialized, last_tmp_sweep = _record_namespace_entry(namespace, key, path, sidecar)
+    byte_cap = max_cache_bytes()
+    entry_cap = max_cache_entries()
+    tmp_age = stale_tmp_age_seconds()
+    over_entries = entry_cap > 0 and entry_count > entry_cap
+    over_bytes = byte_cap > 0 and total_bytes > byte_cap
+    sweep_due = (not initialized) or (tmp_age <= 0) or ((time.monotonic() - last_tmp_sweep) >= tmp_age)
+    if over_entries or over_bytes or sweep_due:
+        evict_namespace(namespace, keep_key=key)
 
 
 def load(namespace, key):
-    path, _ = entry_paths(namespace, key)
+    path, sidecar = entry_paths(namespace, key)
     with safe_open(path, framework="pt") as reader:
         spec = _read_spec(reader)
         result = _unpack(spec, reader)
     _touch_path(path)
     _record_recent(namespace, key)
+    _record_namespace_entry(namespace, key, path, sidecar, only_if_missing=True)
     return result
 
 
@@ -1363,7 +1686,7 @@ def describe_key(dynprompt, unique_id, namespace, values, execution_list=None):
         raise Uncacheable("connect the sampler's output to result")
     if not links:
         raise Uncacheable("connect at least one key")
-    hasher = GraphHasher(dynprompt, links, _run_outputs(execution_list))
+    hasher = GraphHasher(dynprompt, links, _run_outputs(execution_list), key_values=values)
     graph = hasher.link(unique_id, "result", *result)
     keys = {}
     for (source, slot), name in sorted(links.items(), key=lambda item: item[1]):

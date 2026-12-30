@@ -12,6 +12,7 @@ from typing import Any
 from .transport import StudioError
 
 MAX_VISUAL_BOXES = 8
+MAX_VISUAL_BOX_KEYFRAMES = 512
 MAX_BOX_NOTE_CHARS = 200
 MIN_BOX_SIZE = 0.01
 VISUAL_BOX_INTENTS = ('change', 'keep')
@@ -114,6 +115,12 @@ def validate_visual_boxes(
         raw_kfs = item.get('keyframes')
         if not isinstance(raw_kfs, list) or not raw_kfs:
             raise StudioError(f'{item_label}.keyframes must be a nonempty list.', code='invalid_arguments')
+        if len(raw_kfs) > MAX_VISUAL_BOX_KEYFRAMES:
+            raise StudioError(
+                f'{item_label}.keyframes supports at most {MAX_VISUAL_BOX_KEYFRAMES} keyframes '
+                f'(got {len(raw_kfs)}).',
+                code='invalid_arguments',
+            )
 
         norm_kfs: list[dict[str, Any]] = []
         prev_frame: int | None = None

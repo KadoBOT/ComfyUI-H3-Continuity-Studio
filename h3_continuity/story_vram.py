@@ -66,10 +66,18 @@ class UnloadResult:
     reason: str
 
 
+class FastLocalAIHandle:
+    """Lightweight cooperative abort handle for a fast-path local AI call."""
+
+    def __init__(self) -> None:
+        self.interrupted = threading.Event()
+
+
 _STATE_LOCK = threading.RLock()
 _RESIDENT: ResidentLLM | None = None
 _RESIDENT_CLEAR_GEN: int = 0
 _ACTIVE_AI_CALLS: int = 0
+_FAST_AI_HANDLES: set[FastLocalAIHandle] = set()
 _AI_IDLE = threading.Event()
 _AI_IDLE.set()
 _RELEASE_DONE: threading.Event | None = None
@@ -151,16 +159,18 @@ def has_active_local_ai() -> bool:
         return _ACTIVE_AI_CALLS > 0 or bool(TURNS)
 
 
-def try_enter_fast_local_ai(expected_resident: ResidentLLM, comfy_client) -> bool:
+def try_enter_fast_local_ai(expected_resident: ResidentLLM, comfy_client) -> FastLocalAIHandle | None:
     with _STATE_LOCK:
         if _RELEASE_DONE is not None or _RESIDENT != expected_resident:
-            return False
+            return None
         if comfy_client is not None and comfy_client.busy():
-            return False
+            return None
         global _ACTIVE_AI_CALLS
         _ACTIVE_AI_CALLS += 1
         _AI_IDLE.clear()
-        return True
+        handle = FastLocalAIHandle()
+        _FAST_AI_HANDLES.add(handle)
+        return handle
 
 
 def enter_active_local_ai() -> None:
@@ -170,12 +180,24 @@ def enter_active_local_ai() -> None:
         _AI_IDLE.clear()
 
 
-def exit_active_local_ai() -> None:
+def exit_active_local_ai(handle: FastLocalAIHandle | None = None) -> None:
     with _STATE_LOCK:
+        if handle is not None:
+            _FAST_AI_HANDLES.discard(handle)
         global _ACTIVE_AI_CALLS
         _ACTIVE_AI_CALLS = max(0, _ACTIVE_AI_CALLS - 1)
         if _ACTIVE_AI_CALLS == 0:
+            _FAST_AI_HANDLES.clear()
             _AI_IDLE.set()
+
+
+def _abort_active_fast_local_ai() -> int:
+    """Signal all active fast-path local AI handles to abort cooperatively."""
+    with _STATE_LOCK:
+        handles = tuple(_FAST_AI_HANDLES)
+    for handle in handles:
+        handle.interrupted.set()
+    return len(handles)
 
 
 def _own_addresses():
@@ -944,6 +966,10 @@ async def release_for_gate(release_id: str) -> None:
     if req is None:
         return
 
+    queue = None
+    target_seen = False
+    waiting_for_ai_idle = False
+    interrupt_exc = _interrupt_exception_type()
     try:
         from server import PromptServer
 
@@ -954,6 +980,7 @@ async def release_for_gate(release_id: str) -> None:
             if any(item[1] == req.target_prompt_id for item in running) or any(
                 item[1] == req.target_prompt_id for item in waiting
             ):
+                target_seen = True
                 break
             if queue.get_history(prompt_id=req.target_prompt_id):
                 return
@@ -963,9 +990,13 @@ async def release_for_gate(release_id: str) -> None:
             _throw_if_interrupted()
             await asyncio.sleep(TARGET_POLL_SECONDS)
 
+        waiting_for_ai_idle = True
         while not _AI_IDLE.is_set():
             _throw_if_interrupted()
             await asyncio.sleep(TURN_POLL_SECONDS)
+        waiting_for_ai_idle = False
+
+        _throw_if_interrupted()
 
         if get_resident() is None:
             return
@@ -976,6 +1007,53 @@ async def release_for_gate(release_id: str) -> None:
             return
 
         await _perform_release(reason=reason, interruptible=True)
+        _throw_if_interrupted()
+    except interrupt_exc:
+        if waiting_for_ai_idle or not _AI_IDLE.is_set():
+            aborted = _abort_active_fast_local_ai()
+            if aborted:
+                _log.info(
+                    "[H3C VRAM] Release gate %s interrupted while waiting for local AI; signalled %d fast-path handle(s).",
+                    release_id,
+                    aborted,
+                )
+        try:
+            cancel_queue = queue
+            if cancel_queue is None:
+                from server import PromptServer
+
+                server = PromptServer.instance
+                cancel_queue = getattr(server, "prompt_queue", None) if server is not None else None
+            result = interrupt.cancel_prompt(cancel_queue, req.target_prompt_id)
+            if result.removed or result.interrupted:
+                _log.info(
+                    "[H3C VRAM] Release gate %s interrupted; cancelled target prompt %s (removed=%s, interrupted=%s).",
+                    release_id,
+                    req.target_prompt_id,
+                    result.removed,
+                    result.interrupted,
+                )
+            elif not target_seen:
+                _log.warning(
+                    "[H3C VRAM] Release gate %s interrupted before target prompt %s entered the queue; "
+                    "cancel_prompt did not find it (may have failed validation, already been cancelled, or arrive late).",
+                    release_id,
+                    req.target_prompt_id,
+                )
+            else:
+                _log.warning(
+                    "[H3C VRAM] Release gate %s interrupted; target prompt %s was not found in queue for cancellation.",
+                    release_id,
+                    req.target_prompt_id,
+                )
+        except Exception as exc:
+            _log.warning(
+                "[H3C VRAM] Release gate %s interrupted; failed to cancel target prompt %s: %s",
+                release_id,
+                req.target_prompt_id,
+                exc,
+            )
+        raise
     finally:
         _schedule_history_cleanup(req.gate_prompt_id)
 
