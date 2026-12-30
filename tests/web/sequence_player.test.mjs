@@ -2740,12 +2740,59 @@ test('buildSequencePlaylist resolves active cut_transitions with handle clamping
   assert.equal(plBypass.key, plNone.key);
 
   // Clamping parity with h3_continuity/cut_transitions.py:resolve_audio_cut
-  // Extreme J-cut (-96f) on 24f prev clip with only 6f head handle clamps shift to prevVis - 1 sample, usedHandle to 6f.
+  // Extreme J-cut (-96f) on 24f prev clip with only 6f head handle clamps shift strictly to 6f head handle;
+  // left has 0 remaining head handle (currHandle + shift = 0), while right borrows the 6f of clip A's
+  // visible tail between the shifted cut and visual cut (prevHandle - shift = 6f).
   const clamped = resolveAudioCut(-96, 60, 24, 24, 0, 6);
-  assert.equal(clamped.shiftSamples, -(24 * 2000 - 1));
+  assert.equal(clamped.shiftSamples, -(6 * 2000));
   assert.equal(clamped.usedHandleSamples, 6 * 2000);
-  assert.equal(clamped.fadeLeftSamples, 1);
-  assert.ok(clamped.fadeSamples <= 24 * 2000);
+  assert.equal(clamped.fadeLeftSamples, 0);
+  assert.equal(clamped.fadeRightSamples, 6 * 2000);
+  assert.equal(clamped.fadeSamples, 6 * 2000);
+
+  // Untrimmed cut (zero handles on both sides) yields 0 shift and 0 crossfade
+  const untrimmed = resolveAudioCut(-12, 12, 48, 48, 0, 0);
+  assert.equal(untrimmed.shiftSamples, 0);
+  assert.equal(untrimmed.fadeSamples, 0);
+  assert.equal(untrimmed.usedHandleSamples, 0);
+
+  // Asymmetric single-side handle crossfade borrows onto whichever side has handles
+  const asymLeft = resolveAudioCut(0, 8, 48, 48, 0, 8);
+  assert.equal(asymLeft.fadeSamples, 8 * 2000);
+  assert.equal(asymLeft.fadeLeftSamples, 8 * 2000);
+  assert.equal(asymLeft.fadeRightSamples, 0);
+  const asymRight = resolveAudioCut(0, 8, 48, 48, 8, 0);
+  assert.equal(asymRight.fadeSamples, 8 * 2000);
+  assert.equal(asymRight.fadeLeftSamples, 0);
+  assert.equal(asymRight.fadeRightSamples, 8 * 2000);
+
+  // Zero visible duration on either side returns all zeros
+  const zeroVis = resolveAudioCut(12, 8, 0, 48, 24, 24);
+  assert.equal(zeroVis.shiftSamples, 0);
+  assert.equal(zeroVis.fadeSamples, 0);
+  assert.equal(zeroVis.usedHandleSamples, 0);
+
+  // buildSequencePlaylist preserves asymmetric single-side crossfade bounds (does not re-split symmetrically)
+  const asymState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 48, exact: true},
+      {id: 'b', frames: 56, exact: true, cut: true, trim_in: 8, trim_out: 56},
+    ],
+    cut_transitions: [{before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 8}],
+  };
+  const asymStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'clip_a.mp4', {frames: 48}),
+      makeStatusBox('b', 'clip_b.mp4', {frames: 56}),
+    ],
+  };
+  const plAsym = buildSequencePlaylist(asymState, asymStatus, viewUrl);
+  assert.equal(plAsym.cutTransitions.length, 1);
+  assert.ok(Math.abs(plAsym.cutTransitions[0].fadeLeftSec - (8 / 24)) < 1e-6);
+  assert.equal(plAsym.cutTransitions[0].fadeRightSec, 0);
+  assert.ok(Math.abs(plAsym.cutTransitions[0].fadeEndSec - 2.0) < 1e-6);
 
   // Raised-cosine weights always sum to 1.0
   for (const p of [0, 0.25, 0.5, 0.75, 1]) {
@@ -3263,7 +3310,7 @@ test('buildSequencePlaylist enforces multi-track cutaway, active-bridge parity, 
     version: 1,
     boxes: [
       {id: 'a', frames: 48, exact: true},
-      {id: 'b', frames: 48, exact: true, cut: true},
+      {id: 'b', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
     ],
     cut_transitions: [
       {before: 'b', type: 'none', frames: 0, audio_offset: -12, audio_crossfade: 8},
@@ -3273,7 +3320,7 @@ test('buildSequencePlaylist enforces multi-track cutaway, active-bridge parity, 
     ok: true,
     boxes: [
       makeStatusBox('a', 'a.mp4', {frames: 48}),
-      makeStatusBox('b', 'b.mp4', {frames: 48}),
+      makeStatusBox('b', 'b.mp4', {frames: 72}),
     ],
   };
   const plPending = buildSequencePlaylist({
@@ -3323,6 +3370,35 @@ test('buildSequencePlaylist enforces multi-track cutaway, active-bridge parity, 
   assert.ok(trBC.audioCutSec >= trAB.audioCutSec - 1e-6, 'Second cut must not cross previous shifted cut boundary');
   assert.ok(trAB.fadeEndSec <= trBC.audioCutSec + 1e-6, 'First fade must not cross second shifted cut boundary');
   assert.ok(trBC.fadeStartSec >= trAB.audioCutSec - 1e-6, 'Second fade must not cross first shifted cut boundary');
+  assert.ok(trAB.fadeEndSec <= trBC.fadeStartSec + 1e-6, 'Adjacent crossfade windows must remain disjoint');
+
+  // 5. Adjacent large crossfades on a short middle clip with handles on both sides clamp disjointly
+  const disjointState = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 72, exact: true, trim_in: 0, trim_out: 48},
+      {id: 'b', frames: 32, exact: true, cut: true, trim_in: 12, trim_out: 20}, // 8f visible, 12f head + 12f tail handles
+      {id: 'c', frames: 72, exact: true, cut: true, trim_in: 24, trim_out: 72},
+    ],
+    cut_transitions: [
+      {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 20},
+      {before: 'c', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 20},
+    ],
+  };
+  const disjointStatus = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 72}),
+      makeStatusBox('b', 'b.mp4', {frames: 32}),
+      makeStatusBox('c', 'c.mp4', {frames: 72}),
+    ],
+  };
+  const disjointPl = buildSequencePlaylist(disjointState, disjointStatus, viewUrl);
+  assert.equal(disjointPl.cutTransitions.length, 2);
+  const [tr1, tr2] = disjointPl.cutTransitions;
+  assert.ok(tr1.fadeEndSec <= tr2.fadeStartSec + 1e-6, 'Adjacent crossfades on short middle clip must not overlap');
+  assert.ok(Math.abs(tr1.fadeRightSec - (4 / 24)) < 1e-6);
+  assert.ok(Math.abs(tr2.fadeLeftSec - (4 / 24)) < 1e-6);
 });
 
 test('SequencePlayer guards zero-tail-handle L-cut at EOF, resyncs playing standby drift, avoids premature Clip C preload on seek, handles retimed/reversed clips, and supports release() reuse', () => {
@@ -3353,26 +3429,24 @@ test('SequencePlayer guards zero-tail-handle L-cut at EOF, resyncs playing stand
         makeStatusBox('c', 'c.mp4', {frames: 48}),
       ],
     };
-    const zPlayer = new SequencePlayer(buildSequencePlaylist(zeroTailState, zeroTailStatus, viewUrl));
+    const zeroTailPl = buildSequencePlaylist(zeroTailState, zeroTailStatus, viewUrl);
+    assert.equal(zeroTailPl.cutTransitions.length, 0, 'Zero-tail-handle L-cut must clamp to 0 shift and 0 fade');
+    const zPlayer = new SequencePlayer(zeroTailPl);
     zPlayer.play();
     const playCallsBeforeSeek = new Map(zPlayer._slots.map((s) => [s, s.playCalls]));
-    // Seek directly into post-cut L-cut window on Clip B (t = 2.2s)
+    // Seek past visual cut on Clip B (t = 2.2s): Clip A is never replayed at EOF
     zPlayer.seek(2.2);
     const zActive = zPlayer._activeSlot();
     const zStandby = zPlayer._standbySlot();
     assert.equal(zActive.getAttribute('src'), '/view/b.mp4');
-    assert.equal(zStandby.getAttribute('src'), '/view/a.mp4');
-    assert.equal(zStandby.paused, true, 'Zero-tail-handle L-cut standby must stay paused at EOF');
+    assert.equal(zStandby.getAttribute('src'), '/view/c.mp4');
+    assert.equal(zStandby.paused, true, 'Standby must stay paused when zero-tail-handle L-cut is suppressed');
     assert.equal(zStandby.playCalls, playCallsBeforeSeek.get(zStandby), 'Must never call play() on standby at EOF');
-    assert.equal(zPlayer._videoNodes.get(zStandby).gainNode.gain.value, 0, 'EOF standby gain must be 0');
-    // Stepping rAF inside the L-cut window must keep standby paused and never call play() at EOF
     zActive.readyState = 4;
     zActive.currentTime = 0.25;
     stepRaf(16);
-    assert.equal(zStandby.paused, true, 'Zero-tail-handle L-cut standby must remain paused during playback');
-    assert.equal(zStandby.playCalls, playCallsBeforeSeek.get(zStandby), 'Must never call play() on standby at EOF during rAF');
-    // Also verify Clip C was NEVER needlessly preloaded during _seekInternal
-    assert.ok(!zStandby.srcHistory.includes('/view/c.mp4'), 'Seeking into L-cut tail must not preload Clip C first');
+    assert.equal(zStandby.paused, true, 'Standby must remain paused during playback');
+    assert.equal(zStandby.playCalls, playCallsBeforeSeek.get(zStandby), 'Must never call play() on standby during rAF');
     zPlayer.destroy();
 
     // 2. Playing standby drift resync (paused === false, !seeking, readyState >= 2)
@@ -3493,30 +3567,21 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
         makeStatusBox('b', 'b.mp4', {frames: 48}),
       ],
     };
-    const jPlayer = new SequencePlayer(buildSequencePlaylist(jState, status, viewUrl));
+    const jPl = buildSequencePlaylist(jState, status, viewUrl);
+    assert.equal(jPl.cutTransitions.length, 0, 'Untrimmed J-cut with zero handles must produce no active audio overlap');
+    const jPlayer = new SequencePlayer(jPl);
     jPlayer.play();
     const jActive = jPlayer._activeSlot();
     const jStandby = jPlayer._standbySlot();
     jActive.readyState = 4;
     jStandby.readyState = 4;
 
-    // Enter pre-cut J-cut window at t = 1.40s (raw = -0.60s -> starts standby at 0.0s)
+    // Before visual cut: standby stays paused at 0 (no premature start or stutter-loop)
     jActive.currentTime = 1.40;
     stepRaf(16);
     assert.equal(jStandby.getAttribute('src'), '/view/b.mp4');
-    assert.equal(jStandby.paused, false);
+    assert.equal(jStandby.paused, true);
     assert.equal(jStandby.currentTime, 0);
-
-    // Advance playback smoothly past 0.08s (CUT_AUDIO_DRIFT_SEC) across multiple rAF ticks
-    for (const dt of [0.05, 0.12, 0.22, 0.35]) {
-      jActive.currentTime = 1.40 + dt;
-      jStandby.currentTime = dt;
-      stepRaf(16);
-      assert.ok(
-        Math.abs(jStandby.currentTime - dt) < 1e-6,
-        `Untrimmed J-cut standby must not reset to 0 at dt=${dt}s (got ${jStandby.currentTime})`,
-      );
-    }
 
     // Visual cut at t = 2.0s swaps cleanly to Clip B at sourceStartSec = 0
     jActive.currentTime = 2.0;
@@ -3525,10 +3590,8 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
     assert.equal(jStandby.currentTime, 0);
     jPlayer.destroy();
 
-    // 2. Untrimmed pure crossfade (audio_offset: 0, audio_crossfade: 12 -> window [1.75s, 2.25s))
-    //    (a) Pre-cut half steps past 0.08s without stutter-resetting standby to 0.
-    //    (b) Crossing visual cut into zero-tail-handle post-cut half does NOT schedule any curve
-    //        on EOF standby during _swapToStandby or subsequent _applyAudioSettings calls.
+    // 2. Untrimmed pure crossfade (audio_offset: 0, audio_crossfade: 12, zero handles)
+    //    produces no active overlap window and schedules zero EOF curves on swap or audio setting changes.
     const xfadeState = {
       version: 1,
       boxes: [
@@ -3539,42 +3602,33 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
         {before: 'b', type: 'none', frames: 0, audio_offset: 0, audio_crossfade: 12},
       ],
     };
-    const xPlayer = new SequencePlayer(buildSequencePlaylist(xfadeState, status, viewUrl));
+    const xPl = buildSequencePlaylist(xfadeState, status, viewUrl);
+    assert.equal(xPl.cutTransitions.length, 0, 'Untrimmed pure crossfade with zero handles must produce no active overlap');
+    const xPlayer = new SequencePlayer(xPl);
     xPlayer.play();
     const xActive = xPlayer._activeSlot();
     const xStandby = xPlayer._standbySlot();
     xActive.readyState = 4;
     xStandby.readyState = 4;
 
-    // Enter pre-cut crossfade at t = 1.76s
     xActive.currentTime = 1.76;
     stepRaf(16);
-    assert.equal(xStandby.paused, false);
+    assert.equal(xStandby.paused, true);
     assert.equal(xStandby.currentTime, 0);
 
-    // Advance 0.14s (> 0.08s) inside pre-cut crossfade
-    xActive.currentTime = 1.90;
-    xStandby.currentTime = 0.14;
-    stepRaf(16);
-    assert.ok(
-      Math.abs(xStandby.currentTime - 0.14) < 1e-6,
-      `Untrimmed pure crossfade standby must not reset to 0 at 0.14s (got ${xStandby.currentTime})`,
-    );
-
-    // Cross visual cut at t = 2.0s into zero-tail-handle post-cut crossfade (Clip A is at EOF 2.0s)
+    // Cross visual cut at t = 2.0s: swaps cleanly with zero EOF curves
     const curvesBeforeCut = curveCalls.length;
     xActive.currentTime = 2.0;
     stepRaf(16);
     assert.equal(xPlayer._activeSlot(), xStandby, 'Visual focus should swap to Clip B');
     assert.equal(xActive.paused, true, 'EOF trailing standby must be paused');
-    assert.equal(xPlayer._videoNodes.get(xActive).gainNode.gain.value, 0, 'EOF trailing standby gain must be 0');
     assert.equal(
       curveCalls.length,
       curvesBeforeCut,
       '_swapToStandby must not schedule a transition curve on an EOF standby',
     );
 
-    // Mutate volume & playbackRate inside post-cut EOF window (triggers _applyAudioSettings)
+    // Mutate volume & playbackRate after cut (triggers _applyAudioSettings)
     xPlayer.volume = 0.7;
     xPlayer.playbackRate = 1.25;
     assert.equal(
@@ -3582,7 +3636,6 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
       curvesBeforeCut,
       '_applyAudioSettings must not schedule a transition curve on an EOF standby',
     );
-    assert.equal(xPlayer._videoNodes.get(xActive).gainNode.gain.value, 0, 'EOF trailing standby gain must stay 0');
     xPlayer.destroy();
   } finally {
     globalThis.AudioContext = prevAudioCtx;
@@ -3590,3 +3643,51 @@ test('SequencePlayer does not stutter-loop untrimmed (trim_in=0) J-cut/crossfade
   }
 });
 
+test('buildSequencePlaylist skips V2-occluded V1 inserting bridges (both rendered and pending)', () => {
+  const baseState = {
+    version: 1,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'a1', track: 'v1', start: 0, frames: 48, exact: true, cut: true},
+      {id: 'a2', track: 'v1', start: 48, frames: 48, exact: true, cut: true},
+      {id: 'c1', track: 'v2', start: 24, frames: 48, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'a2', mode: 'insert', frames: 12},
+    ],
+  };
+  const statusRendered = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a1', 'a1.mp4', {frames: 48}),
+      makeStatusBox('a2', 'a2.mp4', {frames: 48}),
+      makeStatusBox('c1', 'c1.mp4', {frames: 48}),
+    ],
+    bridges: [
+      {box: 'a2', status: 'done', edge_stale: false, video: {file: {filename: 'br_a2.mp4'}, frames: 12}},
+    ],
+  };
+  const plRendered = buildSequencePlaylist(baseState, statusRendered, viewUrl);
+  assert.equal(plRendered.totalFrames, 96, 'Occluded V1 insert bridge must not add frames to V2 playback');
+  assert.equal(plRendered.segments.some(s => s.kind === 'bridge'), false);
+  assert.equal(plRendered.hasPendingBridge, false);
+
+  // Even when the occluded V1 bridge is unrendered, hasPendingBridge stays false
+  const statusPending = {
+    ...statusRendered,
+    bridges: [{box: 'a2', status: 'pending'}],
+  };
+  const plPending = buildSequencePlaylist(baseState, statusPending, viewUrl);
+  assert.equal(plPending.totalFrames, 96);
+  assert.equal(plPending.hasPendingBridge, false);
+
+  // When V2 cutaway does NOT cover cut=48 (e.g. disabled), the rendered V1 bridge IS spliced
+  const unoccludedState = structuredClone(baseState);
+  unoccludedState.boxes[2].disabled = true;
+  const plUnoccluded = buildSequencePlaylist(unoccludedState, statusRendered, viewUrl);
+  assert.equal(plUnoccluded.totalFrames, 108);
+  assert.equal(plUnoccluded.segments.some(s => s.kind === 'bridge' && s.boxId === 'a2'), true);
+});

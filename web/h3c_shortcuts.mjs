@@ -9,7 +9,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'single',
     label: 'Single key',
-    description: 'Single-character keys (J, K, L, I, O, S, D, M, ?) are active outside text fields.',
+    description: 'Single-character keys (J, K, L, I, O, S, D, M, P, F, [, ], ,, ., ?) are active outside text fields.',
   }),
   Object.freeze({
     id: 'modifier',
@@ -19,7 +19,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'off',
     label: 'Off',
-    description: 'Disable single-character shortcuts; Space, Arrows, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active.',
+    description: 'Disable single-character shortcuts; Space, Arrows, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active.',
   }),
 ]);
 
@@ -28,6 +28,13 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   shuttleBack: Object.freeze({ key: 'j', code: 'KeyJ', allowShiftInSingle: true }),
   shuttleStop: Object.freeze({ key: 'k', code: 'KeyK', allowShiftInSingle: true }),
   shuttleForward: Object.freeze({ key: 'l', code: 'KeyL', allowShiftInSingle: true }),
+  stepPrevFrame: Object.freeze({ key: ',', altKeyChar: '<', code: 'Comma', allowShiftInSingle: false }),
+  stepNextFrame: Object.freeze({ key: '.', altKeyChar: '>', code: 'Period', allowShiftInSingle: false }),
+  stepPrevGrid: Object.freeze({ key: '<', altKeyChar: ',', code: 'Comma', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true }),
+  stepNextGrid: Object.freeze({ key: '>', altKeyChar: '.', code: 'Period', requireShiftInSingle: true, allowUnshiftedExactKey: true, singleOnly: true }),
+  prevCut: Object.freeze({ key: '[', altKeyChar: '{', code: 'BracketLeft', allowShiftInSingle: false }),
+  nextCut: Object.freeze({ key: ']', altKeyChar: '}', code: 'BracketRight', allowShiftInSingle: false }),
+  auditionSeam: Object.freeze({ key: 'p', code: 'KeyP', allowShiftInSingle: false, modifierKey: 'a', modifierCode: 'KeyA' }),
   markIn: Object.freeze({ key: 'i', code: 'KeyI', allowShiftInSingle: false }),
   markOut: Object.freeze({ key: 'o', code: 'KeyO', allowShiftInSingle: false }),
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
@@ -35,6 +42,8 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
   prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, modifierKey: 'p', modifierCode: 'KeyP' }),
   grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
+  frameCapture: Object.freeze({ key: 'f', code: 'KeyF', allowShiftInSingle: false }),
+  matchFrame: Object.freeze({ key: 'f', code: 'KeyF', requireShiftInSingle: true, modifierKey: 'r', modifierCode: 'KeyR' }),
   jumpTimecode: Object.freeze({ key: 't', code: 'KeyT', requireShiftInSingle: true }),
 });
 
@@ -66,6 +75,13 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
       Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
       Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
+      Object.freeze({ keys: Object.freeze([',']), characterKey: true, action: 'stepPrevFrame', description: 'Step backward 1 frame (character key)' }),
+      Object.freeze({ keys: Object.freeze(['.']), characterKey: true, action: 'stepNextFrame', description: 'Step forward 1 frame (character key)' }),
+      Object.freeze({ keys: Object.freeze(['<']), characterKey: true, singleOnly: true, action: 'stepPrevGrid', description: 'Jump backward 17 frames (character key)' }),
+      Object.freeze({ keys: Object.freeze(['>']), characterKey: true, singleOnly: true, action: 'stepNextGrid', description: 'Jump forward 17 frames (character key)' }),
+      Object.freeze({ keys: Object.freeze(['[']), altKeys: Object.freeze(['Alt', '←']), characterKey: true, action: 'prevCut', description: 'Jump to previous cut or bridge boundary' }),
+      Object.freeze({ keys: Object.freeze([']']), altKeys: Object.freeze(['Alt', '→']), characterKey: true, action: 'nextCut', description: 'Jump to next cut or bridge boundary' }),
+      Object.freeze({ keys: Object.freeze(['P']), modifierKeys: Object.freeze(['Alt', 'Shift', 'A']), characterKey: true, action: 'auditionSeam', description: 'Audition incoming seam loop (±1.5s)' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'T']), characterKey: true, action: 'jumpTimecode', description: 'Jump to timecode or frame' }),
     ]),
   }),
@@ -80,6 +96,8 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'M']), modifierKeys: Object.freeze(['Alt', 'Shift', 'P']), characterKey: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
+      Object.freeze({ keys: Object.freeze(['F']), characterKey: true, action: 'frameCapture', description: 'Open Match Frame & Capture popover' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'F']), modifierKeys: Object.freeze(['Alt', 'Shift', 'R']), characterKey: true, action: 'matchFrame', description: 'Match Frame (jump to underlying Clip, Bridge, or Patch source)' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'G']), characterKey: true, action: 'grabFrame', description: 'Grab current frame as PNG' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'C']), description: 'Copy attributes from selected clip' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'V']), description: 'Paste attributes onto selected clip(s)' }),
@@ -257,8 +275,11 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   // Default 'single' mode
   if (event.altKey) return false;
   if (spec.requireShiftInSingle) {
-    if (!event.shiftKey) return false;
+    if (!event.shiftKey) {
+      return Boolean(spec.allowUnshiftedExactKey && lower === spec.key);
+    }
     if (lower === spec.key) return true;
+    if (spec.altKeyChar && lower === spec.altKeyChar) return true;
     if (spec.code && event.code === spec.code && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
     return false;
   }
@@ -338,12 +359,12 @@ export function shortcutsButtonLabel(mode = 'single') {
 export function shortcutsDialogNote(mode = 'single') {
   const normalizedMode = normalizeShortcutMode(mode);
   if (normalizedMode === 'modifier') {
-    return 'Character shortcuts require Alt+Shift outside text inputs and modal dialogs. Press Alt+Shift+? or Esc to close.';
+    return 'Character shortcuts require Alt+Shift outside text inputs and modal dialogs. Open or close with Alt+Shift+?, Ctrl+/, or Esc.';
   }
   if (normalizedMode === 'off') {
-    return 'Single-character shortcuts are off. Space, Arrow keys, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active. Press Esc to close.';
+    return 'Single-character shortcuts are off. Space, Arrow keys, Home/End, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active. Press Ctrl+/ or Esc to close.';
   }
-  return 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.';
+  return 'Shortcuts are active outside text inputs and modal dialogs. Open or close anytime with ?, Ctrl+/, or Esc.';
 }
 
 export function shortcutModeAnnouncement(mode = 'single') {

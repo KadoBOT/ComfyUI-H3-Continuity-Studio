@@ -11,7 +11,7 @@ from pathlib import Path
 import av
 
 from .. import audio_tracks, nodes, store, timeline as rules
-from .assets import contained, file_hash
+from .assets import cached_file_hash, contained, file_hash
 from .contracts import APIError, digest
 from .planning import media_units, native_status
 
@@ -238,7 +238,11 @@ class Artifacts:
         record = self.records.get_blob_record("artifact", artifact_id)
         path = contained(self.records.root, self.records.root / record["blob"])
         try:
-            if file_hash(path) != record["sha256"]: raise OSError()
+            # Like Assets.path, relies on the stat-keyed immutable-blob cache
+            # (on Windows NTFS, st_ctime_ns is creation time, so same-size
+            # mtime-preserving in-place overwrites share a cache key);
+            # write-time verification in Artifacts.snapshot remains uncached.
+            if cached_file_hash(path) != record["sha256"]: raise OSError()
         except OSError:
             raise APIError("artifact_corrupt", "Immutable artifact bytes are unavailable or changed.", status=500) from None
         return path

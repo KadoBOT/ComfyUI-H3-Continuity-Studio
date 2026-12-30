@@ -152,9 +152,9 @@ def full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), 
 
 
 def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key="full_video", *, blend_seams=None,
-                       loop_trim=False, cut_transitions=(), delivery_key=None):
+                       loop_trim=False, mastering=None, cut_transitions=(), delivery_key=None):
     """The saved video recorded under `key` ("full_video", "draft_video", or "preview_video") while its sources
-    are the ones it was built from, else None."""
+    are the ones it was built from (and its `mastering` matches when requested), else None."""
     if blend_seams is None:
         blend_seams = (key == "full_video")
     record = manifest.get(key)
@@ -163,6 +163,10 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
                                                             blend_seams=blend_seams, loop_trim=loop_trim,
                                                             cut_transitions=cut_transitions, delivery_key=delivery_key)
             and os.path.isfile(os.path.join(folder, record["file"]))):
+        if mastering is not None:
+            from . import sequence_mastering
+            if not sequence_mastering.options_match(record.get("mastering"), mastering):
+                return None
         return record
     return None
 
@@ -170,6 +174,56 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
 def played_frames(entry):
     """The frames a saved segment adds to the movie; a segment that dropped generated frames records them."""
     return entry["played"] if "played" in entry else entry["frames"] - entry.get("context_frames", 0)
+
+
+def scene_cumulative_frames(manifest, base_entry):
+    """Total video frames of the contiguous same-scene chain ending at `base_entry`."""
+    if not base_entry or base_entry.get("has_latents") is False:
+        return 0
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    base_full_new = int(base_entry.get("frames") or 0) - base_ctx
+    if played_frames(base_entry) != base_full_new:
+        return 0
+    segments = (manifest or {}).get("segments") or []
+    by_index = {entry.get("index"): entry for entry in segments if entry.get("index") is not None}
+    by_created = {entry["created"]: entry for entry in segments if entry.get("created")}
+    chain = [base_entry]
+    seen = {id(base_entry)}
+    cur = base_entry
+    while int(cur.get("context_frames") or 0) > 0:
+        cur_idx = cur.get("index")
+        prev = by_index.get(cur_idx - 1) if isinstance(cur_idx, int) else None
+        carried_from = cur.get("carried_from")
+        if carried_from and (prev is None or (prev.get("created") and prev["created"] != carried_from)):
+            matched = by_created.get(carried_from)
+            if matched is not None:
+                prev = matched
+        if prev is None or id(prev) in seen or prev.get("has_latents") is False:
+            break
+        lineage_break = bool(
+            carried_from
+            and prev.get("created")
+            and carried_from != prev["created"]
+        )
+        res_break = (
+            cur.get("latent_width") is not None
+            and prev.get("latent_width") is not None
+            and (cur.get("latent_width"), cur.get("latent_height"))
+            != (prev.get("latent_width"), prev.get("latent_height"))
+        )
+        prev_ctx = int(prev.get("context_frames") or 0)
+        prev_full_new = int(prev.get("frames") or 0) - prev_ctx
+        trim_break = played_frames(prev) != prev_full_new
+        if lineage_break or res_break or trim_break:
+            break
+        chain.append(prev)
+        seen.add(id(prev))
+        cur = prev
+    chain.reverse()
+    total = int(chain[0].get("frames") or 0)
+    for entry in chain[1:]:
+        total += max(0, int(entry.get("frames") or 0) - int(entry.get("context_frames") or 0))
+    return total
 
 
 def sequence_seconds(manifest, bridges=()):

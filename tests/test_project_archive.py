@@ -993,8 +993,14 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
             "h3_continuity.timeline",
             "h3_continuity.project_store",
         ]
+        pkg = sys.modules.get("h3_continuity")
+        _MISSING = object()
+        saved_pkg_attrs = {}
         for name in stub_names:
             saved_modules[name] = sys.modules.get(name)
+            if pkg is not None and name.startswith("h3_continuity."):
+                attr = name.split(".", 1)[1]
+                saved_pkg_attrs[attr] = getattr(pkg, attr, _MISSING)
 
         def _restore_modules():
             for name, mod in saved_modules.items():
@@ -1002,6 +1008,18 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = mod
+            if pkg is not None:
+                for attr, val in saved_pkg_attrs.items():
+                    if val is _MISSING:
+                        if hasattr(pkg, attr):
+                            delattr(pkg, attr)
+                    else:
+                        setattr(pkg, attr, val)
+
+        def _install_submod(fq_name, mod):
+            sys.modules[fq_name] = mod
+            if pkg is not None and fq_name.startswith("h3_continuity."):
+                setattr(pkg, fq_name.split(".", 1)[1], mod)
 
         self.addCleanup(_restore_modules)
 
@@ -1013,6 +1031,8 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
         sys.modules["folder_paths"] = fp_mod
 
         sys.modules.pop("h3_continuity.studio_db", None)
+        if pkg is not None and hasattr(pkg, "studio_db"):
+            delattr(pkg, "studio_db")
         studio_db = importlib.import_module("h3_continuity.studio_db")
         db_path = self.root / "studio.sqlite3"
         orig_db_path = studio_db.db_path
@@ -1037,24 +1057,26 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
         nodes_mod.sequences_root = lambda: str(self.seq_root)
         nodes_mod.sequence_read_lock = _seq_read_lock
         nodes_mod.sequence_lock = _seq_lock
-        sys.modules["h3_continuity.nodes"] = nodes_mod
+        _install_submod("h3_continuity.nodes", nodes_mod)
 
         store_mod = types.ModuleType("h3_continuity.store")
         store_mod.sequence_dir = lambda root, name: os.path.join(root, name)
         store_mod.validate_name = lambda name: str(name).strip()
-        sys.modules["h3_continuity.store"] = store_mod
+        _install_submod("h3_continuity.store", store_mod)
 
         busy_state = {"busy": False}
         takes_mod = types.ModuleType("h3_continuity.takes")
         takes_mod.BUSY = "Sequence is currently busy rendering."
         takes_mod.busy = lambda folder: busy_state["busy"]
-        sys.modules["h3_continuity.takes"] = takes_mod
+        _install_submod("h3_continuity.takes", takes_mod)
 
         timeline_mod = types.ModuleType("h3_continuity.timeline")
         timeline_mod.EMPTY = {"version": 1, "boxes": []}
-        sys.modules["h3_continuity.timeline"] = timeline_mod
+        _install_submod("h3_continuity.timeline", timeline_mod)
 
         sys.modules.pop("h3_continuity.project_store", None)
+        if pkg is not None and hasattr(pkg, "project_store"):
+            delattr(pkg, "project_store")
         ps = importlib.import_module("h3_continuity.project_store")
         return ps, studio_db, busy_state, read_lock_events
 
@@ -1262,90 +1284,97 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
             exec(compile(mod_tree, str(routes_src), "exec"), ns)
             routes_mod = types.SimpleNamespace(**ns)
 
+        def _resp_json(resp):
+            if hasattr(resp, "data"):
+                return resp.data
+            return json.loads(resp.body.decode("utf-8"))
+
         async def _exercise():
-            # 1. Preflight returns filename and surfaces busy error as 400
-            routes_mod.project_store.check_export_archive = lambda pid: {
-                "ok": True,
-                "project_id": pid,
-                "sequence": "harbor_seq",
-            }
-            req_ok = _FakeRequest(match_info={"id": "p1"}, query={"preflight": "1"})
-            resp_ok = await routes_mod.project_export_archive(req_ok)
-            self.assertEqual(resp_ok.status, 200)
-            self.assertEqual(resp_ok.data["filename"], "harbor_seq.h3c-archive.zip")
+            with mock.patch.object(routes_mod.continuity, "sequences_root", return_value=str(self.seq_root)):
+                # 1. Preflight returns filename and surfaces busy error as 400
+                with mock.patch.object(
+                    routes_mod.project_store,
+                    "check_export_archive",
+                    side_effect=lambda pid: {"ok": True, "project_id": pid, "sequence": "harbor_seq"},
+                    create=True,
+                ):
+                    req_ok = _FakeRequest(match_info={"id": "p1"}, query={"preflight": "1"})
+                    resp_ok = await routes_mod.project_export_archive(req_ok)
+                    self.assertEqual(resp_ok.status, 200)
+                    self.assertEqual(_resp_json(resp_ok)["filename"], "harbor_seq.h3c-archive.zip")
 
-            def _busy_check(pid):
-                raise ValueError("Sequence is currently busy rendering.")
+                def _busy_check(pid):
+                    raise ValueError("Sequence is currently busy rendering.")
 
-            routes_mod.project_store.check_export_archive = _busy_check
-            resp_busy = await routes_mod.project_export_archive(req_ok)
-            self.assertEqual(resp_busy.status, 400)
-            self.assertIn("busy", resp_busy.data["error"])
+                with mock.patch.object(routes_mod.project_store, "check_export_archive", side_effect=_busy_check, create=True):
+                    resp_busy = await routes_mod.project_export_archive(req_ok)
+                    self.assertEqual(resp_busy.status, 400)
+                    self.assertIn("busy", _resp_json(resp_busy)["error"])
 
-            # 2. Folder field > 4096 bytes rejected with HTTP 400
-            req_big_folder = _FakeRequest(
-                content_type="multipart/form-data",
-                fields=[_FakeField("folder", [b"x" * 2048, b"y" * 2049])],
-            )
-            resp_big_folder = await routes_mod.project_import_archive(req_big_folder)
-            self.assertEqual(resp_big_folder.status, 400)
-            self.assertIn("Folder field", resp_big_folder.data["error"])
-
-            # 3. Upload exceeding ARCHIVE_MAX_BYTES rejected with HTTP 400 and temp file cleaned up
-            before_files = set(os.listdir(self.seq_root))
-            with mock.patch.object(project_archive, "ARCHIVE_MAX_BYTES", 1024):
-                req_big_upload = _FakeRequest(
+                # 2. Folder field > 4096 bytes rejected with HTTP 400
+                req_big_folder = _FakeRequest(
                     content_type="multipart/form-data",
-                    fields=[_FakeField("archive", [b"A" * 600, b"B" * 600])],
+                    fields=[_FakeField("folder", [b"x" * 2048, b"y" * 2049])],
                 )
-                resp_big_upload = await routes_mod.project_import_archive(req_big_upload)
-            self.assertEqual(resp_big_upload.status, 400)
-            self.assertIn("maximum upload size", resp_big_upload.data["error"])
-            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+                resp_big_folder = await routes_mod.project_import_archive(req_big_folder)
+                self.assertEqual(resp_big_folder.status, 400)
+                self.assertIn("Folder field", _resp_json(resp_big_folder)["error"])
 
-            # 4. Cancellation mid-export sets cancel_event, awaits worker, and cleans up temp file
-            started = threading.Event()
-            saw_cancel = threading.Event()
+                # 3. Upload exceeding ARCHIVE_MAX_BYTES rejected with HTTP 400 and temp file cleaned up
+                before_files = set(os.listdir(self.seq_root))
+                with mock.patch.object(project_archive, "ARCHIVE_MAX_BYTES", 1024):
+                    req_big_upload = _FakeRequest(
+                        content_type="multipart/form-data",
+                        fields=[_FakeField("archive", [b"A" * 600, b"B" * 600])],
+                    )
+                    resp_big_upload = await routes_mod.project_import_archive(req_big_upload)
+                self.assertEqual(resp_big_upload.status, 400)
+                self.assertIn("maximum upload size", _resp_json(resp_big_upload)["error"])
+                self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
-            def _slow_export(pid, tmp_path, *, include_archived_takes=False, cancel_event=None):
-                started.set()
-                with open(tmp_path, "wb") as f:
-                    f.write(b"partial")
-                    if cancel_event is not None and cancel_event.wait(timeout=3.0):
-                        saw_cancel.set()
-                        raise RuntimeError("cancelled")
-                return {"metadata": {"sequence": "slow"}}
+                # 4. Cancellation mid-export sets cancel_event, awaits worker, and cleans up temp file
+                started = threading.Event()
+                saw_cancel = threading.Event()
 
-            routes_mod.project_store.export_archive = _slow_export
-            req_export = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
-            task = asyncio.create_task(routes_mod.project_export_archive(req_export))
-            await asyncio.get_running_loop().run_in_executor(None, lambda: started.wait(timeout=2.0))
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-            self.assertTrue(saw_cancel.is_set(), "cancel_event must be signalled on client disconnect")
-            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+                def _slow_export(pid, tmp_path, *, include_archived_takes=False, cancel_event=None):
+                    started.set()
+                    with open(tmp_path, "wb") as f:
+                        f.write(b"partial")
+                        if cancel_event is not None and cancel_event.wait(timeout=3.0):
+                            saw_cancel.set()
+                            raise RuntimeError("cancelled")
+                    return {"metadata": {"sequence": "slow"}}
 
-            # 5. Cancellation during temp-file creation still cleans up the created temp file
-            tmp_started = threading.Event()
-            allow_tmp_return = threading.Event()
-            orig_create_tmp = routes_mod._create_export_archive_temp
+                with mock.patch.object(routes_mod.project_store, "export_archive", side_effect=_slow_export, create=True):
+                    req_export = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
+                    task = asyncio.create_task(routes_mod.project_export_archive(req_export))
+                    await asyncio.get_running_loop().run_in_executor(None, lambda: started.wait(timeout=2.0))
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertTrue(saw_cancel.is_set(), "cancel_event must be signalled on client disconnect")
+                    self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
-            def _slow_create_tmp(stage_dir):
-                path = orig_create_tmp(stage_dir)
-                tmp_started.set()
-                allow_tmp_return.wait(timeout=3.0)
-                return path
+                    # 5. Cancellation during temp-file creation still cleans up the created temp file
+                    tmp_started = threading.Event()
+                    allow_tmp_return = threading.Event()
+                    orig_create_tmp = routes_mod._create_export_archive_temp
 
-            with mock.patch.object(routes_mod, "_create_export_archive_temp", side_effect=_slow_create_tmp):
-                req_tmp_cancel = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
-                task2 = asyncio.create_task(routes_mod.project_export_archive(req_tmp_cancel))
-                await asyncio.get_running_loop().run_in_executor(None, lambda: tmp_started.wait(timeout=2.0))
-                task2.cancel()
-                allow_tmp_return.set()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task2
-            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+                    def _slow_create_tmp(stage_dir):
+                        path = orig_create_tmp(stage_dir)
+                        tmp_started.set()
+                        allow_tmp_return.wait(timeout=3.0)
+                        return path
+
+                    with mock.patch.object(routes_mod, "_create_export_archive_temp", side_effect=_slow_create_tmp):
+                        req_tmp_cancel = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
+                        task2 = asyncio.create_task(routes_mod.project_export_archive(req_tmp_cancel))
+                        await asyncio.get_running_loop().run_in_executor(None, lambda: tmp_started.wait(timeout=2.0))
+                        task2.cancel()
+                        allow_tmp_return.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task2
+                    self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
         asyncio.run(_exercise())
 
