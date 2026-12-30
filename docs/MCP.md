@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (77 tools)
+## Tool catalog (79 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -110,6 +110,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `GET /h3c/projects/{id}/export`
 - **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
 
+#### `h3_project_export_archive`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `project_id`, `destination` (workspace-contained `.h3c-archive.zip` path), `include_archived_takes` (default `false`)
+- **Routes**: `GET /h3c/projects/{id}/export-archive`
+- **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`, optionally including `takes/` when `include_archived_takes=true`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.
+
 #### `h3_export_dataset`
 - **Safety**: `DESTRUCTIVE`
 - **Parameters**: `project_id?` (single project), `project_ids?` (list of project IDs for multi-project corpus), `folder?` (Library folder name for multi-project corpus; supply exactly one of `project_id`, `project_ids`, or `folder`), `output_dir?` (relative or contained path under host `output/h3_datasets`), `min_rating` (`0`–`5`, default `0`), `required_tags?` (list of strings), `excluded_tags?` (list of strings), `active_only` (default `false`), `continuation_only` (default `false`), `include_lineage_parents` (default `true`; automatically pulls missing immediate `carried_from` parents as context-only `sample_role: "lineage_parent"` records without video/overlap sidecars), `include_kinds?` (list of `box` | `bridge` | `layer` | `patch`; default `["box", "layer"]`), `include_partial_patches` (default `false`), `include_video` (default `true`), `include_overlap` (default `true`), `link_mode` (`hardlink` | `copy`, default `hardlink`), `overwrite` (default `false`), `dry_run` (default `false`; preview counts, lineage pair counts, splits, and skip reasons without writing files), `test_fraction` (`0.0`–`0.5`, default `0.25`, used for corpus exports), `split_seed` (int, default `42`, used for corpus exports)
@@ -121,6 +127,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `archive_json`, `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
 - **Routes**: `POST /h3c/projects/import`
 - **Behavior**: Imports a lightweight `h3c-project-json` archive into a new independent native project (placed in `folder` when given, otherwise the archive's `folder` or `"General"`) and returns its new native target.
+
+#### `h3_project_import_archive`
+- **Safety**: `WRITE`
+- **Parameters**: `archive_path` (workspace-contained `.h3c-archive.zip` path), `timeline_node` (default `"1"`), `folder?` (optional non-empty Library folder name; defaults to archive `folder` or `"General"`)
+- **Routes**: `POST /h3c/projects/import-archive`
+- **Behavior**: Streams a `.h3c-archive.zip` upload via multipart form data, validates archive entries against path traversal and symlinks, restores sequence files and external assets with rewritten paths into a non-colliding sequence folder, saves the new independent native project (rolling back all files and SQLite rows on failure), and returns `{project, summary, target}`.
 
 #### `h3_project_manage`
 - **Safety**: `DESTRUCTIVE`
