@@ -773,6 +773,203 @@ class ProjectArchiveTest(unittest.TestCase):
         self.assertEqual(collide_manifest["segments"][0]["timeline"]["layout"], expected_new_layout)
         self.assertEqual(collide_manifest["takes"][0]["timeline"]["layout"], expected_new_layout)
 
+    def test_default_layout_keys_and_layer_remapping_against_real_timeline(self):
+        """Exercise _default_layout_keys_fn() and _remap_manifest_layouts() against real h3_continuity.timeline & layers."""
+        submodules = (
+            ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
+            ("h3_continuity.timing", "h3_continuity/timing.py"),
+            ("h3_continuity.tracks", "h3_continuity/tracks.py"),
+            ("h3_continuity.audio_windows", "h3_continuity/audio_windows.py"),
+            ("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py"),
+            ("h3_continuity.delivery", "h3_continuity/delivery.py"),
+            ("h3_continuity.timed_text", "h3_continuity/timed_text.py"),
+            ("h3_continuity.layers", "h3_continuity/layers.py"),
+            ("h3_continuity.patches", "h3_continuity/patches.py"),
+            ("h3_continuity.prompt_spec", "h3_continuity/prompt_spec.py"),
+            ("h3_continuity.scene_maps", "h3_continuity/scene_maps.py"),
+            ("h3_continuity.still_scene", "h3_continuity/still_scene.py"),
+            ("h3_continuity.dialogue", "h3_continuity/dialogue.py"),
+            ("h3_continuity.timeline", "h3_continuity/timeline.py"),
+        )
+        touched = [
+            "h3_continuity.store",
+            "h3_continuity.reference_assets",
+            *(name for name, _ in submodules),
+        ]
+        saved_modules = {k: sys.modules.get(k) for k in touched}
+        pkg = sys.modules["h3_continuity"]
+        missing = object()
+        saved_pkg_attrs = {
+            name.split(".", 1)[1]: getattr(pkg, name.split(".", 1)[1], missing)
+            for name in touched
+            if name.startswith("h3_continuity.")
+        }
+        try:
+            stub_store = types.ModuleType("h3_continuity.store")
+            stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+            stub_store.validate_name = lambda name: name
+            sys.modules["h3_continuity.store"] = stub_store
+            pkg.store = stub_store
+
+            stub_ref = types.ModuleType("h3_continuity.reference_assets")
+            stub_ref.validate = lambda value: value
+            stub_ref.native_prompt = lambda *a, **kw: ""
+            sys.modules["h3_continuity.reference_assets"] = stub_ref
+            pkg.reference_assets = stub_ref
+
+            repo_root = Path(__file__).resolve().parent.parent
+            for mod_name, rel_path in submodules:
+                spec = importlib.util.spec_from_file_location(mod_name, repo_root / rel_path)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = mod
+                spec.loader.exec_module(mod)
+                setattr(pkg, mod_name.split(".", 1)[1], mod)
+
+            real_timeline = sys.modules["h3_continuity.timeline"]
+            real_layers = sys.modules["h3_continuity.layers"]
+
+            def _make_tl(audio_subfolder: str) -> dict:
+                return {
+                    "version": 1,
+                    "requires": ["video-layers-1"],
+                    "prompt": "shared prompt",
+                    "boxes": [
+                        {
+                            "id": "b1",
+                            "frames": 124,
+                            "prompt": "shot 1",
+                            "seed": 11,
+                            "layers": [
+                                {
+                                    "id": "lyr1",
+                                    "prompt": "alt angle",
+                                    "seed": 22,
+                                }
+                            ],
+                            "switch": {"fade": 0, "cuts": [{"at": 40, "to": "lyr1"}]},
+                        },
+                        {
+                            "id": "b2",
+                            "frames": 124,
+                            "prompt": "shot 2",
+                            "seed": 33,
+                            "cut": True,
+                        },
+                    ],
+                    "audio_clips": [
+                        {
+                            "slot": "audio1",
+                            "file": {"type": "input", "subfolder": audio_subfolder, "filename": "score.wav"},
+                            "start": 0,
+                            "source_start": 0,
+                            "duration": 5.0,
+                        }
+                    ],
+                }
+
+            old_tl = _make_tl("audio")
+            new_tl = _make_tl("h3c_imports/seq_import_1/audio")
+
+            # 1. _default_layout_keys_fn() must accept a dict and match real timeline.layout_keys()
+            default_fn = project_archive._default_layout_keys_fn()
+            self.assertIsNotNone(default_fn)
+            parsed_old = real_timeline.parse(json.dumps(old_tl))
+            parsed_new = real_timeline.parse(json.dumps(new_tl))
+            self.assertEqual(default_fn(old_tl, 0, 39), tuple(real_timeline.layout_keys(parsed_old, 0, 39)))
+            self.assertEqual(default_fn(new_tl, 0, 39), tuple(real_timeline.layout_keys(parsed_new, 0, 39)))
+            self.assertNotEqual(default_fn(old_tl, 0, 39)[0], default_fn(new_tl, 0, 39)[0])
+
+            # 2. _remap_manifest_layouts() with compute_layout_keys=None parses old_tl/new_tl once each
+            #    and remaps segments, box takes, active layers, and archived layer takes (with distinct seed).
+            old_box_0_key = real_timeline.layout_key(parsed_old, 0, 39)
+            new_box_0_key = real_timeline.layout_key(parsed_new, 0, 39)
+            old_lyr = parsed_old.layers["b1"][0]
+            new_lyr = parsed_new.layers["b1"][0]
+            old_lyr_key = real_layers.layer_key(parsed_old, 0, old_lyr, 39)
+            new_lyr_key = real_layers.layer_key(parsed_new, 0, new_lyr, 39)
+            old_lyr_take_key = real_layers.layer_key(parsed_old, 0, {**old_lyr, "seed": 999}, 39)
+            new_lyr_take_key = real_layers.layer_key(parsed_new, 0, {**new_lyr, "seed": 999}, 39)
+            self.assertNotEqual(old_lyr_key, new_lyr_key)
+            self.assertNotEqual(old_lyr_take_key, new_lyr_take_key)
+
+            seq_manifest = {
+                "name": "seq_import_1",
+                "segments": [
+                    {
+                        "segment": 1,
+                        "timeline": {
+                            "box": "b1",
+                            "layout": old_box_0_key,
+                            "settings": {"context_frames": 39},
+                            "memories": [{"box": "b1", "layout": old_box_0_key}],
+                        },
+                    }
+                ],
+                "layers": [
+                    {
+                        "layer": "lyr1",
+                        "timeline": {
+                            "layer": "lyr1",
+                            "box": "b1",
+                            "layout": old_lyr_key,
+                            "seed": 22,
+                            "settings": {"context_frames": 39},
+                        },
+                    }
+                ],
+                "takes": [
+                    {
+                        "segment": 1,
+                        "timeline": {
+                            "box": "b1",
+                            "layout": old_box_0_key,
+                            "settings": {"context_frames": 39},
+                        },
+                    },
+                    {
+                        "layer": "lyr1",
+                        "timeline": {
+                            "layer": "lyr1",
+                            "box": "b1",
+                            "layout": old_lyr_take_key,
+                            "seed": 999,
+                            "settings": {"context_frames": 39},
+                        },
+                    },
+                ],
+            }
+
+            orig_parse = real_timeline.parse
+            parse_calls = 0
+
+            def _counting_parse(text):
+                nonlocal parse_calls
+                parse_calls += 1
+                return orig_parse(text)
+
+            with mock.patch.object(real_timeline, "parse", side_effect=_counting_parse):
+                changed = project_archive._remap_manifest_layouts(seq_manifest, old_tl, new_tl)
+
+            self.assertTrue(changed)
+            self.assertEqual(parse_calls, 2, "old_tl and new_tl should each be parsed once outside the loop")
+            self.assertEqual(seq_manifest["segments"][0]["timeline"]["layout"], new_box_0_key)
+            self.assertEqual(seq_manifest["segments"][0]["timeline"]["memories"][0]["layout"], new_box_0_key)
+            self.assertEqual(seq_manifest["takes"][0]["timeline"]["layout"], new_box_0_key)
+            self.assertEqual(seq_manifest["layers"][0]["timeline"]["layout"], new_lyr_key)
+            self.assertEqual(seq_manifest["takes"][1]["timeline"]["layout"], new_lyr_take_key)
+        finally:
+            for k, prev in saved_modules.items():
+                if prev is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = prev
+            for attr, prev in saved_pkg_attrs.items():
+                if prev is missing:
+                    if hasattr(pkg, attr):
+                        delattr(pkg, attr)
+                else:
+                    setattr(pkg, attr, prev)
+
 
 class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
     """Offline tests for project_store (takes.busy, LOCK release, project_take_refs rollback) and HTTP routes."""
@@ -1127,6 +1324,27 @@ class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await task
             self.assertTrue(saw_cancel.is_set(), "cancel_event must be signalled on client disconnect")
+            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+            # 5. Cancellation during temp-file creation still cleans up the created temp file
+            tmp_started = threading.Event()
+            allow_tmp_return = threading.Event()
+            orig_create_tmp = routes_mod._create_export_archive_temp
+
+            def _slow_create_tmp(stage_dir):
+                path = orig_create_tmp(stage_dir)
+                tmp_started.set()
+                allow_tmp_return.wait(timeout=3.0)
+                return path
+
+            with mock.patch.object(routes_mod, "_create_export_archive_temp", side_effect=_slow_create_tmp):
+                req_tmp_cancel = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
+                task2 = asyncio.create_task(routes_mod.project_export_archive(req_tmp_cancel))
+                await asyncio.get_running_loop().run_in_executor(None, lambda: tmp_started.wait(timeout=2.0))
+                task2.cancel()
+                allow_tmp_return.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task2
             self.assertEqual(set(os.listdir(self.seq_root)), before_files)
 
         asyncio.run(_exercise())

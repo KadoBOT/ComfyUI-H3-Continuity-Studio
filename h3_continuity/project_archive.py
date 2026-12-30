@@ -685,7 +685,7 @@ def _default_layout_keys_fn() -> Callable[[dict[str, Any], int, int], tuple[str,
         return None
 
     def _keys(tl_dict: dict[str, Any], index: int, context: int) -> tuple[str, ...]:
-        parsed = timeline_mod.parse(tl_dict)
+        parsed = timeline_mod.parse(json.dumps(tl_dict))
         if index < 0 or index >= len(parsed.boxes):
             return ()
         return tuple(timeline_mod.layout_keys(parsed, index, context))
@@ -701,9 +701,6 @@ def _remap_manifest_layouts(
     compute_layout_keys: Callable[[dict[str, Any], int, int], tuple[str, ...]] | None = None,
 ) -> bool:
     """Update rendered entry layout hashes in `manifest.json` when remapped asset paths change `layout_key()`."""
-    fn = compute_layout_keys if compute_layout_keys is not None else _default_layout_keys_fn()
-    if fn is None:
-        return False
     old_boxes = old_tl.get("boxes") if isinstance(old_tl.get("boxes"), list) else []
     new_boxes = new_tl.get("boxes") if isinstance(new_tl.get("boxes"), list) else []
     box_count = min(len(old_boxes), len(new_boxes))
@@ -712,13 +709,20 @@ def _remap_manifest_layouts(
 
     contexts: set[int] = {0, 39}
     entries: list[dict[str, Any]] = []
-    for list_key in ("segments", "takes"):
+    layer_seeds_by_id: dict[str, set[int]] = {}
+    for list_key in ("segments", "takes", "layers"):
         raw = seq_manifest.get(list_key)
         if isinstance(raw, list):
             for entry in raw:
                 if isinstance(entry, dict):
                     entries.append(entry)
-                    for container in (entry, entry.get("timeline")):
+                    tl_rec = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else None
+                    layer_id = entry.get("layer") or (tl_rec.get("layer") if tl_rec else None)
+                    if isinstance(layer_id, str) and layer_id:
+                        for seed_src in (tl_rec, entry):
+                            if isinstance(seed_src, dict) and isinstance(seed_src.get("seed"), int):
+                                layer_seeds_by_id.setdefault(layer_id, set()).add(seed_src["seed"])
+                    for container in (entry, tl_rec):
                         if isinstance(container, dict):
                             settings = container.get("settings")
                             if isinstance(settings, dict) and isinstance(settings.get("context_frames"), int):
@@ -730,19 +734,87 @@ def _remap_manifest_layouts(
         return False
 
     layout_remap: dict[str, str] = {}
-    for idx in range(box_count):
-        for ctx in sorted(contexts):
-            try:
-                old_keys = fn(old_tl, idx, ctx)
-                new_keys = fn(new_tl, idx, ctx)
-            except Exception:
-                continue
-            if not old_keys or not new_keys:
-                continue
-            new_canonical = new_keys[0]
-            for ok in old_keys:
-                if isinstance(ok, str) and ok and ok != new_canonical:
-                    layout_remap[ok] = new_canonical
+    sorted_contexts = sorted(contexts)
+
+    def _record_keys(old_keys: tuple[str, ...], new_keys: tuple[str, ...]) -> None:
+        if not old_keys or not new_keys:
+            return
+        new_canonical = new_keys[0]
+        if not isinstance(new_canonical, str) or not new_canonical:
+            return
+        for ok in old_keys:
+            if isinstance(ok, str) and ok and ok != new_canonical:
+                layout_remap[ok] = new_canonical
+
+    if compute_layout_keys is not None:
+        for idx in range(box_count):
+            for ctx in sorted_contexts:
+                try:
+                    old_keys = compute_layout_keys(old_tl, idx, ctx)
+                    new_keys = compute_layout_keys(new_tl, idx, ctx)
+                except Exception:
+                    continue
+                _record_keys(old_keys, new_keys)
+    else:
+        try:
+            from . import layers as layers_mod
+            from . import timeline as timeline_mod
+        except Exception:
+            return False
+        try:
+            parsed_old = timeline_mod.parse(json.dumps(old_tl))
+            parsed_new = timeline_mod.parse(json.dumps(new_tl))
+        except Exception:
+            return False
+        parsed_box_count = min(len(parsed_old.boxes), len(parsed_new.boxes))
+        old_layers_map = getattr(parsed_old, "layers", None) or {}
+        new_layers_map = getattr(parsed_new, "layers", None) or {}
+        for idx in range(parsed_box_count):
+            for ctx in sorted_contexts:
+                try:
+                    old_keys = tuple(timeline_mod.layout_keys(parsed_old, idx, ctx))
+                    new_keys = tuple(timeline_mod.layout_keys(parsed_new, idx, ctx))
+                except Exception:
+                    continue
+                _record_keys(old_keys, new_keys)
+
+            old_box_layers = old_layers_map.get(parsed_old.boxes[idx].id) or ()
+            new_box_layers_by_id = {
+                lyr["id"]: lyr
+                for lyr in (new_layers_map.get(parsed_new.boxes[idx].id) or ())
+                if isinstance(lyr, dict) and lyr.get("id")
+            }
+            for old_lyr in old_box_layers:
+                if not isinstance(old_lyr, dict):
+                    continue
+                lid = old_lyr.get("id")
+                new_lyr = new_box_layers_by_id.get(lid) if isinstance(lid, str) else None
+                if new_lyr is None:
+                    continue
+                seeds: set[Any] = {old_lyr.get("seed")}
+                if isinstance(lid, str) and lid in layer_seeds_by_id:
+                    seeds.update(layer_seeds_by_id[lid])
+                for seed in seeds:
+                    seeded_old = old_lyr if seed == old_lyr.get("seed") else {**old_lyr, "seed": seed}
+                    seeded_new = new_lyr if seed == new_lyr.get("seed") else {**new_lyr, "seed": seed}
+                    try:
+                        old_view = layers_mod.view(parsed_old, idx, seeded_old)
+                        new_view = layers_mod.view(parsed_new, idx, seeded_new)
+                    except Exception:
+                        continue
+                    for ctx in sorted_contexts:
+                        try:
+                            old_lkeys = tuple(
+                                timeline_mod._digest({"layer": k})
+                                for k in timeline_mod.layout_keys(old_view, idx, ctx)
+                            )
+                            new_lkeys = tuple(
+                                timeline_mod._digest({"layer": k})
+                                for k in timeline_mod.layout_keys(new_view, idx, ctx)
+                            )
+                        except Exception:
+                            continue
+                        _record_keys(old_lkeys, new_lkeys)
 
     if not layout_remap:
         return False

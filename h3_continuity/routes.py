@@ -2010,7 +2010,9 @@ async def project_export_archive(request):
     tmp_path = None
     prepared = False
     resp = None
+    pending_tmp = None
     pending_export = None
+    pending_open = None
     cancel_event = threading.Event()
     try:
         pid = request.match_info["id"]
@@ -2026,7 +2028,18 @@ async def project_export_archive(request):
             "yes",
         )
         stage_dir = continuity.sequences_root()
-        tmp_path = await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _create_export_archive_temp, stage_dir))
+        pending_tmp = _run(_SEQUENCE_EXECUTOR, _create_export_archive_temp, stage_dir)
+        try:
+            tmp_path = await asyncio.shield(pending_tmp)
+            pending_tmp = None
+        except asyncio.CancelledError:
+            def _cleanup_orphaned_tmp(fut):
+                if not fut.cancelled() and fut.exception() is None:
+                    orphan = fut.result()
+                    if orphan:
+                        _SEQUENCE_EXECUTOR.submit(_cleanup_import_upload_temp, orphan)
+            pending_tmp.add_done_callback(_cleanup_orphaned_tmp)
+            raise
         pending_export = _run(
             _SEQUENCE_EXECUTOR,
             project_store.export_archive,
@@ -2051,7 +2064,22 @@ async def project_export_archive(request):
         )
         await resp.prepare(request)
         prepared = True
-        handle = await asyncio.shield(_run(_SEQUENCE_EXECUTOR, open, tmp_path, "rb"))
+        pending_open = _run(_SEQUENCE_EXECUTOR, open, tmp_path, "rb")
+        try:
+            handle = await asyncio.shield(pending_open)
+            pending_open = None
+        except asyncio.CancelledError:
+            def _close_orphaned_export_handle(fut, path=tmp_path):
+                if not fut.cancelled() and fut.exception() is None:
+                    h = fut.result()
+                    def _close_and_unlink():
+                        try:
+                            h.close()
+                        finally:
+                            _cleanup_import_upload_temp(path)
+                    _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+            pending_open.add_done_callback(_close_orphaned_export_handle)
+            raise
         pending_read = None
         try:
             while True:
@@ -2086,6 +2114,23 @@ async def project_export_archive(request):
             raise
         return web.json_response({"error": str(error)}, status=400)
     finally:
+        if pending_tmp is not None:
+            try:
+                created_path = await asyncio.shield(pending_tmp)
+                if not tmp_path and created_path:
+                    tmp_path = created_path
+            except BaseException:
+                pass
+        if pending_open is not None:
+            try:
+                orphan_handle = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_handle = None
+            if orphan_handle is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_handle.close))
+                except BaseException:
+                    pass
         if pending_export is not None and not pending_export.done():
             cancel_event.set()
             try:
@@ -2186,6 +2231,7 @@ async def project_import(request):
 async def project_import_archive(request):
     """Stream a multipart `.h3c-archive.zip` upload to disk and restore it into a new independent project."""
     tmp_path = None
+    pending_open = None
     pending_import = None
     cancel_event = threading.Event()
     try:
@@ -2229,7 +2275,22 @@ async def project_import_archive(request):
                     raise ValueError("Multiple archive fields in project archive import request.")
                 saw_archive = True
                 stage_dir = continuity.sequences_root()
-                out_f, tmp_path = await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir))
+                pending_open = _run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir)
+                try:
+                    out_f, tmp_path = await asyncio.shield(pending_open)
+                    pending_open = None
+                except asyncio.CancelledError:
+                    def _cleanup_orphaned_import_open(fut):
+                        if not fut.cancelled() and fut.exception() is None:
+                            orphan_f, orphan_path = fut.result()
+                            def _close_and_unlink():
+                                try:
+                                    orphan_f.close()
+                                finally:
+                                    _cleanup_import_upload_temp(orphan_path)
+                            _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+                    pending_open.add_done_callback(_cleanup_orphaned_import_open)
+                    raise
                 pending_write = None
                 try:
                     while True:
@@ -2284,6 +2345,18 @@ async def project_import_archive(request):
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
     finally:
+        if pending_open is not None:
+            try:
+                orphan_f, orphan_path = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_f, orphan_path = None, None
+            if orphan_f is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_f.close))
+                except BaseException:
+                    pass
+            if not tmp_path and orphan_path:
+                tmp_path = orphan_path
         if pending_import is not None and not pending_import.done():
             cancel_event.set()
             try:
