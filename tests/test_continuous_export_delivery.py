@@ -32,8 +32,14 @@ def _deps_available() -> bool:
     return True
 
 
-def _install_comfy_stubs() -> None:
+def _install_comfy_stubs() -> list[str]:
     """Install minimal ComfyUI module stubs if running outside a full ComfyUI checkout."""
+    installed: list[str] = []
+
+    def _register(mod_name: str, mod: types.ModuleType) -> None:
+        sys.modules[mod_name] = mod
+        installed.append(mod_name)
+
     if "folder_paths" not in sys.modules:
         fp = types.ModuleType("folder_paths")
         _out = tempfile.mkdtemp(prefix="h3c_test_out_")
@@ -41,7 +47,7 @@ def _install_comfy_stubs() -> None:
         fp.get_input_directory = lambda: _out
         fp.get_temp_directory = lambda: _out
         fp.get_folder_paths = lambda name: [_out]
-        sys.modules["folder_paths"] = fp
+        _register("folder_paths", fp)
 
     if "comfy" not in sys.modules:
         comfy = types.ModuleType("comfy")
@@ -66,15 +72,15 @@ def _install_comfy_stubs() -> None:
 
         nt.NestedTensor = _NestedTensor
         comfy.nested_tensor = nt
-        sys.modules["comfy"] = comfy
-        sys.modules["comfy.model_management"] = mm
-        sys.modules["comfy.utils"] = utils
-        sys.modules["comfy.nested_tensor"] = nt
+        _register("comfy", comfy)
+        _register("comfy.model_management", mm)
+        _register("comfy.utils", utils)
+        _register("comfy.nested_tensor", nt)
 
     if "server" not in sys.modules:
         srv = types.ModuleType("server")
         srv.PromptServer = types.SimpleNamespace(instance=None)
-        sys.modules["server"] = srv
+        _register("server", srv)
 
     if "comfy_extras" not in sys.modules:
         ce_ext = types.ModuleType("comfy_extras")
@@ -82,8 +88,8 @@ def _install_comfy_stubs() -> None:
         na = types.ModuleType("comfy_extras.nodes_audio")
         na.load = lambda path: (None, 32000)
         ce_ext.nodes_audio = na
-        sys.modules["comfy_extras"] = ce_ext
-        sys.modules["comfy_extras.nodes_audio"] = na
+        _register("comfy_extras", ce_ext)
+        _register("comfy_extras.nodes_audio", na)
 
     if "comfy_api" not in sys.modules:
         comfy_api = types.ModuleType("comfy_api")
@@ -138,12 +144,12 @@ def _install_comfy_stubs() -> None:
         latest.ui = ui_mod
         latest._input_impl = input_impl
         comfy_api.latest = latest
-        sys.modules["comfy_api"] = comfy_api
-        sys.modules["comfy_api.latest"] = latest
-        sys.modules["comfy_api.latest.io"] = io_mod
-        sys.modules["comfy_api.latest.ui"] = ui_mod
-        sys.modules["comfy_api.latest._input_impl"] = input_impl
-        sys.modules["comfy_api.latest._input_impl.video_types"] = vtypes
+        _register("comfy_api", comfy_api)
+        _register("comfy_api.latest", latest)
+        _register("comfy_api.latest.io", io_mod)
+        _register("comfy_api.latest.ui", ui_mod)
+        _register("comfy_api.latest._input_impl", input_impl)
+        _register("comfy_api.latest._input_impl.video_types", vtypes)
 
     if "comfy_execution" not in sys.modules:
         ce = types.ModuleType("comfy_execution")
@@ -156,8 +162,10 @@ def _install_comfy_stubs() -> None:
         gu.ExecutionBlocker = _ExecutionBlocker
         gu.is_link = lambda v: isinstance(v, list) and len(v) == 2
         ce.graph_utils = gu
-        sys.modules["comfy_execution"] = ce
-        sys.modules["comfy_execution.graph_utils"] = gu
+        _register("comfy_execution", ce)
+        _register("comfy_execution.graph_utils", gu)
+
+    return installed
 
 
 def _file_sha256(path: str) -> str:
@@ -172,7 +180,7 @@ def _file_sha256(path: str) -> str:
 class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        _install_comfy_stubs()
+        cls._installed_stubs = _install_comfy_stubs()
         cls.av = importlib.import_module("av")
         cls.np = importlib.import_module("numpy")
         cls.torch = importlib.import_module("torch")
@@ -183,6 +191,11 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
         cls.store = importlib.import_module("h3_continuity.store")
         cls.subtitles = importlib.import_module("h3_continuity.subtitles")
         cls.timing = importlib.import_module("h3_continuity.timing")
+
+    @classmethod
+    def tearDownClass(cls):
+        for mod_name in reversed(getattr(cls, "_installed_stubs", ())):
+            sys.modules.pop(mod_name, None)
 
     def _make_mock_video_vae(self, width: int = 128, height: int = 64):
         torch = self.torch
