@@ -69,7 +69,7 @@ class NleExportTools(ToolGroup):
         include_media: bool = False,
         output_path: str | None = None,
     ) -> dict[str, Any]:
-        """Export a native or managed timeline into FCPXML 1.10 (`fcpxml`), OpenTimelineIO `Timeline.1` (`otio`), CMX 3600 EDL (`edl`), or a portable NLE bundle (`zip`), optionally saving into an allowed local `output_path`."""
+        """Export a native or managed timeline into FCPXML 1.11 (`fcpxml`), OpenTimelineIO `Timeline.1` (`otio`), CMX 3600 EDL (`edl`), or a portable NLE bundle (`zip`), optionally saving into an allowed local `output_path`."""
         _validate_target_revision(target, expected_revision)
 
         dest: Path | None = None

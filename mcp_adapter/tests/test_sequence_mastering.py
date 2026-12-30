@@ -103,7 +103,7 @@ class McpSequenceMasteringTest(unittest.TestCase):
     def test_mcp_server_schema_exposes_typed_enums_on_existing_build_tool(self) -> None:
         server = create_server(self.client)
         tools = anyio.run(server.list_tools)
-        self.assertEqual(len(tools), 81)
+        self.assertEqual(len(tools), 82)
         build_tool = next(t for t in tools if t.name == "h3_timeline_build_video")
         schema = getattr(build_tool, "input_schema", None) or getattr(build_tool, "inputSchema")
         props = schema["properties"]
@@ -124,6 +124,35 @@ class McpSequenceMasteringTest(unittest.TestCase):
         )
         self.assertEqual(props["declick_seams"]["default"], False)
         self.assertEqual(props["balance_clips"]["default"], False)
+
+    def test_managed_build_video_forwards_mastering_flags(self) -> None:
+        managed_target = Target(kind="managed", id="proj-master-1")
+        captured: list[dict] = []
+
+        def _on_managed_export(req):
+            payload = json.loads(req["body"].decode("utf-8"))
+            captured.append(payload)
+            return (200, {"api_version": 1, "kind": "video", "mastering": {"color_match": payload.get("color_match")}})
+
+        self.host.routes[("POST", "/h3c/api/v1/projects/proj-master-1/export")] = _on_managed_export
+        res = self.tools.h3_timeline_build_video(
+            managed_target,
+            {"project": 5},
+            quality="master",
+            color_match="scene_lock",
+            loudness_preset="streaming_-14lufs",
+            declick_seams=True,
+            balance_clips=True,
+        )
+        self.assertEqual(res["mastering"]["color_match"], "scene_lock")
+        self.assertEqual(len(captured), 1)
+        body = captured[0]
+        self.assertEqual(body["kind"], "video")
+        self.assertEqual(body["expected_revision"], 5)
+        self.assertEqual(body["color_match"], "scene_lock")
+        self.assertEqual(body["loudness_preset"], "streaming_-14lufs")
+        self.assertIs(body["declick_seams"], True)
+        self.assertIs(body["balance_clips"], True)
 
 
 if __name__ == "__main__":

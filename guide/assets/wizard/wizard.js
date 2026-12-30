@@ -1,6 +1,6 @@
 const TABS = [
   { id: 'guided', label: 'Guided Path' },
-  { id: 'nodes', label: '28 Custom Nodes' },
+  { id: 'nodes', label: 'Custom Nodes' },
   { id: 'matrix', label: 'Views, Joins & Memory' },
   { id: 'mcp', label: 'MCP & Automation' },
 ];
@@ -472,7 +472,7 @@ function renderWizard(root, catalog) {
         el('p', { class: 'h3w-choice-desc', style: 'margin:0 0 0.45rem' }, [
           `${iface.summary} Load `,
           el('code', { class: 'h3w-mono', text: catalog.reference_workflow.path }),
-          ' in ComfyUI for the full 28-node reference layout (including TinyVAE preview and FaceRefiner).',
+          ` in ComfyUI for the full ${catalog.nodes.length}-node reference layout (including TinyVAE preview and FaceRefiner).`,
         ]),
         el('div', { class: 'h3w-pills' }, [
           el('a', { class: 'h3w-btn', href: iface.guide_url, text: `Open ${iface.title} guide` }),
@@ -565,7 +565,7 @@ function renderWizard(root, catalog) {
             type: 'search',
             class: 'h3w-input',
             value: state.nq,
-            placeholder: 'Search all 28 H3C_* nodes, inputs, or outputs...',
+            placeholder: `Search all ${catalog.nodes.length} H3C_* nodes, inputs, or outputs...`,
             'aria-label': 'Search custom nodes',
             onInput: (e) => {
               state.nq = e.target.value;
@@ -951,7 +951,7 @@ function renderWizard(root, catalog) {
       el('p', { class: 'h3w-choice-desc', style: 'margin:0.55rem 0 0', text: clientObj.notes }),
     ]);
 
-    // 67 tools catalog
+    // MCP tools catalog
     const tq = state.tq.trim().toLowerCase();
     const filteredTools = catalog.tools.filter((t) => {
       if (state.cat !== 'all' && t.category !== state.cat) return false;
@@ -1144,7 +1144,7 @@ function renderWizard(root, catalog) {
             update({ preserveFocusSelector: `#h3w-tab-${TABS[nextIdx].id}` });
           }
         },
-        text: t.label,
+        text: t.id === 'nodes' ? `${catalog.nodes.length} ${t.label}` : t.label,
       })
     );
 

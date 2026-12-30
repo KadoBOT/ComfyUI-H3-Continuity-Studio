@@ -3714,6 +3714,7 @@ class TimelineTools(ToolGroup):
             'POST /h3c/patches/mask-from-boxes',
             'GET /h3c/api/v1/projects/{project_id}',
             'PUT /h3c/api/v1/projects/{project_id}',
+            'POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend',
         ),
     )
     def h3_timeline_edit(
@@ -4138,9 +4139,10 @@ class TimelineTools(ToolGroup):
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
-        format: Literal['fcpxml', 'edl'] = 'fcpxml',
+        format: Literal['fcpxml', 'edl', 'otio', 'zip'] = 'fcpxml',
         output_fps: float | None = None,
         include_stems: bool = False,
+        include_media: bool = False,
         start_tc_frames: int = 0,
         media_path_mode: Literal['absolute', 'relative'] = 'absolute',
         in_frame: StrictInt | None = None,
@@ -4153,13 +4155,15 @@ class TimelineTools(ToolGroup):
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with optional In/Out range slicing and bundled stems without re-encoding video."""
+        """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems without re-encoding video."""
         extra: dict[str, Any] = {
             'format': format,
             'media_path_mode': media_path_mode,
         }
         if output_fps is not None:
             extra['output_fps'] = output_fps
+        if include_media:
+            extra['include_media'] = True
         if include_stems:
             extra['include_stems'] = True
             if stem_format is not None:
@@ -4190,6 +4194,77 @@ class TimelineTools(ToolGroup):
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/export/interchange', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_continuity_identity_matrix',
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/identity-matrix',),
+    )
+    def h3_continuity_identity_matrix(
+        self,
+        project_id: str | None = None,
+        target: Target | None = None,
+        expected_revision: dict[str, StrictInt] | None = None,
+        name: str | None = None,
+        timeline: dict[str, Any] | str | None = None,
+        settings: dict[str, Any] | None = None,
+        context_frames: Annotated[int | None, Field(ge=5)] = None,
+        cusum_allowance: Annotated[float, Field(ge=0.0)] = 0.075,
+        cusum_threshold: Annotated[float, Field(gt=0.0)] = 0.18,
+        include_recommendations: bool = True,
+        apply_anchors: bool = False,
+        only_drifted: bool = True,
+    ) -> dict[str, Any]:
+        """Compute cross-clip cast & location identity consistency matrix, CUSUM drift change-point onset, and optimal selected/framepack memory anchor recommendations (optionally returning an in-memory patched_timeline when apply_anchors=True without mutating saved project state)."""
+        body: dict[str, Any] = {
+            'cusum_allowance': cusum_allowance,
+            'cusum_threshold': cusum_threshold,
+            'include_recommendations': include_recommendations,
+            'apply_anchors': apply_anchors,
+            'only_drifted': only_drifted,
+        }
+        if context_frames is not None:
+            body['context_frames'] = context_frames
+        if target is not None:
+            if target.kind != 'native':
+                raise StudioError(
+                    'h3_continuity_identity_matrix requires a native target, project_id, or explicit timeline.',
+                    code='unsupported_target_operation',
+                )
+            if expected_revision is not None:
+                context = self.ctx.context(target, expected_revision, 'saved')
+                body['timeline'] = timeline if timeline is not None else context['timeline']
+                body['name'] = name if name is not None else context['name']
+                body['settings'] = settings if settings is not None else (context.get('settings') or {})
+            else:
+                body['project_id'] = target.project_id
+                if name is not None:
+                    body['name'] = name
+                if timeline is not None:
+                    body['timeline'] = timeline
+                if settings is not None:
+                    body['settings'] = settings
+        else:
+            if project_id is not None:
+                if not project_id.strip():
+                    raise StudioError('project_id must be non-empty when specified.', code='invalid_arguments')
+                body['project_id'] = project_id.strip()
+            if name is not None:
+                body['name'] = name
+            if timeline is not None:
+                body['timeline'] = timeline
+            if settings is not None:
+                body['settings'] = settings
+
+        if 'project_id' not in body and 'timeline' not in body:
+            raise StudioError(
+                'Provide project_id, target, or timeline for h3_continuity_identity_matrix.',
+                code='invalid_arguments',
+            )
+        return self.post('/h3c/timeline/identity-matrix', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_timeline_flatten',

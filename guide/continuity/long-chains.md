@@ -157,6 +157,27 @@ They apply to every continuing clip; a split video applies to every clip that me
 
 **Audio continuation** defaults to **`freeze`** (the carried audio stays frozen in the target latent; **Audio feather** lets its last 0–16 ticks regenerate smoothly). Switch to **`guide`** (`"audio_continuation": "guide"`) when continuing clips introduce external `@audio*` references, voice clips, or uploaded audio lanes: video carry stays frozen (`carryErr = 0.0`), while target audio stays free (`audio_mask = 1.0`) and is conditioned via H3's native `cond_audio` keyframe so new voices/music do not collide with a frozen audio prefix. **Audio feather** is ignored in `guide` mode.
 
+## H3 Scene Memory LoRA
+
+For multi-scene timelines (`Scene A -> Scene B -> Scene A`) that return to earlier locations or setups without spending extra reference tokens, wire **`H3C_SceneMemoryLoRA`** between your model chain and `H3C_ContinuityProtection` / the guider (`model` + `segment` -> `model`). On each newly rendered scene root, it performs fast online Rectified-Flow test-time low-rank adaptation (`rank = 4`, `steps = 6`, `blocks = "24-44"`, `targets = "attn"`, `spatial_crop = 24`) with all base DiT weights frozen (`O(1)` VRAM, FP8/INT8/BF16-safe FP32 hooks), caches the adapter atomically under `<sequence>/scene_anchors/*.safetensors`, and automatically hot-swaps matching scene anchors on continuations, same-scene cuts, and Story Bible `schedule.place` returns while passing Clip 1 and fresh unrendered roots through untouched. Set `lora_path` to load an exported Scene LoRA directly across projects. See [Nodes](../reference/nodes.md#h3-scene-memory-lora).
+
+## H3 Learned Continuity and Seam Latent Polish
+
+Two first-class ComfyUI V3 nodes expose the bundled Colab-trained `.safetensors` continuity suite (`h3_continuity/weights/`, also wired in `examples/default_workflow_v3.1.0_rc1_continuity.json`):
+
+- **H3 Learned Continuity (`H3C_LearnedContinuity`):** Wraps the connected Video `VAE` in `CalibratedVAEWrapper` (`h3_vae_roundtrip_calibrator_v1.safetensors`, `calibrator_blend = 1.0`, bypassing single-frame `T < 2` encodes so still guides stay untouched) to compensate cumulative multi-hop 24-channel encode blur and CIELAB drift, and patches `model` with the Rank-4 H3 DiT seam-continuity LoRA (`h3_seam_continuity_lora_v1.safetensors`, `seam_lora_strength = 0.65`, `seam_scoped = true` keeping Clip 1 bit-identical).
+- **H3 Seam Latent Polish (`H3C_SeamLatentPolish`):** Placed post-sampler ahead of `H3C_DiskCache` / `H3C_SaveSegment`, runs three carry-safe polishers while keeping all frozen carried video tokens (`:ctx_tok`), ending pins, spatial-lock pixels, and carried 40 Hz audio ticks bit-identical (`carryErr = 0.0`): the bundled `H3SeamTransitionAdapter` (`seam_adapter_strength = 0.60`), the 5-token Phase-0 pulse notch & zero-phase RTS photometric deflicker (`deflicker_strength = 0.35`, operating strictly in the 3D linear-RGB subspace), and the 40 Hz BigVGAN audio latent drift stabilizer (`audio_stabilizer_strength = 0.50`).
+
+See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights) and [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish).
+
+## Long-horizon sampling controls (RIFLEx, FreeNoise, and Soft-Prefix)
+
+Three opt-in sampling controls target ultra-long windows and multi-hop chains (all off by default for exact v3.0.x pass-through):
+
+- **`riflex_extrapolation` (`H3C_ContextWindows`):** Set `riflex_extrapolation = "auto"` (or `"on"`) when sampling single windows longer than H3's 362-frame native training horizon to apply RIFLEx intrinsic temporal RoPE frequency extrapolation without periodic motion looping.
+- **`freenoise_window` (`H3C_Sequence` / `H3C_ContextWindows.freenoise`):** Phase-stratified (`t % 5`) local noise window rescheduling that preserves H3's `(1, 4, 4, 4, 4)` temporal phase structure while keeping background texture coherent across 30–60+ second continuations.
+- **`soft_prefix_sigma` & `soft_prefix_tail_tokens` (`H3C_Continue` + `H3C_ContinuityProtection`):** Setting `soft_prefix_sigma` in `(0.0, 0.08]` (typically `0.02–0.05` over the last `soft_prefix_tail_tokens = 3` carried tokens) applies CausVid-style monotone tail-ramped prefix micro-uncertainty during denoising paired with the 21-D orthogonal nullspace drift damper inside `H3C_ContinuityProtection`, while `H3C_SaveSegment` unconditionally restores the exact original carried prefix before save (`carryErr = 0.0`).
+
 ## Continuous latent export & Halo AV decode
 
 ComfyUI's stock `VAEDecodeAudio` normalizes every clip independently by `max(1.0, std * 5.0)`, causing clip-to-clip loudness shifts and BigVGAN tick-0 boundary pops, while decoding each clip's video separately forces pixel-space seam blending. Two opt-in graph nodes solve both without modifying your saved segment takes or bundled workflows:

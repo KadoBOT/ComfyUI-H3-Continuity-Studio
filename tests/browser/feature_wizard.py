@@ -369,7 +369,7 @@ def run_tests() -> None:
                     collected_links.add(href)
             _assert_no_overflow(page, "matrix tab desktop")
 
-            # 5. Tab 4 — MCP & Automation Builder (all 81 tools + client configurator)
+            # 5. Tab 4 — MCP & Automation Builder (all 82 tools + client configurator)
             page.locator("#h3w-tab-mcp").click()
             assert page.locator("#h3w-tab-mcp").get_attribute("aria-selected") == "true"
             assert "canvas" not in page.locator("#h3-wizard-root").inner_text().lower(), "Canvas text rendered in mcp tab"
@@ -381,9 +381,9 @@ def run_tests() -> None:
             assert "https://studio.example.com/comfy" in page.locator('[data-mcp-snippet="true"]').inner_text()
 
             tool_rows = page.locator('[data-tool-list="true"] button.h3w-item-row')
-            assert tool_rows.count() == 81, f"Expected 81 MCP tool rows, got {tool_rows.count()}"
+            assert tool_rows.count() == 82, f"Expected 82 MCP tool rows, got {tool_rows.count()}"
             page.locator('button.h3w-chip[data-cat="timeline"]').click()
-            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 12
+            assert page.locator('[data-tool-list="true"] button.h3w-item-row').count() == 13
             page.locator('button.h3w-chip[data-cat="all"]').click()
             tool_search = page.locator('input[aria-label="Filter MCP tools"]')
             tool_search.fill("h3_timeline_edit")
@@ -544,7 +544,7 @@ def run_tests() -> None:
         assert not page_errors, f"Page errors observed: {page_errors}"
         assert not http_errors, f"HTTP >=400 responses observed: {http_errors}"
         print(
-            f"PASS: feature_wizard.py verified 29 nodes, 81 MCP tools, all 6 goals, "
+            f"PASS: feature_wizard.py verified 29 nodes, 82 MCP tools, all 6 goals, "
             f"hash deep links, desktop+mobile zero overflow, and {len(collected_links)} guide links."
         )
     finally:

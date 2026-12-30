@@ -127,10 +127,10 @@ class WizardCatalogTests(unittest.TestCase):
             self.assertTrue(node["when_to_skip"], node["id"])
             self.assertTrue(node["guide_url"].startswith("../"), node["id"])
 
-    def test_81_mcp_tools_exact_parity(self) -> None:
-        self.assertEqual(len(self.mcp_tools), 81)
+    def test_82_mcp_tools_exact_parity(self) -> None:
+        self.assertEqual(len(self.mcp_tools), 82)
         catalog_tools = self.catalog["tools"]
-        self.assertEqual(len(catalog_tools), 81)
+        self.assertEqual(len(catalog_tools), 82)
         self.assertEqual(
             {t["name"] for t in catalog_tools},
             set(self.mcp_tools.keys()),
@@ -145,6 +145,9 @@ class WizardCatalogTests(unittest.TestCase):
     def test_coverage_and_reference_workflow_metadata(self) -> None:
         self.assertEqual(self.catalog["coverage"]["skills"], self.coverage["skills"])
         self.assertEqual(self.catalog["coverage"]["route_count"], len(self.coverage["routes"]))
+        self.assertEqual(self.catalog["coverage"]["features"], self.coverage["features"])
+        self.assertIn("clip_retiming", self.catalog["coverage"]["features"])
+        self.assertIn("identity_consistency", self.catalog["coverage"]["features"])
         self.assertEqual(
             self.catalog["reference_workflow"]["path"],
             "examples/h3c_reference_all_nodes_studio.json",
