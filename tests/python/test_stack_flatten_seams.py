@@ -847,18 +847,18 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         )
 
     def test_zero_prefix_crossfade_suppressed_when_carried_audio_falsy_and_jl_cuts_preserved(self):
-        f1, f2, f3, ctx = 30, 30, 30, 22
+        f1, f2, f3, ctx, head3 = 30, 30, 30, 22, 4
         w1 = torch.full((2, timing.sample_at_frame(f1, RATE)), 0.8, dtype=torch.float32)
         # Zero-filled prefix followed by 0.8 played audio, with carried_audio=False.
         w2 = torch.cat([
             torch.zeros((2, timing.sample_at_frame(ctx, RATE)), dtype=torch.float32),
             torch.full((2, timing.sample_at_frame(f2, RATE)), 0.8, dtype=torch.float32),
         ], dim=1)
-        w3 = torch.full((2, timing.sample_at_frame(f3, RATE)), 0.4, dtype=torch.float32)
+        w3 = torch.full((2, timing.sample_at_frame(head3 + f3, RATE)), 0.4, dtype=torch.float32)
 
         e1 = {"context_frames": 0, "frames": f1, "played": f1, "created": "t1"}
         e2 = {"context_frames": ctx, "frames": ctx + f2, "played": f2, "created": "t2", "carried_audio": False}
-        e3 = {"context_frames": 0, "frames": f3, "played": f3, "created": "t3"}
+        e3 = {"context_frames": 0, "frames": head3 + f3, "played": head3 + f3, "created": "t3"}
 
         # 1. Standard path (no cut_audio): suppresses 60ms pre-roll crossfade into zeros and calls _declick_cut.
         join1 = timing.sample_at_frame(f1, RATE)
@@ -872,13 +872,13 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         self.assertAlmostEqual(float(out_std[0, join1 + round(0.020 * RATE)]), 0.8, places=4)
 
         # 2. Mixed timeline with an explicit J/L cut on boundary 2->3: boundary 1->2 still avoids silence dip,
-        #    while boundary 2->3 preserves its J/L cut crossfade.
+        #    while boundary 2->3 preserves its J/L cut crossfade using e3's real head handle.
         cut_audio = [None, None, {"offset_frames": -2, "crossfade_frames": 4}]
         out_jl, _ = media.assemble_entry_audio(
             [
                 (e1, 0, f1, f1, w1, RATE, False),
                 (e2, 0, f2, f2, w2, RATE, False),
-                (e3, 0, f3, f3, w3, RATE, True),
+                (e3, head3, f3, head3 + f3, w3, RATE, True),
             ],
             cut_audio=cut_audio,
         )
