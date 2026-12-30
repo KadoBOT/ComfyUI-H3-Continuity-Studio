@@ -3466,6 +3466,24 @@ class StudioBatchRunner:
                 if 0 <= idx < len(steps):
                     steps[idx]["state"] = "failed"
                     steps[idx]["error"] = error_obj
+                if full_batch["cancel_requested"]:
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "cancelled",
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=False)
+                    self._schedule_draft_video_build(full_batch)
+                    return True
                 summary = await asyncio.to_thread(
                     update_batch,
                     batch_id,
@@ -3606,6 +3624,32 @@ class StudioBatchRunner:
                 updated_row = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
                 if updated_row is not None:
                     await self._submit_current_step(updated_row)
+                return True
+
+            if batch["cancel_requested"]:
+                full_batch = await self._load_full_batch(batch)
+                if full_batch is None:
+                    return False
+                steps = copy.deepcopy(full_batch["steps"])
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "submitting", "queued", "running"):
+                    steps[idx]["state"] = "cancelled"
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "cancelled",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "cancel_requested": False,
+                        "pause_reason": "",
+                        "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                        "steps": steps,
+                    },
+                    prune_terminal=True,
+                )
+                self._clear_batch_runtime_state(batch_id)
+                self._emit_updated(summary, step_completed=False)
+                self._schedule_draft_video_build(full_batch)
                 return True
 
             return False
