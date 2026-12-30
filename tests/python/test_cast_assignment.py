@@ -913,6 +913,73 @@ class CastPlaceGuardAndBudgetTest(unittest.TestCase):
         self.assertFalse(rules.replays_previous(parsed, 2))
         self.assertEqual(rules.memory_sources(parsed, 2), [])
 
+    def test_cast_window_budget_subtracts_external_video_and_video_audio_slots(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        bible = {
+            'entities': [
+                {'id': 'e1', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': 'Mara', 'looks': [],
+                 'pins': [{'box': 'a', 'frame': 12}]},
+                {'id': 'e2', 'kind': 'character', 'name': 'Jon', 'pictures': [], 'description': 'Jon', 'looks': [],
+                 'pins': [{'box': 'a', 'frame': 20}]},
+                {'id': 'e3', 'kind': 'place', 'name': 'Room A', 'pictures': [], 'description': 'Warm study', 'looks': []},
+            ],
+        }
+
+        def make_doc(prompt, refmod_count=0):
+            refmods = [
+                {'slot': f'image{i + 1}', 'kind': 'video', 'name': f'vid{i + 1}', 'strength': 1.0}
+                for i in range(refmod_count)
+            ]
+            refmod_tags = ' '.join(f'@image{i + 1}' for i in range(refmod_count))
+            return {
+                'version': 1,
+                'prompt': '',
+                'refmods': refmods,
+                'bible': bible,
+                'boxes': [
+                    {'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Opening in Room A.',
+                     'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'}},
+                    {'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                     'prompt': 'Mid-shot in Room A.', 'schedule': {'entities': ['e1'], 'place': 'e3'}},
+                    {'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                     'prompt': f'{prompt} {refmod_tags}'.strip(),
+                     'cast': {'<Subject 1>': 'e1'},
+                     'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'}},
+                ],
+            }
+
+        # 3 external @videoN mentions -> budget 0
+        p3v = rules.parse(json.dumps(make_doc('Close-up @video1 @video2 @video3.')))
+        self.assertEqual(cast_memory.window_budget(p3v, 2), 0)
+        self.assertFalse(rules.replays_previous(p3v, 2))
+        self.assertEqual(rules.memory_sources(p3v, 2), [])
+
+        # 2 video RefMods + @video_audio1 -> budget 0
+        p2r1va = rules.parse(json.dumps(make_doc('Close-up @video_audio1.', refmod_count=2)))
+        self.assertEqual(cast_memory.window_budget(p2r1va, 2), 0)
+        self.assertFalse(rules.replays_previous(p2r1va, 2))
+        self.assertEqual(rules.memory_sources(p2r1va, 2), [])
+
+        # @video1 + @video_audio1 share one external video slot -> budget 2
+        p_dedup = rules.parse(json.dumps(make_doc('Close-up @video1 @video_audio1.')))
+        self.assertEqual(cast_memory.window_budget(p_dedup, 2), 2)
+        self.assertTrue(rules.replays_previous(p_dedup, 2))
+        self.assertEqual(rules.memory_sources(p_dedup, 2), [
+            (1, 0, 'the previous shot before this cut'),
+            (0, 12, 'showing <Subject 1>'),
+        ])
+
+        # 1 video RefMod + @video_audio1 -> budget 1
+        p1r1va = rules.parse(json.dumps(make_doc('Close-up @video_audio1.', refmod_count=1)))
+        self.assertEqual(cast_memory.window_budget(p1r1va, 2), 1)
+        self.assertTrue(rules.replays_previous(p1r1va, 2))
+        self.assertEqual(rules.memory_sources(p1r1va, 2), [
+            (1, 0, 'the previous shot before this cut'),
+        ])
+
+
 
 
 

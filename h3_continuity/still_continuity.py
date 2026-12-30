@@ -564,11 +564,10 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         same_place = cast_memory.allows_predecessor_continuity(parsed, index)
         if prev_idx is not None and same_place:
             add_predecessor_pair(prev_idx, "moment before this cut", "full")
-        target_place_label = None if same_place else cast_memory.place_label(parsed, index)
         for src_idx, frame, label in cast_memory.windows(parsed, index):
             if same_place and label == "the moment before this cut" and src_idx == prev_idx:
                 continue
-            scope = "full" if (same_place or (target_place_label is not None and label == target_place_label)) else "subject_only"
+            scope = "full" if (same_place or cast_memory.matches_place(parsed, index, src_idx, frame)) else "subject_only"
             add(src_idx, frame, False, label, scope)
         return candidates
 

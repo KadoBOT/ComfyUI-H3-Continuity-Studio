@@ -341,6 +341,54 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertTrue(plan_fb["sources"][1]["closing"])
         self.assertTrue(all(src["scope"] == "full" for src in plan_fb["sources"]))
 
+    def test_cut_cast_mode_unpinned_aba_intercut_keeps_target_place_full_scope(self):
+        from h3_continuity import cast_memory
+
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Mara", "pictures": [], "description": "Mara.", "looks": []},
+                {"id": "e2", "kind": "character", "name": "Jon", "pictures": [], "description": "Jon.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Room A", "pictures": [], "description": "Warm study.", "looks": []},
+                {"id": "e4", "kind": "place", "name": "Room B", "pictures": [], "description": "Cold hallway.", "looks": []},
+                {"id": "e5", "kind": "prop", "name": "Room B", "pictures": [], "description": "Key tag labeled Room B.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 14}]},
+            ]
+        }
+        parsed = parse(
+            [
+                box("b1", 39, "Mara stands in Room B.", cut=True, memory="off",
+                    schedule={"entities": ["e1"], "place": "e4"}),
+                box("b2", 39, "Jon inspects the Room B key tag in Room A.", cut=True, memory="cast",
+                    schedule={"entities": ["e2", "e5"], "place": "e3"}),
+                box("b3", 39, "Mara returns in Room B with the key tag.", cut=True, new_scene=False, memory="cast",
+                    schedule={"entities": ["e1", "e5"], "place": "e4"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible,
+        )
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        # Both Mara and Room B resolve to unpinned (0, 34); cast_memory.windows deduplicates to Mara's label.
+        windows = cast_memory.windows(parsed, 2)
+        self.assertEqual(windows, [
+            (0, 34, "showing <Subject 1>"),
+            (1, 14, "showing Room B"),
+        ])
+        # Still continuity must keep (b1, 34) at full scope (Room B) and keep the prop named "Room B"
+        # from Room A (b2, 14) at subject_only scope (no label-string false positive).
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertFalse(any(src["closing"] for src in plan["sources"]))
+        by_box = {src["box_id"]: src for src in plan["sources"]}
+        self.assertEqual(by_box["b1"]["frame"], 34)
+        self.assertEqual(by_box["b1"]["scope"], "full")
+        self.assertEqual(by_box["b2"]["frame"], 14)
+        self.assertEqual(by_box["b2"]["scope"], "subject_only")
+
     def test_dialogue_does_not_suppress_still_continuity(self):
         parsed = parse([
             box("b1", 39, "Marco says <d>Hold the elevator!</d>", cut=True, memory="off", dialogue="manual"),

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as model from '../../web/h3c_timeline_model.mjs?v=533bba79a4a1';
+import * as model from '../../web/h3c_timeline_model.mjs?v=ffb94c29725d';
 import * as tracks from '../../web/h3c_tracks.mjs?v=c3926265854d';
-import * as cast from '../../web/h3c_cast.mjs?v=337b0edff079';
+import * as cast from '../../web/h3c_cast.mjs?v=c06af1497fe4';
 
 test('castSources includes scheduled props with pin or earlier appearance unless active picture is mentioned', () => {
   const state = model.parseState(JSON.stringify({
@@ -427,6 +427,62 @@ test('memorySources enforces Cast window budget on same-place silent, speaking, 
     {box: 'a', frame: 0, label: 'the previous shot before this cut', whole: true},
   ]);
   assert.deepEqual(model.memorySources(fallback, 2), []);
+});
+
+test('memorySources subtracts external @videoN and @video_audioN slots from Cast window budget', () => {
+  const bible = {
+    entities: [
+      {id: 'e1', kind: 'character', name: 'Mara', pictures: [], description: 'Mara', looks: [], pins: [{box: 'a', frame: 12}]},
+      {id: 'e2', kind: 'character', name: 'Jon', pictures: [], description: 'Jon', looks: [], pins: [{box: 'a', frame: 20}]},
+      {id: 'e3', kind: 'place', name: 'Room A', pictures: [], description: 'Warm study', looks: []},
+    ],
+  };
+
+  function makeState(prompt, refmodCount = 0) {
+    const refmods = Array.from({length: refmodCount}, (_, i) => ({
+      slot: `image${i + 1}`, kind: 'video', name: `vid${i + 1}`, strength: 1.0,
+    }));
+    const tags = Array.from({length: refmodCount}, (_, i) => `@image${i + 1}`).join(' ');
+    return model.parseState(JSON.stringify({
+      version: 1,
+      prompt: '',
+      refmods,
+      bible,
+      boxes: [
+        {id: 'a', frames: 48, exact: true, seed: 1, prompt: 'Opening in Room A.', schedule: {entities: ['e1', 'e2'], place: 'e3'}},
+        {id: 'b', frames: 48, exact: true, seed: 2, cut: true, memory: 'cast', prompt: 'Mid-shot in Room A.', schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'c', frames: 48, exact: true, seed: 3, cut: true, memory: 'cast', prompt: `${prompt} ${tags}`.trim(),
+         cast: {'<Subject 1>': 'e1'}, schedule: {entities: ['e1', 'e2'], place: 'e3'}},
+      ],
+    }));
+  }
+
+  // 3 external @videoN mentions -> budget 0
+  const s3v = makeState('Close-up @video1 @video2 @video3.');
+  assert.deepEqual(model.memorySources(s3v, 2), []);
+  assert.deepEqual(model.memorySources(s3v, 2, model.buildAudioIndex(s3v)), []);
+
+  // 2 video RefMods + @video_audio1 -> budget 0
+  const s2r1va = makeState('Close-up @video_audio1.', 2);
+  assert.deepEqual(model.memorySources(s2r1va, 2), []);
+  assert.deepEqual(model.memorySources(s2r1va, 2, model.buildAudioIndex(s2r1va)), []);
+
+  // @video1 + @video_audio1 share one external video slot -> budget 2
+  const sDedup = makeState('Close-up @video1 @video_audio1.');
+  const expectedDedup = [
+    {box: 'b', frame: 0, label: 'the previous shot before this cut', whole: true},
+    {box: 'a', frame: 12, label: 'showing <Subject 1>'},
+  ];
+  assert.deepEqual(model.memorySources(sDedup, 2), expectedDedup);
+  assert.deepEqual(model.memorySources(sDedup, 2, model.buildAudioIndex(sDedup)), expectedDedup);
+
+  // 1 video RefMod + @video_audio1 -> budget 1
+  const s1r1va = makeState('Close-up @video_audio1.', 1);
+  const expected1r1va = [
+    {box: 'b', frame: 0, label: 'the previous shot before this cut', whole: true},
+  ];
+  assert.deepEqual(model.memorySources(s1r1va, 2), expected1r1va);
+  assert.deepEqual(model.memorySources(s1r1va, 2, model.buildAudioIndex(s1r1va)), expected1r1va);
 });
 
 

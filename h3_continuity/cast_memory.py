@@ -49,20 +49,30 @@ def allows_predecessor_continuity(timeline, index):
     return previous is not None and previous.get("place") == place_id
 
 
-def place_label(timeline, index):
-    """The Cast memory window label for box `index`'s resolved scheduled place, or None when unresolved."""
+def matches_place(timeline, index, src_idx, frame):
+    """Whether `(src_idx, frame)` shows box `index`'s resolved scheduled place in its current look, either because
+    `src_idx` is scheduled at that place or because `(src_idx, frame)` is that place's resolved moment/pin."""
+    if src_idx < 0 or src_idx >= len(timeline.boxes):
+        return False
     schedule = _saved(timeline, index)["schedule"]
     if not timeline.bible or schedule is None:
-        return None
+        return False
     place_id = schedule.get("place")
     if place_id is None:
-        return None
+        return False
     place = next((entity for entity in timeline.bible.get("entities", []) if entity["id"] == place_id), None)
     if place is None:
-        return None
-    cast = _saved(timeline, index)["cast"]
-    label = next((key for key, value in cast.items() if value == place["id"]), place["name"])
-    return f"showing {label}"
+        return False
+    ids = [item.id for item in timeline.boxes]
+    position = {box_id: number for number, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(timeline)
+    look = story_bible.look_at(place, ids, index, position=position, scope=scope)
+    start = position[place["looks"][look - 1]["from"]] if look else None
+    src_schedule = _saved(timeline, src_idx)["schedule"]
+    if src_schedule is not None and src_schedule.get("place") == place_id and not _before_start(timeline, src_idx, start):
+        return True
+    moment = _moment(timeline, index, place, ids, position, _place_box, scope)
+    return moment is not None and moment[:2] == (src_idx, frame)
 
 
 def windows(timeline, index):

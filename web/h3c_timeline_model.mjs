@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=533bba79a4a1';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=ffb94c29725d';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=533bba79a4a1';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=ffb94c29725d';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3342,7 +3342,13 @@ export function lookAt(entity, boxes, index, positionMap = null, trackIndex = nu
 
 // Remaining Cast memory window budget, as h3_continuity/cast_memory.window_budget.
 function castWindowBudget(state, index, renderIndex = null, precomputedMentions = null) {
-  return Math.max(0, 3 - refmodVideos(state, index, renderIndex, precomputedMentions));
+  const found = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
+  const externalVideos = new Set(
+    found
+      .filter((ref) => ref.kind === 'video' || ref.kind === 'video_audio')
+      .map((ref) => (ref.kind === 'video_audio' ? ref.name.replace('video_audio', 'video') : ref.name)),
+  ).size;
+  return Math.max(0, 3 - externalVideos - refmodVideos(state, index, renderIndex, found));
 }
 
 // Whether Cast box `index` allows predecessor cut continuity, as h3_continuity/cast_memory.allows_predecessor_continuity.
