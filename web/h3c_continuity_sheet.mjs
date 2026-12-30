@@ -1,7 +1,7 @@
 // Multi-scene visual continuity contact sheet, pinned scene-root drift comparison rail,
 // and self-contained printable HTML/PDF storyboard & continuity audit report.
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import * as model from './h3c_timeline_model.mjs?v=8cbfd4ee86e3';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';

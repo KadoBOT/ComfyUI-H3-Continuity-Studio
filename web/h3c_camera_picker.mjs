@@ -4,7 +4,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=d89bc6b31170';
 
 let nextCameraPickerId = 0;

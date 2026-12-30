@@ -1,46 +1,46 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
-import {TrackEditor} from './h3c_track_editor.mjs?v=cc1adeddf2cf';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {TrackEditor} from './h3c_track_editor.mjs?v=c59de33213d7';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=31aaa8013cda';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4f9122c017d7';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=8b5c2e6ccdf9';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=19fda90d4ccd';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=2a27baf76f14';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=20ca166f5b67';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=bf81c8527d0c';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=8cbfd4ee86e3';
 import * as videoLayers from './h3c_layers.mjs?v=8cbfd4ee86e3';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ab0df454fbcf';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=38f8aabe58c6';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=8cbfd4ee86e3';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1dc818be8dc6';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=490e3a5d642f';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=5023df66af9b';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=d021e5b97b55';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=9d63a1ebade4';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=283cc55f312a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=fe8e3be8d7e3';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=72ceb25ec37b';
-import { CastPage } from './h3c_cast.mjs?v=85318efc5429';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=37f1e711e8cd';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=3aa2169c1193';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=2d292c25a795';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=8caf878ec0b9';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=0679d5e28bdb';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=2ba513e79686';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=e35a84f7aff7';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=61412eddd96b';
+import { CastPage } from './h3c_cast.mjs?v=5a5575d29156';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=829497bf73c1';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=bcdcb00b1a9c';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=47b031e6eda7';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=c3ce02de0330';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=fb77a5f2b056';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=63b54bef884d';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=2be190c53fe5';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=de67e80ca3b3';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=5250b425894f';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=92f1978c74ec';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=c85d8fb9e790';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c27f860c24c1';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=8832b744020a';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=eb849da7cbe0';
-import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=b7008dcc1270';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=e1abe1e51015';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=187df43d3f22';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b33b94d073f4';
+import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=89f1de2cd999';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8fed6f27eebc';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
@@ -88,7 +88,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=4c05d0cc546f';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=2b83b1dc4104';
 import {
   BRIDGE_COPY,
   CACHED_REF_COPY,
@@ -106,7 +106,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=5ba3bc2f45db';
+} from './h3c_bulk_inspector.mjs?v=05263e3a847d';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -709,7 +709,7 @@ const CSS = `
 .h3ct-marker-pop-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px;
   background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .h3ct-marker-pop-swatch::before { content: ''; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3);
-  border: 1px solid rgba(0,0,0,.45); }
+  border: 1px solid rgba(0,0,0,.45); forced-color-adjust: none; }
 .h3ct-marker-pop-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255,255,255,.12); }
 .h3ct-marker-pop-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
 .h3ct-marker-pop-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
@@ -1037,6 +1037,19 @@ const CSS = `
 .h3ct-refmod-controls .h3ct-field { justify-content: space-between; }
 .h3ct-drop-over { outline: 2px dashed #729cdd; outline-offset: -2px; }
 .h3ct-section-heading { margin: 2px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
+@media (forced-colors: active) {
+  .h3ct-marker-pop-swatch { border-color: transparent; }
+  .h3ct-marker-pop-swatch::before { forced-color-adjust: none; border-color: var(--h3c-forced-graphic, CanvasText); }
+  .h3ct-marker-pop-swatch[aria-pressed="true"] {
+    border: 2px solid var(--h3c-state-active-border, Highlight);
+    outline: 1px solid var(--h3c-forced-graphic, CanvasText);
+    outline-offset: 2px;
+  }
+  .h3ct-marker-pop-swatch:focus-visible {
+    outline: 2px solid var(--h3c-state-active-border, Highlight);
+    outline-offset: 2px;
+  }
+}
 `;
 
 function el(tag, className, text) {
