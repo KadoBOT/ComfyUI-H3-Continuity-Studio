@@ -731,6 +731,31 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             movie_offset = tracks.timeline_frame(doc, in_frame, active_bridges=active_inserting)['frame']
         priority = {t['id']: i for i, t in enumerate(doc['tracks'])}
 
+        def _cover_for_box(box_id, raw_first, cnt, *, is_stacked=False):
+            idx = box_index.get(box_id)
+            if idx is not None:
+                spd = rules.clip_speed(parsed, idx)
+                rev = rules.clip_reverse(parsed, idx)
+                if spd != 1.0 or rev:
+                    t_in = int((getattr(parsed, 'trim_in', ()) or ())[idx] or 0) if idx < len(getattr(parsed, 'trim_in', ()) or ()) else 0
+                    t_out_list = getattr(parsed, 'trim_out', ()) or ()
+                    t_out = t_out_list[idx] if idx < len(t_out_list) else None
+                    played = rules._rendered_frames(parsed, idx)
+                    src_end = played if t_out is None else min(played, int(t_out))
+                    vis = rules.visible_frames(parsed, idx)
+                    return dict(
+                        box=box_id,
+                        first=raw_first,
+                        frames=cnt,
+                        speed=spd,
+                        reverse=rev,
+                        source_start=t_in,
+                        source_end=src_end,
+                        visible_frames=vis,
+                    )
+            extra_trim = int((entries.get(box_id) or {}).get('trim_in') or 0) if is_stacked else 0
+            return dict(box=box_id, first=raw_first + extra_trim, frames=cnt)
+
         def _rows_to_coverage(row_list, own_list=None):
             cov_parts = []
             for idx_r, row in enumerate(row_list):
@@ -750,20 +775,37 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                     owner_p = placements_by_id.get(owner_id) if owner_id else None
                     if owner_p is not None:
                         owner_entry = entries.get(owner_id) or {}
-                        owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
-                        cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
+                        owner_idx = box_index.get(owner_id)
+                        owner_retimed = (
+                            owner_idx is not None
+                            and (rules.clip_speed(parsed, owner_idx) != 1.0 or rules.clip_reverse(parsed, owner_idx))
+                        )
+                        if owner_retimed:
+                            cov = [_cover_for_box(owner_id, row['start'] - owner_p['start'], cnt, is_stacked=False)]
+                        else:
+                            owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
+                            cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
                     else:
                         cov = []
                 else:
-                    cov = [
-                        dict(
-                            box=s['id'],
-                            first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
-                                                if 'stack' in (entries.get(s['id']) or {}) else 0),
-                            frames=cnt,
+                    cov = []
+                    for s in row['sources'][:1]:
+                        s_id = s['id']
+                        s_idx = box_index.get(s_id)
+                        s_retimed = (
+                            s_idx is not None
+                            and (rules.clip_speed(parsed, s_idx) != 1.0 or rules.clip_reverse(parsed, s_idx))
                         )
-                        for s in row['sources'][:1]
-                    ]
+                        s_p = placements_by_id.get(s_id) if s_retimed else None
+                        raw_first = (row['start'] - s_p['start']) if s_p is not None else s['first']
+                        cov.append(
+                            _cover_for_box(
+                                s_id,
+                                raw_first,
+                                cnt,
+                                is_stacked='stack' in (entries.get(s_id) or {}),
+                            )
+                        )
                 entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
                 if is_inserting and own:
                     entry_cov['own'] = own

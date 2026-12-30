@@ -3346,6 +3346,144 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             self.assertEqual(self._tc_to_frames(r_in_s), 45)   # 48 - 3
             self.assertEqual(m2s_s[0][2], s_in_s)
 
+    def test_fcpxml_retimed_trimmed_soundtrack_projects_without_trim_in_leak(self):
+        """Retimed trimmed clip (trim_in=24, trim_out=72, speed=0.5, vis=96) projects full 4.0s soundtrack in single- and multi-track FCPXML."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "retimed_trim.mp4")
+            sc_file = _touch_media(tmp, "score.wav")
+
+            # Single-track: vis = round((72 - 24) / 0.5) = 96 frames (4.0s)
+            parsed_seq = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[24],
+                trim_out=[72],
+                freeze=[None],
+                speed=[0.5],
+                reverse=[False],
+                audio_pitch_preserve=[True],
+                exact=[True],
+                imported=[],
+                audio_clips=[],
+            )
+            manifest_seq = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 96, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            sc_clip = {
+                "slot": "audio1",
+                "path": str(tmp / sc_file),
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+            }
+            xml_seq, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retimed_seq_sc", parsed_seq, manifest_seq, soundtrack_clips=[sc_clip]
+            )
+            root_seq = ET.fromstring(xml_seq.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_seq = [el for el in root_seq.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
+            self.assertEqual(len(aud_seq), 1)
+            self.assertEqual(aud_seq[0].attrib["start"], "0s")
+            self.assertEqual(aud_seq[0].attrib["duration"], "9600/2400s")
+
+            # Multi-track: same clip on track v1 at [0, 96)
+            parsed_mt = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                tracks=[{"id": "v1", "type": "video", "name": "V1"}],
+                placements={"b1": {"id": "b1", "track": "v1", "start": 0, "end": 96}},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[24],
+                trim_out=[72],
+                freeze=[None],
+                speed=[0.5],
+                reverse=[False],
+                audio_pitch_preserve=[True],
+                exact=[True],
+                imported=[],
+                audio_clips=[],
+            )
+            xml_mt, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retimed_mt_sc", parsed_mt, manifest_seq, soundtrack_clips=[sc_clip]
+            )
+            root_mt = ET.fromstring(xml_mt.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_mt = [el for el in root_mt.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
+            self.assertEqual(len(aud_mt), 1)
+            self.assertEqual(aud_mt[0].attrib["start"], "0s")
+            self.assertEqual(aud_mt[0].attrib["duration"], "9600/2400s")
+
+    def test_collect_captions_inverts_reversed_box_windows_cues(self):
+        """Reversed clip with synced box_windows timed_text cues inverts caption output timestamps."""
+        from h3_continuity import timeline as rules
+
+        rec_file = {"filename": "dialog.wav", "subfolder": "", "type": "input"}
+        parsed = rules.Timeline(
+            prompt="",
+            boxes=[rules.Box(id="b1", frames=96, prompt="Reversed", seed=0, first="", last="", cut=True)],
+            exact=[True],
+            trim_in=[0],
+            trim_out=[96],
+            freeze=[None],
+            speed=[1.0],
+            reverse=[True],
+            audio_pitch_preserve=[True],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "in_full_video": True,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+            timed_text={
+                "version": 1,
+                "source_name": "sub.srt",
+                "source_sha256": "a" * 64,
+                "direction": "",
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "cues": [
+                    {"id": "c1", "start": 0.5, "end": 1.5, "text": "Early"},
+                    {"id": "c2", "start": 2.5, "end": 3.5, "text": "Late"},
+                ],
+            },
+        )
+        cov = nle_interchange._cover_for_box(parsed, "b1", {"index": 0, "source_frames": 96, "audio_trim_in": 0}, 0, 96)
+        parts = [{"frames": 96, "inserted": False, "coverage": [cov]}]
+        projector = nle_interchange._BridgeProjector([], 96)
+        cues = nle_interchange._resolve_output_captions(parsed, projector, coverage_parts=parts)
+        self.assertEqual(len(cues), 2)
+        # In reversed 4.0s clip: Late [2.5, 3.5] -> [0.5, 1.5], Early [0.5, 1.5] -> [2.5, 3.5]
+        self.assertEqual(cues[0]["text"], "Late")
+        self.assertAlmostEqual(cues[0]["start_sec"], 0.5, places=3)
+        self.assertAlmostEqual(cues[0]["end_sec"], 1.5, places=3)
+        self.assertEqual(cues[1]["text"], "Early")
+        self.assertAlmostEqual(cues[1]["start_sec"], 2.5, places=3)
+        self.assertAlmostEqual(cues[1]["end_sec"], 3.5, places=3)
+
     def test_boundary_spillover_offline_folder_none_dedupe_stream_key_and_otio_edl_retiming(self):
         """Regression tests for folder=None offline spillover, ZIP dedupe stream keys, and OTIO/EDL retimed spillover."""
         with tempfile.TemporaryDirectory() as tmp_str:

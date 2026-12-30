@@ -1354,6 +1354,369 @@ class CaptionBurnInRenderTest(unittest.TestCase):
                 self.assertIsInstance(kw["target_space"], ast.Name)
                 self.assertEqual(kw["target_space"].id, arg_var)
 
+    def test_retimed_slow_fast_and_reversed_subtitles_and_audio_windows(self):
+        from h3_continuity import audio_windows, subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "retime.wav"}
+
+        # 1. Slowed (0.5x: 48f -> 96f = 4.0s) + inserted bridge (24f = 1.0s) + Sped-up (2.0x: 96f -> 48f = 2.0s)
+        #    with through_bridges=True soundtrack spanning all 7.0s.
+        tl_speed = SimpleNamespace(
+            tracks=None,
+            placements=None,
+            boxes=[
+                SimpleNamespace(id="b_slow", frames=48),
+                SimpleNamespace(id="b_fast", frames=96),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            speed=[0.5, 2.0],
+            reverse=[False, False],
+            freeze=[None, None],
+            all_bridges=[{"before": "b_fast", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b_fast", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 7.0,
+                    "through_bridges": True,
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_slow_tail",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 3.0,
+                        "end": 3.5,
+                        "text": "Late inside slowed clip",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    },
+                    {
+                        "id": "d_fast",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 5.5,
+                        "end": 6.0,
+                        "text": "Inside sped-up clip after bridge",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_slow_tail", "start": 3.0, "end": 3.5, "text": "Slow tail text"},
+                    {"id": "t_fast", "start": 5.5, "end": 6.0, "text": "Fast post-bridge text"},
+                ],
+            },
+            text_lanes=[],
+        )
+
+        bp = subtitles._box_placements(tl_speed)
+        spans = subtitles._output_spans(tl_speed, active_bridges={"b_fast"})
+        audio_boxes = subtitles._audio_box_spans_from_spans(bp, spans)
+        self.assertEqual(
+            audio_boxes,
+            [
+                {"id": "b_slow", "start": 0.0, "duration": 4.0},
+                {"id": "b_fast", "start": 4.0, "duration": 2.0, "inserted": 1.0},
+            ],
+        )
+        parts = subtitles._output_parts(tl_speed, bp, spans)
+        self.assertEqual(parts[0]["coverage"][0]["speed"], 0.5)
+        self.assertEqual(parts[2]["coverage"][0]["speed"], 2.0)
+
+        # through_bridges output spans the full 7.0s without truncating slowed b_slow or overlapping b_fast
+        resolved = audio_windows.resolve(tl_speed.audio_clips[0], audio_boxes)
+        out_wins = audio_windows.coalesce(audio_windows.on_output(tl_speed.audio_clips[0], resolved, parts))
+        self.assertEqual(len(out_wins), 1)
+        self.assertAlmostEqual(out_wins[0]["start"], 0.0, places=6)
+        self.assertAlmostEqual(out_wins[0]["source_start"], 0.0, places=6)
+        self.assertAlmostEqual(out_wins[0]["duration"], 7.0, places=6)
+
+        cues = subtitles.collect_cues(tl_speed, source="both", active_bridges={"b_fast"})
+        by_id = {c["id"]: c for c in cues}
+        self.assertEqual((by_id["d_slow_tail"]["start_ms"], by_id["d_slow_tail"]["end_ms"]), (3000, 3500))
+        self.assertEqual((by_id["t_slow_tail"]["start_ms"], by_id["t_slow_tail"]["end_ms"]), (3000, 3500))
+        self.assertEqual((by_id["d_fast"]["start_ms"], by_id["d_fast"]["end_ms"]), (5500, 6000))
+        self.assertEqual((by_id["t_fast"]["start_ms"], by_id["t_fast"]["end_ms"]), (5500, 6000))
+
+        # 2. Locked audio on a reversed clip before an inserted bridge + forward clip after bridge:
+        #    cues inside the reversed clip play in reversed order; post-bridge cue shifts by bridge duration.
+        tl_rev = SimpleNamespace(
+            tracks=None,
+            placements=None,
+            boxes=[
+                SimpleNamespace(id="b_rev", frames=96),
+                SimpleNamespace(id="b_fwd", frames=48),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            speed=[1.0, 1.0],
+            reverse=[True, False],
+            freeze=[None, None],
+            all_bridges=[{"before": "b_fwd", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b_fwd", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 6.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": rec_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 6.0},
+                        "by_box": {
+                            "b_rev": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                            "b_fwd": {"offset": 0.0, "source_start": 4.0, "duration": 2.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_first",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 0.5,
+                        "end": 1.5,
+                        "text": "First spoken",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_second",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.5,
+                        "text": "Second spoken",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_after",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 4.5,
+                        "end": 5.0,
+                        "text": "After bridge",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_first", "start": 0.5, "end": 1.5, "text": "First title"},
+                    {"id": "t_second", "start": 2.5, "end": 3.5, "text": "Second title"},
+                ],
+            },
+            text_lanes=[],
+        )
+
+        rev_cues = subtitles.collect_cues(tl_rev, source="both", active_bridges={"b_fwd"})
+        rev_by_id = {c["id"]: c for c in rev_cues}
+        # Reversed 4.0s clip: [2.5, 3.5) plays first at [0.5, 1.5); [0.5, 1.5) plays second at [2.5, 3.5).
+        self.assertEqual((rev_by_id["d_second"]["start_ms"], rev_by_id["d_second"]["end_ms"]), (500, 1500))
+        self.assertEqual((rev_by_id["d_first"]["start_ms"], rev_by_id["d_first"]["end_ms"]), (2500, 3500))
+        self.assertEqual((rev_by_id["t_second"]["start_ms"], rev_by_id["t_second"]["end_ms"]), (500, 1500))
+        self.assertEqual((rev_by_id["t_first"]["start_ms"], rev_by_id["t_first"]["end_ms"]), (2500, 3500))
+        # Bridge occupies [4.0, 5.0); b_fwd occupies [5.0, 7.0) with source [4.0, 6.0) => [4.5, 5.0) at [5.5, 6.0).
+        self.assertEqual((rev_by_id["d_after"]["start_ms"], rev_by_id["d_after"]["end_ms"]), (5500, 6000))
+
+        # 3. Multi-track cutaway occluding the first half [0, 2.0s) of a reversed 4.0s clip:
+        #    [2.5, 3.5) (which plays during [0.5, 1.5)) is occluded; [0.5, 1.5) (at [2.5, 3.5)) survives.
+        tl_rev_cutaway = SimpleNamespace(
+            tracks=[
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            placements={
+                "b_rev": {"id": "b_rev", "track": "v1", "start": 0, "end": 96},
+                "b_cut": {"id": "b_cut", "track": "v2", "start": 0, "end": 48},
+            },
+            boxes=[
+                SimpleNamespace(id="b_rev", frames=96),
+                SimpleNamespace(id="b_cut", frames=48),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            speed=[1.0, 1.0],
+            reverse=[True, False],
+            freeze=[None, None],
+            all_bridges=[],
+            bridges=[],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": rec_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {
+                            "b_rev": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_survives",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 0.5,
+                        "end": 1.5,
+                        "text": "Visible in second half of reversed clip",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_occluded",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.5,
+                        "text": "Occluded by V2 cutaway",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+        cutaway_cues = subtitles.collect_cues(tl_rev_cutaway, source="dialogue")
+        self.assertEqual([c["id"] for c in cutaway_cues], ["d_survives"])
+        self.assertEqual((cutaway_cues[0]["start_ms"], cutaway_cues[0]["end_ms"]), (2500, 3500))
+
+        # 5. audio_windows.on_output honors box_locked=True even when box_windows is stripped and through_bridges=True
+        marked_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "through_bridges": True,
+            "box_locked": True,
+            "windows": [{"box": "b_rev", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+        }
+        rev_parts = [
+            {
+                "frames": 96,
+                "coverage": [{
+                    "box": "b_rev",
+                    "first": 0,
+                    "frames": 96,
+                    "speed": 1.0,
+                    "reverse": True,
+                    "source_start": 0,
+                    "source_end": 96,
+                    "visible_frames": 96,
+                }],
+            }
+        ]
+        marked_out = audio_windows.on_output(marked_clip, marked_clip["windows"], rev_parts)
+        self.assertEqual(len(marked_out), 1)
+        self.assertTrue(marked_out[0].get("reverse"))
+
+        # 6. _projected_dialogue reverses segments order and frame intervals on reversed windows
+        tl_rev_segs = SimpleNamespace(
+            boxes=[SimpleNamespace(id="b_rev", frames=96, cut=True)],
+            tracks=None,
+            placements={},
+            bridges=[],
+            all_bridges=[],
+            overlap_switches=[],
+            trim_in=[0],
+            trim_out=[None],
+            freeze=[None],
+            speed=[1.0],
+            reverse=[True],
+            disabled=[False],
+            disabled_refs=[],
+            pictures=[],
+            voice_clips=[],
+            manual_dialogue=[],
+            loop_to_start=False,
+            reference_replacements={},
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b_rev": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_mixed",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 0.5,
+                        "end": 2.5,
+                        "text": "Mixed portrayal line",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                        "spans": [{"start": 1.5, "end": 2.5, "portrayal": "voiceover"}],
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+        spans = subtitles._output_spans(tl_rev_segs)
+        placements = subtitles._box_placements(tl_rev_segs)
+        parts = subtitles._output_parts(tl_rev_segs, placements, spans)
+        audio_boxes = subtitles._audio_box_spans_from_spans(placements, spans)
+        proj = subtitles._projected_dialogue(tl_rev_segs, spans=spans, parts=parts, audio_boxes=audio_boxes)
+        self.assertEqual(len(proj), 1)
+        # Source [0.5, 1.5) on_screen and [1.5, 2.5) voiceover invert inside [0, 4) to:
+        #   voiceover [1.5, 2.5) -> frames (36, 60), then on_screen [2.5, 3.5) -> frames (60, 84).
+        self.assertEqual(proj[0]["segments"], [(36, 60, "voiceover"), (60, 84, "on_screen")])
+
 
 class SubtitleImportAndRoundTripTest(unittest.TestCase):
     def test_parse_srt_bom_crlf_multiline_speakers_and_tags(self):

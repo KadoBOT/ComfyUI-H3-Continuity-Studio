@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=94aa7e72e515';
+import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=2cb408e88dd0';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=94aa7e72e515';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=ba4ab1b5d528';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=bfcf453ea847';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=63a50ee3d601';
+} from './h3c_partial_video.mjs?v=92d3d00667f0';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6f800b646033';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d94c8c2c207a';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=8aefd58eab35';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,22 +23,22 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=1d7a6c1032a4';
+} from './h3c_audio_mix_overlay.mjs?v=446b3b21107a';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=6898e2c51906';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=31d1eed92e92';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=2ea3cf769469';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=2143fe680b87';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=e566d677a7b0';
 import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=72323747dcfd';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=94aa7e72e515';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6f800b646033';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=69999b0cfe50';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a3c51e946d28';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=e2199d9c7b98';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -50,16 +50,16 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=0d3badc9b9c9';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=0c116d7d9a39';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=6f6d54e405fd';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=12f1db95d77f';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=e4ed43b0d918';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=c3682dcc67eb';
-import { placeClip } from './h3c_track_editor.mjs?v=1897fefd2c59';
+} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import { placeClip } from './h3c_track_editor.mjs?v=df0ba11e02e8';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -786,15 +786,13 @@ export function heardAudioSlices(state, index, renderIndex = null) {
   if (!box || !state?.audio_clips?.length) return [];
 
   const ri = renderIndex ?? model.buildAudioIndex(state);
-  const active = model.activeAudioClips(state, index, 0, ri);
-  if (!active.length) return [];
-
   const expanded = computeExpandedSpans(state, ri.trackIndex);
   const clipSpan = expanded.boxSpans[box.id];
   if (!clipSpan || clipSpan.frames <= 0) return [];
 
   const outStart = clipSpan.startFrame / model.FPS;
   const outEnd = clipSpan.endFrame / model.FPS;
+  const clipDur = outEnd - outStart;
   const baseClipStart = clipSpan.baseStartFrame / model.FPS;
   const parts = tracks.enabled(state) ? null : timelineAudioParts(state);
   const keptInserting = parts ? [] : Object.values(expanded.bridgeSpans);
@@ -804,15 +802,7 @@ export function heardAudioSlices(state, index, renderIndex = null) {
     for (const b of keptInserting) if (b.baseFrame <= frame) added += b.frames;
     return sec + added / model.FPS;
   };
-  const slices = [];
-
-  for (const clip of active) {
-    const resolved = resolveWindows(clip, ri.spans);
-    const locked = Object.hasOwn(clip, 'box_windows');
-    const windows = parts ? outputWindows(clip, resolved, parts) : resolved;
-    const title = clip.title || clip.file?.filename || clip.slot;
-
-  const trimInSec = (Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0) / model.FPS;
+  const trimInSec = (!model.isClipRetimed(box) && Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0) / model.FPS;
   const pausedShiftFrames = (clipStartSec) => {
     const startFrame = clipStartSec * model.FPS;
     let paused = 0;
@@ -821,34 +811,49 @@ export function heardAudioSlices(state, index, renderIndex = null) {
     }
     return paused / model.FPS;
   };
-  for (const w of windows) {
-    if ((locked || w.box != null) && w.box !== box.id) continue;
-    const winStart = parts
-      ? w.start
-      : ((locked || w.box != null) ? outStart + w.offset - trimInSec : shiftAudioStart(w.start));
-    const left = Math.max(outStart, winStart);
-    const right = Math.min(outEnd, winStart + w.duration);
-    if (right - left <= 1e-6) continue;
-    const delta = left - winStart;
-    const pausedSec = (!parts && !locked && w.box == null && clip.through_bridges !== true)
-      ? pausedShiftFrames(w.start)
-      : 0;
-    const baseOffset = left - outStart;
-    slices.push({
-      slot: clip.slot,
-      title,
-      start: left,
-      end: right,
-      duration: right - left,
-      sourceStart: Math.max(0, w.source_start + delta - pausedSec),
-      sourceEnd: Math.max(0, w.source_start + delta - pausedSec + (right - left)),
-      baseStart: baseClipStart + baseOffset,
-      baseEnd: baseClipStart + baseOffset + (right - left),
-      locked,
-      inFullVideo: Boolean(clip.in_full_video),
-      shifted: Math.abs(left - (baseClipStart + baseOffset)) > 1e-3,
-    });
-  }
+  const slices = [];
+
+  for (const clip of state.audio_clips) {
+    if (!clip || !model.referenceEnabled(state, clip.slot)) continue;
+    const resolved = resolveWindows(clip, ri.spans);
+    const locked = Object.hasOwn(clip, 'box_windows');
+    const windows = parts ? outputWindows(clip, resolved, parts) : resolved;
+    const title = clip.title || clip.file?.filename || clip.slot;
+
+    for (const w of windows) {
+      if ((locked || w.box != null) && w.box !== box.id) continue;
+      let winStart;
+      if (parts) {
+        winStart = w.start;
+      } else if (locked || w.box != null) {
+        const effOffset = (locked && box.reverse === true) ? (clipDur - w.offset - w.duration) : w.offset;
+        winStart = outStart + effOffset - trimInSec;
+      } else {
+        winStart = shiftAudioStart(w.start);
+      }
+      const left = Math.max(outStart, winStart);
+      const right = Math.min(outEnd, winStart + w.duration);
+      if (right - left <= 1e-6) continue;
+      const delta = left - winStart;
+      const pausedSec = (!parts && !locked && w.box == null && clip.through_bridges !== true)
+        ? pausedShiftFrames(w.start)
+        : 0;
+      const baseOffset = left - outStart;
+      slices.push({
+        slot: clip.slot,
+        title,
+        start: left,
+        end: right,
+        duration: right - left,
+        sourceStart: Math.max(0, w.source_start + delta - pausedSec),
+        sourceEnd: Math.max(0, w.source_start + delta - pausedSec + (right - left)),
+        baseStart: baseClipStart + baseOffset,
+        baseEnd: baseClipStart + baseOffset + (right - left),
+        locked,
+        inFullVideo: Boolean(clip.in_full_video),
+        shifted: Math.abs(left - (baseClipStart + baseOffset)) > 1e-3,
+      });
+    }
   }
   return slices;
 }
@@ -6737,10 +6742,12 @@ export class ExpandedTimeline {
         } else if (isBoxLocked) {
           const boxSpan = spans.boxSpans[w.box];
           const b = state.boxes.find((item) => item.id === w.box);
-          const trimInSec = (Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
-          const rawStart = boxSpan ? (boxSpan.startFrame / model.FPS) + w.offset - trimInSec : shiftAudioStart(w.start);
-          const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : rawStart;
-          const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : rawStart + w.duration;
+          const trimInSec = (!model.isClipRetimed(b) && Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
+          const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : shiftAudioStart(w.start);
+          const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : clipStart + w.duration;
+          const clipDur = clipEnd - clipStart;
+          const effOffset = b?.reverse === true ? (clipDur - w.offset - w.duration) : w.offset;
+          const rawStart = boxSpan ? clipStart + effOffset - trimInSec : shiftAudioStart(w.start);
           const left = Math.max(clipStart, rawStart);
           const right = Math.min(clipEnd, rawStart + w.duration);
           if (right - left <= 1e-6) continue;

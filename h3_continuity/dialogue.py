@@ -179,7 +179,7 @@ def projected(timeline):
         # A recording its boxes each hear their own window of: locked to them, or playing through a bridge.
         if state == 'bound' and ('box_windows' in clip or clip.get('through_bridges') is True):
             from . import audio_windows, timeline as rules
-            positions = audio_windows.coalesce(audio_windows.resolve(clip,rules.audio_box_spans(timeline)))
+            positions = audio_windows.coalesce(audio_windows.resolve(clip, rules.base_audio_box_spans(timeline)))
             places = [where for window in positions if (where := placed(cue,window)) is not None]
         else:
             places = [placed(cue, clip) if state == 'bound' else None]

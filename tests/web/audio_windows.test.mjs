@@ -80,3 +80,63 @@ test('imported box identifiers are data, including prototype property names',()=
   assert.equal(Object.hasOwn(clip.box_windows.by_box,'__proto__'),true);
   assert.equal(resolveWindows(clip,boxes)[0].box,'__proto__');
 });
+
+test('audioBoxSpans and outputWindows handle slowed, sped-up, reversed, trimmed, and frozen clips without overlap or truncation', () => {
+  // Sequence mode: slowed 0.5x (48f -> 96f = 4s), sped-up 2.0x (96f -> 48f = 2s), reversed (48f = 2s), frozen (24f = 1s), trimmed (96f [24..72] = 2s)
+  const seqState = parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'slow', frames: 48, exact: true, speed: 0.5, prompt: 'Slow' },
+      { id: 'fast', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast' },
+      { id: 'rev', frames: 48, exact: true, cut: true, reverse: true, prompt: 'Rev' },
+      { id: 'frz', frames: 96, exact: true, cut: true, freeze: { source_take: 'T1', source_frame: 0, frames: 24 }, prompt: 'Freeze' },
+      { id: 'trm', frames: 96, exact: true, cut: true, trim_in: 24, trim_out: 72, prompt: 'Trim' },
+    ],
+    bridges: [{ before: 'rev', frames: 24, mode: 'insert', seed: 1, prompt: '' }],
+  }));
+  const seqSpans = audioBoxSpans(seqState);
+  assert.deepEqual(seqSpans, [
+    { id: 'slow', start: 0, duration: 4 },
+    { id: 'fast', start: 4, duration: 2 },
+    { id: 'rev', start: 6, duration: 2, inserted: 1 },
+    { id: 'frz', start: 8, duration: 1, inserted: 1 },
+    { id: 'trm', start: 9, duration: 4, inserted: 1 },
+  ]);
+
+  // Tracks mode: retimed trimmed clip uses visible start/duration, un-retimed trimmed clip preserves base_start
+  const trkState = parseState(JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1', 'clip-edits-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+    boxes: [
+      { id: 'slow_t', track: 'v1', start: 24, frames: 96, exact: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Slow trim' },
+      { id: 'fast_t', track: 'v1', start: 120, frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast' },
+      { id: 'rev_t', track: 'v1', start: 168, frames: 48, exact: true, cut: true, reverse: true, prompt: 'Rev' },
+      { id: 'trm_t', track: 'v1', start: 240, frames: 72, exact: true, cut: true, trim_in: 24, prompt: 'Unretimed trim' },
+    ],
+    bridges: [{ before: 'rev_t', frames: 24, mode: 'insert', seed: 1, prompt: '' }],
+  }));
+  const trkSpans = audioBoxSpans(trkState);
+  assert.deepEqual(trkSpans, [
+    { id: 'slow_t', start: 1, duration: 4 },
+    { id: 'fast_t', start: 5, duration: 2 },
+    { id: 'rev_t', start: 7, duration: 2, inserted: 1 },
+    { id: 'trm_t', start: 9, duration: 3, inserted: 1 },
+  ]);
+
+  // Locked reversed clip inverts window offsets within visible duration
+  const revClip = {
+    slot: 'audio1', start: 0, source_start: 0, duration: 4,
+    box_windows: {
+      version: 1,
+      source: { source: 'audio1' },
+      placement: { start: 0, source_start: 0, duration: 4 },
+      by_box: { rev: { offset: 0.5, source_start: 10.0, duration: 1.0 } },
+    },
+  };
+  const revWindows = resolveWindows(revClip, [{ id: 'rev', start: 0, duration: 4 }]);
+  const revParts = [{ frames: 96, coverage: [{ box: 'rev', first: 0, frames: 96, speed: 1.0, reverse: true, source_start: 0, source_end: 96, visible_frames: 96 }] }];
+  const revOut = outputWindows(revClip, revWindows, revParts);
+  assert.deepEqual(revOut, [{ box: 'rev', offset: 0.5, start: 2.5, source_start: 10.0, duration: 1.0, reverse: true }]);
+});

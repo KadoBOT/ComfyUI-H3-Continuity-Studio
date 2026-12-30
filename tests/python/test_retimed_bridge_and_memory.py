@@ -1,4 +1,5 @@
 """Behavioral tests for retimed/reversed edit-bridge audio pinning and visual memory mapping/loading."""
+import json
 import os
 import tempfile
 import unittest
@@ -883,6 +884,118 @@ class VisualMemoryRetimedLoadingTest(unittest.TestCase):
             local_indices, ctx = visual_memory._retimed_frame_indices(record, entry, folder, 5)
             self.assertEqual(ctx, 0)
             self.assertEqual(local_indices, [39, 39, 39, 39, 39])
+
+
+class RetimedAudioExportAndLayoutKeyTest(unittest.TestCase):
+    def test_layout_key_and_base_dialogue_invariant_under_retiming(self):
+        from h3_continuity import dialogue
+
+        rec_file = {"filename": "dialog.wav", "subfolder": "", "type": "input"}
+        sha = "a" * 64
+        base_doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "box-audio-windows-1", "dialogue-cues-1"],
+            "boxes": [{"id": "b1", "frames": 96, "exact": True, "prompt": "Speaker on screen"}],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+            "dialogue": {
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "c1",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.5,
+                        "text": "Late cue on base take",
+                        "speaker": "Alex",
+                        "portrayal": "on_screen",
+                    }
+                ],
+            },
+            "timed_text": {
+                "version": 1,
+                "source_name": "sub.srt",
+                "source_sha256": sha,
+                "direction": "",
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "cues": [{"id": "t1", "start": 2.5, "end": 3.5, "text": "Late title"}],
+            },
+        }
+        tl_1x = rules.parse(json.dumps(base_doc))
+        fast_doc = {**base_doc, "boxes": [{**base_doc["boxes"][0], "speed": 2.0}]}
+        tl_2x = rules.parse(json.dumps(fast_doc))
+
+        self.assertEqual(rules.layout_key(tl_1x, 0, 39), rules.layout_key(tl_2x, 0, 39))
+        self.assertEqual(rules.text_window(tl_1x, 0, 39)["cues"], rules.text_window(tl_2x, 0, 39)["cues"])
+        self.assertEqual(rules.frame_text(tl_1x, 0, 72, 0)["visible_text"], ["Late title"])
+        self.assertEqual(rules.frame_text(tl_1x, 0, 72, 0), rules.frame_text(tl_2x, 0, 72, 0))
+        self.assertEqual(dialogue.box_events(tl_1x, 0, 39), dialogue.box_events(tl_2x, 0, 39))
+        self.assertTrue(dialogue.speaks(tl_1x, 0))
+        self.assertTrue(dialogue.speaks(tl_2x, 0))
+
+    def test_nodes_audio_parts_retimed_stack_omits_trim_in_and_emits_retime_metadata(self):
+        from h3_continuity import nodes
+
+        tl = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "requires": ["clip-edits-1"],
+                    "boxes": [{"id": "b1", "frames": 96, "exact": True, "trim_in": 24, "trim_out": 72, "speed": 0.5, "prompt": "Slow"}],
+                }
+            )
+        )
+        entry = {
+            "index": 1,
+            "frames": 96,
+            "played": 96,
+            "trim_in": 24,
+            "stack": {"frames": 96},
+            "timeline": {"box": "b1"},
+        }
+        parts = nodes.audio_parts({"segments": [entry]}, [(entry, 0, 96, False)], timeline=tl)
+        self.assertEqual(len(parts), 1)
+        cov = parts[0]["coverage"][0]
+        self.assertEqual(cov["first"], 0)
+        self.assertEqual(cov["frames"], 96)
+        self.assertEqual(cov["speed"], 0.5)
+        self.assertEqual(cov["reverse"], False)
+        self.assertEqual(cov["visible_frames"], 96)
+
+    def test_audio_tracks_samples_flips_reversed_window_and_unsliced_span(self):
+        from h3_continuity import audio_tracks
+
+        wave = torch.arange(10, dtype=torch.float32).unsqueeze(0)
+        source = {"waveform": wave, "sample_rate": 10}
+        win = {"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.2, "duration": 0.4, "reverse": True}
+        out = audio_tracks.samples(source, [win], 0, 10)
+        # Source [2, 6) = [2, 3, 4, 5] reversed into output [0, 4) = [5, 4, 3, 2]
+        self.assertEqual(out[0, :4].tolist(), [5.0, 4.0, 3.0, 2.0])
+        self.assertEqual(out[0, 4:].tolist(), [0.0] * 6)
+
+        resolved = [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}]
+        sliced_rev_win = [{"box": "b1", "offset": 2.0, "start": 0.0, "source_start": 2.0, "duration": 2.0, "reverse": True}]
+        span_start, span_end = audio_tracks._unsliced_clip_span({}, resolved, sliced_rev_win)
+        self.assertAlmostEqual(span_start, 0.0)
+        self.assertAlmostEqual(span_end, 4.0)
 
 
 if __name__ == "__main__":
