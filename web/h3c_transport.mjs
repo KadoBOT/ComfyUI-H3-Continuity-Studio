@@ -4,6 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=0d882402d846';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -81,9 +82,18 @@ const CSS = `
 .h3c-tr-speed { font: 600 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   padding: 1px 4px; border-radius: 3px; background: #2a3a55; color: #d6e5ff; }
 .h3c-tr-speed[hidden] { display: none !important; }
-.h3c-tr-timecode { display: inline-flex; align-items: center; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
+.h3c-tr-timecode { display: inline-flex; align-items: center; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; margin-left: 3px; padding: 3px 8px; border-radius: 4px;
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-variant-numeric: tabular-nums; white-space: nowrap; }
+  font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.h3c-tr-timecode:hover { border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
+.h3c-tr-timecode[hidden] { display: none !important; }
+.h3cx-studio .h3c-transport .h3c-tr-timecode-input, .h3c-transport .h3c-tr-timecode-input {
+  width: 112px; min-height: 24px; margin-left: 3px; padding: 2px 7px; border-radius: 4px; box-sizing: border-box;
+  background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
+  font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+.h3cx-studio .h3c-transport .h3c-tr-timecode-input:focus, .h3c-transport .h3c-tr-timecode-input:focus {
+  outline: 2px solid #8fbcff; outline-offset: 1px; border-color: var(--h3c-state-active-border, #5b84c9); }
+.h3c-tr-timecode-input[hidden] { display: none !important; }
 .h3cx-studio .h3c-transport .h3c-tr-rate, .h3c-transport .h3c-tr-rate { min-height: 26px; padding: 2px 6px; border-radius: 4px;
   background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
   font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -162,7 +172,10 @@ const CSS = `
     min-height: 32px; padding: 3px 8px !important;
   }
   .h3cx-studio .h3c-transport .h3c-tr-timecode {
-    margin-left: 0; padding: 2px 6px; font-size: 11px;
+    margin-left: 0; min-height: 32px; padding: 2px 6px; font-size: 11px;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-timecode-input {
+    margin-left: 0; width: 100px; min-height: 32px; padding: 2px 6px; font-size: 11px;
   }
   .h3cx-studio .h3c-transport .h3c-tr-rate {
     min-height: 32px; padding: 2px 5px; font-size: 11px;
@@ -208,6 +221,90 @@ export function formatTimecode(frame, fps = FPS) {
   return `${mm}:${ss}.${ff} · f${f}`;
 }
 
+function formatEditableTimecode(frame, fps = FPS) {
+  const f = Number.isFinite(frame) ? Math.max(0, Math.round(frame)) : 0;
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : FPS;
+  const totalSec = Math.floor(f / rate);
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  const ff = f % rate;
+  if (hh > 0) return `${pad2(hh)}:${pad2(mm)}:${pad2(ss)}:${pad2(ff)}`;
+  return `${pad2(mm)}:${pad2(ss)}:${pad2(ff)}`;
+}
+
+// Parse timecode, seconds, raw frame index, or relative offset into a clamped frame index.
+// Supported formats: HH:MM:SS:FF, MM:SS:FF, MM:SS, SS.ms / SSs, f120 / 120, and relative +17 / -24 / +2s.
+export function parseTimecodeInput(text, { currentFrame = 0, fps = FPS, maxFrame = Infinity } = {}) {
+  if (typeof text !== 'string') return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : FPS;
+  const cur = Number.isFinite(currentFrame) ? Math.round(currentFrame) : 0;
+  const hi = Number.isFinite(maxFrame) ? Math.max(0, Math.round(maxFrame)) : Infinity;
+  const clamp = (value) => {
+    if (!Number.isFinite(value)) return null;
+    return Math.max(0, Math.min(hi, Math.round(value)));
+  };
+
+  // Relative offsets: +17, -24, +f17, -17f, +2s, -1.5s
+  if (trimmed.startsWith('+') || trimmed.startsWith('-')) {
+    const sign = trimmed[0] === '-' ? -1 : 1;
+    const body = trimmed.slice(1).trim();
+    if (!body) return null;
+    const relSec = /^(\d+(?:\.\d+)?|\.\d+)s$/i.exec(body);
+    if (relSec) {
+      return clamp(cur + sign * Number(relSec[1]) * rate);
+    }
+    const relFrames = /^(?:f(\d+)|(\d+)f?)$/i.exec(body);
+    if (relFrames) {
+      const n = Number(relFrames[1] ?? relFrames[2]);
+      return clamp(cur + sign * n);
+    }
+    return null;
+  }
+
+  // Colon-separated timecode: HH:MM:SS:FF, MM:SS:FF, or MM:SS
+  if (trimmed.includes(':')) {
+    const parts = trimmed.split(':');
+    if (parts.length < 2 || parts.length > 4) return null;
+    if (!parts.every((p) => /^\d+$/.test(p))) return null;
+    const maxFpsFrame = Math.ceil(rate);
+    if (parts.length === 4) {
+      const [hh, mm, ss, ff] = parts.map(Number);
+      if (mm >= 60 || ss >= 60 || ff >= maxFpsFrame) return null;
+      return clamp((hh * 3600 + mm * 60 + ss) * rate + ff);
+    }
+    if (parts.length === 3) {
+      const [mm, ss, ff] = parts.map(Number);
+      if (ss >= 60 || ff >= maxFpsFrame) return null;
+      return clamp((mm * 60 + ss) * rate + ff);
+    }
+    const [mm, ss] = parts.map(Number);
+    if (ss >= 60) return null;
+    return clamp((mm * 60 + ss) * rate);
+  }
+
+  // Seconds: SS.ms, .ms, SS.mss, or SSs
+  const secFloat = /^(\d+\.\d+|\.\d+)s?$/i.exec(trimmed);
+  if (secFloat) {
+    return clamp(Number(secFloat[1]) * rate);
+  }
+  const secInt = /^(\d+)s$/i.exec(trimmed);
+  if (secInt) {
+    return clamp(Number(secInt[1]) * rate);
+  }
+
+  // Raw frame index: f120, 120, or 120f
+  const rawFrames = /^(?:f(\d+)|(\d+)f?)$/i.exec(trimmed);
+  if (rawFrames) {
+    return clamp(Number(rawFrames[1] ?? rawFrames[2]));
+  }
+
+  return null;
+}
+
 function formatMinSec(frame, fps = FPS) {
   const rate = Number.isFinite(fps) && fps > 0 ? fps : FPS;
   const totalSec = Math.max(0, Math.floor(Math.round(frame) / rate));
@@ -228,10 +325,14 @@ export function formatRangeBadge(range, rangeIn = null, rangeOut = null, fps = F
 }
 
 export class StageTransport {
-  constructor({ fps = FPS } = {}) {
+  constructor({ fps = FPS, shortcutMode = 'single' } = {}) {
     injectStyle();
     this.fps = fps;
+    this.shortcutMode = normalizeShortcutMode(shortcutMode);
     this.frame = null;
+    this.totalFrames = null;
+    this._editingTimecode = false;
+    this._timecodeReturnFocus = null;
     this.playing = false;
     this._playIconPlaying = false;
     this.shuttleSpeed = 0;
@@ -320,6 +421,44 @@ export class StageTransport {
 
     this.timecodeEl = el('span', 'h3c-tr-timecode', formatTimecode(0, this.fps));
     this.timecodeEl.title = 'Playhead timecode and frame';
+    this.timecodeEl.addEventListener('click', () => this.openTimecodeInput());
+
+    this.timecodeInput = el('input', 'h3c-tr-timecode-input');
+    this.timecodeInput.type = 'text';
+    this.timecodeInput.hidden = true;
+    this.timecodeInput.setAttribute('aria-label', 'Jump to timecode or frame');
+    this.timecodeInput.placeholder = 'MM:SS:FF, f120, +17';
+    this.timecodeInput.spellcheck = false;
+    this.timecodeInput.autocomplete = 'off';
+    this.timecodeInput.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        const raw = this.timecodeInput.value;
+        const maxFrame = Number.isFinite(this.totalFrames) ? Math.max(0, this.totalFrames - 1) : Infinity;
+        const frame = parseTimecodeInput(raw, {
+          currentFrame: this.frame ?? 0,
+          fps: this.fps,
+          maxFrame,
+        });
+        this.closeTimecodeInput({ restoreFocus: true });
+        if (frame !== null) {
+          emit('h3c-transport-seek', { frame, raw });
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeTimecodeInput({ restoreFocus: true });
+      }
+    });
+    this.timecodeInput.addEventListener('blur', () => {
+      if (this._editingTimecode) {
+        this.closeTimecodeInput({ restoreFocus: false });
+      }
+    });
 
     this.rateSelect = el('select', 'h3c-tr-rate');
     this.rateSelect.setAttribute('aria-label', 'Playback speed');
@@ -339,7 +478,7 @@ export class StageTransport {
     });
 
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
-    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.rateSelect);
+    playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.timecodeInput, this.rateSelect);
 
     // 1b. Live stereo dBFS audio level meter
     const makeMeterRow = (chLabel) => {
@@ -405,9 +544,10 @@ export class StageTransport {
     rangeGroup.append(this.inButton, this.outButton, this.rangeBadgeEl, this.loopButton);
 
     // 3. Timeline tools & patch actions (+ clean M2 extension slot)
-    this.splitButton = iconBtn('scissors', 'Split clip', 'Split clip at playhead (S)', () => {
+    this.splitButton = iconBtn('scissors', 'Split clip at playhead', 'Split clip at playhead (S)', () => {
       emit('h3c-split', { frame: this.frame ?? 0 });
     }, 'h3c-tr-split');
+    this.setShortcutMode(this.shortcutMode);
     this.branchButton = iconBtn('branch', 'Branch clip', 'Branch new continuation from playhead', () => {
       emit('h3c-branch', { frame: this.frame ?? 0 });
     }, 'h3c-tr-branch');
@@ -598,8 +738,79 @@ export class StageTransport {
     return true;
   }
 
+  setShortcutMode(mode = 'single') {
+    const normalized = normalizeShortcutMode(mode);
+    this.shortcutMode = normalized;
+    setIconLabel(this.revButton, formatLabelWithShortcut('Rewind', 'shuttleBack', normalized));
+    setIconLabel(this.fwdButton, formatLabelWithShortcut('Fast forward', 'shuttleForward', normalized));
+    setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
+    setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
+    setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    return normalized;
+  }
+
+  isEditingTimecode() {
+    return Boolean(this._editingTimecode);
+  }
+
+  openTimecodeInput() {
+    if (this._editingTimecode) {
+      this.timecodeInput.focus?.();
+      this.timecodeInput.select?.();
+      return;
+    }
+    const studioRoot = this.root.closest?.('.h3cx-studio') ?? null;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const insideStudio = Boolean(
+      active
+      && active !== this.timecodeInput
+      && active !== this.timecodeEl
+      && (studioRoot ? studioRoot.contains?.(active) : this.root.contains?.(active)),
+    );
+    this._timecodeReturnFocus = insideStudio ? active : null;
+    this._editingTimecode = true;
+    this.timecodeInput.value = formatEditableTimecode(this.frame ?? 0, this.fps);
+    this.timecodeEl.hidden = true;
+    this.timecodeInput.hidden = false;
+    this.timecodeInput.focus?.();
+    this.timecodeInput.select?.();
+  }
+
+  closeTimecodeInput({ restoreFocus = false } = {}) {
+    if (!this._editingTimecode && this.timecodeInput.hidden) return;
+    const returnTarget = this._timecodeReturnFocus;
+    this._timecodeReturnFocus = null;
+    this._editingTimecode = false;
+    this.timecodeInput.hidden = true;
+    this.timecodeEl.hidden = false;
+    setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
+    if (restoreFocus) {
+      const fallback = this.root.closest?.('.h3cx-studio') ?? this.playButton;
+      const canFocus = (node) => Boolean(
+        node
+        && node !== this.timecodeInput
+        && node !== this.timecodeEl
+        && node.isConnected !== false
+        && !node.hidden
+        && !node.disabled
+        && typeof node.focus === 'function',
+      );
+      const target = canFocus(returnTarget) ? returnTarget : (canFocus(fallback) ? fallback : null);
+      if (target) {
+        target.focus();
+      } else if (typeof document !== 'undefined' && document.activeElement === this.timecodeInput) {
+        this.timecodeInput.blur?.();
+      }
+      return;
+    }
+    if (typeof document !== 'undefined' && document.activeElement === this.timecodeInput) {
+      this.timecodeInput.blur?.();
+    }
+  }
+
   update(state = {}) {
     if (Object.hasOwn(state, 'frame')) this.frame = Number.isFinite(state.frame) ? state.frame : null;
+    if (Object.hasOwn(state, 'totalFrames')) this.totalFrames = Number.isFinite(state.totalFrames) ? Math.max(0, Math.round(state.totalFrames)) : null;
     if (Object.hasOwn(state, 'playing')) this.playing = Boolean(state.playing);
     if (Object.hasOwn(state, 'shuttleSpeed')) this.shuttleSpeed = Number(state.shuttleSpeed) || 0;
     if (Object.hasOwn(state, 'playbackRate')) this.playbackRate = clampPlaybackRate(state.playbackRate, this.playbackRate || 1);
@@ -608,6 +819,12 @@ export class StageTransport {
     if (Object.hasOwn(state, 'rangeOut')) this.rangeOut = Number.isFinite(state.rangeOut) ? state.rangeOut : null;
     if (Object.hasOwn(state, 'loop')) this.loop = Boolean(state.loop);
     if (Object.hasOwn(state, 'readOnly')) this.readOnly = Boolean(state.readOnly);
+    if (Object.hasOwn(state, 'shortcutMode')) {
+      const nextMode = normalizeShortcutMode(state.shortcutMode);
+      if (nextMode !== this.shortcutMode) {
+        this.setShortcutMode(nextMode);
+      }
+    }
 
     const hasClip = state.hasClip ?? true;
     const hasMedia = state.hasVideo ?? true;
