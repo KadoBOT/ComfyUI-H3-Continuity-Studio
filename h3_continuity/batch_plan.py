@@ -6,6 +6,7 @@ from safetensors import SafetensorError
 
 from . import (
     bridges,
+    continuity_preflight,
     layers,
     regeneration,
     replacement,
@@ -415,14 +416,17 @@ def resolve_steps(
                 else:
                     role = "forced"
                     reason = (locked_required.get(box_id) or auto_dependents.get(box_id) or {}).get("reason", "")
-            steps.append({
+            step_dict = {
                 "kind": "box",
                 "id": box_id,
                 "number": meta["number"],
                 "role": role,
                 "reason": reason,
                 "unfreeze_ending": unfreeze,
-            })
+            }
+            if meta.get("generative_extend"):
+                step_dict["generative_extend"] = meta["generative_extend"]
+            steps.append(step_dict)
         for layer in layers_by_box.get(box_id, ()):
             if layer["status"] in _AUTO_LAYER_STATUSES:
                 if meta["status"] != "pending" or box_id in included_boxes:
@@ -606,6 +610,50 @@ def inspect(
                     incompatible_reason = incompat
                     required_continuations = [following_id]
 
+        ge_spec = rules.box_generative_extend(parsed, idx)
+        ge_meta = None
+        if ge_spec is not None:
+            from . import generative_extend
+            ge_fp = generative_extend.spec_fingerprint(ge_spec)
+            prior_entry = entries.get(idx + 1)
+            done_ge = (
+                prior_entry is not None
+                and ge_fp is not None
+                and (prior_entry.get("timeline") or {}).get("generative_extend_done") == ge_fp
+            )
+            if ge_fp is not None and not done_ge:
+                width_k = known.get("width")
+                height_k = known.get("height")
+                res_ok = (
+                    width_k is None
+                    or height_k is None
+                    or (prior_entry.get("latent_width"), prior_entry.get("latent_height")) == (width_k, height_k)
+                ) if prior_entry is not None else False
+                has_prior = bool(
+                    prior_entry is not None
+                    and (prior_entry.get("timeline") or {}).get("box") == box.id
+                    and store.has_segment_latents(folder, prior_entry)
+                    and res_ok
+                )
+                ge_dir = str(ge_spec["direction"])
+                ge_added = int(ge_spec["generated_new_frames"])
+                ge_meta = {
+                    "direction": ge_dir,
+                    "mode": str(ge_spec.get("mode") or ("head_precursor" if ge_dir == "head" else "tail_continuation")),
+                    "generated_new_frames": ge_added,
+                    "anchor_context_frames": int(ge_spec.get("anchor_context_frames") or eff_ctx),
+                    "has_prior_latent": has_prior,
+                    "fallback_full_render": not has_prior,
+                }
+                if status == "done":
+                    status = "outdated"
+                if not reason:
+                    reason = (
+                        f"Generative {ge_dir} extend (+{ge_added}f)"
+                        if has_prior
+                        else f"Generative {ge_dir} extend (+{ge_added}f; full render fallback)"
+                    )
+
         box_meta[box.id] = {
             "id": box.id,
             "number": idx + 1,
@@ -622,6 +670,8 @@ def inspect(
             ),
             "memory_loop_dependents": _memory_loop_dependents(parsed, idx, entries, saved_eligible),
         }
+        if ge_meta is not None:
+            box_meta[box.id]["generative_extend"] = ge_meta
 
     found_layers = layers.states(folder, parsed, manifest, taken, known, context, None) if parsed.layers else []
     raw_layers_by_idx: dict[int, list] = {}
@@ -783,6 +833,22 @@ def inspect(
         selectable_done=bool(include_all),
         include_rendered_bridges=bool(include_all),
     )
+    preflight_snapshot = continuity_preflight.build_preflight_timeline_snapshot(
+        parsed,
+        context_frames=eff_ctx,
+    )
+    preflight_report = continuity_preflight.run_continuity_preflight(
+        preflight_snapshot,
+        plan={
+            "order": ordered_ids,
+            "box_meta": box_meta,
+            "layers_meta": layers_meta,
+            "bridges_meta": bridges_meta,
+            **resolved,
+        },
+        steps=resolved["steps"],
+        context_frames=eff_ctx,
+    )
 
     return {
         "ok": True,
@@ -795,6 +861,9 @@ def inspect(
         "layers_meta": layers_meta,
         "bridges_meta": bridges_meta,
         **resolved,
+        "preflight_warnings": preflight_report["warnings"],
+        "preflight_summary": preflight_report["summary"],
+        "preflight_timeline": preflight_snapshot,
     }
 
 
