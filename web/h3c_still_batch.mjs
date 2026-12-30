@@ -434,6 +434,31 @@ export class StillBatchClient {
     return this.batch?.state === 'paused';
   }
 
+  clearOutcome() {
+    if (this.lastOutcome === null) return;
+    this.lastOutcome = null;
+    this.onChange();
+  }
+
+  reset() {
+    const hadState = Boolean(this.batch || this.lastOutcome !== null || this._settledPromptIds.size);
+    if (this.batch) {
+      const batch = this.batch;
+      const promptId = batch.currentPromptId;
+      batch.stop = true;
+      if (promptId) {
+        this._requestInterrupt(batch, promptId);
+      }
+      const wake = this._wake;
+      this._wake = null;
+      this.batch = null;
+      wake?.();
+    }
+    this._settledPromptIds.clear();
+    this.lastOutcome = null;
+    if (hadState) this.onChange();
+  }
+
   stopAfterCurrent() {
     if (!this.batch) return;
     if (this.batch.state === 'paused') {

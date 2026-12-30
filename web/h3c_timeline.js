@@ -10,8 +10,8 @@ import {
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=d77e80fe06fd';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+} from './h3c_project_store.mjs?v=9c1accc64039';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=f47884803733';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
@@ -35,17 +35,17 @@ import {
 } from './h3c_batch_client.mjs?v=6f3a2a304096';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=470bde394b83';
+import { studio } from './h3c_studio.mjs?v=b93eb3e22d40';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e4a0b7d0c88b';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import { CACHED_REF_COPY, formatUserError, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=30c53ac22d82';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=6e74746ab16a';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=9385f8ee3a12';
 import { pictureRefs } from './h3c_pictures.mjs?v=2d0a89b98fc8';
 import { voiceRefs } from './h3c_voices.mjs?v=c122bc3d821e';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=f72552cd29ee';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=640e33e810ba';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=a3ee25f7b0fa';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=292bfd03e4a1';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=2c11aad1dd0f';
@@ -1837,7 +1837,20 @@ export class TimelineHost {
       parseJSON,
       onSwitched: () => {
         this._resetBatchState();
+        if (typeof this.stillBatchClient?.reset === 'function') {
+          this.stillBatchClient.reset();
+        } else {
+          this.stillBatchClient?.clearOutcome?.();
+        }
+        if (this.storyJob || this.checkJob || this.storyAbort || this.checkAbort) {
+          this.cancelStoryJob().catch(() => {});
+          this.storyJob = null;
+          this.checkJob = null;
+          this.storyAbort = null;
+          this.checkAbort = null;
+        }
         this.syncServerBatch().catch(() => {});
+        this.continuousExportClient?.reconcile?.().catch(() => {});
         const shown = studio();
         if (shown.host === this) shown.onProjectSwitched?.();
       },

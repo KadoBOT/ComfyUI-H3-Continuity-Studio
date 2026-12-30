@@ -95,6 +95,21 @@ export function resetEditorForProject(editor) {
   editor.setStatus(null);
 }
 
+function abortHostStoryJobs(host) {
+  if (!host) return;
+  if (!(host.storyJob || host.checkJob || host.storyAbort || host.checkAbort)) return;
+  if (typeof host.cancelStoryJob === 'function') {
+    Promise.resolve(host.cancelStoryJob()).catch(() => {});
+  } else {
+    host.storyAbort?.abort?.();
+    host.checkAbort?.abort?.();
+  }
+  host.storyJob = null;
+  host.checkJob = null;
+  host.storyAbort = null;
+  host.checkAbort = null;
+}
+
 export function bindProjectState(host, {id, sequence, revision = 0, timeline, record = null, status = 'Saved'}, {
   findWidget,
   stringifyJSON = defaultStringifyJSON,
@@ -106,6 +121,12 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   } else if ('continuousExportState' in host) {
     host.continuousExportState = null;
   }
+  if (typeof host.stillBatchClient?.reset === 'function') {
+    host.stillBatchClient.reset();
+  } else if (typeof host.stillBatchClient?.clearOutcome === 'function') {
+    host.stillBatchClient.clearOutcome();
+  }
+  abortHostStoryJobs(host);
   const pidWidget = host.projectIdWidget ?? findWidget?.(host.node, 'project_id');
   if (pidWidget) pidWidget.value = id;
   host.node.properties ??= {};
@@ -321,6 +342,7 @@ export async function handleCurrentProjectRemoved(host, ids = [], action = 'tras
   host.editor?.cancelPendingTyping?.();
   host.saved?.cancelPending?.();
   host.projectStore?.cancelPending?.();
+  abortHostStoryJobs(host);
   host.projectStore?.bind?.(null, null);
 
   const removedSet = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));

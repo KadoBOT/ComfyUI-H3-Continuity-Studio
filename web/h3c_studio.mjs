@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=f72552cd29ee';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=640e33e810ba';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -3602,10 +3602,19 @@ export class Studio {
     return this.libraryManager.open();
   }
 
+  _teardownExportUi() {
+    this.closeExportMenu?.();
+    this.closeExportDialog?.();
+    this.closeExportConfirmDialog?.(false);
+    this._continuousExportNotice = null;
+    this._continuousExportChecking = false;
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
     this.closeStageOverlays({restoreFocus: false});
+    this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
@@ -7342,14 +7351,10 @@ export class Studio {
     this.host = null;
     this.setReferencesTab('prepare');
     this.emptyImportMismatch = null;
-    this.closeExportMenu?.();
+    this._teardownExportUi();
     this.closeGrabFrameMenu?.();
     this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
     this._grabFrameBusy = false;
-    this.closeExportDialog?.();
-    this.closeExportConfirmDialog?.(false);
-    this._continuousExportNotice = null;
-    this._continuousExportChecking = false;
     if (this.sizeMatchBanner) { this.sizeMatchBanner.hidden = true; this.sizeMatchBanner.replaceChildren(); }
     if (this.clipSizeMatchEl) { this.clipSizeMatchEl.hidden = true; this.clipSizeMatchEl.replaceChildren(); }
     if (this.patchSizeMatchEl) { this.patchSizeMatchEl.hidden = true; this.patchSizeMatchEl.replaceChildren(); }
