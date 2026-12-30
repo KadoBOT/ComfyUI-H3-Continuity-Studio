@@ -16,6 +16,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -146,12 +147,13 @@ def setUpModule():
         "comfy_api.latest._input_impl.video_types",
     ):
         if mod_name not in sys.modules:
-            sys.modules[mod_name] = types.ModuleType(mod_name)
-    comfy_io = types.SimpleNamespace(ComfyNode=object)
-    comfy_ui = types.SimpleNamespace()
-    sys.modules["comfy_api.latest"].io = comfy_io
-    sys.modules["comfy_api.latest"].ui = comfy_ui
-    sys.modules["comfy_api.latest._input_impl.video_types"].set_video_color_properties = lambda *a, **kw: None
+            mod = types.ModuleType(mod_name)
+            if mod_name == "comfy_api.latest":
+                mod.io = types.SimpleNamespace(ComfyNode=object)
+                mod.ui = types.SimpleNamespace()
+            elif mod_name == "comfy_api.latest._input_impl.video_types":
+                mod.set_video_color_properties = lambda *a, **kw: None
+            sys.modules[mod_name] = mod
 
     for stub_name in (
         "audio_halo",
@@ -317,7 +319,7 @@ class ClipDisableBackendTests(unittest.TestCase):
                 {"box": "c3", "video": {"file": "c3.mp4", "frames": 22}},
             ],
             "bridges": [
-                {"box": "c2", "video": {"file": "br.mp4", "frames": 12}, "timeline": {"mode": "edit", "left": 6, "right": 6}},
+                {"box": "c2", "frames": 12, "video": {"file": "br.mp4", "frames": 12}, "timeline": {"mode": "edit", "left": 6, "right": 6}},
             ],
         }
         rows = track_output.edit_list(tl, manifest)
@@ -438,11 +440,13 @@ class ClipDisableBackendTests(unittest.TestCase):
         }
         tl = timeline.parse(json.dumps(doc))
         manifest = {"segments": []}
-        subtitles_stub = sys.modules["h3_continuity.subtitles"]
-        subtitles_stub.make_burn_in_renderer = lambda *a, **kw: None
-        media_stub = sys.modules["h3_continuity.media"]
-        media_stub.resolve_delivery_spec = lambda *a, **kw: {"crf": 16}
-        with tempfile.TemporaryDirectory() as tmp:
+        subtitles_mod = sys.modules["h3_continuity.subtitles"]
+        media_mod = sys.modules["h3_continuity.media"]
+        with (
+            unittest.mock.patch.object(subtitles_mod, "make_burn_in_renderer", lambda *a, **kw: None),
+            unittest.mock.patch.object(media_mod, "resolve_delivery_spec", lambda *a, **kw: {"crf": 16}, create=True),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
             rec, note = track_output.build(tmp, "AllDis", tl, manifest, 16, mode="full")
             self.assertIsNone(rec)
             self.assertEqual(note, "All clips are disabled.")
@@ -806,6 +810,55 @@ class ClipDisableBackendTests(unittest.TestCase):
             [(p["frames"], [c["box"] for c in p["coverage"]]) for p in parts_mt_stripped],
             [(39, ["v1"])],
         )
+
+    def test_subtitles_through_bridges_stays_aligned_when_adjacent_bridge_skipped_by_disabled_clip(self):
+        doc = {
+            "version": 1,
+            "requires": ["clip-edits-1", "join-bridges-1", "audio-through-bridges-1"],
+            "prompt": "Single-track through_bridges synced timed_text with disabled clip",
+            "boxes": [
+                {"id": "c1", "frames": 22, "prompt": "A", "seed": 1},
+                {"id": "c2", "frames": 22, "cut": True, "prompt": "B", "seed": 2, "disabled": True},
+                {"id": "c3", "frames": 22, "cut": True, "prompt": "C", "seed": 3},
+            ],
+            "bridges": [
+                {"before": "c2", "mode": "insert", "frames": 12, "seed": 7, "prompt": "BridgeToC2"},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio1",
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.0,
+                    "through_bridges": True,
+                },
+            ],
+            "timed_text": {
+                "version": 1,
+                "source_name": "subs.srt",
+                "source_sha256": "a" * 64,
+                "enabled": True,
+                "audio_slot": "audio1",
+                "sync_audio": True,
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 3.0,
+                "direction": "",
+                "cues": [
+                    {"id": "cue3", "start": 2.0, "end": 2.5, "text": "Third shot line"},
+                ],
+            },
+        }
+        tl_disabled = timeline.parse(json.dumps(doc))
+        cues_default = subtitles.collect_cues(tl_disabled, source="timed_text")
+        cues_explicit = subtitles.collect_cues(tl_disabled, source="timed_text", active_bridges=set())
+        self.assertEqual(len(cues_default), 1)
+        self.assertEqual(len(cues_explicit), 1)
+        # Skipped 12f bridge adjacent to disabled c2 must not shift through_bridges synced cue early
+        self.assertAlmostEqual(cues_default[0]["start"], 2.0, places=3)
+        self.assertAlmostEqual(cues_default[0]["end"], 2.5, places=3)
+        self.assertAlmostEqual(cues_default[0]["start"], cues_explicit[0]["start"], places=3)
+        self.assertAlmostEqual(cues_default[0]["end"], cues_explicit[0]["end"], places=3)
 
 
 if __name__ == "__main__":

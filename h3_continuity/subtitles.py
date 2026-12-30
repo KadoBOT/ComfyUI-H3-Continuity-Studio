@@ -201,7 +201,9 @@ def _resolve_placements(
     )
     if not needs_placements:
         return None
-    if active_bridges is not None and audio_boxes is not None:
+    if audio_boxes is not None and (
+        active_bridges is not None or any(getattr(timeline, "disabled", ()) or ())
+    ):
         disabled = set(getattr(timeline, "disabled_refs", None) or ())
         return [
             dict(window, slot=clip["slot"])
