@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 _DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+_MANIFEST_FILENAME = "manifest.json"
 _SHA256_CACHE: dict[tuple[str, int, int], str] = {}
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
@@ -192,9 +193,20 @@ def verify_external_weight_entry(
     return record
 
 
+def load_manifest(path: Path | str | None = None) -> dict[str, Any]:
+    """Load and parse the weights manifest JSON file."""
+    src = Path(path) if path is not None else (_DEFAULT_WEIGHTS_DIR / _MANIFEST_FILENAME)
+    if not src.is_file():
+        raise FileNotFoundError(f"H3 weights manifest not found at {src}")
+    data = json.loads(src.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"H3 weights manifest at {src} must be a JSON object")
+    return data
+
+
 def _file_sha256(path: Path) -> str:
     stat = path.stat()
-    cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+    cache_key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
     cached = _SHA256_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -205,6 +217,20 @@ def _file_sha256(path: Path) -> str:
     result = digest.hexdigest()
     _SHA256_CACHE[cache_key] = result
     return result
+
+
+def verify_file_sha256(path: Path | str, expected_sha256: str) -> str:
+    """Verify ``path`` against ``expected_sha256`` using the stat-cached SHA-256 helper."""
+    src = Path(path)
+    expected = expected_sha256.strip().lower() if isinstance(expected_sha256, str) else ""
+    if not expected:
+        raise ValueError(f"No SHA-256 digest recorded in weights manifest for {src.name!r}")
+    actual = _file_sha256(src)
+    if actual.lower() != expected:
+        raise ValueError(
+            f"SHA-256 mismatch for {src.name!r}: expected {expected_sha256}, got {actual}"
+        )
+    return actual
 
 
 def _safe_is_file(path: Path) -> bool:
