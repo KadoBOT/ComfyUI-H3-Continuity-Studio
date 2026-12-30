@@ -19,8 +19,10 @@ SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
 SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
 VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
 
-SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SHA256_HEX_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
+_SHA256_CHUNK_SIZE = 1024 * 1024
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 _KIND_ALIASES: dict[str, str] = {
     "seam_lora": "dit_lora",
@@ -43,16 +45,49 @@ _MANIFEST_CACHE: OrderedDict[tuple[str, int, int, int, int], dict[str, Any]] = O
 _UNSET = object()
 
 
-def sha256_file(path: str | Path) -> str:
-    """Compute hex SHA-256 digest of a file using 1 MiB streaming chunks."""
+def _sha256_stream(handle: Any) -> str:
+    """Stream an open binary file handle in 1 MiB chunks and return its lowercase hex SHA-256."""
     digest = hashlib.sha256()
-    with Path(path).open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
+    while True:
+        chunk = handle.read(_SHA256_CHUNK_SIZE)
+        if not chunk:
+            break
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if ``path`` is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def sha256_file(path: str | os.PathLike[str], *, use_cache: bool = False) -> str:
+    """Compute hex SHA-256 digest of ``path`` using 1 MiB streaming chunks.
+
+    Performs a fresh uncached disk read by default (for CLI and packaging integrity tools).
+    Pass ``use_cache=True`` to delegate to :func:`file_sha256` and reuse its 5-tuple stat cache.
+    """
+    if use_cache:
+        return file_sha256(path)
+    with Path(path).open("rb") as fh:
+        return _sha256_stream(fh)
 
 
 def verify_bundled_weight_entry(
@@ -62,18 +97,47 @@ def verify_bundled_weight_entry(
     weights_dir: str | Path,
     resolved_weights_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Verify a bundled weight file against its manifest entry (symlink, containment, size, SHA-256)."""
+    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+    if not isinstance(filename, str) or not filename.strip():
+        raise ValueError(f"Bundled artifact filename must be a non-empty relative path, got {filename!r}")
+    rel_fp = Path(filename)
+    if (
+        rel_fp.is_absolute()
+        or filename.startswith(("/", "\\"))
+        or bool(rel_fp.drive)
+        or (len(filename) >= 2 and filename[1] == ":" and filename[0].isalpha())
+    ):
+        raise ValueError(f"Bundled artifact filename must be relative, got {filename!r}")
+
     w_dir = Path(weights_dir)
-    fp = w_dir / filename
-    if fp.is_symlink():
-        raise ValueError(f"Bundled artifact must not be a symlink: {fp}")
+    fp = w_dir / rel_fp
+
+    # Reject symlinks and Windows NTFS junctions on intermediate parents and leaf before is_file()
+    cur = w_dir
+    for part in rel_fp.parts:
+        if part in ("", ".", ".."):
+            cur = cur / part
+            continue
+        cur = cur / part
+        if _is_link_or_junction(cur):
+            raise ValueError(f"Bundled artifact must not be a symlink or junction: {cur}")
+    if rel_fp.parts and rel_fp.parts[-1] not in (".", "..") and _is_link_or_junction(fp):
+        raise ValueError(f"Bundled artifact must not be a symlink or junction: {fp}")
+
+    # Always canonicalize both root and candidate (even when weights_dir does not exist)
+    # before is_file() so traversal/escape raises ValueError rather than FileNotFoundError.
+    root_for_canonical = resolved_weights_dir if resolved_weights_dir is not None else w_dir
+    canon_root = os.path.normcase(os.path.realpath(root_for_canonical))
+    canon_fp = os.path.normcase(os.path.realpath(fp))
+    try:
+        contained = os.path.commonpath([canon_root, canon_fp]) == canon_root
+    except ValueError:
+        contained = False
+    if not contained:
+        raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
+
     if not fp.is_file():
         raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
-    resolved_dir = resolved_weights_dir
-    if resolved_dir is None and w_dir.exists():
-        resolved_dir = w_dir.resolve()
-    if resolved_dir is not None and not fp.resolve().is_relative_to(resolved_dir):
-        raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
 
     actual_size = fp.stat().st_size
     expected_size = entry.get("size_bytes")
@@ -253,13 +317,10 @@ def file_sha256(path: str | os.PathLike[str]) -> str:
         if cached is not None:
             _SHA256_CACHE.move_to_end(cache_key)
             return cached
-    digest = hashlib.sha256()
     with src.open("rb") as handle:
         fst = os.fstat(handle.fileno())
         insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    result = digest.hexdigest()
+        result = _sha256_stream(handle)
     with _SHA256_CACHE_LOCK:
         _SHA256_CACHE[insert_key] = result
         _SHA256_CACHE.move_to_end(insert_key)

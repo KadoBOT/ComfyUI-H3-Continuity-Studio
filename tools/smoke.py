@@ -90,7 +90,7 @@ def extract_typed_weight_references(spec, *, arms=None):
     def _add_weight(value, *, is_base_checkpoint=False):
         if isinstance(value, str):
             cleaned = value.strip()
-            if cleaned.endswith(".safetensors"):
+            if cleaned.lower().endswith(".safetensors"):
                 target = base_checkpoint if is_base_checkpoint else managed
                 target.add(Path(cleaned.replace("\\", "/")).name)
 
@@ -101,8 +101,18 @@ def extract_typed_weight_references(spec, *, arms=None):
             if isinstance(override, str):
                 _add_weight(override, is_base_checkpoint=False)
             elif isinstance(override, dict):
+                if not override.get("enabled", True):
+                    continue
                 _add_weight(override.get("name"), is_base_checkpoint=False)
                 _add_weight(override.get("lora_name"), is_base_checkpoint=False)
+
+    scene = spec.get("scene") if isinstance(spec, dict) else None
+    if isinstance(scene, dict):
+        scene_timeline = scene.get("timeline")
+        if isinstance(scene_timeline, dict) and isinstance(scene_timeline.get("boxes"), list):
+            for box in scene_timeline["boxes"]:
+                if isinstance(box, dict):
+                    _scan_lora_overrides(box.get("lora_overrides"))
 
     for arm_name, arm in expand_arms(spec).items():
         if selected_arms is not None and arm_name not in selected_arms:
