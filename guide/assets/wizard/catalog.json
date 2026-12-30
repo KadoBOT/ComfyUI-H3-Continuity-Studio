@@ -3116,6 +3116,33 @@
       "description": "Import one or more workspace Cast assets into a saved project as independent copies with fresh entity IDs and unused image17+/audio4+ slots, preserving all existing clip prompts."
     },
     {
+      "name": "h3_import_subtitles",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/import/subtitles",
+        "POST /h3c/api/v1/assets"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "content",
+        "path",
+        "filename",
+        "format",
+        "target_type",
+        "audio_slot",
+        "recording_file",
+        "existing_ids",
+        "upload_asset"
+      ],
+      "description": "Parse and validate UTF-8 SRT, WebVTT, or Whisper JSON subtitles into timed_text or dialogue cues, optionally storing the file as a managed whisper asset."
+    },
+    {
       "name": "h3_import_video",
       "category": "media",
       "category_label": "Media & visual review",
@@ -3408,6 +3435,24 @@
       "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
     },
     {
+      "name": "h3_project_export_archive",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/projects/{id}/export-archive"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "destination",
+        "include_archived_takes"
+      ],
+      "description": "Stream a self-contained `.h3c-archive.zip` project backup (JSON state, sequence media, audio, stills, scene maps) to a workspace path."
+    },
+    {
       "name": "h3_project_import_json",
       "category": "projects",
       "category_label": "Projects & checkpoints",
@@ -3424,6 +3469,24 @@
         "folder"
       ],
       "description": "Import a lightweight `h3c-project-json` archive into a new independent native project (defaults to folder 'General')."
+    },
+    {
+      "name": "h3_project_import_archive",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/import-archive"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "archive_path",
+        "timeline_node",
+        "folder"
+      ],
+      "description": "Upload and restore a self-contained `.h3c-archive.zip` backup into a new independent native project."
     },
     {
       "name": "h3_project_manage",
@@ -4420,8 +4483,10 @@
           "h3_register_workflow",
           "h3_export_workflow",
           "h3_project_export_json",
+          "h3_project_export_archive",
           "h3_export_dataset",
           "h3_project_import_json",
+          "h3_project_import_archive",
           "h3_project_manage",
           "h3_checkpoints"
         ],
@@ -4736,7 +4801,8 @@
           "h3_save_project",
           "h3_timeline_edit",
           "h3_upload_media",
-          "h3_inspect_audio"
+          "h3_inspect_audio",
+          "h3_import_subtitles"
         ],
         "source": "docs/MCP.md"
       },
@@ -4879,7 +4945,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 126
+    "route_count": 129
   },
   "guided": {
     "goals": [
@@ -5119,7 +5185,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (77 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (80 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -5346,7 +5412,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "77 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "80 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
