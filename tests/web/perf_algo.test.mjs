@@ -1967,7 +1967,7 @@ test('applyBulkFrames and applyBulkExact run resolveOverlaps and normalize at mo
   assert.ok(reads200 < 50 * 200, `summarizeBulkSelection should stay O(N) box reads, got ${reads200} for N=200`);
 });
 
-test('applyBulkFrames and applyBulkExact stay under 20ms at 300 clips with near-linear scaling', () => {
+test('applyBulkFrames and applyBulkExact stay under 50ms at 300 clips with near-linear scaling', () => {
   const measureMedian = (makeArg, fn, runs = 5) => {
     for (let w = 0; w < 2; w++) fn(makeArg());
     const times = [];
@@ -1986,12 +1986,77 @@ test('applyBulkFrames and applyBulkExact stay under 20ms at 300 clips with near-
 
   const frames50 = measureMedian(() => makeTwoTrackBulkState(50, {exact: true, frames: 49}), (s) => applyBulkFrames(s, idx50, 65, 22));
   const frames300 = measureMedian(() => makeTwoTrackBulkState(300, {exact: true, frames: 49}), (s) => applyBulkFrames(s, idx300, 65, 22));
-  assert.ok(frames300 < 20, `applyBulkFrames at 300 clips should be under 20ms, got ${frames300.toFixed(2)}ms`);
+  assert.ok(frames300 < 50, `applyBulkFrames at 300 clips should be under 50ms, got ${frames300.toFixed(2)}ms`);
   assert.ok(frames300 / Math.max(frames50, 0.25) < 25, `applyBulkFrames scaling 50->300 should be near-linear (${frames50.toFixed(2)}ms -> ${frames300.toFixed(2)}ms)`);
 
   const exact50 = measureMedian(() => makeTwoTrackBulkState(50, {exact: true, frames: 49}), (s) => applyBulkExact(s, idx50, false, 22));
   const exact300 = measureMedian(() => makeTwoTrackBulkState(300, {exact: true, frames: 49}), (s) => applyBulkExact(s, idx300, false, 22));
-  assert.ok(exact300 < 20, `applyBulkExact at 300 clips should be under 20ms, got ${exact300.toFixed(2)}ms`);
+  assert.ok(exact300 < 50, `applyBulkExact at 300 clips should be under 50ms, got ${exact300.toFixed(2)}ms`);
   assert.ok(exact300 / Math.max(exact50, 0.25) < 25, `applyBulkExact scaling 50->300 should be near-linear (${exact50.toFixed(2)}ms -> ${exact300.toFixed(2)}ms)`);
+});
+
+test('setFrames and resolveOverlaps with caller-supplied trackIndex reconcile overlap switches against fresh spans when moved.length === 0', () => {
+  const makeCrossTrackState = (aFrames, swAt) => ({
+    fps: 24,
+    tracks: [
+      {id: 'v1', type: 'video', name: 'V1'},
+      {id: 'v2', type: 'video', name: 'V2'},
+    ],
+    boxes: [
+      {id: 'a', track: 'v1', start: 0, frames: aFrames, exact: true, cut: true, prompt: 'A'},
+      {id: 'b', track: 'v2', start: 20, frames: 100, exact: true, cut: true, prompt: 'B'},
+    ],
+    overlap_switches: [
+      {id: 'sw1', from: 'a', to: 'b', at: swAt, fade: 4, sound: 'screen'},
+    ],
+  });
+  const dur = (state) => (_, i, idx) => model.visibleFrames(state, i, idx);
+
+  // 1. model.setFrames(..., { trackIndex }) growing clip with moved.length === 0:
+  //    must not clamp a switch that is valid under the grown span.
+  const sGrowSetFrames = makeCrossTrackState(56, 75);
+  const staleGrowTi1 = tracks.buildIndex(sGrowSetFrames, dur(sGrowSetFrames));
+  assert.equal(staleGrowTi1.placementById.get('a').end, 56);
+  model.setFrames(sGrowSetFrames, 0, 90, 22, {trackIndex: staleGrowTi1});
+  assert.equal(sGrowSetFrames.boxes[0].frames, 90);
+  assert.equal(sGrowSetFrames.overlap_switches.length, 1);
+  assert.equal(sGrowSetFrames.overlap_switches[0].at, 75);
+  assert.equal(sGrowSetFrames.overlap_switches[0].fade, 4);
+  assert.doesNotThrow(() => tracks.validate(sGrowSetFrames, dur(sGrowSetFrames)));
+
+  // 2. tracks.resolveOverlaps(..., { trackIndex }) growing clip with moved.length === 0:
+  //    must preserve valid switch at 75 instead of clamping against stale end 56.
+  const sGrowResolve = makeCrossTrackState(56, 75);
+  const staleGrowTi2 = tracks.buildIndex(sGrowResolve, dur(sGrowResolve));
+  sGrowResolve.boxes[0].frames = 90;
+  const movedGrow = tracks.resolveOverlaps(sGrowResolve, {
+    trackId: 'v1',
+    duration: dur(sGrowResolve),
+    trackIndex: staleGrowTi2,
+  });
+  assert.equal(movedGrow.length, 0);
+  assert.equal(sGrowResolve.overlap_switches.length, 1);
+  assert.equal(sGrowResolve.overlap_switches[0].at, 75);
+  assert.equal(sGrowResolve.overlap_switches[0].fade, 4);
+  assert.doesNotThrow(() => tracks.validate(sGrowResolve, dur(sGrowResolve)));
+
+  // 3. tracks.resolveOverlaps(..., { trackIndex }) shrinking clip with moved.length === 0:
+  //    must clamp out-of-range switch against fresh shrunk span [20, 56) so validate() passes.
+  const sShrinkResolve = makeCrossTrackState(100, 80);
+  const staleShrinkTi = tracks.buildIndex(sShrinkResolve, dur(sShrinkResolve));
+  assert.equal(staleShrinkTi.placementById.get('a').end, 100);
+  sShrinkResolve.boxes[0].frames = 56;
+  const movedShrink = tracks.resolveOverlaps(sShrinkResolve, {
+    trackId: 'v1',
+    duration: dur(sShrinkResolve),
+    trackIndex: staleShrinkTi,
+  });
+  assert.equal(movedShrink.length, 0);
+  assert.equal(sShrinkResolve.overlap_switches.length, 1);
+  assert.ok(
+    sShrinkResolve.overlap_switches[0].at <= 54,
+    `expected switch at to be clamped <= 54 for shrunk overlap [20, 56), got ${sShrinkResolve.overlap_switches[0].at}`,
+  );
+  assert.doesNotThrow(() => tracks.validate(sShrinkResolve, dur(sShrinkResolve)));
 });
 

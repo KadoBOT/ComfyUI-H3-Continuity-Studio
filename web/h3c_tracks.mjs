@@ -560,7 +560,8 @@ export function resolveOverlaps(state, { trackId = null, trackIds = null, durati
   const allowedTracks = trackIds != null
     ? (trackIds instanceof Set ? trackIds : new Set(trackIds))
     : null;
-  const ti = trackIndex?.trackIndex ?? trackIndex ?? buildIndex(state, duration);
+  const suppliedTi = trackIndex?.trackIndex ?? trackIndex;
+  const ti = suppliedTi ?? buildIndex(state, duration);
   const moved = [];
   for (const track of state.tracks) {
     if (track?.type !== 'video') continue;
@@ -588,7 +589,7 @@ export function resolveOverlaps(state, { trackId = null, trackIds = null, durati
     }
   }
   if (reconcileSwitches) {
-    reconcileOverlapSwitches(state, { duration, trackIndex: moved.length ? null : ti });
+    reconcileOverlapSwitches(state, { duration, trackIndex: (moved.length || suppliedTi) ? null : ti });
   }
   return moved;
 }
