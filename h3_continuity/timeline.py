@@ -1397,11 +1397,13 @@ def memory_sources(timeline, index):
             result.append((source, item["frame"], item.get("label") or "visual continuity"))
     previous = previous_index(timeline,index,False)
     if replays_previous(timeline, index):
-        # A capped trailing replay of the preceding shot covers its individual moments,
-        # independently of Cast's picture/budget filters.
+        # A capped trailing replay of the preceding shot covers its individual moments.
         final = [(previous, 0, "the previous shot before this cut"),
                  *(item for item in result if box.memory == "selected" or item[0] != previous)]
-    elif previous is not None and box.cut and not box.new_scene:
+        if box.memory == "cast":
+            from . import cast_memory
+            final = final[:cast_memory.window_budget(timeline, index)]
+    elif box.memory != "cast" and previous is not None and box.cut and not box.new_scene:
         before = (previous, max(0, played_frames(timeline, previous) - 5), "the moment before this cut")
         final = result + [before] if not any(item[:2] == before[:2] for item in result) else result
     else:
@@ -1415,15 +1417,20 @@ def replays_previous(timeline, index):
 
     Only applies to same-scene silent cuts (`scene`, `cast`, `selected`). Disabled for `off`,
     `scene_tail` (which explicitly requests only the trailing 5-frame moment), `new_scene` cuts
-    (which must not pull the old scene), and when either side of the cut speaks (H3 copies
-    lip movement onto the new shot)."""
+    (which must not pull the old scene), Cast cuts that cross locations or have zero remaining
+    window budget, and when either side of the cut speaks (H3 copies lip movement onto the new shot)."""
     from . import dialogue
     box = timeline.boxes[index]
     previous = previous_index(timeline, index, False)
-    return (previous is not None and box.cut
+    if not (previous is not None and box.cut
             and not box.new_scene
             and box.memory not in ("off", "scene_tail")
-            and not (dialogue.speaks(timeline, index) or dialogue.speaks(timeline, previous)))
+            and not (dialogue.speaks(timeline, index) or dialogue.speaks(timeline, previous))):
+        return False
+    if box.memory == "cast":
+        from . import cast_memory
+        return cast_memory.allows_predecessor_continuity(timeline, index) and cast_memory.window_budget(timeline, index) > 0
+    return True
 
 
 def scene_sources(timeline, index):

@@ -282,6 +282,65 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertEqual(plan_same_place_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_same_place_new["sources"][0]["label"])
 
+    def test_cut_cast_mode_cross_location_blocks_predecessor_and_scopes_subjects(self):
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Marco", "pictures": [], "description": "Curly hair, grey suit.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 10}]},
+                {"id": "e2", "kind": "prop", "name": "Lantern", "pictures": [], "description": "Brass lantern.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 16}]},
+                {"id": "e3", "kind": "place", "name": "Room A", "pictures": [], "description": "Warm study.", "looks": []},
+                {"id": "e4", "kind": "place", "name": "Room B", "pictures": [], "description": "Cold hallway.", "looks": []},
+            ]
+        }
+        parsed = parse(
+            [
+                box("b1", 39, "Empty cold hallway.", cut=True, memory="off",
+                    schedule={"entities": [], "place": "e4"}),
+                box("b2", 39, "Marco holds lantern in Room A.", cut=True, memory="cast",
+                    schedule={"entities": ["e1", "e2"], "place": "e3"}, cast={"<Subject 1>": "e1"}),
+                box("b3", 39, "Marco walks into Room B with lantern.", cut=True, new_scene=False, memory="cast",
+                    schedule={"entities": ["e1", "e2"], "place": "e4"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible,
+        )
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        # Cross-location cut (Room A -> Room B, new_scene=False):
+        # - excludes Room A predecessor pair (closing / 40% frame of b2)
+        # - carries Marco and Lantern with subject_only scope
+        # - keeps earlier Room B view (b1) with full scope
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertFalse(plan["new_scene"])
+        self.assertFalse(any(src["closing"] for src in plan["sources"]))
+        self.assertFalse(any(src["box_id"] == "b2" and src["scope"] == "full" for src in plan["sources"]))
+        by_label = {src["label"]: src for src in plan["sources"]}
+        self.assertEqual(by_label["showing <Subject 1>"]["scope"], "subject_only")
+        self.assertEqual(by_label["showing <Subject 1>"]["box_id"], "b2")
+        self.assertEqual(by_label["showing Lantern"]["scope"], "subject_only")
+        self.assertEqual(by_label["showing Lantern"]["box_id"], "b2")
+        self.assertEqual(by_label["showing Room B"]["scope"], "full")
+        self.assertEqual(by_label["showing Room B"]["box_id"], "b1")
+
+        # Fallback Cast cut without bible/schedule still carries full predecessor pair
+        parsed_fallback = parse([
+            box("b1", 39, "Shot 1.", cut=True, memory="off"),
+            box("b2", 39, "Shot 2.", cut=True, new_scene=False, memory="cast"),
+        ])
+        plan_fb = still_continuity.resolve(parsed_fallback, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_fb["active"])
+        self.assertGreaterEqual(len(plan_fb["sources"]), 2)
+        self.assertEqual(plan_fb["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_fb["sources"][0]["frame"], int(39 * 0.40))
+        self.assertTrue(plan_fb["sources"][1]["closing"])
+        self.assertTrue(all(src["scope"] == "full" for src in plan_fb["sources"]))
+
     def test_dialogue_does_not_suppress_still_continuity(self):
         parsed = parse([
             box("b1", 39, "Marco says <d>Hold the elevator!</d>", cut=True, memory="off", dialogue="manual"),
