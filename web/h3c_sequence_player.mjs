@@ -1,6 +1,7 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import {FPS, visibleFrames, isLoopTrimActive, clipAudioPitchPreserve} from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=1b6ba8f56b7d';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -811,6 +812,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         ? box.speed
         : 1.0;
       const rev = !box.freeze && box.reverse === true;
+      const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
       let srcStart;
       let srcEnd;
@@ -849,6 +851,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         movesTimeline: true,
         ...(!stacked && spd !== 1.0 ? { playbackRate: spd } : {}),
         ...(!stacked && rev ? { reverse: true } : {}),
+        ...(!stacked && !box.freeze && !pitchPreserve ? { audioPitchPreserve: false } : {}),
       });
       clock.push([outputFrameCursor, frames, piece.start, 1]);
       segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});
@@ -936,7 +939,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   const segSig = segments.map((s) => (
     `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
     + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}`
+    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
@@ -1599,6 +1602,7 @@ export class SequencePlayer {
     }
     if (active) {
       active.playbackRate = activeRate;
+      applyVideoPitchPreserve(active, activeSeg?.audioPitchPreserve !== false);
       const chain = this._videoNodes.get(active) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(active) : null);
       if (chain?.gainNode?.gain) {
         const activeGain = hasPreFaderBus
@@ -1614,6 +1618,7 @@ export class SequencePlayer {
     }
     if (standby) {
       standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, standbySeg?.audioPitchPreserve !== false);
       const chain = this._videoNodes.get(standby) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(standby) : null);
       if (chain?.gainNode?.gain) {
         standby.muted = false;
@@ -2347,6 +2352,7 @@ export class SequencePlayer {
         this._standbyMeta = null;
         this._maybePreloadStandby();
       }
+      this._applyAudioSettings();
       this._syncAudio(false);
       this._syncControls();
       return;
