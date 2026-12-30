@@ -3,7 +3,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { captureFocusOrigin, restoreFocus } from './h3c_focus.mjs?v=6ff91d818c20';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { attachAccessibleSlider, closeHandleStepper, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 
 export const MAX_VISUAL_BOXES = 8;

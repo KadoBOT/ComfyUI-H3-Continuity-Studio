@@ -251,7 +251,7 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertTrue(plan_new["active"])
         self.assertTrue(plan_new["new_scene"])
         self.assertEqual(len(plan_new["sources"]), 1)
-        self.assertEqual(plan_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_new["sources"][0]["box_id"], "b2")
         self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_new["sources"][0]["label"])
 
@@ -281,6 +281,113 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertEqual(plan_same_place_new["sources"][0]["frame"], 10)
         self.assertEqual(plan_same_place_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_same_place_new["sources"][0]["label"])
+
+    def test_cut_cast_mode_cross_location_blocks_predecessor_and_scopes_subjects(self):
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Marco", "pictures": [], "description": "Curly hair, grey suit.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 10}]},
+                {"id": "e2", "kind": "prop", "name": "Lantern", "pictures": [], "description": "Brass lantern.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 16}]},
+                {"id": "e3", "kind": "place", "name": "Room A", "pictures": [], "description": "Warm study.", "looks": []},
+                {"id": "e4", "kind": "place", "name": "Room B", "pictures": [], "description": "Cold hallway.", "looks": []},
+            ]
+        }
+        parsed = parse(
+            [
+                box("b1", 39, "Empty cold hallway.", cut=True, memory="off",
+                    schedule={"entities": [], "place": "e4"}),
+                box("b2", 39, "Marco holds lantern in Room A.", cut=True, memory="cast",
+                    schedule={"entities": ["e1", "e2"], "place": "e3"}, cast={"<Subject 1>": "e1"}),
+                box("b3", 39, "Marco walks into Room B with lantern.", cut=True, new_scene=False, memory="cast",
+                    schedule={"entities": ["e1", "e2"], "place": "e4"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible,
+        )
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        # Cross-location cut (Room A -> Room B, new_scene=False):
+        # - excludes Room A predecessor pair (closing / 40% frame of b2)
+        # - carries Marco and Lantern with subject_only scope
+        # - keeps earlier Room B view (b1) with full scope
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertFalse(plan["new_scene"])
+        self.assertFalse(any(src["closing"] for src in plan["sources"]))
+        self.assertFalse(any(src["box_id"] == "b2" and src["scope"] == "full" for src in plan["sources"]))
+        by_label = {src["label"]: src for src in plan["sources"]}
+        self.assertEqual(by_label["showing <Subject 1>"]["scope"], "subject_only")
+        self.assertEqual(by_label["showing <Subject 1>"]["box_id"], "b2")
+        self.assertEqual(by_label["showing Lantern"]["scope"], "subject_only")
+        self.assertEqual(by_label["showing Lantern"]["box_id"], "b2")
+        self.assertEqual(by_label["showing Room B"]["scope"], "full")
+        self.assertEqual(by_label["showing Room B"]["box_id"], "b1")
+
+        # Fallback Cast cut without bible/schedule still carries full predecessor pair
+        parsed_fallback = parse([
+            box("b1", 39, "Shot 1.", cut=True, memory="off"),
+            box("b2", 39, "Shot 2.", cut=True, new_scene=False, memory="cast"),
+        ])
+        plan_fb = still_continuity.resolve(parsed_fallback, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_fb["active"])
+        self.assertGreaterEqual(len(plan_fb["sources"]), 2)
+        self.assertEqual(plan_fb["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_fb["sources"][0]["frame"], int(39 * 0.40))
+        self.assertTrue(plan_fb["sources"][1]["closing"])
+        self.assertTrue(all(src["scope"] == "full" for src in plan_fb["sources"]))
+
+    def test_cut_cast_mode_unpinned_aba_intercut_keeps_target_place_full_scope(self):
+        from h3_continuity import cast_memory
+
+        bible = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Mara", "pictures": [], "description": "Mara.", "looks": []},
+                {"id": "e2", "kind": "character", "name": "Jon", "pictures": [], "description": "Jon.", "looks": []},
+                {"id": "e3", "kind": "place", "name": "Room A", "pictures": [], "description": "Warm study.", "looks": []},
+                {"id": "e4", "kind": "place", "name": "Room B", "pictures": [], "description": "Cold hallway.", "looks": []},
+                {"id": "e5", "kind": "prop", "name": "Room B", "pictures": [], "description": "Key tag labeled Room B.",
+                 "looks": [], "pins": [{"box": "b2", "frame": 14}]},
+            ]
+        }
+        parsed = parse(
+            [
+                box("b1", 39, "Mara stands in Room B.", cut=True, memory="off",
+                    schedule={"entities": ["e1"], "place": "e4"}),
+                box("b2", 39, "Jon inspects the Room B key tag in Room A.", cut=True, memory="cast",
+                    schedule={"entities": ["e2", "e5"], "place": "e3"}),
+                box("b3", 39, "Mara returns in Room B with the key tag.", cut=True, new_scene=False, memory="cast",
+                    schedule={"entities": ["e1", "e5"], "place": "e4"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible,
+        )
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+        # Both Mara and Room B resolve to unpinned (0, 34); cast_memory.windows deduplicates to Mara's label.
+        windows = cast_memory.windows(parsed, 2)
+        self.assertEqual(windows, [
+            (0, 34, "showing <Subject 1>"),
+            (1, 14, "showing Room B"),
+        ])
+        # Still continuity must keep (b1, 34) at full scope (Room B) and keep the prop named "Room B"
+        # from Room A (b2, 14) at subject_only scope (no label-string false positive).
+        plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan["active"])
+        self.assertFalse(any(src["closing"] for src in plan["sources"]))
+        by_box = {src["box_id"]: src for src in plan["sources"]}
+        self.assertEqual(by_box["b1"]["frame"], 34)
+        self.assertEqual(by_box["b1"]["scope"], "full")
+        self.assertEqual(by_box["b2"]["frame"], 14)
+        self.assertEqual(by_box["b2"]["scope"], "subject_only")
 
     def test_dialogue_does_not_suppress_still_continuity(self):
         parsed = parse([
@@ -1191,6 +1298,7 @@ class VisionContinuityTest(unittest.TestCase):
         with story_vram._STATE_LOCK:
             story_vram._RESIDENT = None
             story_vram._ACTIVE_AI_CALLS = 0
+            story_vram._FAST_AI_HANDLES.clear()
             story_vram._AI_IDLE.set()
             story_vram._RELEASE_DONE = None
             story_vram.RELEASES.clear()

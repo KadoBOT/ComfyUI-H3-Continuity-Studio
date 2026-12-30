@@ -396,25 +396,39 @@ class ProjectTools(ToolGroup):
         routes=(
             'POST /h3c/projects/{id}/checkpoints',
             'POST /h3c/projects/{id}/checkpoints/{cid}/restore',
+            'POST /h3c/projects/{id}/checkpoints/{cid}/diff',
+            'POST /h3c/projects/{id}/checkpoints/{cid}/cherry-pick',
             'DELETE /h3c/projects/{id}/checkpoints/{cid}',
         ),
     )
     def h3_checkpoints(
         self,
-        action: Literal['save', 'restore', 'delete'],
+        action: Literal['save', 'restore', 'diff', 'cherry_pick', 'delete'],
         project_id: str,
         name: str | None = None,
         checkpoint_id: str | None = None,
         target: Target | None = None,
-        expected_revision: dict[str, StrictInt] | None = None,
+        expected_revision: dict[str, StrictInt] | StrictInt | None = None,
+        selection: dict[str, Any] | None = None,
+        current_timeline: dict[str, Any] | str | None = None,
+        current_active_takes: dict[str, Any] | None = None,
+        snapshot_active_takes: dict[str, Any] | None = None,
+        context_frames: Annotated[int | None, Field(ge=5)] = None,
+        save: bool = True,
+        client_id: str | None = None,
     ) -> dict[str, Any]:
-        """Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."""
+        """Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), diff against current state, selectively cherry-pick restore (clips/story/cast/bridges), or delete a checkpoint."""
         if not project_id.strip():
             raise StudioError('project_id must be non-empty.', code='invalid_arguments')
         if action == 'save':
             if not isinstance(name, str) or not name.strip():
                 raise StudioError('Saving a checkpoint requires a non-empty name.', code='invalid_arguments')
             if target is not None and expected_revision is not None:
+                if not isinstance(expected_revision, dict):
+                    raise StudioError(
+                        'Saving a checkpoint with target requires a native expected_revision dict.',
+                        code='invalid_arguments',
+                    )
                 context = self.ctx.context(target, expected_revision, 'saved')
                 tl, seq = context['timeline'], context['name']
             else:
@@ -430,4 +444,40 @@ class ProjectTools(ToolGroup):
         cp_path = '/h3c/projects/' + quote(project_id, safe='') + '/checkpoints/' + quote(checkpoint_id, safe='')
         if action == 'restore':
             return self.post(cp_path + '/restore', {})
+        if action == 'diff':
+            body: dict[str, Any] = {}
+            if current_timeline is not None:
+                body['current_timeline'] = current_timeline
+            if current_active_takes is not None:
+                body['current_active_takes'] = current_active_takes
+            if snapshot_active_takes is not None:
+                body['snapshot_active_takes'] = snapshot_active_takes
+            return self.post(cp_path + '/diff', body)
+        if action == 'cherry_pick':
+            if not isinstance(selection, dict):
+                raise StudioError(
+                    'Checkpoint cherry_pick requires a selection object (clips, clip_modes, story, cast, cast_style, bridges).',
+                    code='invalid_arguments',
+                )
+            body = {
+                'selection': selection,
+                'save': save,
+            }
+            if current_timeline is not None:
+                body['current_timeline'] = current_timeline
+            if context_frames is not None:
+                body['context_frames'] = context_frames
+            if expected_revision is not None:
+                if isinstance(expected_revision, dict):
+                    if 'project' not in expected_revision or type(expected_revision['project']) is not int:
+                        raise StudioError(
+                            'expected_revision must be an integer project revision or {"project": int, ...}.',
+                            code='invalid_arguments',
+                        )
+                    body['expected_revision'] = expected_revision['project']
+                else:
+                    body['expected_revision'] = expected_revision
+            if client_id is not None:
+                body['client_id'] = client_id
+            return self.post(cp_path + '/cherry-pick', body)
         return self.client.json(cp_path, method='DELETE')

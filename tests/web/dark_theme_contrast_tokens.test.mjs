@@ -97,12 +97,60 @@ test('forced-colors: active maps non-text contrast border tokens to system color
   assert.ok(themeForced, 'Expected @media (forced-colors: active) :root override in web/h3c_theme.mjs');
   assert.match(themeForced[1], /--h3c-border-control\s*:\s*ButtonBorder/i);
   assert.match(themeForced[1], /--h3c-state-active-border\s*:\s*Highlight/i);
+  assert.match(themeForced[1], /--h3c-forced-active-bg\s*:\s*Highlight/i);
+  assert.match(themeForced[1], /--h3c-forced-active-text\s*:\s*HighlightText/i);
+  assert.match(themeForced[1], /--h3c-forced-graphic\s*:\s*CanvasText/i);
+  assert.match(themeForced[1], /--h3c-forced-border\s*:\s*ButtonBorder/i);
 
   const studioCss = readWeb('h3c_studio.mjs');
   const studioForced = /@media\s*\(forced-colors:\s*active\)\s*\{:root,\s*\.h3cx-studio\s*\{([^}]+)\}/.exec(studioCss);
   assert.ok(studioForced, 'Expected @media (forced-colors: active) :root, .h3cx-studio override in web/h3c_studio.mjs');
   assert.match(studioForced[1], /--h3c-border-control\s*:\s*ButtonBorder/i);
   assert.match(studioForced[1], /--h3c-state-active-border\s*:\s*Highlight/i);
+
+  const transportCss = readWeb('h3c_transport.mjs');
+  assert.match(
+    transportCss,
+    /\.h3c-transport\s+\.h3c-meter-clip\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-border-control\s*,\s*#6b768c\)/i,
+  );
+  assert.ok(
+    contrastRatio('#6b768c', '#1b2029') >= 3.5 && contrastRatio('#6b768c', '#111318') >= 3.5,
+    '.h3c-meter-clip border token must achieve >= 3.5:1 against #1b2029 and #111318',
+  );
+  const [, transportForced = ''] = transportCss.split('@media (forced-colors: active)');
+  assert.ok(transportForced, 'Expected @media (forced-colors: active) block in web/h3c_transport.mjs');
+  assert.match(transportForced, /\.h3c-meter-track\s*\{[^}]*border\s*:\s*1px\s+solid\s+var\(--h3c-forced-graphic\s*,\s*CanvasText\)/i);
+  assert.match(transportForced, /\.h3c-meter-peak-bar\s*\{[^}]*forced-color-adjust\s*:\s*none/i);
+  assert.match(transportForced, /\.h3c-meter-rms-bar\s*\{[^}]*forced-color-adjust\s*:\s*none/i);
+  assert.match(transportForced, /\.h3c-meter-hold\s*\{[^}]*background\s*:\s*var\(--h3c-forced-graphic\s*,\s*CanvasText\)/i);
+  assert.match(transportForced, /\.h3c-meter-clip\.is-clipped[\s\S]*?border\s*:\s*2px\s+solid\s+var\(--h3c-state-active-border\s*,\s*Highlight\)/i);
+
+  const timelineCss = readWeb('h3c_timeline_editor.mjs');
+  assert.match(
+    timelineCss,
+    /\.h3ct-marker-pop-swatch::before\s*\{[^}]*forced-color-adjust\s*:\s*none/i,
+  );
+  const [, timelineForced = ''] = timelineCss.split('@media (forced-colors: active)');
+  assert.ok(timelineForced, 'Expected @media (forced-colors: active) block in web/h3c_timeline_editor.mjs');
+  assert.match(timelineForced, /\.h3ct-marker-pop-swatch\[aria-pressed="true"\]\s*\{[^}]*border\s*:\s*2px\s+solid\s+var\(--h3c-state-active-border\s*,\s*Highlight\)/i);
+
+  const wizardCss = readRepo('guide/assets/wizard/wizard.css');
+  const [, wizardForced = ''] = wizardCss.split('@media (forced-colors: active)');
+  assert.ok(wizardForced, 'Expected @media (forced-colors: active) block in guide/assets/wizard/wizard.css');
+  for (const selector of [
+    '.h3w-tab[aria-selected="true"]',
+    '.h3w-chip[aria-pressed="true"]',
+    '.h3w-step-btn[aria-current="step"]',
+    '.h3w-choice[aria-pressed="true"]',
+    '.h3w-item-row[aria-current="true"]',
+    '.h3w-table tr.is-highlighted td',
+    '#h3-wizard-root .h3w-table tr.is-highlighted :is(a, a:visited, a:hover, a:focus-visible, .h3w-muted, .h3w-badge)',
+  ]) {
+    assert.ok(wizardForced.includes(selector), `wizard.css forced-colors block missing ${selector}`);
+  }
+  assert.match(wizardForced, /border-color\s*:\s*ButtonBorder/i);
+  assert.match(wizardForced, /Highlight/);
+  assert.match(wizardForced, /HighlightText/);
 });
 
 test('Studio and Feature Wizard inputs and active toggles consume non-text contrast tokens with fallbacks', () => {

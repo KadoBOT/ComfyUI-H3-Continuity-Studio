@@ -2,10 +2,10 @@
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
-import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {bindMenuPopover, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=913c5beeec5e';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {
@@ -533,6 +533,10 @@ export class LibraryManager {
     this._destroyed = false;
     this.searchTimer = null;
     this.loading = false;
+    this._lastFocusedControl = null;
+    this._mutationFocusRestoreTarget = null;
+    this._dialogFocusInListener = null;
+    this.announcer = null;
     this.mutationLock = createAsyncLock();
     this._unsubscribeMutationLock = this.mutationLock.subscribe(() => this._syncMutationControls());
     this.build();
@@ -573,8 +577,17 @@ export class LibraryManager {
 
   build() {
     const dialog = this.dialog = el('dialog', 'h3cl-dialog');
+    dialog.tabIndex = -1;
     dialog.setAttribute('aria-label', 'Project library');
     dialog.addEventListener('keydown', (event) => this.onKeydown(event));
+    this._dialogFocusInListener = (event) => {
+      const target = event?.target ?? null;
+      if (!target || target === this.dialog || target === this.confirmBar) return;
+      if (this.dialog?.contains?.(target)) {
+        this._lastFocusedControl = target;
+      }
+    };
+    dialog.addEventListener('focusin', this._dialogFocusInListener);
 
     // Header: search + New project + Close
     const head = el('div', 'h3cl-head');
@@ -768,6 +781,11 @@ export class LibraryManager {
     this.confirmFocus = createModalFocusManager({
       container: this.confirmBar,
       inertSiblingsOf: this.confirmBar,
+      inertExempt: (node) => (
+        node === this.announcer?.politeEl
+        || node === this.announcer?.assertiveEl
+        || Boolean(node?.getAttribute?.('data-h3c-live'))
+      ),
       clearAriaModalOnDeactivate: true,
       fallbackFocus: () => this.searchInput ?? this.dialog,
     });
@@ -797,6 +815,7 @@ export class LibraryManager {
     this.bulkBar.hidden = true;
 
     dialog.append(head, filters, this.hintBanner, this.folderBar, this.confirmBar, this.statusBanner, this.panelEl, this.bulkBar);
+    this.announcer = createLiveAnnouncer({container: dialog});
   }
 
   hasSubState() {
@@ -1077,11 +1096,13 @@ export class LibraryManager {
         },
         onClose: () => {
           this._dialogController = null;
+          this.adapter.onOpenChange?.(false);
         },
       });
     } else {
       this.searchInput.focus?.();
     }
+    this.adapter.onOpenChange?.(true);
     const refreshPromise = this.refresh();
     const refreshSeq = this.requestSeq;
     const data = await refreshPromise;
@@ -1124,6 +1145,9 @@ export class LibraryManager {
     this.folderEditor = null;
     this.confirmState = null;
     this.confirmFocus?.deactivate({restoreFocus: false});
+    this._lastFocusedControl = null;
+    this._mutationFocusRestoreTarget = null;
+    this.announcer?.clear?.();
   }
 
   close() {
@@ -1134,7 +1158,10 @@ export class LibraryManager {
       controller.close({restoreFocus: true});
     } else if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
-      else this.dialog.open = false;
+      else {
+        this.dialog.open = false;
+        this.adapter.onOpenChange?.(false);
+      }
     }
   }
 
@@ -1143,6 +1170,14 @@ export class LibraryManager {
     this.close();
     this._unsubscribeMutationLock?.();
     this._unsubscribeMutationLock = null;
+    if (this._dialogFocusInListener) {
+      this.dialog?.removeEventListener?.('focusin', this._dialogFocusInListener);
+      this._dialogFocusInListener = null;
+    }
+    this._lastFocusedControl = null;
+    this._mutationFocusRestoreTarget = null;
+    this.announcer?.destroy?.();
+    this.announcer = null;
     this.dialog.remove();
   }
 
@@ -1179,8 +1214,8 @@ export class LibraryManager {
     target?.focus?.();
   }
 
-  _syncMutationControls() {
-    const busy = Boolean(this.mutationLock?.busy);
+  _collectMutationControls() {
+    const controls = new Set();
     for (const control of [
       this.newProjectButton,
       this.addFolderButton,
@@ -1188,27 +1223,85 @@ export class LibraryManager {
       this.renameFolderButton,
       this.deleteFolderButton,
     ]) {
-      if (control) control.disabled = busy;
+      if (control) controls.add(control);
     }
     for (const container of [this.folderBar, this.confirmBar, this.bulkBar]) {
       if (!container) continue;
       for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
-        control.disabled = busy;
+        controls.add(control);
       }
     }
     if (this.statusBanner) {
       for (const control of this.statusBanner.querySelectorAll?.('.h3cl-retry-btn') ?? []) {
-        control.disabled = busy;
+        controls.add(control);
       }
     }
     if (this.listEl) {
       for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap, .h3cl-cast-actions, .h3cl-cast-editor') ?? []) {
         for (const control of container.querySelectorAll?.('button, select, input, textarea') ?? []) {
-          control.disabled = busy;
+          controls.add(control);
         }
       }
       for (const control of this.listEl.querySelectorAll?.('.h3cl-pin, .h3cl-main, .h3cl-retry-btn') ?? []) {
-        if (control.tagName === 'BUTTON') control.disabled = busy;
+        if (control.tagName === 'BUTTON') controls.add(control);
+      }
+    }
+    return controls;
+  }
+
+  _isRestoreTargetVisible(target) {
+    for (let node = target; node && node !== this.dialog; node = node.parentNode) {
+      if (node.hidden || node.getAttribute?.('hidden') != null) return false;
+      if (node.inert || node.getAttribute?.('inert') != null) return false;
+    }
+    return true;
+  }
+
+  _syncMutationControls() {
+    const busy = Boolean(this.mutationLock?.busy);
+    const controls = this._collectMutationControls();
+    const doc = typeof document !== 'undefined' ? document : null;
+    const active = doc?.activeElement ?? null;
+    const confirmActive = Boolean(this.confirmState && this.confirmBar && !this.confirmBar.hidden);
+    const parkTarget = confirmActive ? this.confirmBar : this.dialog;
+
+    if (busy && this.isOpen && doc && parkTarget) {
+      if (active && controls.has(active)) {
+        this._mutationFocusRestoreTarget = active;
+        parkTarget.focus?.();
+      } else if (active == null || active === doc.body) {
+        const last = this._lastFocusedControl;
+        if (last && this.dialog?.contains?.(last) && (controls.has(last) || last.disabled)) {
+          if (!this._mutationFocusRestoreTarget) {
+            this._mutationFocusRestoreTarget = last;
+          }
+          parkTarget.focus?.();
+        }
+      }
+    }
+
+    for (const control of controls) {
+      control.disabled = busy;
+    }
+
+    if (!busy) {
+      const restoreTarget = this._mutationFocusRestoreTarget;
+      this._mutationFocusRestoreTarget = null;
+      if (this.isOpen && doc && restoreTarget) {
+        const currentActive = doc.activeElement;
+        const isParked = currentActive === this.dialog || currentActive === this.confirmBar;
+        const inAllowedScope = confirmActive
+          ? Boolean(this.confirmBar?.contains?.(restoreTarget))
+          : Boolean(this.dialog?.contains?.(restoreTarget));
+        if (
+          isParked
+          && inAllowedScope
+          && restoreTarget.isConnected !== false
+          && !restoreTarget.disabled
+          && this._isRestoreTargetVisible(restoreTarget)
+        ) {
+          restoreTarget.focus?.();
+        }
       }
     }
   }
@@ -1278,7 +1371,11 @@ export class LibraryManager {
           shouldRestoreFocus
           && this._isActiveSession(sessionSeq)
           && typeof document !== 'undefined'
-          && (document.activeElement == null || document.activeElement === document.body)
+          && (
+            document.activeElement == null
+            || document.activeElement === document.body
+            || document.activeElement === this.dialog
+          )
         ) {
           this._restoreFocusAfterRetry('banner');
         }
@@ -1504,12 +1601,13 @@ export class LibraryManager {
       });
       const deleteAssetBtn = makeButton('Delete asset', 'h3cl-btn h3cl-btn-danger', () => {
         const sessionSeq = this._sessionSeq;
+        let succeeded = false;
         return runAsyncAction({
           button: deleteAssetBtn,
           busyLabel: 'Deleting…',
           lock: this.mutationLock,
           onBusyChange: (busy) => {
-            if (!busy && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
+            if (!busy && succeeded && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
               this.confirmState = null;
               this.renderConfirmBar();
             }
@@ -1520,10 +1618,10 @@ export class LibraryManager {
             await deleteCastAsset(this._castFetch(), asset.id);
             if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             if (this.editingCastAssetId === asset.id) this.editingCastAssetId = null;
-            this.confirmState = null;
-            this.renderConfirmBar();
             this.showStatus(`Deleted “${asset.name}” from Workspace Cast Library.`, false);
             await this.refresh();
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+            succeeded = true;
           } catch (error) {
             if (this._destroyed || sessionSeq !== this._sessionSeq) return;
             this.showStatus(error, true);
@@ -1824,10 +1922,13 @@ export class LibraryManager {
     if (!this.castAssets.length) {
       if (this.loading) {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading workspace Cast assets…'));
+        this.announcer?.announce('Loading workspace Cast assets…', {politeness: 'polite', dedupe: true});
       } else if (this.loadError) {
+        this.announcer?.clear();
         this.listEl.append(this._renderInlineError(this.loadError));
         this._syncMutationControls();
       } else {
+        this.announcer?.clear();
         const msg = this.query.trim() || this.castKind
           ? 'No saved Cast assets match this filter.'
           : 'No saved Cast assets yet. Save any character, place, or prop from the Cast panel with “Save to Library”.';
@@ -1835,6 +1936,8 @@ export class LibraryManager {
       }
       return;
     }
+
+    if (!this.loading) this.announcer?.clear();
 
     for (const asset of this.castAssets) {
       const row = el('div', 'h3cl-cast-row');
@@ -2129,7 +2232,11 @@ export class LibraryManager {
         shouldRestoreFocus
         && this._isActiveSession(sessionSeq)
         && typeof document !== 'undefined'
-        && (document.activeElement == null || document.activeElement === document.body)
+        && (
+          document.activeElement == null
+          || document.activeElement === document.body
+          || document.activeElement === this.dialog
+        )
       ) {
         this._restoreFocusAfterRetry('list');
       }
@@ -2171,14 +2278,19 @@ export class LibraryManager {
     if (!this.projects.length) {
       if (this.loading) {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
+        this.announcer?.announce('Loading projects…', {politeness: 'polite', dedupe: true});
       } else if (this.loadError) {
+        this.announcer?.clear();
         this.listEl.append(this._renderInlineError(this.loadError));
         this._syncMutationControls();
       } else {
+        this.announcer?.clear();
         this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
       }
       return;
     }
+
+    if (!this.loading) this.announcer?.clear();
 
     for (let index = 0; index < this.projects.length; index += 1) {
       const row = this.renderProjectRow(this.projects[index], index, currentId, canOpen);
@@ -2238,15 +2350,19 @@ export class LibraryManager {
     if (!visibleFolders.length) {
       if (this.loading) {
         this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
+        this.announcer?.announce('Loading projects…', {politeness: 'polite', dedupe: true});
       } else if (this.loadError) {
+        this.announcer?.clear();
         this.listEl.append(this._renderInlineError(this.loadError));
         this._syncMutationControls();
       } else {
+        this.announcer?.clear();
         this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
       }
       return;
     }
 
+    let announcedFolderLoading = false;
     for (let folderIdx = 0; folderIdx < visibleFolders.length; folderIdx += 1) {
       const folder = visibleFolders[folderIdx];
       const isDefault = folder.name === this.defaultFolder;
@@ -2307,6 +2423,8 @@ export class LibraryManager {
       if (isExpanded) {
         if (this.folderLoading === folder.name) {
           body.append(el('div', 'h3cl-folder-loading', 'Loading…'));
+          this.announcer?.announce(`Loading ${folder.name} projects…`, {politeness: 'polite', dedupe: true});
+          announcedFolderLoading = true;
         } else if (this.loadError && !this.projects.length) {
           body.append(this._renderInlineError(this.loadError));
         } else if (!this.projects.length) {
@@ -2322,6 +2440,9 @@ export class LibraryManager {
       group.append(body);
 
       this.listEl.append(group);
+    }
+    if (!announcedFolderLoading && !this.loading) {
+      this.announcer?.clear();
     }
     this._syncMutationControls();
     if (this._activeMenuHandle) {
@@ -2802,7 +2923,7 @@ export class LibraryManager {
       && succeeded
       && this._isActiveSession(sessionSeq)
       && typeof document !== 'undefined'
-      && (document.activeElement == null || document.activeElement === document.body)
+      && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
     ) {
       (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
     }
@@ -2847,7 +2968,7 @@ export class LibraryManager {
       restoreFocus
       && this._isActiveSession(sessionSeq)
       && typeof document !== 'undefined'
-      && (document.activeElement == null || document.activeElement === document.body)
+      && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
     ) {
       (this._findMoreButton(project.id) ?? this.searchInput)?.focus?.();
     }
@@ -2885,7 +3006,7 @@ export class LibraryManager {
       && succeeded
       && this._isActiveSession(sessionSeq)
       && typeof document !== 'undefined'
-      && (document.activeElement == null || document.activeElement === document.body)
+      && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
     ) {
       (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
     }
@@ -2929,7 +3050,7 @@ export class LibraryManager {
       && succeeded
       && this._isActiveSession(sessionSeq)
       && typeof document !== 'undefined'
-      && (document.activeElement == null || document.activeElement === document.body)
+      && (document.activeElement == null || document.activeElement === document.body || document.activeElement === this.dialog)
     ) {
       (this._findMoreButton(id) ?? this.searchInput)?.focus?.();
     }
@@ -3042,6 +3163,11 @@ export class LibraryManager {
     event.stopPropagation();
     const target = event.target;
     if (event.key === 'Escape') return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(event.key ?? '').toLowerCase() === 'k') {
+      event.preventDefault();
+      this.close();
+      return;
+    }
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (

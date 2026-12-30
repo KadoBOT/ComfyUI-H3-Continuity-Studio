@@ -1,7 +1,7 @@
 // Dedicated Continuous Export lifecycle client with ComfyUI queue/history reconciliation,
 // cancellation, project scoping, and safe preflight response parsing.
 // Zero DOM and zero ComfyUI imports so Node tests can exercise every transition offline.
-import {lookupRunState as defaultLookupRunState} from './h3c_queue_feed.mjs?v=e716477f6f11';
+import {lookupRunState as defaultLookupRunState} from './h3c_queue_feed.mjs?v=21397ccc972f';
 
 export const CONTINUOUS_EXPORT_PHASES = Object.freeze([
   'idle',

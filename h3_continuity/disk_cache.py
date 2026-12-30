@@ -487,13 +487,13 @@ class GraphHasher:
                     resolved_values[key] = val
         return resolved_values
 
-    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy):
+    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy, *, strength=0.0):
         """Determine whether upstream Context Windows affect an active H3C_ContinuityProtection node."""
         from . import continuity_resolution
         protection = _protection_module()
         cur_link = start_inputs.get("model")
         seen = {str(start_node_id)}
-        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment, strength=strength)
         while is_link(cur_link):
             nid, slot = str(cur_link[0]), int(cur_link[1])
             if nid in seen:
@@ -577,6 +577,68 @@ class GraphHasher:
             cur_link = ninputs.get("model")
         return "none"
 
+    def _upstream_active_protection_windowed_stabilization(self, start_node_id, start_inputs):
+        """Return bool(strength > 0.0) if an active upstream H3C_ContinuityProtection feeds this Context Windows node, else None."""
+        from . import continuity_resolution
+        protection = _protection_module()
+        cur_link = start_inputs.get("model")
+        seen = {str(start_node_id)}
+        while is_link(cur_link):
+            nid = str(cur_link[0])
+            if nid in seen:
+                break
+            seen.add(nid)
+            if not self.dynprompt.has_node(nid):
+                break
+            node = self.dynprompt.get_node(nid)
+            ctype = node.get("class_type", "")
+            ninputs = node.get("inputs", {})
+            if ctype == "H3C_ContinuityProtection":
+                try:
+                    enabled_val = self._resolve_scalar_input(ninputs, "enabled", True, label="continuity protection")
+                except Uncacheable:
+                    return None
+                if enabled_val is False or not isinstance(enabled_val, bool):
+                    return None
+                segment_link = ninputs.get("segment")
+                if not is_link(segment_link):
+                    return None
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    return None
+                if protection.passthrough_reason(segment):
+                    return None
+                try:
+                    strength = self._resolve_scalar_input(
+                        ninputs,
+                        "strength",
+                        getattr(protection, "DEFAULT_STRENGTH", 0.70),
+                        label="continuity protection",
+                    )
+                except Uncacheable:
+                    return None
+                if isinstance(strength, bool):
+                    return None
+                try:
+                    strength_f = float(strength)
+                except (TypeError, ValueError):
+                    return None
+                if not math.isfinite(strength_f) or not 0.0 <= strength_f <= 1.0:
+                    return None
+                return bool(strength_f > 0.0)
+            if ctype in continuity_resolution.MODEL_BRANCH_NODES:
+                try:
+                    branch_seg = self._resolve_segment_input(nid, ninputs)
+                except Uncacheable:
+                    break
+                active_key = continuity_resolution.active_model_input(
+                    ninputs, branch_seg.carried_video is not None
+                )
+                cur_link = ninputs.get(active_key)
+                continue
+            cur_link = ninputs.get("model")
+        return None
+
     def node(self, node_id):
         if node_id in self.memo:
             return self.memo[node_id]
@@ -586,6 +648,7 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        scene_lora_desc = None
         extra_desc = None
         skip_is_changed = False
         lora_stack_names = ()
@@ -616,15 +679,25 @@ class GraphHasher:
                     )
                     if policy not in cw_policies:
                         raise Uncacheable(f"continuity protection unsupported on_context_windows policy {policy!r}")
-                    cw_state = self._resolve_protection_context_windows(node_id, inputs, segment, policy)
+                    strength = self._resolve_scalar_input(
+                        inputs, "strength", getattr(protection, "DEFAULT_STRENGTH", 0.70), label="continuity protection"
+                    )
+                    if isinstance(strength, bool):
+                        raise Uncacheable("continuity protection strength must be a number, not bool")
+                    try:
+                        strength_f = float(strength)
+                    except (TypeError, ValueError):
+                        raise Uncacheable("continuity protection strength must be numeric") from None
+                    if not math.isfinite(strength_f) or not 0.0 <= strength_f <= 1.0:
+                        raise Uncacheable("continuity protection strength must be between 0 and 1")
+                    cw_state = self._resolve_protection_context_windows(
+                        node_id, inputs, segment, policy, strength=strength_f
+                    )
                     if cw_state == "passthrough_multi_window":
                         inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
                     else:
                         if not hasattr(protection, "cache_descriptor"):
                             raise Uncacheable("continuity protection cache descriptor is unavailable")
-                        strength = self._resolve_scalar_input(
-                            inputs, "strength", protection.DEFAULT_STRENGTH, label="continuity protection"
-                        )
                         prot_mode = self._resolve_scalar_input(
                             inputs, "mode", "full", label="continuity protection"
                         )
@@ -659,9 +732,45 @@ class GraphHasher:
                         except (TypeError, ValueError, OSError) as err:
                             raise Uncacheable(f"continuity protection uncacheable: {err}") from None
                         inputs = continuity_resolution.filter_protection_active_inputs(inputs)
+        elif class_type == 'H3C_SceneMemoryLoRA':
+            from . import scene_lora
+            for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
+            enabled_flag = inputs.get('enabled', True) is not False
+            strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
+            segment = None
+            segment_link = inputs.get('segment')
+            if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
+            if enabled_flag:
+                try:
+                    scene_lora_desc = scene_lora.cache_descriptor(
+                        segment,
+                        strength=float(strength_val),
+                        rank=int(inputs.get('rank', scene_lora.DEFAULT_RANK)),
+                        steps=int(inputs.get('steps', scene_lora.DEFAULT_STEPS)),
+                        lr=float(inputs.get('lr', scene_lora.DEFAULT_LR)),
+                        blocks=str(inputs.get('blocks', scene_lora.DEFAULT_BLOCKS)),
+                        targets=str(inputs.get('targets', 'attn')),
+                        spatial_crop=int(inputs.get('spatial_crop', scene_lora.DEFAULT_SPATIAL_CROP)),
+                        lora_path=str(inputs.get('lora_path', '')),
+                    )
+                except (TypeError, ValueError, OSError) as err:
+                    raise Uncacheable(f'scene memory LoRA uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enabled', 'strength', 'rank', 'steps', 'lr',
+                                     'blocks', 'targets', 'spatial_crop', 'lora_path')}
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
+            fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (isinstance(stg_raw, (int, float)) and float(stg_raw) > 0.0)
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
             resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
             if resolved is None:
                 raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
@@ -728,7 +837,71 @@ class GraphHasher:
                 if segment is not None and hasattr(segment, "lora_overrides"):
                     segment_overrides = getattr(segment, "lora_overrides", None)
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
+        elif class_type == 'H3C_LearnedContinuity':
+            from . import learned_continuity
+            for dyn_k in ('enable_vae_calibrator', 'calibrator_weights', 'calibrator_blend',
+                          'enable_seam_lora', 'lora_weights', 'seam_lora_strength', 'seam_scoped'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('learned continuity dynamic link inputs cannot be pre-hashed')
+            enable_seam_lora = inputs.get('enable_seam_lora', True) is not False
+            continues = None
+            segment_link = inputs.get('segment')
+            if enable_seam_lora and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('learned continuity requires evaluated Timeline segment')
+                continues = getattr(segment, 'carried_video', None) is not None
+            try:
+                extra_desc = learned_continuity.learned_continuity_cache_descriptor(
+                    enable_vae_calibrator=inputs.get('enable_vae_calibrator', True) is not False,
+                    calibrator_weights=str(inputs.get('calibrator_weights', learned_continuity.VAE_CALIBRATOR_FILENAME)),
+                    calibrator_blend=float(inputs.get('calibrator_blend', 1.0)),
+                    enable_seam_lora=enable_seam_lora,
+                    lora_weights=str(inputs.get('lora_weights', learned_continuity.SEAM_LORA_FILENAME)),
+                    seam_lora_strength=float(inputs.get('seam_lora_strength', 0.65)),
+                    seam_scoped=inputs.get('seam_scoped', True) is not False,
+                    continues=continues,
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'learned continuity uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_vae_calibrator', 'calibrator_weights',
+                                     'calibrator_blend', 'enable_seam_lora', 'lora_weights',
+                                     'seam_lora_strength', 'seam_scoped')}
+            skip_is_changed = True
+        elif class_type == 'H3C_SeamLatentPolish':
+            from . import learned_continuity
+            for dyn_k in ('enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                          'enable_phase_deflicker', 'deflicker_strength',
+                          'enable_audio_stabilizer', 'audio_stabilizer_strength'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('seam latent polish dynamic link inputs cannot be pre-hashed')
+            segment = None
+            segment_link = inputs.get('segment')
+            if is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('seam latent polish requires evaluated Timeline segment')
+            try:
+                extra_desc = learned_continuity.seam_polish_cache_descriptor(
+                    segment,
+                    enable_seam_adapter=inputs.get('enable_seam_adapter', True) is not False,
+                    adapter_weights=str(inputs.get('adapter_weights', learned_continuity.SEAM_ADAPTER_FILENAME)),
+                    seam_adapter_strength=float(inputs.get('seam_adapter_strength', 0.60)),
+                    enable_phase_deflicker=inputs.get('enable_phase_deflicker', True) is not False,
+                    deflicker_strength=float(inputs.get('deflicker_strength', 0.35)),
+                    enable_audio_stabilizer=inputs.get('enable_audio_stabilizer', True) is not False,
+                    audio_stabilizer_strength=float(inputs.get('audio_stabilizer_strength', 0.50)),
+                )
+            except (TypeError, ValueError, OSError) as err:
+                raise Uncacheable(f'seam latent polish uncacheable: {err}') from None
+            inputs = {key: value for key, value in inputs.items()
+                      if key not in ('segment', 'enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
+                                     'enable_phase_deflicker', 'deflicker_strength',
+                                     'enable_audio_stabilizer', 'audio_stabilizer_strength')}
+            skip_is_changed = True
         elif class_type == "H3C_ContextWindows":
+            orig_inputs = inputs
             segment_link = inputs.get("segment")
             resolved_values = self._resolve_ran_inputs(
                 inputs, ("context_length", "context_overlap", "min_frames")
@@ -745,6 +918,14 @@ class GraphHasher:
                 segment_frames,
                 resolved_values=resolved_values,
             )
+            if not inputs.get("__context_windows_skipped__"):
+                win_stab = self._upstream_active_protection_windowed_stabilization(node_id, orig_inputs)
+                if win_stab is not None:
+                    extra_desc = {"windowed_x0_stabilization": win_stab}
+        elif class_type in ("MiniMaxH3ContextWindows", "MiniMaxH3ContextWindowsNode") or "ContextWindows" in class_type:
+            win_stab = self._upstream_active_protection_windowed_stabilization(node_id, inputs)
+            if win_stab is not None:
+                extra_desc = {"windowed_x0_stabilization": win_stab}
         elif class_type == "H3C_SigmasTail":
             segment_link = inputs.get("segment")
             if is_link(segment_link):
@@ -778,6 +959,8 @@ class GraphHasher:
                 ),
             )
         h = hashlib.sha256(b"class" + class_type.encode())
+        if scene_lora_desc is not None:
+            h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
         if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
@@ -978,9 +1161,21 @@ def stale_tmp_age_seconds():
     return _env_float(ENV_STALE_TMP_SECONDS, DEFAULT_STALE_TMP_SECONDS)
 
 
+class _NamespaceState:
+    __slots__ = ("entries", "total_bytes", "initialized", "last_tmp_sweep")
+
+    def __init__(self):
+        self.entries = {}
+        self.total_bytes = 0
+        self.initialized = False
+        self.last_tmp_sweep = 0.0
+
+
 _ACTIVE_TMP_PATHS = set()
 _ACTIVE_TMP_LOCK = threading.Lock()
-_EVICT_LOCK = threading.Lock()
+_NAMESPACE_REGISTRY_LOCK = threading.Lock()
+_NAMESPACE_LOCKS = {}
+_NAMESPACE_STATES = {}
 _TOUCH_LOCK = threading.Lock()
 _LAST_TOUCH_NS = 0
 _RECENT_KEYS = {}
@@ -992,8 +1187,78 @@ def _norm_path(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _namespace_scope(namespace):
-    return (_norm_path(cache_root()), namespace)
+def _namespace_scope(namespace, base_root=None):
+    root = cache_root() if base_root is None else base_root
+    return (_norm_path(root), os.path.normcase(namespace))
+
+
+def _namespace_lock_for_scope(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        lock = _NAMESPACE_LOCKS.get(scope)
+        if lock is None:
+            lock = threading.Lock()
+            _NAMESPACE_LOCKS[scope] = lock
+        return lock
+
+
+def _namespace_state(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        state = _NAMESPACE_STATES.get(scope)
+        if state is None:
+            state = _NamespaceState()
+            _NAMESPACE_STATES[scope] = state
+        return state
+
+
+def _entry_disk_size(path, sidecar):
+    size = 0
+    exists = False
+    for target in (path, sidecar):
+        try:
+            size += os.path.getsize(target)
+            exists = True
+        except OSError:
+            pass
+    return size, exists
+
+
+def _reconcile_namespace_entry_locked(state, key, path, sidecar):
+    size, exists = _entry_disk_size(path, sidecar)
+    prev = state.entries.get(key)
+    if not exists:
+        if prev is not None:
+            state.entries.pop(key, None)
+            state.total_bytes = max(0, state.total_bytes - prev)
+    else:
+        if prev is not None:
+            state.total_bytes = max(0, state.total_bytes - prev)
+        state.entries[key] = size
+        state.total_bytes += size
+
+
+def _record_namespace_entry(namespace, key, path, sidecar, *, only_if_missing=False):
+    scope = _namespace_scope(namespace)
+    if only_if_missing:
+        state = _NAMESPACE_STATES.get(scope)
+        if state is not None and key in state.entries:
+            return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+    with _namespace_lock_for_scope(scope):
+        state = _namespace_state(scope)
+        if only_if_missing and key in state.entries:
+            return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+        _reconcile_namespace_entry_locked(state, key, path, sidecar)
+        return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+
+
+def _forget_namespace_entry(namespace, key, path=None, sidecar=None):
+    scope = _namespace_scope(namespace)
+    if path is None or sidecar is None:
+        path, sidecar = entry_paths(namespace, key)
+    with _namespace_lock_for_scope(scope):
+        with _NAMESPACE_REGISTRY_LOCK:
+            state = _NAMESPACE_STATES.get(scope)
+        if state is not None:
+            _reconcile_namespace_entry_locked(state, key, path, sidecar)
 
 
 def _record_recent(namespace, key):
@@ -1113,7 +1378,24 @@ def _validate_spec(spec, available_keys):
         return
     if "protection_receipt" in spec:
         from . import protection
-        protection.deserialize_receipt(spec["protection_receipt"])
+        rec = protection.deserialize_receipt(spec["protection_receipt"])
+        if bool(rec.descriptor.get("windowed_protection", False)):
+            desc_strength = rec.descriptor.get("strength")
+            prep_strength = rec.prepared.get("strength")
+            if (
+                desc_strength is None
+                or prep_strength is None
+                or isinstance(desc_strength, bool)
+                or isinstance(prep_strength, bool)
+            ):
+                raise ValueError("legacy or invalid windowed protection receipt strength")
+            try:
+                desc_val = float(desc_strength)
+                prep_val = float(prep_strength)
+            except (TypeError, ValueError) as err:
+                raise ValueError(f"invalid windowed protection receipt strength: {err}") from None
+            if not math.isfinite(desc_val) or not math.isfinite(prep_val) or round(desc_val, 6) != round(prep_val, 6):
+                raise ValueError("legacy windowed protection receipt strength mismatch")
         return
     raise ValueError("unknown disk cache spec entry")
 
@@ -1136,6 +1418,7 @@ def remove(namespace, key):
             os.remove(target)
         except OSError:
             pass
+    _forget_namespace_entry(namespace, key, path, sidecar)
     folder = os.path.dirname(path)
     try:
         os.rmdir(folder)
@@ -1155,14 +1438,23 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
     byte_cap = max_cache_bytes() if max_bytes is None else max_bytes
     entry_cap = max_cache_entries() if max_entries is None else max_entries
     tmp_age = stale_tmp_age_seconds() if stale_tmp_seconds is None else stale_tmp_seconds
-    root = os.path.join(cache_root(), namespace)
-    if not os.path.isdir(root):
-        return 0
-    now = time.time()
+    base_root = cache_root()
+    scope = _namespace_scope(namespace, base_root=base_root)
+    root = os.path.join(base_root, namespace)
+    norm_root = _norm_path(root)
     evicted = 0
-    with _EVICT_LOCK:
+    with _namespace_lock_for_scope(scope):
+        now = time.time()
+        now_mono = time.monotonic()
+        if not os.path.isdir(root):
+            state = _namespace_state(scope)
+            state.entries = {}
+            state.total_bytes = 0
+            state.initialized = True
+            state.last_tmp_sweep = now_mono
+            return 0
         entries = {}
-        shard_dirs = set()
+        dirty_dirs = set()
         stack = [root]
         while stack:
             folder = stack.pop()
@@ -1175,7 +1467,6 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                     try:
                         if item.is_dir(follow_symlinks=False):
                             stack.append(item.path)
-                            shard_dirs.add(item.path)
                             continue
                         if not item.is_file(follow_symlinks=False):
                             continue
@@ -1189,19 +1480,23 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                                     os.remove(item.path)
                                 except OSError:
                                     pass
+                                else:
+                                    parent = os.path.dirname(item.path)
+                                    if _norm_path(parent) != norm_root:
+                                        dirty_dirs.add(parent)
                             continue
                         if name.endswith(".safetensors"):
                             stem = name[:-len(".safetensors")]
                             rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
                             rec["size"] += st.st_size
                             rec["mtime_ns"] = st.st_mtime_ns
-                            rec["paths"].append(item.path)
+                            rec["paths"].append((item.path, st.st_size))
                         elif name.endswith(".json"):
                             stem = name[:-len(".json")]
                             rec = entries.setdefault(stem, {"size": 0, "mtime_ns": None, "sidecar_mtime_ns": None, "paths": []})
                             rec["size"] += st.st_size
                             rec["sidecar_mtime_ns"] = st.st_mtime_ns
-                            rec["paths"].append(item.path)
+                            rec["paths"].append((item.path, st.st_size))
                     except OSError:
                         continue
 
@@ -1221,21 +1516,42 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
             for _, stem, rec in candidates:
                 if not ((entry_cap > 0 and total_count > entry_cap) or (byte_cap > 0 and total_bytes > byte_cap)):
                     break
-                _forget_recent(namespace, stem)
-                for p in rec["paths"]:
+                remaining_paths = []
+                removed_bytes = 0
+                for p, p_size in rec["paths"]:
                     try:
                         os.remove(p)
+                    except FileNotFoundError:
+                        removed_bytes += p_size
                     except OSError:
-                        pass
-                total_bytes -= rec["size"]
-                total_count -= 1
-                evicted += 1
+                        remaining_paths.append((p, p_size))
+                    else:
+                        removed_bytes += p_size
+                        parent = os.path.dirname(p)
+                        if _norm_path(parent) != norm_root:
+                            dirty_dirs.add(parent)
+                if removed_bytes:
+                    rec["size"] = max(0, rec["size"] - removed_bytes)
+                    total_bytes = max(0, total_bytes - removed_bytes)
+                if not remaining_paths:
+                    _forget_recent(namespace, stem)
+                    entries.pop(stem, None)
+                    total_count -= 1
+                    evicted += 1
+                else:
+                    rec["paths"] = remaining_paths
 
-        for folder in shard_dirs:
+        for folder in dirty_dirs:
             try:
                 os.rmdir(folder)
             except OSError:
                 pass
+
+        state = _namespace_state(scope)
+        state.entries = {stem: rec["size"] for stem, rec in entries.items()}
+        state.total_bytes = max(0, total_bytes)
+        state.initialized = True
+        state.last_tmp_sweep = now_mono
     return evicted
 
 
@@ -1248,16 +1564,25 @@ def save(namespace, key, value, record):
     _write_json_atomic(sidecar, record, prefix=prefix)
     _touch_path(path)
     _record_recent(namespace, key)
-    evict_namespace(namespace, keep_key=key)
+    entry_count, total_bytes, initialized, last_tmp_sweep = _record_namespace_entry(namespace, key, path, sidecar)
+    byte_cap = max_cache_bytes()
+    entry_cap = max_cache_entries()
+    tmp_age = stale_tmp_age_seconds()
+    over_entries = entry_cap > 0 and entry_count > entry_cap
+    over_bytes = byte_cap > 0 and total_bytes > byte_cap
+    sweep_due = (not initialized) or (tmp_age <= 0) or ((time.monotonic() - last_tmp_sweep) >= tmp_age)
+    if over_entries or over_bytes or sweep_due:
+        evict_namespace(namespace, keep_key=key)
 
 
 def load(namespace, key):
-    path, _ = entry_paths(namespace, key)
+    path, sidecar = entry_paths(namespace, key)
     with safe_open(path, framework="pt") as reader:
         spec = _read_spec(reader)
         result = _unpack(spec, reader)
     _touch_path(path)
     _record_recent(namespace, key)
+    _record_namespace_entry(namespace, key, path, sidecar, only_if_missing=True)
     return result
 
 

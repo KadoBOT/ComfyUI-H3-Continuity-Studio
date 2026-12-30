@@ -69,6 +69,17 @@
   outline-offset: 2px;
 }
 
+#h3-wizard-root a:not(.h3w-btn),
+#h3-wizard-root a:not(.h3w-btn):visited {
+  color: var(--h3w-signal);
+}
+
+#h3-wizard-root a:not(.h3w-btn):hover,
+#h3-wizard-root a:not(.h3w-btn):focus-visible {
+  color: var(--h3w-signal);
+  text-decoration: underline;
+}
+
 /* Header & Workspace Switcher */
 .h3w-topbar {
   display: flex;
@@ -787,5 +798,89 @@
 @media (prefers-reduced-motion: reduce) {
   #h3-wizard-root * {
     transition: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  #h3-wizard-root {
+    --h3w-border-control: ButtonBorder;
+  }
+
+  #h3-wizard-root :is(button, a, input, select, [tabindex="0"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .h3w-tab,
+  .h3w-chip,
+  .h3w-step-btn,
+  .h3w-choice,
+  .h3w-item-row,
+  #h3-wizard-root .h3w-btn,
+  .h3w-pill-btn,
+  .h3w-input,
+  .h3w-select {
+    border-color: ButtonBorder;
+  }
+
+  .h3w-tab[aria-selected="true"] {
+    forced-color-adjust: none;
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .h3w-chip[aria-pressed="true"] {
+    forced-color-adjust: none;
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .h3w-step-btn[aria-current="step"] {
+    forced-color-adjust: none;
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .h3w-step-btn[aria-current="step"] .h3w-step-num {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: HighlightText;
+    color: HighlightText;
+  }
+
+  .h3w-choice[aria-pressed="true"],
+  .h3w-item-row[aria-current="true"] {
+    forced-color-adjust: none;
+    border: 2px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .h3w-choice[aria-pressed="true"] :is(.h3w-choice-title, .h3w-choice-desc, .h3w-muted, .h3w-badge),
+  .h3w-item-row[aria-current="true"] :is(.h3w-item-title, .h3w-item-sub, .h3w-muted, .h3w-badge) {
+    forced-color-adjust: none;
+    background: transparent;
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+
+  .h3w-table tr.is-highlighted td {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-top: 2px solid Highlight;
+    border-bottom: 2px solid Highlight;
+  }
+
+  #h3-wizard-root .h3w-table tr.is-highlighted :is(a, a:visited, a:hover, a:focus-visible, .h3w-muted, .h3w-badge) {
+    forced-color-adjust: none;
+    background: transparent;
+    color: HighlightText;
+    border-color: HighlightText;
   }
 }
