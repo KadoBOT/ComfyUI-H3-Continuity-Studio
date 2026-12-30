@@ -2700,5 +2700,369 @@ class DatasetExportTest(unittest.TestCase):
             self.assertFalse(os.path.exists(dry_output_root))
 
 
+class BatchedCorpusSnapshotTest(unittest.TestCase):
+    """Regression and edge-case tests for batched SQLite project snapshot loading and unlocked validation."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="h3c-corpus-snapshot-")
+        self.seq_root = os.path.join(self.tmp.name, "output", "h3_sequences")
+        os.makedirs(self.seq_root, exist_ok=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _create_rendered_sequence(self, seq_name: str, *, seed: int = 101, prompt: str = "A calm rain shot.") -> dict:
+        seq_dir = os.path.join(self.seq_root, seq_name)
+        os.makedirs(seq_dir, exist_ok=True)
+        seg = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "carried_audio": False,
+            "latent_width": 832,
+            "latent_height": 480,
+            "audio_sample_rate": 48000,
+            "created": "2026-11-04T07:30:00",
+            "timeline": {"box": "b1", "seed": seed},
+            "video": {"file": "seg_0001.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg)
+        with open(os.path.join(seq_dir, "seg_0001.mp4"), "wb") as handle:
+            handle.write(b"\x00" * 64)
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": seq_name, "segments": [seg], "takes": []}, handle)
+        return {
+            "version": 1,
+            "boxes": [{"id": "b1", "frames": 81, "seed": seed, "prompt": prompt}],
+        }
+
+    @contextlib.contextmanager
+    def _real_sqlite_project_env(self):
+        """Provide real studio_db and project_store backed by an isolated temp SQLite DB."""
+        import importlib
+
+        tmp_root = self.tmp.name
+        seq_root = self.seq_root
+        h3_pkg = sys.modules["h3_continuity"]
+
+        had_folder_paths = "folder_paths" in sys.modules
+        had_nodes = "h3_continuity.nodes" in sys.modules
+        had_store = "h3_continuity.store" in sys.modules
+        had_takes = "h3_continuity.takes" in sys.modules
+        had_studio_db = "h3_continuity.studio_db" in sys.modules
+        had_project_store = "h3_continuity.project_store" in sys.modules
+
+        with contextlib.ExitStack() as stack:
+            if not had_folder_paths:
+                fp_stub = types.SimpleNamespace(
+                    get_system_user_directory=lambda name: os.path.join(tmp_root, name),
+                    get_user_directory=lambda: os.path.join(tmp_root, "user"),
+                    get_output_directory=lambda: os.path.join(tmp_root, "output"),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"folder_paths": fp_stub}))
+            else:
+                fp_mod = sys.modules["folder_paths"]
+                stack.enter_context(
+                    mock.patch.object(
+                        fp_mod,
+                        "get_system_user_directory",
+                        side_effect=lambda name: os.path.join(tmp_root, name),
+                    )
+                )
+                stack.enter_context(
+                    mock.patch.object(fp_mod, "get_user_directory", return_value=os.path.join(tmp_root, "user"))
+                )
+                stack.enter_context(
+                    mock.patch.object(fp_mod, "get_output_directory", return_value=os.path.join(tmp_root, "output"))
+                )
+
+            if not had_nodes:
+                nodes_stub = types.SimpleNamespace(
+                    sequences_root=lambda: seq_root,
+                    sequence_read_lock=lambda folder: contextlib.nullcontext(),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.nodes": nodes_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "nodes", nodes_stub, create=True))
+            else:
+                nodes_mod = sys.modules["h3_continuity.nodes"]
+                stack.enter_context(mock.patch.object(nodes_mod, "sequences_root", return_value=seq_root))
+                stack.enter_context(
+                    mock.patch.object(nodes_mod, "sequence_read_lock", side_effect=lambda folder: contextlib.nullcontext())
+                )
+
+            if not had_store:
+                store_stub = types.SimpleNamespace(
+                    MANIFEST="manifest.json",
+                    validate_name=lambda name: name,
+                    sequence_dir=lambda root, name: os.path.join(root, name),
+                )
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.store": store_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "store", store_stub, create=True))
+
+            if not had_takes:
+                takes_stub = types.SimpleNamespace()
+                stack.enter_context(mock.patch.dict(sys.modules, {"h3_continuity.takes": takes_stub}))
+                stack.enter_context(mock.patch.object(h3_pkg, "takes", takes_stub, create=True))
+
+            studio_db = importlib.import_module("h3_continuity.studio_db")
+            project_store = importlib.import_module("h3_continuity.project_store")
+
+            def _cleanup_imported():
+                if not had_project_store:
+                    sys.modules.pop("h3_continuity.project_store", None)
+                    if hasattr(h3_pkg, "project_store"):
+                        delattr(h3_pkg, "project_store")
+                if not had_studio_db:
+                    sys.modules.pop("h3_continuity.studio_db", None)
+                    if hasattr(h3_pkg, "studio_db"):
+                        delattr(h3_pkg, "studio_db")
+
+            stack.callback(_cleanup_imported)
+            yield studio_db, project_store
+
+    def test_folder_dry_run_uses_single_sqlite_connect_and_zero_scandir_for_discovery(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            for i in range(6):
+                folder = "corpus_a" if i < 4 else "corpus_b"
+                seq_name = f"seq_{i:02d}"
+                tl = self._create_rendered_sequence(seq_name, seed=200 + i)
+                project_store.save_current(
+                    f"proj_{i:02d}",
+                    title=f"Project {i}",
+                    sequence=seq_name,
+                    timeline=tl,
+                    folder=folder,
+                )
+
+            connect_calls = 0
+            scandir_calls = 0
+            discovery_snapshot: dict[str, int] = {}
+
+            real_connect = studio_db.connect
+            real_scandir = os.scandir
+            real_export_sequences = dataset_export.export_sequences_dataset
+
+            @contextlib.contextmanager
+            def _spied_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            def _spied_scandir(*args, **kwargs):
+                nonlocal scandir_calls
+                scandir_calls += 1
+                return real_scandir(*args, **kwargs)
+
+            def _spied_export_sequences(*args, **kwargs):
+                discovery_snapshot["connect_calls"] = connect_calls
+                discovery_snapshot["scandir_calls"] = scandir_calls
+                return real_export_sequences(*args, **kwargs)
+
+            with (
+                mock.patch.object(studio_db, "connect", side_effect=_spied_connect),
+                mock.patch.object(os, "scandir", side_effect=_spied_scandir),
+                mock.patch.object(dataset_export, "export_sequences_dataset", side_effect=_spied_export_sequences),
+            ):
+                res = dataset_export.export_corpus_dataset(
+                    folder="corpus_a",
+                    output_dir="dry_batched_out",
+                    dry_run=True,
+                )
+
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["dry_run"])
+            self.assertEqual(res["sample_count"], 4)
+            self.assertEqual(sorted(res["project_ids"]), ["proj_00", "proj_01", "proj_02", "proj_03"])
+            self.assertLessEqual(discovery_snapshot["connect_calls"], 1)
+            self.assertEqual(discovery_snapshot["scandir_calls"], 0)
+            self.assertLessEqual(connect_calls, 1)
+
+    def test_project_store_lock_is_not_held_during_os_path_isdir_validation(self):
+        with self._real_sqlite_project_env() as (_studio_db, project_store):
+            for idx in range(3):
+                seq_name = f"lock_seq_{idx}"
+                tl = self._create_rendered_sequence(seq_name, seed=300 + idx)
+                project_store.save_current(
+                    f"lock_proj_{idx}",
+                    title=f"Lock Project {idx}",
+                    sequence=seq_name,
+                    timeline=tl,
+                    folder="LockFolder",
+                )
+
+            real_isdir = os.path.isdir
+            checked_paths: list[str] = []
+            lock_held_paths: list[str] = []
+
+            def _probe_isdir(path):
+                if isinstance(path, str) and os.path.abspath(path).startswith(os.path.abspath(self.seq_root)):
+                    checked_paths.append(path)
+                    acquired_box: list[bool] = []
+
+                    def _try_acquire():
+                        got = project_store.LOCK.acquire(blocking=False)
+                        acquired_box.append(got)
+                        if got:
+                            project_store.LOCK.release()
+
+                    probe = threading.Thread(target=_try_acquire)
+                    probe.start()
+                    probe.join(timeout=2.0)
+                    if not acquired_box or not acquired_box[0]:
+                        lock_held_paths.append(path)
+                return real_isdir(path)
+
+            with mock.patch.object(dataset_export.os.path, "isdir", side_effect=_probe_isdir):
+                res_folder = dataset_export.export_corpus_dataset(
+                    folder="LockFolder",
+                    output_dir="lock_folder_out",
+                    dry_run=True,
+                )
+                res_ids = dataset_export.export_corpus_dataset(
+                    project_ids=["lock_proj_2", "lock_proj_0"],
+                    output_dir="lock_ids_out",
+                    dry_run=True,
+                )
+
+            self.assertTrue(res_folder["ok"])
+            self.assertTrue(res_ids["ok"])
+            self.assertGreaterEqual(len(checked_paths), 5)
+            self.assertEqual(lock_held_paths, [], f"project_store.LOCK was held during os.path.isdir: {lock_held_paths}")
+
+    def test_edge_cases_unindexed_legacy_empty_trashed_archived_missing_and_ordering(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            tl_active = self._create_rendered_sequence("seq_active", seed=401)
+            tl_older = self._create_rendered_sequence("seq_older", seed=402)
+            tl_archived = self._create_rendered_sequence("seq_archived", seed=403)
+            tl_trashed = self._create_rendered_sequence("seq_trashed", seed=404)
+            tl_legacy = self._create_rendered_sequence("seq_legacy", seed=405)
+
+            project_store.save_current("p_active", title="Active", sequence="seq_active", timeline=tl_active, folder="Curated")
+            project_store.save_current("p_older", title="Older", sequence="seq_older", timeline=tl_older, folder="Curated")
+            project_store.save_current("p_archived", title="Archived", sequence="seq_archived", timeline=tl_archived, folder="Curated")
+            project_store.save_current("p_trashed", title="Trashed", sequence="seq_trashed", timeline=tl_trashed, folder="Curated")
+            project_store.save_current("p_no_seq", title="No Seq", sequence="", timeline={}, folder="Curated")
+            project_store.save_current(
+                "p_missing_dir", title="Missing Dir", sequence="never_created_seq", timeline={}, folder="Curated"
+            )
+
+            # Set explicit timestamps, archived/trashed flags, and insert an unindexed legacy project missing library_meta
+            with studio_db.transaction() as db:
+                db.execute("UPDATE projects SET updated = 200.0 WHERE id = 'p_active'")
+                db.execute("UPDATE projects SET updated = 100.0 WHERE id = 'p_older'")
+                db.execute("UPDATE projects SET updated = 100.0 WHERE id = 'p_no_seq'")
+                db.execute("UPDATE projects SET updated = 50.0 WHERE id = 'p_missing_dir'")
+                db.execute("UPDATE library_meta SET archived = 1 WHERE project_key = 'p_archived'")
+                db.execute("UPDATE library_meta SET trashed_at = 999.0 WHERE project_key = 'p_trashed'")
+                db.execute(
+                    """
+                    INSERT INTO projects
+                        (id, title, sequence, revision, disk_sig, box_count, duration_s,
+                         checkpoint_name, timeline_json, story_settings_json, created, updated)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "p_legacy_unindexed",
+                        "Legacy Project",
+                        "seq_legacy",
+                        1,
+                        "",
+                        1,
+                        3.375,
+                        "",
+                        json.dumps(tl_legacy),
+                        "{}",
+                        10.0,
+                        150.0,
+                    ),
+                )
+
+            # 1. Ordering matches updated DESC, id ASC; archived and trashed are excluded
+            curated_loaded = project_store.load_corpus_projects(folder="Curated")
+            self.assertEqual(
+                [p["id"] for p in curated_loaded],
+                ["p_active", "p_no_seq", "p_older", "p_missing_dir"],
+            )
+
+            # 2. Unindexed legacy project was synced into library_meta and appears in General
+            with studio_db.connect() as db:
+                meta_row = db.execute(
+                    "SELECT folder, archived, trashed_at FROM library_meta WHERE project_key = 'p_legacy_unindexed'"
+                ).fetchone()
+            self.assertIsNotNone(meta_row)
+            self.assertEqual(meta_row["folder"], studio_db.DEFAULT_FOLDER)
+            self.assertEqual(meta_row["archived"], 0)
+            self.assertIsNone(meta_row["trashed_at"])
+
+            res_general = dataset_export.export_corpus_dataset(
+                folder=studio_db.DEFAULT_FOLDER,
+                output_dir="general_legacy_out",
+                dry_run=True,
+            )
+            self.assertTrue(res_general["ok"])
+            self.assertEqual(res_general["project_ids"], ["p_legacy_unindexed"])
+            self.assertEqual(res_general["sample_count"], 1)
+
+            # 3. Folder mode reports no_sequence and missing_sequence_folder in skipped_projects
+            res_curated = dataset_export.export_corpus_dataset(
+                folder="Curated",
+                output_dir="curated_out",
+                dry_run=True,
+            )
+            self.assertTrue(res_curated["ok"])
+            self.assertEqual(sorted(res_curated["project_ids"]), ["p_active", "p_older"])
+            skipped_by_id = {entry["id"]: entry for entry in res_curated["skipped_projects"]}
+            self.assertEqual(set(skipped_by_id.keys()), {"p_no_seq", "p_missing_dir"})
+            self.assertEqual(skipped_by_id["p_no_seq"]["reason"], "no_sequence")
+            self.assertEqual(skipped_by_id["p_missing_dir"]["reason"], "missing_sequence_folder")
+            self.assertEqual(skipped_by_id["p_missing_dir"]["sequence"], "never_created_seq")
+
+            # 4. Empty folder raises exact ValueError
+            with self.assertRaisesRegex(ValueError, "No active projects found in folder 'EmptyFolder'."):
+                dataset_export.export_corpus_dataset(folder="EmptyFolder", output_dir="empty_out", dry_run=True)
+
+            # 5. Explicit project_ids preserves input order, deduplication, single connect, and strict errors
+            connect_calls = 0
+            real_connect = studio_db.connect
+
+            @contextlib.contextmanager
+            def _counted_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                explicit_loaded = project_store.load_corpus_projects(
+                    project_ids=["p_older", "p_active", "p_older", "p_does_not_exist"]
+                )
+            self.assertEqual(connect_calls, 1)
+            self.assertEqual([p["id"] for p in explicit_loaded], ["p_older", "p_active"])
+
+            with self.assertRaisesRegex(ValueError, "Project 'p_does_not_exist' not found."):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_does_not_exist"],
+                    output_dir="missing_id_out",
+                    dry_run=True,
+                )
+            with self.assertRaisesRegex(ValueError, "Project 'p_no_seq' has no associated sequence folder."):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_no_seq"],
+                    output_dir="no_seq_id_out",
+                    dry_run=True,
+                )
+            with self.assertRaisesRegex(
+                ValueError, "Sequence folder for project 'p_missing_dir' \\('never_created_seq'\\) does not exist."
+            ):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["p_active", "p_missing_dir"],
+                    output_dir="missing_dir_id_out",
+                    dry_run=True,
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
