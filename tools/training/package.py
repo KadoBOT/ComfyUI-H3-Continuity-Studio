@@ -15,7 +15,7 @@ from typing import Any
 
 from tools.training import MANIFEST_PATH, REPO_ROOT, WEIGHTS_DIR
 from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
-from tools.training.gates import evaluate_regression_gate, find_non_finite_metrics
+from tools.training.gates import evaluate_regression_gate, find_non_finite_metric_items
 
 COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
@@ -217,6 +217,64 @@ def _expected_lora_spec(recipe: TrainingRecipe) -> dict[str, Any]:
     }
 
 
+def _validate_regression_gate_field(gate: Any, *, source_label: str) -> bool:
+    """Validate a ``regression_gate`` JSON object and return True iff it was validly overridden."""
+    if not isinstance(gate, dict):
+        raise ValueError(
+            f"Refusing to package: {source_label} 'regression_gate' must be a JSON object "
+            f"(got {type(gate).__name__})"
+        )
+    checked = gate.get("checked")
+    if not isinstance(checked, bool):
+        raise ValueError(
+            f"Refusing to package: {source_label} 'regression_gate.checked' must be a boolean "
+            f"(got {checked!r})"
+        )
+    passed = gate.get("passed")
+    overridden = gate.get("overridden")
+    gate_overridden = checked is True and overridden is True
+    if passed is not True and not gate_overridden:
+        reasons = gate.get("reasons")
+        reason_detail = (
+            f": {'; '.join(str(r) for r in reasons)}"
+            if isinstance(reasons, list) and reasons
+            else ""
+        )
+        raise ValueError(
+            f"Refusing to package: {source_label} failed regression gate "
+            f"(checked={checked!r}, passed={passed!r}, overridden={overridden!r}){reason_detail}"
+        )
+    return gate_overridden
+
+
+def _enforce_metrics_non_finite_and_gate(
+    metrics_dict: dict[str, Any],
+    *,
+    source_label: str,
+    allow_regression: bool = False,
+    used_train_split_fallback: bool = False,
+) -> None:
+    """Fail closed if ``metrics_dict`` contains non-finite values or fails the shared regression gate."""
+    non_finite_items = find_non_finite_metric_items(metrics_dict)
+    if non_finite_items:
+        details = "; ".join(f"{path}={val}" for path, val in non_finite_items)
+        raise ValueError(
+            f"Refusing to package: {source_label} contains non-finite values: {details}"
+        )
+    recomputed_gate = evaluate_regression_gate(
+        metrics_dict,
+        allow_regression=allow_regression,
+        packaging_requested=True,
+        used_train_split_fallback=used_train_split_fallback,
+    )
+    if recomputed_gate["checked"] and not (recomputed_gate["passed"] or recomputed_gate["overridden"]):
+        reasons = recomputed_gate.get("reasons") or []
+        reason_detail = f": {'; '.join(str(r) for r in reasons)}" if reasons else ""
+        raise ValueError(
+            f"Refusing to package: {source_label} failed dataset regression gate{reason_detail}"
+        )
+
+
 def extract_metrics_payload(
     payload: dict[str, Any] | None,
     *,
@@ -236,6 +294,7 @@ def extract_metrics_payload(
     is_train_results = not is_eval_report and "metrics" in payload and "recipe" in payload
 
     if is_eval_report or is_train_results:
+        gate_overridden = False
         if is_eval_report:
             if payload.get("passed") is not True:
                 raise ValueError(
@@ -264,26 +323,11 @@ def extract_metrics_payload(
                         "Refusing to package: evaluation report sequence benchmark gates failed "
                         f"(passed={gates.get('passed')!r})"
                     )
-            gate_overridden = False
             if "regression_gate" in payload:
-                gate = payload["regression_gate"]
-                if not isinstance(gate, dict):
-                    raise ValueError(
-                        "Refusing to package: evaluation report 'regression_gate' must be a JSON object "
-                        f"(got {type(gate).__name__})"
-                    )
-                if gate.get("checked") is True and gate.get("passed") is not True and gate.get("overridden") is not True:
-                    reasons = gate.get("reasons")
-                    reason_detail = (
-                        f": {'; '.join(str(r) for r in reasons)}"
-                        if isinstance(reasons, list) and reasons
-                        else ""
-                    )
-                    raise ValueError(
-                        "Refusing to package: evaluation report failed regression gate "
-                        f"(passed={gate.get('passed')!r}, overridden={gate.get('overridden')!r}){reason_detail}"
-                    )
-                gate_overridden = gate.get("overridden") is True
+                gate_overridden = _validate_regression_gate_field(
+                    payload["regression_gate"],
+                    source_label="evaluation report",
+                )
             if "dataset_evaluation" in payload:
                 ds_eval = payload["dataset_evaluation"]
                 if not isinstance(ds_eval, dict):
@@ -304,27 +348,13 @@ def extract_metrics_payload(
                         f"(got {type(eval_cfg).__name__})"
                     )
                 summary_dict = raw_summary or {}
-                non_finite_keys = find_non_finite_metrics(summary_dict)
-                if non_finite_keys:
-                    details = "; ".join(f"{k}={summary_dict[k]}" for k in non_finite_keys)
-                    raise ValueError(
-                        "Refusing to package: evaluation report dataset_evaluation.summary contains "
-                        f"non-finite values: {details}"
-                    )
                 used_fallback = bool((eval_cfg or {}).get("used_train_split_fallback", False))
-                recomputed_gate = evaluate_regression_gate(
+                _enforce_metrics_non_finite_and_gate(
                     summary_dict,
+                    source_label="evaluation report dataset_evaluation.summary",
                     allow_regression=gate_overridden,
-                    packaging_requested=True,
                     used_train_split_fallback=used_fallback,
                 )
-                if recomputed_gate["checked"] and not (recomputed_gate["passed"] or recomputed_gate["overridden"]):
-                    reasons = recomputed_gate.get("reasons") or []
-                    reason_detail = f": {'; '.join(str(r) for r in reasons)}" if reasons else ""
-                    raise ValueError(
-                        "Refusing to package: evaluation report failed dataset regression gate"
-                        f"{reason_detail}"
-                    )
             if "metrics" in payload and "manifest_metrics" not in payload:
                 raise ValueError(
                     "Refusing to package: ambiguous payload mixes evaluation report keys with 'metrics' "
@@ -336,23 +366,15 @@ def extract_metrics_payload(
                     f"Expected 'metrics' in training results to be a JSON object, got {type(payload['metrics']).__name__}"
                 )
             if "regression_gate" in payload:
-                gate = payload["regression_gate"]
-                if not isinstance(gate, dict):
-                    raise ValueError(
-                        "Refusing to package: training results 'regression_gate' must be a JSON object "
-                        f"(got {type(gate).__name__})"
-                    )
-                if gate.get("checked") is True and gate.get("passed") is not True and gate.get("overridden") is not True:
-                    reasons = gate.get("reasons")
-                    reason_detail = (
-                        f": {'; '.join(str(r) for r in reasons)}"
-                        if isinstance(reasons, list) and reasons
-                        else ""
-                    )
-                    raise ValueError(
-                        "Refusing to package: training results failed regression gate "
-                        f"(passed={gate.get('passed')!r}, overridden={gate.get('overridden')!r}){reason_detail}"
-                    )
+                gate_overridden = _validate_regression_gate_field(
+                    payload["regression_gate"],
+                    source_label="training results",
+                )
+            _enforce_metrics_non_finite_and_gate(
+                payload["metrics"],
+                source_label="training results metrics",
+                allow_regression=gate_overridden,
+            )
 
         if expected_recipe is not None:
             if "recipe" in payload:
@@ -381,7 +403,21 @@ def extract_metrics_payload(
         if "manifest_metrics" in payload:
             if not isinstance(payload["manifest_metrics"], dict):
                 raise ValueError("Expected 'manifest_metrics' in evaluation report to be a JSON object")
-            return dict(payload["manifest_metrics"])
+            manifest_metrics = dict(payload["manifest_metrics"])
+            if "dataset_evaluation" in payload:
+                non_finite_items = find_non_finite_metric_items(manifest_metrics)
+                if non_finite_items:
+                    details = "; ".join(f"{path}={val}" for path, val in non_finite_items)
+                    raise ValueError(
+                        f"Refusing to package: evaluation report manifest_metrics contains non-finite values: {details}"
+                    )
+            else:
+                _enforce_metrics_non_finite_and_gate(
+                    manifest_metrics,
+                    source_label="evaluation report manifest_metrics",
+                    allow_regression=gate_overridden,
+                )
+            return manifest_metrics
         if is_train_results:
             return dict(payload["metrics"])
         return {}
@@ -399,6 +435,25 @@ def extract_metrics_payload(
                 raise ValueError(
                     f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
                 )
+        gate_overridden = False
+        if "regression_gate" in payload:
+            gate_overridden = _validate_regression_gate_field(
+                payload["regression_gate"],
+                source_label="dataset evaluation",
+            )
+        eval_cfg = payload.get("evaluation_config")
+        if eval_cfg is not None and not isinstance(eval_cfg, dict):
+            raise ValueError(
+                "Refusing to package: dataset evaluation 'evaluation_config' must be a JSON object "
+                f"(got {type(eval_cfg).__name__})"
+            )
+        used_fallback = bool((eval_cfg or {}).get("used_train_split_fallback", False))
+        _enforce_metrics_non_finite_and_gate(
+            payload["summary"],
+            source_label="dataset evaluation summary",
+            allow_regression=gate_overridden,
+            used_train_split_fallback=used_fallback,
+        )
         return {
             str(k): v
             for k, v in payload["summary"].items()

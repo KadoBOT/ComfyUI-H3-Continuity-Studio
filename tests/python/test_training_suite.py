@@ -2323,7 +2323,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 "sha256": artifact_sha,
                 "invariants_passed": True,
                 "passed": True,
-                "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+                "manifest_metrics": {
+                    "val_rf_velocity_mse_before": 7.50,
+                    "val_rf_velocity_mse_after": 7.04,
+                },
             }
 
             bad_reports = [
@@ -2624,7 +2627,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             "sha256": artifact_sha,
             "invariants_passed": True,
             "passed": True,
-            "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+            "manifest_metrics": {
+                "val_rf_velocity_mse_before": 7.50,
+                "val_rf_velocity_mse_after": 7.04,
+            },
         }
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -2700,10 +2706,16 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 root=REPO_ROOT,
                 require_metrics=True,
             )
-            self.assertEqual(entry_ok["metrics"], {"val_rf_velocity_mse_after": 7.04})
+            self.assertEqual(
+                entry_ok["metrics"],
+                {"val_rf_velocity_mse_before": 7.50, "val_rf_velocity_mse_after": 7.04},
+            )
 
             # Valid train.py results JSON passes
-            train_results = {"recipe": recipe.name, "metrics": {"val_rf_velocity_mse_after": 6.8}}
+            train_results = {
+                "recipe": recipe.name,
+                "metrics": {"val_rf_velocity_mse_before": 7.2, "val_rf_velocity_mse_after": 6.8},
+            }
             entry_train = train_pkg.package_artifact(
                 recipe,
                 artifact,
@@ -2712,7 +2724,10 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 root=REPO_ROOT,
                 require_metrics=True,
             )
-            self.assertEqual(entry_train["metrics"], {"val_rf_velocity_mse_after": 6.8})
+            self.assertEqual(
+                entry_train["metrics"],
+                {"val_rf_velocity_mse_before": 7.2, "val_rf_velocity_mse_after": 6.8},
+            )
 
     def test_verify_and_package_path_traversal_case_manifest_and_external_dir(self) -> None:
         base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -5594,8 +5609,15 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             dit_checkpoint="/tmp/dit.safetensors",
         )
 
-        # Verify package.extract_metrics_payload & package_artifact unwrap evaluate_artifact_on_dataset reports cleanly
-        unwrapped = train_pkg.extract_metrics_payload(out)
+        # Verify package.extract_metrics_payload rejects non-finite standalone reports and unwraps finite ones cleanly
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            train_pkg.extract_metrics_payload(out)
+
+        finite_out = {
+            **out,
+            "summary": {k: v for k, v in out["summary"].items() if k != "bad_nan"},
+        }
+        unwrapped = train_pkg.extract_metrics_payload(finite_out)
         self.assertEqual(
             unwrapped,
             {
@@ -5611,7 +5633,7 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
                 manifest_path=tmp_dir / "manifest.json",
                 weights_dir=tmp_dir / "weights",
-                metrics=out,
+                metrics=finite_out,
                 require_metrics=True,
             )
             self.assertEqual(entry["metrics"], unwrapped)
@@ -7933,17 +7955,51 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                     expected_recipe="seam_continuity_lora",
                 )
 
-        # Passed, overridden, unchecked, and legacy (no regression_gate key) payloads succeed
-        for ok_payload in (
+        # Passed (improved), overridden (regressed), unchecked (non-LoRA), and legacy (improved, no regression_gate key) succeed
+        improved_metrics = {"val_rf_velocity_mse_before": 0.5, "val_rf_velocity_mse_after": 0.4}
+        non_lora_metrics = {"val_loss": 0.2}
+        for ok_payload, expected in (
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": improved_metrics,
+                    "regression_gate": {"checked": True, "passed": True, "overridden": False, "reasons": []},
+                },
+                improved_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": base_metrics,
+                    "regression_gate": {"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
+                },
+                base_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": non_lora_metrics,
+                    "regression_gate": {"checked": False, "passed": True, "overridden": False, "reasons": []},
+                },
+                non_lora_metrics,
+            ),
+            (
+                {
+                    "recipe": "seam_continuity_lora",
+                    "metrics": improved_metrics,
+                },
+                improved_metrics,
+            ),
+        ):
+            extracted = train_pkg.extract_metrics_payload(ok_payload, expected_recipe="seam_continuity_lora")
+            self.assertEqual(extracted, expected)
+
+        # Forged passed/unchecked or legacy train results with regressed metrics fail closed on recomputation
+        for regressed_bypass in (
             {
                 "recipe": "seam_continuity_lora",
                 "metrics": base_metrics,
                 "regression_gate": {"checked": True, "passed": True, "overridden": False, "reasons": []},
-            },
-            {
-                "recipe": "seam_continuity_lora",
-                "metrics": base_metrics,
-                "regression_gate": {"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
             },
             {
                 "recipe": "seam_continuity_lora",
@@ -7955,8 +8011,8 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 "metrics": base_metrics,
             },
         ):
-            extracted = train_pkg.extract_metrics_payload(ok_payload, expected_recipe="seam_continuity_lora")
-            self.assertEqual(extracted, base_metrics)
+            with self.assertRaisesRegex(ValueError, "regression gate"):
+                train_pkg.extract_metrics_payload(regressed_bypass, expected_recipe="seam_continuity_lora")
 
         # Two-step `package --metrics-json <recipe>_results.json` fails closed on failed regression_gate
         import contextlib
@@ -8410,6 +8466,503 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertNotEqual(rc, 0)
             self.assertIn("regression gate", pkg_stderr.getvalue())
             self.assertFalse(manifest_path.exists())
+
+    def test_regression_gate_non_finite_non_overridable_and_edge_cases(self) -> None:
+        import contextlib
+        from decimal import Decimal
+        from tools.training import gates as gates_mod
+
+        improved = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+
+        # 1. Recursive find_non_finite_metrics covers nested dicts/lists/tuples, Decimal, complex
+        nested_payload = {
+            "ok_int": 1,
+            "ok_bool": True,
+            "ok_dec": Decimal("0.25"),
+            "ok_complex": complex(1.0, 2.0),
+            "nested": {
+                "list_val": [0.1, float("nan")],
+                "tuple_val": (Decimal("Infinity"),),
+                "complex_nan": complex(1.0, float("nan")),
+                "dec_nan": Decimal("NaN"),
+            },
+        }
+        self.assertEqual(
+            gates_mod.find_non_finite_metrics(nested_payload),
+            [
+                "nested.complex_nan",
+                "nested.dec_nan",
+                "nested.list_val[1]",
+                "nested.tuple_val[0]",
+            ],
+        )
+
+        # 2. Non-finite metrics are NOT overridable via allow_regression (extra, tracked, nested, tracked None)
+        for label, payload in (
+            ("extra_nan", {**improved, "val_euler_x0_mse_after": float("nan")}),
+            ("tracked_inf", {**improved, "val_rf_velocity_mse_after": float("inf")}),
+            ("tracked_none_nonzero_val", {**improved, "val_eval_windows": 2, "val_rf_velocity_mse_after": None}),
+            ("nested_nan", {**improved, "per_hop": {"hop_1": [float("nan")]}}),
+            ("zero_val_plus_nan", {"val_eval_windows": 0, "train_loss": float("nan")}),
+        ):
+            with self.subTest(non_overridable=label):
+                gate = gates_mod.evaluate_regression_gate(
+                    payload,
+                    allow_regression=True,
+                    packaging_requested=True,
+                )
+                self.assertTrue(gate["checked"])
+                self.assertFalse(gate["passed"])
+                self.assertFalse(gate["overridden"])
+                self.assertTrue(gate["blocked_packaging"])
+
+        # Empty validation split without actual NaN/Inf remains overridable
+        empty_val_gate = gates_mod.evaluate_regression_gate(
+            {"val_eval_windows": 0, "val_rf_velocity_mse_before": None, "val_rf_velocity_mse_after": None},
+            allow_regression=True,
+            packaging_requested=True,
+        )
+        self.assertTrue(empty_val_gate["checked"])
+        self.assertFalse(empty_val_gate["passed"])
+        self.assertTrue(empty_val_gate["overridden"])
+        self.assertFalse(empty_val_gate["blocked_packaging"])
+
+        # val_eval_windows == 0 does not return early before checking fallback
+        empty_plus_fb = gates_mod.evaluate_regression_gate(
+            {"val_eval_windows": 0},
+            used_train_split_fallback=True,
+        )
+        self.assertTrue(any("no held-out validation windows" in r for r in empty_plus_fb["reasons"]))
+        self.assertTrue(any("training split" in r for r in empty_plus_fb["reasons"]))
+
+        # 3. bool coercion, non-numeric strings, bad val_eval_windows, and partial pairs fail closed cleanly
+        for label, bad_metrics, pattern in (
+            (
+                "bool_pair",
+                {"val_post_seam_x0_mse_before": True, "val_post_seam_x0_mse_after": False},
+                "non-finite",
+            ),
+            (
+                "string_metric",
+                {"val_post_seam_x0_mse_before": "not-a-number", "val_post_seam_x0_mse_after": 0.1},
+                "non-finite",
+            ),
+            ("val_windows_nan", {"val_eval_windows": float("nan")}, "non-finite"),
+            ("val_windows_inf", {"val_eval_windows": float("inf")}, "non-finite"),
+            ("val_windows_str", {"val_eval_windows": "zero"}, "invalid"),
+            ("val_windows_bool", {"val_eval_windows": False}, "invalid"),
+            ("val_windows_float", {"val_eval_windows": 1.5}, "invalid"),
+            ("partial_pair_after_only", {"val_post_seam_x0_mse_after": 0.1}, "incomplete pair"),
+            ("partial_pair_before_only", {"val_rf_velocity_mse_before": 0.5}, "incomplete pair"),
+        ):
+            with self.subTest(edge_case=label):
+                gate = gates_mod.evaluate_regression_gate(bad_metrics, allow_regression=True, packaging_requested=True)
+                self.assertTrue(gate["checked"])
+                self.assertFalse(gate["passed"])
+                self.assertTrue(any(pattern in r for r in gate["reasons"]), f"Expected {pattern!r} in {gate['reasons']}")
+
+        # 4. evaluate.py CLI --allow-regression cannot override NaN/Inf AND emits strict RFC 8259 JSON
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        nan_ds_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "windows_evaluated": 2,
+            "summary": {**improved, "val_euler_x0_mse_after": float("nan"), "nested": {"x": float("inf")}},
+        }
+        buf_nan = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_nan),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=nan_ds_report),
+        ):
+            rc_nan = train_eval.main(
+                [
+                    "--config",
+                    str(recipe_path),
+                    "--artifact",
+                    str(artifact_path),
+                    "--dataset",
+                    "/tmp/ds.pt",
+                    "--allow-regression",
+                ]
+            )
+        self.assertEqual(rc_nan, 1)
+
+        def _reject_constants(tok: str) -> None:
+            raise ValueError(f"Non-standard JSON constant emitted: {tok}")
+
+        parsed_nan = json.loads(buf_nan.getvalue(), parse_constant=_reject_constants)
+        self.assertFalse(parsed_nan["passed"])
+        self.assertFalse(parsed_nan["regression_gate"]["passed"])
+        self.assertFalse(parsed_nan["regression_gate"]["overridden"])
+
+        # 5. --no-allow-regression overrides recipe.evaluation.allow_regression=True
+        regressed_ds_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "windows_evaluated": 2,
+            "summary": {**improved, "val_post_seam_x0_mse_before": 0.1, "val_post_seam_x0_mse_after": 5.0},
+        }
+        raw_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+        raw_cfg.setdefault("evaluation", {})["allow_regression"] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            override_cfg_path = Path(tmp) / "allow_reg_true.yaml"
+            override_cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            buf_no = io.StringIO()
+            with (
+                contextlib.redirect_stdout(buf_no),
+                mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=regressed_ds_report),
+            ):
+                rc_no = train_eval.main(
+                    [
+                        "--config",
+                        str(override_cfg_path),
+                        "--artifact",
+                        str(artifact_path),
+                        "--dataset",
+                        "/tmp/ds.pt",
+                        "--no-allow-regression",
+                    ]
+                )
+            self.assertEqual(rc_no, 1)
+            rep_no = json.loads(buf_no.getvalue())
+            self.assertFalse(rep_no["passed"])
+            self.assertFalse(rep_no["regression_gate"]["allow_regression"])
+            self.assertFalse(rep_no["regression_gate"]["overridden"])
+
+        # 6. train.py --package --allow-regression refuses packaging when metrics are NaN
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            raw_train_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+            raw_train_cfg["training"]["steps"] = 1
+            raw_train_cfg["training"]["steps_16gb"] = 1
+            raw_train_cfg["training"]["checkpoint_every"] = 1
+            raw_train_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 1,
+            }
+            cfg_path = tmp_dir / "nan_override.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_train_cfg), encoding="utf-8")
+            out_dir = tmp_dir / "out_nan_override"
+            fake_artifact = out_dir / "fake.safetensors"
+
+            def _fake_train_dit(*_a, **_kw):
+                out_dir.mkdir(parents=True, exist_ok=True)
+                fake_artifact.write_bytes(b"fake")
+                return fake_artifact, {**improved, "val_post_seam_x0_mse_after": float("nan")}
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "train_dit_lora", side_effect=_fake_train_dit),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+            ):
+                rc_train = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--package",
+                        "--allow-regression",
+                    ]
+                )
+            self.assertNotEqual(rc_train, 0)
+            mock_pkg.assert_not_called()
+            train_res = json.loads((out_dir / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertFalse(train_res["regression_gate"]["passed"])
+            self.assertFalse(train_res["regression_gate"]["overridden"])
+            self.assertTrue(train_res["regression_gate"]["blocked_packaging"])
+
+    def test_package_extract_metrics_payload_closes_standalone_gate_and_manifest_bypasses(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        improved = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed = {**improved, "val_post_seam_x0_mse_before": 0.10, "val_post_seam_x0_mse_after": 5.00}
+
+        # 1. Standalone evaluate_artifact_dataset payloads enforce non-finite, fallback, and regression gate
+        for label, standalone_payload, pattern in (
+            (
+                "standalone_nan",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {**improved, "val_euler_x0_mse_after": float("nan")},
+                },
+                "non-finite",
+            ),
+            (
+                "standalone_nested_inf",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": {**improved, "nested": {"k": [float("inf")]}},
+                },
+                "non-finite",
+            ),
+            (
+                "standalone_fallback",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": True},
+                    "summary": dict(improved),
+                },
+                "training split",
+            ),
+            (
+                "standalone_regressed",
+                {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": False},
+                    "summary": dict(regressed),
+                },
+                "regression gate",
+            ),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(standalone_payload)
+
+        ok_standalone = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "evaluation_config": {"used_train_split_fallback": False},
+            "summary": dict(improved),
+        }
+        self.assertEqual(train_pkg.extract_metrics_payload(ok_standalone), improved)
+
+        # 2. Strict regression_gate.checked bool validation and fail-closed on passed!=True when checked=False
+        for label, bad_gate in (
+            ("checked_false_passed_false", {"checked": False, "passed": False, "overridden": False}),
+            ("checked_false_passed_false_overridden_true", {"checked": False, "passed": False, "overridden": True}),
+            ("missing_checked", {"passed": False}),
+            ("non_bool_checked", {"checked": "yes", "passed": True}),
+        ):
+            with self.subTest(eval_gate=label):
+                eval_rep = {
+                    "recipe": recipe.name,
+                    "sha256": artifact_sha,
+                    "invariants_passed": True,
+                    "passed": True,
+                    "regression_gate": bad_gate,
+                    "manifest_metrics": dict(improved),
+                }
+                with self.assertRaisesRegex(ValueError, "regression_gate|regression gate"):
+                    train_pkg.extract_metrics_payload(
+                        eval_rep,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+            with self.subTest(train_gate=label):
+                train_rep = {
+                    "recipe": recipe.name,
+                    "metrics": dict(improved),
+                    "regression_gate": bad_gate,
+                }
+                with self.assertRaisesRegex(ValueError, "regression_gate|regression gate"):
+                    train_pkg.extract_metrics_payload(train_rep, expected_recipe=recipe.name)
+
+        # checked=False + overridden=True must NOT grant override permission for regressed metrics
+        forged_override_eval = {
+            "recipe": recipe.name,
+            "sha256": artifact_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "regression_gate": {"checked": False, "passed": True, "overridden": True},
+            "manifest_metrics": dict(regressed),
+        }
+        with self.assertRaisesRegex(ValueError, "regression gate"):
+            train_pkg.extract_metrics_payload(
+                forged_override_eval,
+                expected_recipe=recipe.name,
+                expected_sha256=artifact_sha,
+            )
+
+        # 3. manifest_metrics without dataset_evaluation enforces non-finite and regression gate
+        for label, bad_mm, pattern in (
+            ("manifest_metrics_nan", {**improved, "extra": float("nan")}, "non-finite"),
+            ("manifest_metrics_nested_nan", {**improved, "nested": {"x": float("inf")}}, "non-finite"),
+            ("manifest_metrics_regressed", dict(regressed), "regression gate"),
+        ):
+            with self.subTest(case=label):
+                rep = {
+                    "recipe": recipe.name,
+                    "sha256": artifact_sha,
+                    "invariants_passed": True,
+                    "passed": True,
+                    "manifest_metrics": bad_mm,
+                }
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        rep,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+        # 4. is_train_results enforces non-finite on metrics
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            train_pkg.extract_metrics_payload(
+                {
+                    "recipe": recipe.name,
+                    "metrics": {**improved, "nested": [float("nan")]},
+                    "regression_gate": {"checked": True, "passed": False, "overridden": True},
+                },
+                expected_recipe=recipe.name,
+            )
+
+    def test_vae_calibrator_and_seam_adapter_fallback_and_non_finite_gates(self) -> None:
+        cases = [
+            (
+                "vae_calibrator",
+                CONFIGS_DIR / "vae_roundtrip_calibrator.yaml",
+                WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                {"mean_raw_l1": 0.12, "mean_cal_l1": 0.08, "eval_hops": 2},
+            ),
+            (
+                "seam_adapter",
+                CONFIGS_DIR / "seam_transition_adapter.yaml",
+                WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                {"mean_seam_l1_before": 0.25, "mean_seam_l1_after": 0.18, "eval_pairs": 4},
+            ),
+        ]
+
+        for kind, recipe_path, artifact_path, good_summary in cases:
+            recipe = train_cfg.load_recipe(recipe_path)
+            artifact_sha = train_pkg.sha256_file(artifact_path)
+
+            def _make_ds(summary: dict[str, object], *, fallback: bool = False) -> dict[str, object]:
+                return {
+                    "kind": kind,
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "summary": dict(summary),
+                }
+
+            with self.subTest(kind=kind, stage="evaluate_ok"):
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(good_summary, fallback=False)
+                ):
+                    rep_ok = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+                self.assertTrue(rep_ok["passed"])
+                self.assertTrue(rep_ok["regression_gate"]["passed"])
+
+            with self.subTest(kind=kind, stage="evaluate_fallback"):
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(good_summary, fallback=True)
+                ):
+                    rep_fb = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+                self.assertFalse(rep_fb["passed"])
+                self.assertFalse(rep_fb["regression_gate"]["passed"])
+                self.assertTrue(any("training split" in r for r in rep_fb["regression_gate"]["reasons"]))
+
+            with self.subTest(kind=kind, stage="evaluate_non_finite_non_overridable"):
+                nan_summary = {**good_summary, "extra_nan": float("nan")}
+                with mock.patch.object(
+                    train_eval, "evaluate_artifact_dataset", return_value=_make_ds(nan_summary, fallback=False)
+                ):
+                    rep_nan = train_eval.evaluate_artifact(
+                        recipe_path,
+                        artifact_path,
+                        dataset_path="/tmp/ds.pt",
+                        allow_regression=True,
+                    )
+                self.assertFalse(rep_nan["passed"])
+                self.assertFalse(rep_nan["regression_gate"]["passed"])
+                self.assertFalse(rep_nan["regression_gate"]["overridden"])
+                self.assertTrue(any("non-finite" in r for r in rep_nan["regression_gate"]["reasons"]))
+
+            with self.subTest(kind=kind, stage="package_eval_report_and_standalone"):
+                # Full eval report with fallback=True -> rejected
+                with self.assertRaisesRegex(ValueError, "training split"):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "dataset_evaluation": _make_ds(good_summary, fallback=True),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+                # Full eval report with non-finite -> rejected even with overridden=True
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "regression_gate": {"checked": True, "passed": False, "overridden": True},
+                            "dataset_evaluation": _make_ds({**good_summary, "bad": float("inf")}, fallback=False),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+                # Standalone dataset evaluation payload with fallback=True -> rejected
+                with self.assertRaisesRegex(ValueError, "training split"):
+                    train_pkg.extract_metrics_payload(_make_ds(good_summary, fallback=True))
+
+                # Standalone dataset evaluation payload with NaN -> rejected
+                with self.assertRaisesRegex(ValueError, "non-finite"):
+                    train_pkg.extract_metrics_payload(_make_ds({**good_summary, "bad": float("nan")}, fallback=False))
+
+                # Valid held-out standalone & eval report succeed
+                self.assertEqual(
+                    train_pkg.extract_metrics_payload(_make_ds(good_summary, fallback=False)),
+                    good_summary,
+                )
+                self.assertEqual(
+                    train_pkg.extract_metrics_payload(
+                        {
+                            "recipe": recipe.name,
+                            "kind": kind,
+                            "sha256": artifact_sha,
+                            "invariants_passed": True,
+                            "passed": True,
+                            "dataset_evaluation": _make_ds(good_summary, fallback=False),
+                            "manifest_metrics": dict(good_summary),
+                        },
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    ),
+                    good_summary,
+                )
 
 
 class SafetensorsDirectSlicingTests(unittest.TestCase):

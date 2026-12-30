@@ -2021,10 +2021,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if regression_gate["checked"] and not regression_gate["passed"]:
         reason_text = "; ".join(regression_gate["reasons"])
-        if args.package and not allow_regression:
+        if args.package and not regression_gate["overridden"]:
+            override_hint = (
+                " Non-finite metrics cannot be overridden with --allow-regression."
+                if allow_regression
+                else " Pass --allow-regression to override."
+            )
             print(
                 f"Error: validation regression detected for {recipe.name!r}; refusing to package {out_path}: "
-                f"{reason_text}. Pass --allow-regression to override.",
+                f"{reason_text}.{override_hint}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -2032,7 +2037,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"Warning: validation regression detected for {recipe.name!r}: {reason_text}"
-            + (" (--allow-regression override active)." if allow_regression else "."),
+            + (" (--allow-regression override active)." if regression_gate["overridden"] else "."),
             file=sys.stderr,
             flush=True,
         )

@@ -1325,7 +1325,7 @@ def evaluate_artifact(
     thresholds: dict[str, float | None] | None = None,
     regression_thresholds: dict[str, float | None] | None = None,
     allow_missing: bool = False,
-    allow_regression: bool = False,
+    allow_regression: bool | None = None,
     runtime_overrides: dict[str, Any] | None = None,
     plan: Any | None = None,
     dit: Any | None = None,
@@ -1367,7 +1367,11 @@ def evaluate_artifact(
             vae_checkpoint=vae_checkpoint,
         )
         recipe = load_recipe(recipe_path)
-        effective_allow_regression = bool(allow_regression or recipe.evaluation.get("allow_regression", False))
+        effective_allow_regression = (
+            bool(recipe.evaluation.get("allow_regression", False))
+            if allow_regression is None
+            else bool(allow_regression)
+        )
         eval_cfg = dataset_report.get("evaluation_config") or {}
         used_train_split_fallback = bool(eval_cfg.get("used_train_split_fallback", False))
         raw_summary = dataset_report.get("summary") or {}
@@ -1431,8 +1435,9 @@ def build_parser() -> argparse.ArgumentParser:
     ds_group.add_argument("--vae-checkpoint", help="Optional local path to MiniMax H3 Video VAE .safetensors checkpoint")
     ds_group.add_argument(
         "--allow-regression",
-        action="store_true",
-        help="Allow evaluation to pass even if dataset metrics regress or fall back to training clips",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override recipe.evaluation.allow_regression (--allow-regression / --no-allow-regression); non-finite metrics cannot be overridden",
     )
 
     seq_group = parser.add_argument_group("Sequence temporal benchmark & threshold gates")
@@ -1481,7 +1486,9 @@ def main(argv: list[str] | None = None) -> int:
         dit_checkpoint=args.dit_checkpoint,
         vae_checkpoint=args.vae_checkpoint,
     )
-    text = json.dumps(report, indent=2)
+    from tools.training.gates import sanitize_json_value
+
+    text = json.dumps(sanitize_json_value(report), indent=2, allow_nan=False)
     if args.output:
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
