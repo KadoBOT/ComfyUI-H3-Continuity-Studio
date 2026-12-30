@@ -575,25 +575,44 @@ def _validate_spatial_mask(
     return result
 
 
-def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None) -> dict:
+def resolve_spatial_mask_at_frame(
+    spatial_mask: dict,
+    frame: float | None = None,
+    *,
+    ordered_keyframes: list[dict] | tuple[dict, ...] | None = None,
+) -> dict:
     """Resolve the active mask file and interpolated affine transform at clip-local `frame`.
 
     Returns `{file, tx, ty, sx, sy, rot_deg}`. Static masks (without `keyframes`) return the
     base `file` with identity transform. Keyframed masks linearly interpolate `(tx, ty, sx, sy, rot_deg)`,
     clamp outside `[first.frame, last.frame]`, and hold-forward any keyframe override `file`.
+    Callers evaluating many frames in a loop may pass pre-sorted `ordered_keyframes` to avoid
+    re-sorting on every call.
     """
     base_file = spatial_mask["file"]
-    keyframes = spatial_mask.get("keyframes")
-    if not keyframes:
-        return {
-            "file": base_file,
-            "tx": 0.0,
-            "ty": 0.0,
-            "sx": 1.0,
-            "sy": 1.0,
-            "rot_deg": 0.0,
-        }
-    ordered = sorted(keyframes, key=lambda kf: kf["frame"])
+    if ordered_keyframes is not None:
+        ordered = ordered_keyframes
+        if not ordered:
+            return {
+                "file": base_file,
+                "tx": 0.0,
+                "ty": 0.0,
+                "sx": 1.0,
+                "sy": 1.0,
+                "rot_deg": 0.0,
+            }
+    else:
+        keyframes = spatial_mask.get("keyframes")
+        if not keyframes:
+            return {
+                "file": base_file,
+                "tx": 0.0,
+                "ty": 0.0,
+                "sx": 1.0,
+                "sy": 1.0,
+                "rot_deg": 0.0,
+            }
+        ordered = sorted(keyframes, key=lambda kf: kf["frame"])
     f = float(ordered[0]["frame"]) if frame is None else float(frame)
 
     def _kf_num(kf: dict, field: str, default: float) -> float:
