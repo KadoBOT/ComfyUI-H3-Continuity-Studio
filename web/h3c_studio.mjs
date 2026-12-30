@@ -17,7 +17,7 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=f50e4bede1a4';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
@@ -11801,10 +11801,12 @@ export class Studio {
       view: 'compare',
       box: boxId,
       bridge: chosen?.bridge ? '1' : '',
+      patch: chosen?.patch ? String(chosen.patch) : '',
       stacked: stacked ? '1' : '',
     };
     let player = this.comparePlayer;
     let mountedFresh = false;
+    let sameClip = false;
     if (!player || this.screen.firstElementChild !== player.root) {
       player = new ComparePlayer({
         srcA,
@@ -11820,12 +11822,21 @@ export class Studio {
         dataset,
         onTimeChange: () => this.syncPlayhead(player),
         onStateChange: () => {
+          if (!player.paused && (this.shuttleSpeed ?? 0) < 0) {
+            this._stopReverseShuttle?.();
+          }
           const wasShuttle = (this.shuttleSpeed ?? 0) > 0;
           if (player.paused && wasShuttle) {
             this.shuttleSpeed = 0;
             player.playbackRate = this._effectivePlaybackRate();
           }
           this.syncTransport?.();
+        },
+        onStep: () => {
+          if ((this.shuttleSpeed ?? 0) < 0) {
+            this._stopReverseShuttle?.();
+            this.syncTransport?.();
+          }
         },
         onUseTakeB: () => this.useComparedTake(),
         onExit: () => this.exitCompare(),
@@ -11842,7 +11853,10 @@ export class Studio {
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
-      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
+      sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
+        && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '')
+        && (player.dataset?.patch ?? '') === (dataset.patch ?? '');
+      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime: sameClip});
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
@@ -11858,7 +11872,7 @@ export class Studio {
       player.seek(Number.isFinite(resume.time) ? resume.time : 0);
       if (resume.playing) player.play();
     }
-    if (mountedFresh || resume) this.syncPlayhead(player);
+    if (mountedFresh || resume || !sameClip) this.syncPlayhead(player);
     return player;
   }
 
