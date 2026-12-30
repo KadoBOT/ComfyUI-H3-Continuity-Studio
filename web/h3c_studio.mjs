@@ -17,7 +17,7 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=124f67c6cc5c';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=a8a4791f4ee9';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
@@ -11837,7 +11837,9 @@ export class Studio {
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
-      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
+      const sameClip = (player.dataset?.box ?? '') === (dataset.box ?? '')
+        && (player.dataset?.bridge ?? '') === (dataset.bridge ?? '');
+      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime: sameClip});
     }
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;

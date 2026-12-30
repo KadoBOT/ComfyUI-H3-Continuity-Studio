@@ -1803,3 +1803,185 @@ test('Studio.showCompare() syncs transport on fresh mount when clearing reverse 
     media.restore();
   }
 });
+
+test('ComparePlayer inline Play/Pause and -1f/+1f controls sync videoA/videoB, ARIA state, and Studio transport', () => {
+  const media = makeMediaDom();
+  try {
+    let stateChanges = 0;
+    const timeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onStateChange: () => { stateChanges += 1; },
+      onTimeChange: (t) => { timeChanges.push(t); },
+    });
+
+    // Native video controls stay disabled on both elements
+    assert.equal(player.videoA.controls, false);
+    assert.equal(player.videoB.controls, false);
+
+    // Inline playback controls live inside .h3ccmp-scrubber-bar
+    assert.equal(player.scrubberBar.children[0], player.playbackGroup);
+    assert.equal(player.playButton.getAttribute('aria-label'), 'Play');
+    assert.equal(player.playButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.playButton.dataset.toggleIcon, 'play');
+    assert.equal(player.stepBackButton.textContent, '-1f');
+    assert.equal(player.stepForwardButton.textContent, '+1f');
+
+    // Click inline Play button -> plays both videos and updates button state
+    player.playButton.click();
+    assert.equal(player.paused, false);
+    assert.equal(player.videoA.paused, false);
+    assert.equal(player.videoB.paused, false);
+    assert.equal(player.playButton.getAttribute('aria-label'), 'Pause');
+    assert.equal(player.playButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(player.playButton.dataset.toggleIcon, 'pause');
+    assert.ok(stateChanges > 0);
+
+    // Clicking +1f while playing pauses playback first and steps both videos by 1 / COMPARE_FPS
+    player.seek(1.0);
+    player.play();
+    assert.equal(player.paused, false);
+    player.stepForwardButton.click();
+    assert.equal(player.paused, true);
+    assert.equal(player.videoA.paused, true);
+    assert.equal(player.videoB.paused, true);
+    assert.equal(player.playButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.playButton.getAttribute('aria-label'), 'Play');
+    assert.ok(Math.abs(player.videoA.currentTime - (1.0 + 1 / COMPARE_FPS)) < 1e-6);
+    assert.ok(Math.abs(player.videoB.currentTime - (1.0 + 1 / COMPARE_FPS)) < 1e-6);
+    assert.ok(Math.abs(timeChanges.at(-1) - (1.0 + 1 / COMPARE_FPS)) < 1e-6);
+
+    // Clicking -1f steps both videos back by 1 / COMPARE_FPS and clamps at 0
+    player.stepBackButton.click();
+    assert.ok(Math.abs(player.videoA.currentTime - 1.0) < 1e-6);
+    assert.ok(Math.abs(player.videoB.currentTime - 1.0) < 1e-6);
+    player.seek(0);
+    player.stepBackButton.click();
+    assert.equal(player.videoA.currentTime, 0);
+    assert.equal(player.videoB.currentTime, 0);
+
+    // External videoA play/pause/ended events keep inline Play/Pause button synchronized
+    player.videoA._paused = false;
+    player.videoA.dispatchEvent(new CustomEvent('play'));
+    assert.equal(player.playButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(player.playButton.getAttribute('aria-label'), 'Pause');
+    assert.equal(player.playButton.dataset.toggleIcon, 'pause');
+
+    player.videoA._paused = true;
+    player.videoA.dispatchEvent(new CustomEvent('ended'));
+    assert.equal(player.playButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(player.playButton.getAttribute('aria-label'), 'Play');
+    assert.equal(player.playButton.dataset.toggleIcon, 'play');
+
+    // Clicking inline Play button inside Studio syncs desktop StageTransport
+    const studio = Object.create(Studio.prototype);
+    studio.screen = document.createElement('div');
+    let transportSyncs = 0;
+    let playheadSyncs = 0;
+    studio.syncTransport = () => { transportSyncs += 1; };
+    studio.syncPlayhead = () => { playheadSyncs += 1; };
+    studio.syncVideoLoop = () => {};
+    studio._effectivePlaybackRate = () => 1;
+    studio.shuttleSpeed = 0;
+    studio.comparePlayer = null;
+    const mounted = studio.showCompare('/view/a.mp4', '/view/b.mp4', { boxId: 'b1' });
+    const syncsBefore = transportSyncs;
+    mounted.playButton.click();
+    assert.equal(mounted.paused, false);
+    assert.ok(transportSyncs > syncsBefore, 'inline Play syncs desktop StageTransport');
+    const playheadsBefore = playheadSyncs;
+    mounted.stepForwardButton.click();
+    assert.equal(mounted.paused, true);
+    assert.ok(playheadSyncs > playheadsBefore, 'inline +1f syncs Studio playhead');
+
+    mounted.destroy();
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer.updateSources() preserves active playhead by default, clamps to new duration, and resets on preserveTime: false', () => {
+  const media = makeMediaDom();
+  try {
+    // 1. Initial construction starts at 0.0s with no pending restore time
+    const player = new ComparePlayer({ srcA: '/view/a1.mp4', srcB: '/view/b1.mp4' });
+    assert.equal(player._pendingTimeA, null);
+    assert.equal(player._pendingTimeB, null);
+    assert.equal(player.videoA.currentTime, 0);
+    assert.equal(player.videoB.currentTime, 0);
+
+    // 2. Updating srcA while at 1.75s sets _pendingTimeA = 1.75 and restores videoA & videoB on loadedmetadata
+    player.videoA.duration = 4.0;
+    player.videoB.duration = 4.0;
+    player.seek(1.75);
+    assert.equal(player.videoA.currentTime, 1.75);
+    assert.equal(player.videoB.currentTime, 1.75);
+
+    player.updateSources({ srcA: '/view/a2.mp4' });
+    assert.equal(player._pendingTimeA, 1.75);
+    // Simulate browser resetting currentTime to 0 when src changes
+    player.videoA._currentTime = 0;
+    player.videoB._currentTime = 0;
+    player.videoA.duration = 4.0;
+    player.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player._pendingTimeA, null);
+    assert.equal(player.videoA.currentTime, 1.75);
+    assert.equal(player.videoB.currentTime, 1.75);
+
+    // 3. Restored timestamp clamps to shorter duration on loadedmetadata
+    player.updateSources({ srcA: '/view/a3.mp4', srcB: '/view/b2.mp4' });
+    assert.equal(player._pendingTimeA, 1.75);
+    assert.equal(player._pendingTimeB, 1.75);
+    player.videoA._currentTime = 0;
+    player.videoB._currentTime = 0;
+    player.videoA.duration = 1.25;
+    player.videoB.duration = 1.1;
+    player.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    player.videoB.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player.videoA.currentTime, 1.25);
+    assert.equal(player.videoB.currentTime, 1.1);
+
+    // 4. preserveTime: false resets to 0.0s
+    player.videoA.duration = 4.0;
+    player.videoB.duration = 4.0;
+    player.seek(2.4);
+    player.updateSources({ srcA: '/view/other-a.mp4', srcB: '/view/other-b.mp4', preserveTime: false });
+    assert.equal(player.videoA.currentTime, 0);
+    assert.equal(player.videoB.currentTime, 0);
+    player.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    player.videoB.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(player.videoA.currentTime, 0);
+    assert.equal(player.videoB.currentTime, 0);
+
+    // 5. Studio.showCompare() preserves time on same-clip refresh and resets on clip change
+    const studio = Object.create(Studio.prototype);
+    studio.screen = document.createElement('div');
+    studio.syncTransport = () => {};
+    studio.syncPlayhead = () => {};
+    studio.syncVideoLoop = () => {};
+    studio._effectivePlaybackRate = () => 1;
+    studio.shuttleSpeed = 0;
+    studio.comparePlayer = null;
+
+    const cmp = studio.showCompare('/view/clip1-a.mp4', '/view/clip1-b.mp4', { boxId: 'clip-1' });
+    cmp.seek(2.2);
+    // Same clip, refreshed Take A -> preserves 2.2s
+    studio.showCompare('/view/clip1-a-new.mp4', '/view/clip1-b.mp4', { boxId: 'clip-1' });
+    assert.equal(cmp._pendingTimeA, 2.2);
+    cmp.videoA._currentTime = 0;
+    cmp.videoA.dispatchEvent(new CustomEvent('loadedmetadata'));
+    assert.equal(cmp.videoA.currentTime, 2.2);
+
+    // Different clip -> resets to 0.0s
+    studio.showCompare('/view/clip2-a.mp4', '/view/clip2-b.mp4', { boxId: 'clip-2' });
+    assert.equal(cmp.videoA.currentTime, 0);
+    assert.equal(cmp.videoB.currentTime, 0);
+
+    cmp.destroy();
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});

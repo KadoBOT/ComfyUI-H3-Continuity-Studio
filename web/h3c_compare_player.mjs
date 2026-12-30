@@ -1,7 +1,8 @@
 // Synchronized A/B dual-video stage player supporting Split Wipe and Side by Side modes.
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { bindActionButton } from './h3c_a11y.mjs?v=86429c164546';
+import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 
 const STYLE_ID = 'h3ccmp-style';
@@ -96,9 +97,37 @@ const CSS = `
   outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; background: var(--h3b-pressed); border-color: var(--h3c-focus-color);
 }
 .h3ccmp-scrubber-bar {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
   padding: 5px 10px; background: var(--h3c-surface-low);
   border-top: 1px solid var(--h3c-border); z-index: 6;
+}
+.h3ccmp-playback {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+}
+.h3ccmp-scrubber-bar .h3ct-button,
+.h3cx-studio .h3ccmp-scrubber-bar .h3ct-button:not([role=tab]) {
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  padding: 2px 7px; font-size: 11px; line-height: 1.2;
+  border-radius: 5px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.h3ccmp-scrubber-bar .h3ccmp-play,
+.h3cx-studio .h3ccmp-scrubber-bar .h3ccmp-play:not([role=tab]) {
+  min-width: 28px; padding: 2px 6px;
+}
+.h3ccmp-scrubber-bar .h3ccmp-play svg {
+  width: 14px; height: 14px; flex: 0 0 14px;
+}
+.h3ccmp-scrubber-bar .h3ccmp-play[aria-pressed="true"],
+.h3ccmp-scrubber-bar .h3ccmp-play[aria-pressed="true"]:hover:not(:disabled),
+.h3cx-studio .h3ccmp-scrubber-bar .h3ccmp-play:not([role=tab])[aria-pressed="true"],
+.h3cx-studio .h3ccmp-scrubber-bar .h3ccmp-play:not([role=tab])[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
+}
+.h3ccmp-scrubber-bar .h3ccmp-step-back,
+.h3ccmp-scrubber-bar .h3ccmp-step-fwd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
 }
 .h3ccmp-time {
   flex: 0 0 auto; white-space: nowrap;
@@ -106,6 +135,10 @@ const CSS = `
   font-variant-numeric: tabular-nums; letter-spacing: .02em;
 }
 .h3ccmp-time-current { color: var(--h3c-text-strong); }
+.h3ccmp-time-sep {
+  display: none; flex: 0 0 auto; color: var(--h3c-text-muted);
+  font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 .h3ccmp-time-duration { color: var(--h3c-text-muted); }
 .h3ccmp-scrubber {
   flex: 1 1 auto; min-width: 60px; width: 100%; height: 18px; margin: 0;
@@ -162,6 +195,36 @@ const CSS = `
 .h3ccmp-controls .h3ccmp-use-b:hover:not(:disabled),
 .h3cx-studio .h3ccmp-controls .h3ccmp-use-b:not([role=tab]):hover:not(:disabled) {
   background: var(--h3b-accent); border-color: var(--h3b-accent-hover-line); color: var(--h3c-text-on-accent);
+}
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
+  .h3ccmp-scrubber-bar {
+    flex-wrap: wrap; row-gap: 6px; column-gap: 3px; padding: 8px;
+  }
+  .h3ccmp-playback { order: 1; margin-right: auto; gap: 4px; }
+  .h3ccmp-time { font-size: 10px; letter-spacing: 0; }
+  .h3ccmp-time-current { order: 2; }
+  .h3ccmp-time-sep { display: inline; order: 3; font-size: 10px; }
+  .h3ccmp-time-duration { order: 4; }
+  .h3ccmp-scrubber { order: 5; flex: 1 0 100%; width: 100%; height: 28px; }
+  .h3ccmp-controls {
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
+    scrollbar-width: none; gap: 6px; padding: 6px 8px;
+  }
+  .h3ccmp-controls::-webkit-scrollbar { display: none; }
+  .h3ccmp-controls > * { flex: 0 0 auto; }
+  .h3ccmp-controls .h3ccmp-spacer { display: none; }
+  .h3ccmp-controls .h3ct-button,
+  .h3cx-studio .h3ccmp-controls .h3ct-button:not([role=tab]) {
+    min-height: 36px; padding: 4px 10px; font-size: 12px; border-radius: 8px;
+  }
+}
+@media (pointer: coarse), (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
+  .h3ccmp-scrubber-bar .h3ct-button,
+  .h3cx-studio .h3ccmp-scrubber-bar .h3ct-button:not([role=tab]) {
+    min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px);
+    padding: 6px 10px; font-size: 12px; border-radius: 8px;
+  }
+  .h3ccmp-scrubber-bar .h3ccmp-play svg { width: 16px; height: 16px; flex: 0 0 16px; }
 }
 @media (pointer: coarse) {
   .h3ccmp-divider { width: 44px; }
@@ -300,9 +363,33 @@ export class ComparePlayer {
 
     stage.append(this.paneA, this.paneB, this.divider);
 
+    const makeBtn = (label, title, onClick, className = '') => {
+      const node = el('button', `h3ct-button ${className}`.trim(), label);
+      node.type = 'button';
+      if (title) node.title = title;
+      bindActionButton(node, (event) => {
+        event?.preventDefault?.();
+        onClick(event);
+      });
+      return node;
+    };
+
     // Embedded seek scrubber bar directly above comparison controls
     const scrubberBar = this.scrubberBar = el('div', 'h3ccmp-scrubber-bar');
+    const playbackGroup = this.playbackGroup = el('div', 'h3ccmp-playback');
+    playbackGroup.setAttribute('role', 'group');
+    playbackGroup.setAttribute('aria-label', 'Comparison playback');
+    this.playButton = makeBtn('', 'Play (Space)', () => this.togglePlayback(), 'h3ccmp-play');
+    decorateIcon(this.playButton, 'play', 'Play');
+    this.stepBackButton = makeBtn('-1f', 'Previous frame (-1f)', () => this.stepFrames(-1), 'h3ccmp-step-back');
+    this.stepBackButton.setAttribute('aria-description', 'Previous frame');
+    this.stepForwardButton = makeBtn('+1f', 'Next frame (+1f)', () => this.stepFrames(1), 'h3ccmp-step-fwd');
+    this.stepForwardButton.setAttribute('aria-description', 'Next frame');
+    playbackGroup.append(this.playButton, this.stepBackButton, this.stepForwardButton);
+
     this.timeCurrentEl = el('span', 'h3ccmp-time h3ccmp-time-current', formatCompareTimecode(0));
+    this.timeSepEl = el('span', 'h3ccmp-time-sep', '/');
+    this.timeSepEl.setAttribute('aria-hidden', 'true');
     this.scrubber = el('input', 'h3ccmp-scrubber');
     this.scrubber.type = 'range';
     this.scrubber.min = '0';
@@ -314,24 +401,13 @@ export class ComparePlayer {
     this.scrubber.setAttribute('aria-valuetext', formatCompareTimecode(0));
     this.scrubber.dataset.playbackScrubber = 'true';
     this.timeDurationEl = el('span', 'h3ccmp-time h3ccmp-time-duration', formatCompareTimecode(NaN));
-    scrubberBar.append(this.timeCurrentEl, this.scrubber, this.timeDurationEl);
+    scrubberBar.append(playbackGroup, this.timeCurrentEl, this.timeSepEl, this.scrubber, this.timeDurationEl);
     this._bindScrubber();
 
     // Bottom comparison control bar
     const controls = this.controls = el('div', 'h3ccmp-controls');
     controls.setAttribute('role', 'toolbar');
     controls.setAttribute('aria-label', 'A/B comparison controls');
-
-    const makeBtn = (label, title, onClick, className = '') => {
-      const node = el('button', `h3ct-button ${className}`.trim(), label);
-      node.type = 'button';
-      if (title) node.title = title;
-      bindActionButton(node, (event) => {
-        event?.preventDefault?.();
-        onClick(event);
-      });
-      return node;
-    };
 
     const layoutGroup = el('div', 'h3ccmp-group');
     layoutGroup.setAttribute('role', 'group');
@@ -386,7 +462,8 @@ export class ComparePlayer {
     this._applyWipe();
     this._applyLayout();
     this._applyAudio();
-    this.updateSources({ srcA, srcB, labelA: this._labelA, labelB: this._labelB, canUseB, useBTitle, dataset });
+    this.updateSources({ srcA, srcB, labelA: this._labelA, labelB: this._labelB, canUseB, useBTitle, dataset, preserveTime: false });
+    this._syncPlayButton();
     this._syncScrubber(0);
   }
 
@@ -417,6 +494,7 @@ export class ComparePlayer {
         const t = clampToDuration(this._pendingTimeA, this.videoA.duration);
         this._pendingTimeA = null;
         this.videoA.currentTime = t;
+        if (this._pendingTimeB == null) this._syncFollower({ force: true });
       }
       this._syncScrubber(this.currentTime);
       this._onTimeChange?.(this.currentTime);
@@ -437,6 +515,7 @@ export class ComparePlayer {
     const onPlayA = () => {
       if (this._destroyed) return;
       this._startSyncLoop();
+      this._syncPlayButton();
       this._onStateChange?.();
     };
     const onPauseA = () => {
@@ -444,6 +523,7 @@ export class ComparePlayer {
       this._stopSyncLoop();
       if (!this.videoB.paused) this.videoB.pause?.();
       this._syncFollower({ force: true });
+      this._syncPlayButton();
       this._onStateChange?.();
     };
     const onEndedA = () => {
@@ -455,6 +535,7 @@ export class ComparePlayer {
         return;
       }
       if (!this.videoB.paused) this.videoB.pause?.();
+      this._syncPlayButton();
       this._onStateChange?.();
     };
     const onRateA = () => {
@@ -555,6 +636,22 @@ export class ComparePlayer {
     const durB = this.videoB?.duration;
     if (Number.isFinite(durB) && durB > 0) return durB;
     return 0;
+  }
+
+  _syncPlayButton() {
+    if (!this.playButton) return;
+    const playing = !this.paused;
+    const label = playing ? 'Pause' : 'Play';
+    const title = playing ? 'Pause (Space)' : 'Play (Space)';
+    syncToggleButton(this.playButton, {
+      pressed: playing,
+      label,
+      title,
+      iconKey: playing ? 'pause' : 'play',
+      createIcon: icon,
+    });
+    setIconLabel(this.playButton, label);
+    this.playButton.title = title;
   }
 
   _syncScrubber(time = this.currentTime, { fromScrubber = false } = {}) {
@@ -776,7 +873,7 @@ export class ComparePlayer {
     this._rafId = null;
   }
 
-  updateSources({ srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset } = {}) {
+  updateSources({ srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime = true } = {}) {
     if (this._destroyed) return;
     if (dataset) Object.assign(this.dataset, { view: 'compare', ...dataset });
     if (labelA != null) {
@@ -787,23 +884,53 @@ export class ComparePlayer {
       this._labelB = labelB;
       setText(this.tagB, labelB);
     }
-    const srcBChanged = Boolean(srcB && this.videoB.getAttribute('src') !== srcB);
+    const prevSrcA = this.videoA.getAttribute('src') || '';
+    const prevSrcB = this.videoB.getAttribute('src') || '';
+    const hadLoadedSource = Boolean(prevSrcA || prevSrcB);
+    const srcAChanged = Boolean(srcA && prevSrcA !== srcA);
+    const srcBChanged = Boolean(srcB && prevSrcB !== srcB);
+    const priorTime = this._pendingTimeA != null
+      ? this._pendingTimeA
+      : (Number(this.videoA.currentTime) || 0);
+    const shouldPreserve = Boolean(preserveTime) && hadLoadedSource && priorTime > 0;
+
     if (srcBChanged) {
       this._useBusy = false;
     }
     if (typeof canUseB === 'boolean') this._canUseB = canUseB;
     if (useBTitle != null) this._useBTitle = useBTitle;
     this._applyUseBButton();
-    if (srcA && this.videoA.getAttribute('src') !== srcA) {
-      this._pendingTimeA = null;
+    if (srcAChanged) {
+      if (shouldPreserve) {
+        this._pendingTimeA = priorTime;
+      } else {
+        this._pendingTimeA = (!preserveTime && hadLoadedSource) ? 0 : null;
+        if (!preserveTime && hadLoadedSource && ((this.videoA.readyState ?? 1) >= 1 || this.videoA.readyState === undefined)) {
+          this.videoA.currentTime = 0;
+        }
+      }
       this.videoA.src = srcA;
     }
     if (srcBChanged) {
-      this._pendingTimeB = null;
+      if (shouldPreserve) {
+        this._pendingTimeB = priorTime;
+      } else {
+        this._pendingTimeB = (!preserveTime && hadLoadedSource) ? 0 : null;
+        if (!preserveTime && hadLoadedSource && ((this.videoB.readyState ?? 1) >= 1 || this.videoB.readyState === undefined)) {
+          this.videoB.currentTime = 0;
+        }
+      }
       this.videoB.src = srcB;
+    } else if (!preserveTime && hadLoadedSource && srcAChanged) {
+      if ((this.videoB.readyState ?? 1) >= 1 || this.videoB.readyState === undefined) {
+        this._pendingTimeB = null;
+        this.videoB.currentTime = 0;
+      } else {
+        this._pendingTimeB = 0;
+      }
     }
     this._applyAudio();
-    this._syncScrubber(this.currentTime);
+    this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.currentTime);
   }
 
   get layout() { return this._layout; }
@@ -905,6 +1032,27 @@ export class ComparePlayer {
     this._onTimeChange?.(targetA);
   }
 
+  togglePlayback() {
+    if (this._destroyed) return Promise.resolve();
+    if (!this.paused) {
+      this.pause();
+      return Promise.resolve();
+    }
+    return this.play();
+  }
+
+  stepFrames(delta = 1) {
+    if (this._destroyed) return;
+    const n = Number(delta);
+    if (!Number.isFinite(n) || n === 0) return;
+    if (!this.paused) this.pause();
+    const base = this._pendingTimeA != null ? this._pendingTimeA : this.currentTime;
+    const dur = this._scrubberDuration();
+    const raw = Math.max(0, base + (n / COMPARE_FPS));
+    const target = dur > 0 ? clamp(raw, 0, dur) : raw;
+    this.seek(target);
+  }
+
   play() {
     if (this._destroyed) return Promise.resolve();
     this._applyAudio();
@@ -918,6 +1066,7 @@ export class ComparePlayer {
       this.videoB.play?.()?.catch?.(() => {});
     }
     this._startSyncLoop();
+    this._syncPlayButton();
     this._onStateChange?.();
     return pA && typeof pA.then === 'function' ? pA : Promise.resolve();
   }
@@ -928,6 +1077,7 @@ export class ComparePlayer {
     this.videoA?.pause?.();
     this.videoB?.pause?.();
     this._syncFollower({ force: true });
+    this._syncPlayButton();
     this._onStateChange?.();
   }
 
@@ -940,6 +1090,7 @@ export class ComparePlayer {
       try { video.removeAttribute?.('src'); } catch {}
       try { video.load?.(); } catch {}
     }
+    this._syncPlayButton();
   }
 
   destroy() {
