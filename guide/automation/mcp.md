@@ -136,7 +136,7 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (73 tools)
+## Tool reference (77 tools)
 
 | Category | Tools |
 | --- | --- |
@@ -148,6 +148,7 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run` (including `visual_boxes` & `chunk_media_mode` on `expand`), `h3_story_draft` (including `visual_boxes` on `chunk_edit`), `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |
 | **Prompt presets** | `h3_list_prompt_presets`, `h3_save_prompt_preset`, `h3_delete_prompt_preset` |
+| **Workspace Cast library** | `h3_list_cast_assets`, `h3_save_cast_asset`, `h3_delete_cast_asset`, `h3_import_cast_assets` |
 | **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch` (prepares batches in chunked `POST /h3c/stills/prepare-batch` requests with automatic 404/405 fallback), `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
 | **Jobs** | `h3_batch_jobs`, `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
