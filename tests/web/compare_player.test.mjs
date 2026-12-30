@@ -95,6 +95,7 @@ function makeMediaDom() {
 
 const { ComparePlayer, DRIFT_THRESHOLD_SEC, COMPARE_FPS, formatCompareTimecode } = await import('../../web/h3c_compare_player.mjs');
 const { TakesPanel } = await import('../../web/h3c_takes.mjs');
+const { closeActiveTakeCompare } = await import('../../web/h3c_take_compare.mjs');
 const { Studio, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough } = await import('../../web/h3c_studio.mjs');
 const { idleWatch } = await import('../../web/h3c_render_watch.mjs');
 
@@ -146,6 +147,7 @@ test('TakesPanel renders Compare button on saved take rows and dispatches h3c-co
     assert.equal(received.inUseVideo.filename, 't0.mp4');
     assert.equal(received.usable, true);
   } finally {
+    closeActiveTakeCompare();
     media.restore();
   }
 });
