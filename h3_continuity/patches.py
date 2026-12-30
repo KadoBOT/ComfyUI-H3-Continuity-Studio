@@ -1070,7 +1070,9 @@ def patch_channels(patch: dict) -> frozenset[str]:
 
 
 def validate_non_overlapping(patches: list[dict]) -> None:
-    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans per channel.
+    """Ensure active (`bypass=False`) patches on a box have mutually disjoint `[in_frame, out_frame)` spans per channel,
+    except on the `video` channel where two patches with non-null `spatial_mask` values may overlap and composite in
+    `box.patches` order.
 
     Video writers (`ai_chunk`, `keyframe_chunk`, `take`) and audio writers (`audio_patch` or normalized
     `audio_mode == "regenerate"`) are validated independently, so an active video-only patch (`keep_original`)
@@ -1081,12 +1083,28 @@ def validate_non_overlapping(patches: list[dict]) -> None:
     for channel in ("video", "audio"):
         lane = [p for p in active if channel in patch_channels(p)]
         lane.sort(key=lambda p: (p["in_frame"], p["out_frame"]))
-        for prev, curr in zip(lane, lane[1:]):
-            if curr["in_frame"] < prev["out_frame"]:
-                raise ValueError(
-                    f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
-                    f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
-                )
+        if channel == "video":
+            max_any: dict | None = None
+            max_unmasked: dict | None = None
+            for curr in lane:
+                curr_masked = curr.get("kind") in ("ai_chunk", "keyframe_chunk", None) and curr.get("spatial_mask") is not None
+                conflict_prev = max_unmasked if curr_masked else max_any
+                if conflict_prev is not None and curr["in_frame"] < conflict_prev["out_frame"]:
+                    raise ValueError(
+                        f"Active patches {conflict_prev.get('id')!r} [{conflict_prev['in_frame']}, {conflict_prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
+                    )
+                if max_any is None or curr["out_frame"] > max_any["out_frame"]:
+                    max_any = curr
+                if not curr_masked and (max_unmasked is None or curr["out_frame"] > max_unmasked["out_frame"]):
+                    max_unmasked = curr
+        else:
+            for prev, curr in zip(lane, lane[1:]):
+                if curr["in_frame"] < prev["out_frame"]:
+                    raise ValueError(
+                        f"Active patches {prev.get('id')!r} [{prev['in_frame']}, {prev['out_frame']}) "
+                        f"and {curr.get('id')!r} [{curr['in_frame']}, {curr['out_frame']}) overlap on the {channel} channel"
+                    )
 
 
 def is_stale_ai_patch(
