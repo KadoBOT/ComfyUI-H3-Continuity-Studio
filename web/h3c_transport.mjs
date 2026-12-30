@@ -4,7 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=e413265f0b99';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=2fd145ed4e03';
 import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 
 const STYLE_ID = 'h3c-transport-style';
@@ -133,7 +133,7 @@ const CSS = `
 .h3cx-studio .h3c-transport .h3c-meter-clip, .h3c-transport .h3c-meter-clip {
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 1px 5px;
   font: 700 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em;
-  background: #1b2029; border: 1px solid #303847; color: #7e8a9c; border-radius: 3px; cursor: pointer; }
+  background: #1b2029; border: 1px solid var(--h3c-border-control, #6b768c); color: #7e8a9c; border-radius: 3px; cursor: pointer; }
 .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped, .h3c-transport .h3c-meter-clip.is-clipped {
   background: #b92b27; border-color: #ff6b6b; color: #ffffff; }
 .h3cx-studio .h3c-transport .h3c-meter-clip:hover:not(:disabled), .h3c-transport .h3c-meter-clip:hover:not(:disabled) {
@@ -190,6 +190,43 @@ const CSS = `
 @media (pointer: coarse) {
   .h3cx-studio .h3c-transport .h3c-tr-range-clear, .h3c-transport .h3c-tr-range-clear {
     min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px);
+  }
+}
+@media (forced-colors: active) {
+  .h3c-meter {
+    border-color: var(--h3c-forced-border, var(--h3c-border-control, ButtonBorder));
+  }
+  .h3c-meter-track {
+    box-sizing: border-box;
+    height: 7px;
+    background: Canvas;
+    border: 1px solid var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3c-meter-peak-bar {
+    forced-color-adjust: none;
+    opacity: 1;
+    background: var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3c-meter-rms-bar {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-active-bg, Highlight);
+  }
+  .h3c-meter-hold {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3cx-studio .h3c-transport .h3c-meter-clip,
+  .h3c-transport .h3c-meter-clip {
+    border: 1px solid var(--h3c-forced-border, var(--h3c-border-control, ButtonBorder));
+  }
+  .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped,
+  .h3c-transport .h3c-meter-clip.is-clipped,
+  .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled),
+  .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled) {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-active-bg, Highlight);
+    border: 2px solid var(--h3c-state-active-border, Highlight);
+    color: var(--h3c-forced-active-text, HighlightText);
   }
 }
 `;

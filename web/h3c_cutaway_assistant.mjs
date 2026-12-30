@@ -1,7 +1,7 @@
 // Motivated Cutaway, Reaction & B-Roll Seam-Cover Layer Assistant (pure JS, zero GPU).
 // 1-to-1 mirror of h3_continuity/cutaway_broll.py plus native <dialog> assistant UI.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
-import { ensureThemeStyle } from './h3c_theme.mjs?v=dc1eef746715';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 export const STYLE_ID = 'h3c-cutaway-assistant-style';
