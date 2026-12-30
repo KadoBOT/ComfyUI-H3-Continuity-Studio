@@ -844,6 +844,9 @@ export class StillBatchClient {
         return this._pause(batch, item, 'failed', err?.message ?? String(err));
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
+        if (batch.stop && receipt?.prompt_id && !TERMINAL_STATES.has(receipt.state)) {
+          this._requestInterrupt(batch, receipt.prompt_id);
+        }
         outcomeState = 'stopped';
         break;
       }

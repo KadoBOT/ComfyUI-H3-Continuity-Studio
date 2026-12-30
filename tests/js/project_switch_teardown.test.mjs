@@ -4,6 +4,7 @@ import {registerHooks} from 'node:module';
 import {installDom} from '../web/fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import {
+  abortHostStoryJobs,
   bindProjectState,
   resetToBlankDraft,
   switchTimelineProject,
@@ -39,6 +40,62 @@ document.createElement = (tag) => {
   }
   return node;
 };
+
+let timelineHostPromise = null;
+function loadTimelineHost() {
+  if (timelineHostPromise) return timelineHostPromise;
+  globalThis.__h3cTeardownMock = {
+    rootGraph: {_nodes: [], links: new Map(), getNodeById: () => null},
+    fetchImpl: async () => ({ok: true, status: 200, json: async () => ({}), text: async () => '{}'}),
+    graphToPrompt: async () => ({output: {}, workflow: {nodes: []}}),
+    extensions: [],
+  };
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3c-teardown-mock://app.js'};
+      if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3c-teardown-mock://api.js'};
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'h3c-teardown-mock://app.js') {
+        return {
+          shortCircuit: true,
+          format: 'module',
+          source: `
+            const m = globalThis.__h3cTeardownMock;
+            export const app = {
+              get rootGraph() { return m.rootGraph; },
+              get graph() { return m.rootGraph; },
+              canvas: { pause_rendering: false, setDirty() {} },
+              ui: { settings: { getSettingValue() { return false; }, setSettingValue() {} } },
+              registerExtension(ext) { m.extensions.push(ext); },
+              graphToPrompt: (...args) => m.graphToPrompt(...args),
+            };
+          `,
+        };
+      }
+      if (url === 'h3c-teardown-mock://api.js') {
+        return {
+          shortCircuit: true,
+          format: 'module',
+          source: `
+            const m = globalThis.__h3cTeardownMock;
+            export const api = {
+              clientId: 'test-client',
+              apiURL: (path) => path,
+              fetchApi: (...args) => m.fetchImpl(...args),
+              addEventListener() {},
+              removeEventListener() {},
+            };
+          `,
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  timelineHostPromise = import('../../web/h3c_timeline.js').then((mod) => mod.TimelineHost);
+  return timelineHostPromise;
+}
 
 function makeSwitchHost(overrides = {}) {
   const nameWidget = {name: 'name', value: 'seq_a'};
@@ -143,8 +200,20 @@ function makeStudioFixture() {
     events.push(`exportConfirm:${res}`);
   };
 
+  // Simulate open dataset export dialog
+  studio.datasetExportDialog = {
+    isOpen: true,
+    close() {
+      this.isOpen = false;
+      events.push('datasetExportDialog.close');
+    },
+  };
+
   studio._continuousExportNotice = 'Exporting Project A…';
   studio._continuousExportChecking = true;
+  studio._dismissedExportError = 'Project A export failed';
+  studio._lastExportError = 'Project A export failed';
+  studio._lastExportAnnouncement = 'error:Project A export failed';
 
   // Stub unrelated Studio methods called by onProjectSwitched / close
   for (const method of [
@@ -163,7 +232,7 @@ function makeStudioFixture() {
   return {studio, exportDialog, events, getConfirmResult: () => confirmResult};
 }
 
-test('Studio.onProjectSwitched closes export menu, export dialog, export confirm dialog, and resets continuous export notices', () => {
+test('Studio.onProjectSwitched closes export dialogs including datasetExportDialog without restoring focus, and resets export error/notice state', () => {
   const {studio, exportDialog, events, getConfirmResult} = makeStudioFixture();
 
   studio.onProjectSwitched();
@@ -175,14 +244,20 @@ test('Studio.onProjectSwitched closes export menu, export dialog, export confirm
   assert.equal(studio.exportConfirmDialog, null);
   assert.equal(studio._closeExportConfirm, null);
   assert.equal(getConfirmResult(), false);
+  assert.equal(studio.datasetExportDialog.isOpen, false);
   assert.equal(studio._continuousExportNotice, null);
   assert.equal(studio._continuousExportChecking, false);
+  assert.equal(studio._dismissedExportError, '');
+  assert.equal(studio._lastExportError, '');
+  assert.equal(studio._lastExportAnnouncement, '');
   assert.ok(events.includes('exportDialog.close'));
   assert.ok(events.includes('exportDialog.cleanup'));
+  assert.ok(events.includes('exportDialog.focus:false'));
   assert.ok(events.includes('exportConfirm:false'));
+  assert.ok(events.includes('datasetExportDialog.close'));
 });
 
-test('Studio.close uses the same export and continuous export notice teardown contract', () => {
+test('Studio.close uses the same export and error teardown contract, while direct closeExportDialog restores focus by default', () => {
   const {studio, exportDialog, events, getConfirmResult} = makeStudioFixture();
   studio.closeToolsMenu = () => {};
   studio.libraryManager = null;
@@ -194,10 +269,20 @@ test('Studio.close uses the same export and continuous export notice teardown co
   assert.equal(exportDialog.open, false);
   assert.equal(studio.exportConfirmDialog, null);
   assert.equal(getConfirmResult(), false);
+  assert.equal(studio.datasetExportDialog.isOpen, false);
   assert.equal(studio._continuousExportNotice, null);
   assert.equal(studio._continuousExportChecking, false);
+  assert.equal(studio._dismissedExportError, '');
+  assert.equal(studio._lastExportError, '');
+  assert.equal(studio._lastExportAnnouncement, '');
   assert.ok(events.includes('exportDialog.close'));
+  assert.ok(events.includes('exportDialog.focus:false'));
   assert.ok(events.includes('exportConfirm:false'));
+  assert.ok(events.includes('datasetExportDialog.close'));
+
+  const direct = makeStudioFixture();
+  direct.studio.closeExportDialog();
+  assert.ok(direct.events.includes('exportDialog.focus:true'));
 });
 
 test('StillBatchClient.clearOutcome and reset clear lastOutcome and notify StillBatchControl to drop Project A errors and warnings', () => {
@@ -276,7 +361,45 @@ test('StillBatchClient.clearOutcome and reset clear lastOutcome and notify Still
   assert.equal(changeCalls, 2);
 });
 
-test('Unguarded switch paths (resetToBlankDraft and handleCurrentProjectRemoved) abort and clear lingering storyJob and checkJob handles', async () => {
+test('StillBatchClient.reset() during an in-flight generateStill() interrupts the newly returned prompt_id and does not record an outcome', async () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Project A hero shot'}],
+  }));
+  let resolveGenerate;
+  const interrupted = [];
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'proj-A',
+    contextFrames: () => 39,
+    generateStill: () => new Promise((resolve) => { resolveGenerate = resolve; }),
+    interruptPrompt: async (promptId) => { interrupted.push(promptId); },
+    onChange: () => {},
+  });
+
+  const runPromise = client.run([{boxId: 'b1', target: {kind: 'first'}}]);
+
+  // Wait until _drive() reaches await this.generateStill(request)
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(client.busy, true);
+  assert.equal(typeof resolveGenerate, 'function');
+
+  // Reset while generateStill is still in-flight (currentPromptId is still null)
+  client.reset();
+  assert.equal(client.batch, null);
+  assert.equal(client.busy, false);
+
+  // Now the server responds with a queued prompt receipt
+  resolveGenerate({prompt_id: 'prompt-in-flight-A', state: 'queued'});
+  await runPromise;
+
+  assert.deepEqual(interrupted, ['prompt-in-flight-A']);
+  assert.equal(client.batch, null);
+  assert.equal(client.lastOutcome, null);
+});
+
+test('Unguarded switch paths reset stillBatchClient/continuousExportClient and abort/clear lingering storyJob and checkJob handles (including sync-throw resilience)', async () => {
   // 1) resetToBlankDraft calls cancelStoryJob and clears handles
   const cancelledCalls = [];
   const storyAbort1 = new AbortController();
@@ -302,16 +425,66 @@ test('Unguarded switch paths (resetToBlankDraft and handleCurrentProjectRemoved)
   assert.equal(host1.storyAbort, null);
   assert.equal(host1.checkAbort, null);
 
-  // 2) handleCurrentProjectRemoved aborts lingering jobs even when newProjectBusy would otherwise block switchTimelineProject
+  // 2) abortHostStoryJobs handles synchronous throws from cancelStoryJob and still aborts & clears handles
+  const syncThrowStoryAbort = new AbortController();
+  const syncThrowCheckAbort = new AbortController();
+  const syncThrowHost = {
+    storyJob: {id: 'story-throw'},
+    checkJob: {id: 'check-throw'},
+    storyAbort: syncThrowStoryAbort,
+    checkAbort: syncThrowCheckAbort,
+    cancelStoryJob() { throw new Error('sync failure'); },
+  };
+  abortHostStoryJobs(syncThrowHost);
+  assert.equal(syncThrowStoryAbort.signal.aborted, true);
+  assert.equal(syncThrowCheckAbort.signal.aborted, true);
+  assert.equal(syncThrowHost.storyJob, null);
+  assert.equal(syncThrowHost.checkJob, null);
+  assert.equal(syncThrowHost.storyAbort, null);
+  assert.equal(syncThrowHost.checkAbort, null);
+
+  // 3) handleCurrentProjectRemoved resets stillBatchClient + continuousExportClient + story/check jobs BEFORE listing active projects
+  // so switchTimelineProject does NOT fail newProjectBusy() and fall back to resetToBlankDraft()
+  const stateA = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 73, cut: true, prompt: 'Project A'}],
+  }));
+  const stillClient = new StillBatchClient({
+    readState: () => stateA,
+    context: () => 'proj-A',
+    contextFrames: () => 39,
+    onChange: () => {},
+  });
+  // Simulate paused still batch (stillClient.busy === true)
+  stillClient.batch = {state: 'paused', stop: false, currentPromptId: null};
+
+  const contClient = new ContinuousExportClient({
+    getScope: () => ({projectId: 'proj-A', sequence: 'seq_a'}),
+    fetchImpl: async () => ({ok: true, status: 200, json: async () => ({})}),
+    onChange: () => {},
+  });
+  const genA = contClient.beginQueuing('prompt-A', {scope: {projectId: 'proj-A', sequence: 'seq_a'}});
+  contClient.markRunning('prompt-A', genA);
+  assert.equal(stillClient.busy, true);
+  assert.equal(contClient.busy, true);
+
+  let busyDuringList = null;
   const cancelledCalls2 = [];
   const storyAbort2 = new AbortController();
   const checkAbort2 = new AbortController();
   const {host: host2, findWidget: findWidget2} = makeSwitchHost({
+    stillBatchClient: stillClient,
+    continuousExportClient: contClient,
     storyJob: {id: 'story-2'},
     checkJob: {id: 'check-2'},
     storyAbort: storyAbort2,
     checkAbort: checkAbort2,
-    newProjectBusy: () => (host2.storyJob || host2.checkJob ? 'Busy running story/check job' : null),
+    newProjectBusy: () => (
+      host2.storyJob || host2.checkJob || host2.stillBatchClient?.busy || host2.continuousExportClient?.busy
+        ? 'Busy running story/still/export job'
+        : null
+    ),
     cancelStoryJob: async () => {
       cancelledCalls2.push({story: host2.storyJob?.id, check: host2.checkJob?.id});
       host2.storyAbort?.abort();
@@ -321,8 +494,15 @@ test('Unguarded switch paths (resetToBlankDraft and handleCurrentProjectRemoved)
 
   const removedRes = await handleCurrentProjectRemoved(host2, ['proj-A'], 'delete', {
     findWidget: findWidget2,
-    listActiveProjects: async () => ({projects: [{id: 'proj-A'}, {id: 'proj-B'}]}),
+    listActiveProjects: async () => {
+      busyDuringList = {
+        stillBusy: stillClient.busy,
+        contBusy: contClient.busy,
+      };
+      return {projects: [{id: 'proj-A'}, {id: 'proj-B'}]};
+    },
   });
+  assert.deepEqual(busyDuringList, {stillBusy: false, contBusy: false});
   assert.equal(removedRes.action, 'switched');
   assert.equal(removedRes.projectId, 'proj-B');
   assert.deepEqual(cancelledCalls2, [{story: 'story-2', check: 'check-2'}]);
@@ -330,8 +510,11 @@ test('Unguarded switch paths (resetToBlankDraft and handleCurrentProjectRemoved)
   assert.equal(checkAbort2.signal.aborted, true);
   assert.equal(host2.storyJob, null);
   assert.equal(host2.checkJob, null);
+  assert.equal(stillClient.busy, false);
+  assert.equal(contClient.busy, false);
+  contClient.dispose();
 
-  // 3) Guarded switchTimelineProject still blocks on newProjectBusy and Managed API projects
+  // 4) Guarded switchTimelineProject still blocks on newProjectBusy and Managed API projects
   const {host: guardedHost, findWidget: findWidget3} = makeSwitchHost({
     storyJob: {id: 'story-active'},
     newProjectBusy: () => 'Finish or cancel Story writing/checking first.',
@@ -351,113 +534,253 @@ test('Unguarded switch paths (resetToBlankDraft and handleCurrentProjectRemoved)
   );
 });
 
-test('TimelineHost._projectSwitchOptions().onSwitched resets stillBatchClient, cancels story/check jobs, and invokes continuousExportClient.reconcile alongside syncServerBatch', async () => {
-  globalThis.__h3cTeardownMock = {
-    rootGraph: {_nodes: [], links: new Map(), getNodeById: () => null},
-    fetchImpl: async () => ({ok: true, status: 200, json: async () => ({}), text: async () => '{}'}),
-    graphToPrompt: async () => ({output: {}, workflow: {nodes: []}}),
-    extensions: [],
+test('TimelineHost._runStoryJob and runCheck do not clobber Project B jobs or write Project A results when aborted during start', async () => {
+  const TimelineHost = await loadTimelineHost();
+
+  // 1) _runStoryJob race: Project A aborted while startPromise is pending, Project B starts a new job
+  let resolveStartA;
+  let resolveStartB;
+  let resolvePollB;
+  const cancelledServerJobs = [];
+  const replacedTimelines = [];
+
+  const storyHost = Object.create(TimelineHost.prototype);
+  storyHost.storyJob = null;
+  storyHost.storyAbort = null;
+  storyHost.storyProgress = '';
+  storyHost.editor = {renderHead() {}};
+  storyHost.replaceTimeline = (text) => { replacedTimelines.push(text); };
+  storyHost.storyClient = {
+    cancel: async (id) => { cancelledServerJobs.push(id); },
+    pollJob: (jobId) => new Promise((resolve) => {
+      if (jobId === 'job-B') resolvePollB = resolve;
+    }),
   };
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3c-teardown-mock://app.js'};
-      if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3c-teardown-mock://api.js'};
-      return nextResolve(specifier, context);
-    },
-    load(url, context, nextLoad) {
-      if (url === 'h3c-teardown-mock://app.js') {
-        return {
-          shortCircuit: true,
-          format: 'module',
-          source: `
-            const m = globalThis.__h3cTeardownMock;
-            export const app = {
-              get rootGraph() { return m.rootGraph; },
-              get graph() { return m.rootGraph; },
-              canvas: { pause_rendering: false, setDirty() {} },
-              ui: { settings: { getSettingValue() { return false; }, setSettingValue() {} } },
-              registerExtension(ext) { m.extensions.push(ext); },
-              graphToPrompt: (...args) => m.graphToPrompt(...args),
-            };
-          `,
-        };
-      }
-      if (url === 'h3c-teardown-mock://api.js') {
-        return {
-          shortCircuit: true,
-          format: 'module',
-          source: `
-            const m = globalThis.__h3cTeardownMock;
-            export const api = {
-              clientId: 'test-client',
-              apiURL: (path) => path,
-              fetchApi: (...args) => m.fetchImpl(...args),
-              addEventListener() {},
-              removeEventListener() {},
-            };
-          `,
-        };
-      }
-      return nextLoad(url, context);
-    },
-  });
 
-  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+  const runA = storyHost._runStoryJob(new Promise((resolve) => { resolveStartA = resolve; }));
+  assert.deepEqual(storyHost.storyJob, {id: null, starting: true});
 
-  let activeScope = {projectId: 'proj-A', sequence: 'seq_a'};
+  // Project switch aborts Project A while startPromise is still pending
+  abortHostStoryJobs(storyHost);
+  assert.equal(storyHost.storyJob, null);
+  assert.equal(storyHost.storyAbort, null);
+
+  // Project B starts its own story job
+  const runB = storyHost._runStoryJob(new Promise((resolve) => { resolveStartB = resolve; }));
+  const abortB = storyHost.storyAbort;
+  assert.deepEqual(storyHost.storyJob, {id: null, starting: true});
+
+  // Now Project A's startPromise resolves with a server job id
+  resolveStartA({job: 'job-A'});
+  await assert.rejects(runA, /Story job cancelled/);
+
+  // Project A must cancel job-A on the server, never call replaceTimeline, and leave Project B's handles intact
+  assert.deepEqual(cancelledServerJobs, ['job-A']);
+  assert.deepEqual(replacedTimelines, []);
+  assert.equal(storyHost.storyAbort, abortB);
+  assert.deepEqual(storyHost.storyJob, {id: null, starting: true});
+
+  // Project B completes normally
+  resolveStartB({job: 'job-B'});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(storyHost.storyJob, {id: 'job-B'});
+  resolvePollB({state: 'done', result: {timeline: {version: 1, prompt: 'B', boxes: []}}});
+  const resB = await runB;
+  assert.equal(resB.timeline.prompt, 'B');
+  assert.equal(replacedTimelines.length, 1);
+  assert.equal(storyHost.storyJob, null);
+  assert.equal(storyHost.storyAbort, null);
+
+  // 2) runCheck race: Project A aborted while stillRequest is pending, Project B starts a new check
+  let resolveCheckStartA;
+  let resolveCheckStartB;
+  let resolveCheckPollB;
+  let checkCall = 0;
+  const cancelledChecks = [];
+
+  const checkHost = Object.create(TimelineHost.prototype);
+  checkHost.checkJob = null;
+  checkHost.checkAbort = null;
+  checkHost._checkReport = null;
+  checkHost.projectStore = {projectId: 'proj-A'};
+  checkHost.widget = {value: '{"version":1,"prompt":"","boxes":[]}'};
+  checkHost.saved = {flush: async () => {}};
+  checkHost.captureSnapshotForStory = async () => ({snapshot: {t1: {inputs: {}}}, timelineId: 't1'});
+  checkHost.sequenceName = () => 'seq_a';
+  checkHost.refresh = async () => {};
+  checkHost.showProgress = () => {};
+  checkHost.editor = {checks: {render() {}}};
+  checkHost.storyClient = {
+    cancel: async (id) => { cancelledChecks.push(id); },
+    pollJob: (jobId) => new Promise((resolve) => {
+      if (jobId === 'check-B') resolveCheckPollB = resolve;
+    }),
+  };
+  checkHost.stillRequest = () => {
+    checkCall += 1;
+    if (checkCall === 1) return new Promise((resolve) => { resolveCheckStartA = resolve; });
+    return new Promise((resolve) => { resolveCheckStartB = resolve; });
+  };
+
+  const checkA = checkHost.runCheck(null, () => {});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(checkHost.checkJob, {id: null, starting: true});
+
+  abortHostStoryJobs(checkHost);
+  assert.equal(checkHost.checkJob, null);
+  assert.equal(checkHost.checkAbort, null);
+
+  const checkB = checkHost.runCheck(null, () => {});
+  await new Promise((r) => setTimeout(r, 0));
+  const checkAbortB = checkHost.checkAbort;
+  assert.deepEqual(checkHost.checkJob, {id: null, starting: true});
+
+  resolveCheckStartA({ok: true, job: 'check-A'});
+  await assert.rejects(checkA, /Continuity check cancelled/);
+
+  assert.deepEqual(cancelledChecks, ['check-A']);
+  assert.equal(checkHost.checkAbort, checkAbortB);
+  assert.deepEqual(checkHost.checkJob, {id: null, starting: true});
+
+  resolveCheckStartB({ok: true, job: 'check-B'});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(checkHost.checkJob, {id: 'check-B'});
+  resolveCheckPollB({state: 'done', result: {ok: true}});
+  const checkResB = await checkB;
+  assert.deepEqual(checkResB, {ok: true});
+  assert.equal(checkHost.checkJob, null);
+  assert.equal(checkHost.checkAbort, null);
+});
+
+test('End-to-end switchTimelineProject, cross-project applyLoadedProject, and newProject reset stillBatchClient and continuousExportClient without duplicate calls', async () => {
+  const TimelineHost = await loadTimelineHost();
+
+  // 1) Full switchTimelineProject + TimelineHost._projectSwitchOptions() end-to-end
   let syncServerBatchCalls = 0;
   let resetBatchCalls = 0;
-  let cancelStoryCalls = 0;
   let stillResetCalls = 0;
-  let reconcileCalls = 0;
+  let contResetCalls = 0;
+  let cancelStoryCalls = 0;
 
-  const contClient = new ContinuousExportClient({
-    getScope: () => activeScope,
-    fetchImpl: async () => ({ok: true, status: 200, json: async () => ({queue_running: [], queue_pending: []})}),
-    onChange: () => {},
+  const {host: baseHost} = makeSwitchHost();
+  const fakeHost = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+    stillBatchClient: {reset: () => { stillResetCalls += 1; }},
+    continuousExportClient: {reset: () => { contResetCalls += 1; }},
+    storyJob: null,
+    checkJob: null,
+    storyAbort: null,
+    checkAbort: null,
+    _resetBatchState: () => { resetBatchCalls += 1; },
+    syncServerBatch: async () => { syncServerBatchCalls += 1; },
+    cancelStoryJob: async () => {
+      cancelStoryCalls += 1;
+      fakeHost.storyAbort?.abort();
+      fakeHost.checkAbort?.abort();
+    },
   });
-  const origReconcile = contClient.reconcile.bind(contClient);
-  contClient.reconcile = () => {
-    reconcileCalls += 1;
-    return origReconcile();
-  };
 
-  // Start a Project A continuous export run before switching to Project B
-  const genA = contClient.beginQueuing('prompt-A', {scope: {projectId: 'proj-A', sequence: 'seq_a'}});
-  contClient.markRunning('prompt-A', genA);
+  await switchTimelineProject(fakeHost, 'proj-B', fakeHost._projectSwitchOptions());
 
-  const fakeHost = Object.create(TimelineHost.prototype);
-  fakeHost.stillBatchClient = {reset: () => { stillResetCalls += 1; }};
-  fakeHost.continuousExportClient = contClient;
+  assert.equal(stillResetCalls, 1, 'stillBatchClient.reset should run once via bindProjectState');
+  assert.equal(contResetCalls, 1, 'continuousExportClient.reset should run once via bindProjectState');
+  assert.equal(cancelStoryCalls, 0);
+  assert.equal(resetBatchCalls, 1);
+  assert.equal(syncServerBatchCalls, 1);
+  assert.equal(fakeHost.projectStore.projectId, 'proj-B');
+
+  // Direct bindProjectState with lingering jobs aborts/cancels them exactly once (not duplicated in onSwitched)
+  stillResetCalls = 0;
+  contResetCalls = 0;
+  resetBatchCalls = 0;
+  syncServerBatchCalls = 0;
   fakeHost.storyJob = {id: 'story-lingering'};
   fakeHost.checkJob = {id: 'check-lingering'};
   fakeHost.storyAbort = new AbortController();
   fakeHost.checkAbort = new AbortController();
-  fakeHost._resetBatchState = () => { resetBatchCalls += 1; };
-  fakeHost.syncServerBatch = async () => { syncServerBatchCalls += 1; };
-  fakeHost.cancelStoryJob = async () => {
-    cancelStoryCalls += 1;
-    fakeHost.storyAbort?.abort();
-    fakeHost.checkAbort?.abort();
-  };
-
-  // Switch active scope to Project B and invoke onSwitched()
-  activeScope = {projectId: 'proj-B', sequence: 'seq_b'};
-  const opts = fakeHost._projectSwitchOptions();
-  opts.onSwitched();
-
-  // Wait a microtask for reconcile() promise to settle
-  await new Promise((r) => setTimeout(r, 0));
-
-  assert.equal(resetBatchCalls, 1);
+  bindProjectState(
+    fakeHost,
+    {id: 'proj-B2', sequence: 'seq_proj-B2', revision: 2, timeline: {version: 1, prompt: '', boxes: []}},
+    fakeHost._projectSwitchOptions(),
+  );
   assert.equal(stillResetCalls, 1);
+  assert.equal(contResetCalls, 1);
   assert.equal(cancelStoryCalls, 1);
+  assert.equal(resetBatchCalls, 1);
+  assert.equal(syncServerBatchCalls, 1);
   assert.equal(fakeHost.storyJob, null);
   assert.equal(fakeHost.checkJob, null);
+  fakeHost.projectStore.projectId = 'proj-B';
+
+  // 2) Cross-project applyLoadedProject (Duplicate / Import JSON) resets clients & jobs; same-project sync does not
+  stillResetCalls = 0;
+  contResetCalls = 0;
+  resetBatchCalls = 0;
+  syncServerBatchCalls = 0;
+  cancelStoryCalls = 0;
+  fakeHost.storyJob = {id: 'story-same'};
+  fakeHost.storyAbort = new AbortController();
+
+  // Same-project reload (preserveSelection: true, same id)
+  fakeHost.applyLoadedProject({
+    id: 'proj-B',
+    sequence: 'seq_proj-B',
+    revision: 3,
+    timeline: {version: 1, prompt: 'updated', boxes: []},
+  }, {preserveSelection: true});
+  assert.equal(stillResetCalls, 0);
+  assert.equal(contResetCalls, 0);
+  assert.equal(cancelStoryCalls, 0);
+  assert.deepEqual(fakeHost.storyJob, {id: 'story-same'});
+
+  // Cross-project load (different id)
+  fakeHost.applyLoadedProject({
+    id: 'proj-C',
+    sequence: 'seq_proj-C',
+    revision: 1,
+    timeline: {version: 1, prompt: 'imported', boxes: []},
+  });
+  assert.equal(stillResetCalls, 1);
+  assert.equal(contResetCalls, 1);
+  assert.equal(cancelStoryCalls, 1);
+  assert.equal(resetBatchCalls, 1);
   assert.equal(syncServerBatchCalls, 1);
-  assert.equal(reconcileCalls, 1);
-  // Scope mismatch resets Project A's running export instead of leaking it into Project B
-  assert.equal(contClient.phase, 'idle');
-  assert.equal(contClient.snapshot().projectId, null);
-  contClient.dispose();
+  assert.equal(fakeHost.storyJob, null);
+  assert.equal(fakeHost.projectStore.projectId, 'proj-C');
+
+  // 3) TimelineHost.newProject resets stillBatchClient and continuousExportClient
+  stillResetCalls = 0;
+  contResetCalls = 0;
+  resetBatchCalls = 0;
+  syncServerBatchCalls = 0;
+  const newProjHost = Object.assign(Object.create(TimelineHost.prototype), makeSwitchHost().host, {
+    node: {
+      graph: globalThis.__h3cTeardownMock.rootGraph,
+      inputs: [],
+      properties: {h3c_project_id: 'proj-A'},
+      widgets: [
+        {name: 'name', value: 'seq_a'},
+        {name: 'project_id', value: 'proj-A'},
+        {name: 'timeline', value: '{"version":1,"prompt":"","boxes":[]}'},
+      ],
+      setDirtyCanvas() {},
+    },
+    stillBatchClient: {reset: () => { stillResetCalls += 1; }},
+    continuousExportClient: {reset: () => { contResetCalls += 1; }},
+    newProjectBusy: () => null,
+    configureProject() {},
+    _resetBatchState: () => { resetBatchCalls += 1; },
+    syncServerBatch: async () => { syncServerBatchCalls += 1; },
+    showProgress() {},
+    openStudio() {},
+    isAutosaveEnabled: () => true,
+  });
+  newProjHost.widget = newProjHost.node.widgets[2];
+  newProjHost.projectIdWidget = newProjHost.node.widgets[1];
+  newProjHost.editor.markStale = () => {};
+
+  await newProjHost.newProject();
+  assert.equal(stillResetCalls, 1);
+  assert.equal(contResetCalls, 1);
+  assert.equal(resetBatchCalls, 1);
+  assert.equal(syncServerBatchCalls, 1);
 });

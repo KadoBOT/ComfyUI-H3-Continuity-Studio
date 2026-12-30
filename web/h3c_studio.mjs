@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=640e33e810ba';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=bd2904c973c4';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -3604,10 +3604,14 @@ export class Studio {
 
   _teardownExportUi() {
     this.closeExportMenu?.();
-    this.closeExportDialog?.();
+    this.closeExportDialog?.({restoreFocus: false});
     this.closeExportConfirmDialog?.(false);
+    this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
+    this._dismissedExportError = '';
+    this._lastExportError = '';
+    this._lastExportAnnouncement = '';
   }
 
   onProjectSwitched() {
@@ -5418,7 +5422,7 @@ export class Studio {
     }
   }
 
-  closeExportDialog() {
+  closeExportDialog({restoreFocus = true} = {}) {
     if (!this.exportDialog) return;
     const dlg = this.exportDialog;
     const focus = this._exportDialogFocus;
@@ -5431,7 +5435,7 @@ export class Studio {
     try { dlg.close?.(); } catch {}
     dlg.open = false;
     dlg.remove?.();
-    focus?.deactivate?.({restoreFocus: true});
+    focus?.deactivate?.({restoreFocus: Boolean(restoreFocus)});
   }
 
   syncExportDialog(status) {
