@@ -93,7 +93,7 @@ function stepRaf(deltaMs = 16) {
   for (const [, cb] of batch) cb(fakeNowMs);
 }
 
-const {buildSequencePlaylist, hasPlayableSequence, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
+const {buildSequencePlaylist, hasPlayableSequence, findAudioWindow, SequencePlayer} = await import('../../web/h3c_sequence_player.mjs');
 
 const viewUrl = (file) => `/view/${file.filename}${file.v ? `?v=${file.v}` : ''}`;
 
@@ -2297,6 +2297,276 @@ test('buildSequencePlaylist computes unsliced soundtrack spanStartSec/spanEndSec
   assert.equal(boxBoundPl.audioTracks[0].spanStartSec, 0);
   assert.equal(boxBoundPl.audioTracks[0].spanEndSec, 4);
   assert.equal(computeTrackMixGain(boxBoundPl.audioTracks[0], boxBoundPl.audioTracks, 1.5), 1);
+});
+
+test('findAudioWindow and _findSegmentIndex binary search match linear scan across window edges, tolerance margins, hints, and segment boundaries', () => {
+  // Empty arrays return null / -1 safely.
+  assert.equal(findAudioWindow([], 1.0, 0.05, 0.15, new Map(), 'a1'), null);
+  assert.equal(findAudioWindow(null, 1.0, 0.05, 0.15), null);
+
+  const emptyPlayer = new SequencePlayer({
+    mode: 'none', segments: [], audioTracks: [], replacesClipAudio: false,
+    totalDuration: 0, totalFrames: 0, renderedBoxes: 0, totalBoxes: 0,
+    hasOverlapApprox: false, hasPendingBridge: false, clock: [], key: 'empty',
+  });
+  assert.equal(emptyPlayer._findSegmentIndex(0), -1);
+  assert.equal(emptyPlayer._findSegmentIndex(5), -1);
+  emptyPlayer.destroy();
+
+  // Build 40 windows including tightly spaced pairs (0.04s gaps) whose master tolerances (-0.05, +0.15) overlap.
+  const windows = [];
+  let cursor = 0.25;
+  for (let i = 0; i < 40; i++) {
+    const dur = 0.35 + (i % 4) * 0.15;
+    windows.push({outputStartSec: cursor, outputEndSec: cursor + dur, sourceStartSec: i * 1.0});
+    cursor += dur + (i % 3 === 0 ? 0.04 : 0.3);
+  }
+
+  const probeTimes = [-1, 0, 0.1, 0.199, 0.2, 0.245, 0.25, cursor + 1];
+  for (const w of windows) {
+    probeTimes.push(
+      w.outputStartSec - 0.06,
+      w.outputStartSec - 0.05,
+      w.outputStartSec - 0.005,
+      w.outputStartSec - 0.0049,
+      w.outputStartSec,
+      (w.outputStartSec + w.outputEndSec) / 2,
+      w.outputEndSec - 0.0051,
+      w.outputEndSec - 0.005,
+      w.outputEndSec,
+      w.outputEndSec + 0.02,
+      w.outputEndSec + 0.1499,
+      w.outputEndSec + 0.15,
+      w.outputEndSec + 0.16,
+    );
+  }
+
+  const linearFind = (t, lead, tail) => windows.find((w) => t >= w.outputStartSec - lead && t < w.outputEndSec + tail) ?? null;
+  const tolerances = [
+    [0.05, 0.15],   // _masterAudioOutputTime
+    [0.005, -0.005], // _syncAudio
+  ];
+
+  for (const [lead, tail] of tolerances) {
+    const sortedProbes = [...probeTimes].sort((a, b) => a - b);
+    const reverseProbes = [...sortedProbes].reverse();
+    const hintMap = new Map();
+
+    // Monotonic forward scan (exercises hint O(1) path)
+    for (const t of sortedProbes) {
+      assert.strictEqual(
+        findAudioWindow(windows, t, lead, tail, hintMap, 'audio1'),
+        linearFind(t, lead, tail),
+        `forward mismatch at t=${t} (lead=${lead}, tail=${tail})`,
+      );
+    }
+    // Reverse scan (exercises backward fallback from hint, including overlapping tolerance zones)
+    for (const t of reverseProbes) {
+      assert.strictEqual(
+        findAudioWindow(windows, t, lead, tail, hintMap, 'audio1'),
+        linearFind(t, lead, tail),
+        `reverse mismatch at t=${t} (lead=${lead}, tail=${tail})`,
+      );
+    }
+    // Alternating jump scan
+    for (let i = 0; i < sortedProbes.length; i++) {
+      const t = sortedProbes[i % 2 === 0 ? i : sortedProbes.length - 1 - i];
+      assert.strictEqual(
+        findAudioWindow(windows, t, lead, tail, hintMap, 'audio1'),
+        linearFind(t, lead, tail),
+        `jump mismatch at t=${t} (lead=${lead}, tail=${tail})`,
+      );
+    }
+  }
+
+  // Verify _findSegmentIndex matches linear scan across 100 segments.
+  const segments = [];
+  let segCursor = 0;
+  for (let i = 0; i < 100; i++) {
+    const dur = 0.25 + (i % 5) * 0.25;
+    segments.push({
+      id: `box:s${i}`, kind: 'box', boxId: `s${i}`, clipNumber: i + 1,
+      url: `/view/s${i}.mp4`, sourceStartSec: 0, sourceEndSec: dur,
+      outputStartSec: segCursor, outputEndSec: segCursor + dur,
+      timelineStartFrame: i * 12, timelineFrames: 12, movesTimeline: true,
+    });
+    segCursor += dur;
+  }
+  const segPlayer = new SequencePlayer({
+    mode: 'full', segments, audioTracks: [], replacesClipAudio: false,
+    totalDuration: segCursor, totalFrames: 1200, renderedBoxes: 100, totalBoxes: 100,
+    hasOverlapApprox: false, hasPendingBridge: false, clock: [], key: 'segs-100',
+  });
+  const linearSegIdx = (sec) => {
+    const clamped = Math.max(0, Math.min(segCursor, sec));
+    for (let i = 0; i < segments.length; i++) {
+      if (clamped >= segments[i].outputStartSec && clamped < segments[i].outputEndSec) return i;
+    }
+    return segments.length - 1;
+  };
+  const segProbes = [-2, 0, segCursor, segCursor + 5];
+  for (const s of segments) {
+    segProbes.push(s.outputStartSec, s.outputStartSec + 1e-6, (s.outputStartSec + s.outputEndSec) / 2, s.outputEndSec - 1e-6, s.outputEndSec);
+  }
+  for (const t of segProbes) {
+    assert.equal(segPlayer._findSegmentIndex(t), linearSegIdx(t), `segment mismatch at t=${t}`);
+  }
+  segPlayer.destroy();
+});
+
+test('SequencePlayer avoids redundant audio media property writes over 600 steady-state 60Hz ticks while updating fade ramps and mix changes', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevWebkit = globalThis.webkitAudioContext;
+  delete globalThis.AudioContext;
+  delete globalThis.webkitAudioContext;
+  useFakeClock(10000);
+  try {
+    const makeTrackPlaylist = (audioClips, keySuffix) => {
+      const state = {
+        version: 1,
+        boxes: [{id: 'a', frames: 240, exact: true}], // 10s
+        audio_clips: audioClips,
+      };
+      const status = {
+        ok: true,
+        boxes: [makeStatusBox('a', 'a.mp4', {frames: 240})],
+      };
+      const pl = buildSequencePlaylist(state, status, viewUrl);
+      return {...pl, key: `${pl.key}|${keySuffix}`};
+    };
+
+    const steadyPl = makeTrackPlaylist([
+      {slot: 'audio1', file: {filename: 'a1.wav'}, start: 0, source_start: 0, duration: 10, in_full_video: true, gain_db: -3},
+      {slot: 'audio2', file: {filename: 'a2.wav'}, start: 0, source_start: 0, duration: 10, in_full_video: true, gain_db: 0},
+    ], 'steady');
+
+    const player = new SequencePlayer(steadyPl);
+    const [v0] = player.root.querySelectorAll('video');
+    const audios = player.root.querySelectorAll('audio');
+    assert.equal(audios.length, 2);
+    v0.readyState = 4;
+    for (const a of audios) a.readyState = 4;
+
+    const counts = {playbackRate: 0, muted: 0, volume: 0};
+    for (const a of audios) {
+      let _rate = a.playbackRate;
+      let _muted = a.muted;
+      let _vol = a.volume;
+      Object.defineProperty(a, 'playbackRate', {
+        configurable: true,
+        get() { return _rate; },
+        set(v) { counts.playbackRate += 1; _rate = v; },
+      });
+      Object.defineProperty(a, 'muted', {
+        configurable: true,
+        get() { return _muted; },
+        set(v) { counts.muted += 1; _muted = v; },
+      });
+      Object.defineProperty(a, 'volume', {
+        configurable: true,
+        get() { return _vol; },
+        set(v) { counts.volume += 1; _vol = v; },
+      });
+    }
+
+    player.play();
+    // Reset counters after initial play() setup.
+    counts.playbackRate = 0;
+    counts.muted = 0;
+    counts.volume = 0;
+
+    // 600 steady-state 60Hz ticks (10 seconds at 60Hz).
+    const dt = 1000 / 60;
+    for (let tick = 1; tick <= 600; tick++) {
+      const t = Math.min(9.9, (tick / 600) * 9.9);
+      v0.currentTime = t;
+      for (const a of audios) a.currentTime = t;
+      stepRaf(dt);
+    }
+    assert.equal(counts.playbackRate, 0, 'no redundant playbackRate writes during steady 60Hz playback');
+    assert.equal(counts.muted, 0, 'no redundant muted writes during steady 60Hz playback');
+    assert.equal(counts.volume, 0, 'no redundant volume writes during steady 60Hz playback');
+
+    // Mix changes (volume, muted, playbackRate, updatePlaylist) invalidate cache and apply immediately.
+    player.volume = 0.5;
+    assert.ok(counts.volume > 0, 'volume change writes immediately');
+    player.muted = true;
+    assert.ok(counts.muted > 0, 'mute change writes immediately');
+    player.muted = false;
+    player.playbackRate = 1.5;
+    assert.ok(counts.playbackRate > 0, 'playbackRate change writes immediately');
+    counts.playbackRate = 0;
+    counts.muted = 0;
+    counts.volume = 0;
+    stepRaf(dt);
+    assert.equal(counts.playbackRate + counts.muted + counts.volume, 0, 'steady tick after mix change stays silent');
+
+    // Update playlist to add fade-in (1s) and fade-out (1s) on audio1 while audio2 stays flat.
+    const fadePl = makeTrackPlaylist([
+      {slot: 'audio1', file: {filename: 'a1.wav'}, start: 0, source_start: 0, duration: 10, in_full_video: true, gain_db: 0, fade_in_sec: 1, fade_out_sec: 1},
+      {slot: 'audio2', file: {filename: 'a2.wav'}, start: 0, source_start: 0, duration: 10, in_full_video: true, gain_db: 0},
+    ], 'fade');
+    player.volume = 1;
+    player.playbackRate = 1;
+    player.updatePlaylist(fadePl);
+    player.seek(0);
+
+    counts.playbackRate = 0;
+    counts.muted = 0;
+    counts.volume = 0;
+
+    // Fade-in region [0..1s]: volume updates smoothly while playbackRate and muted stay unwritten.
+    const fadeInSamples = [];
+    for (let i = 1; i <= 10; i++) {
+      const t = i * 0.1;
+      v0.currentTime = t;
+      for (const a of audios) a.currentTime = t;
+      stepRaf(dt);
+      fadeInSamples.push(audios[0].volume);
+    }
+    assert.equal(counts.playbackRate, 0, 'fade ramp does not rewrite playbackRate');
+    assert.equal(counts.muted, 0, 'fade ramp does not rewrite muted');
+    assert.ok(counts.volume >= 8, `expected smooth volume updates during fade-in, got ${counts.volume}`);
+    assert.ok(Math.abs(fadeInSamples[4] - 0.5) < 0.02, `expected ~0.5 at fade-in midpoint, got ${fadeInSamples[4]}`);
+    assert.ok(Math.abs(fadeInSamples[9] - 1.0) < 0.02, `expected ~1.0 at fade-in end, got ${fadeInSamples[9]}`);
+
+    // Flat sustain region [2..8s]: no redundant writes even though track has fades.
+    v0.currentTime = 2.0;
+    for (const a of audios) a.currentTime = 2.0;
+    stepRaf(dt);
+    counts.volume = 0;
+    for (let i = 1; i <= 30; i++) {
+      const t = 2.0 + i * 0.2;
+      v0.currentTime = t;
+      for (const a of audios) a.currentTime = t;
+      stepRaf(dt);
+    }
+    assert.equal(counts.volume, 0, 'flat sustain region between fades skips redundant volume writes');
+
+    // Fade-out region [9..10s]: volume ramps smoothly down to 0.
+    const fadeOutSamples = [];
+    for (let i = 1; i <= 9; i++) {
+      const t = 9.0 + i * 0.1;
+      v0.currentTime = t;
+      for (const a of audios) a.currentTime = t;
+      stepRaf(dt);
+      fadeOutSamples.push(audios[0].volume);
+    }
+    assert.ok(counts.volume >= 8, `expected smooth volume updates during fade-out, got ${counts.volume}`);
+    assert.ok(Math.abs(fadeOutSamples[4] - 0.5) < 0.02, `expected ~0.5 at fade-out midpoint, got ${fadeOutSamples[4]}`);
+    assert.ok(fadeOutSamples[8] < fadeOutSamples[0], 'fade-out decreases monotonically');
+
+    // Exact 0 at end of fade-out is written even if previous value was tiny.
+    player._applyAudioMixAt(9.99999);
+    player._applyAudioMixAt(10.0);
+    assert.equal(audios[0].volume, 0, 'exact 0 is written at end of fade-out');
+
+    player.destroy();
+  } finally {
+    restoreClock();
+    if (prevAudioCtx !== undefined) globalThis.AudioContext = prevAudioCtx;
+    if (prevWebkit !== undefined) globalThis.webkitAudioContext = prevWebkit;
+  }
 });
 
 
