@@ -245,7 +245,7 @@ saved slot from image17 up".
 
 ## Continuity settings for long chains and repaints
 
-Optional Timeline fields, off by default. Each changes continuing boxes (or, for `video_slices`, boxes that mention the slot; `vae_calibrator_strength` applies to pixel re-encodes and Studio continuous export), and a set value marks affected boxes for a new render.
+Optional Timeline fields, off by default. Each changes continuing boxes (or, for `video_slices`, boxes that mention the slot; `vae_calibrator_strength` applies to pixel re-encodes), and a set value marks affected boxes for a new render.
 
 | Field | Value | Effect |
 | --- | --- | --- |
@@ -253,7 +253,7 @@ Optional Timeline fields, off by default. Each changes continuing boxes (or, for
 | `continuation_guide` | `false` or `"auto"` | No guide from the previous box's last frame at the first new frame (`false`), or skip moving Ref2VA exits (`"auto"`). |
 | `audio_continuation` | `"freeze"` or `"guide"` | `"freeze"` (default) locks carried audio in the latent; `"guide"` leaves target audio free and conditions via native `cond_audio`. |
 | `audio_feather` | 0-16 | The last N carried audio ticks regenerate, rising by cosine from frozen to free (freeze mode only). |
-| `vae_calibrator_strength` | `0.0`–`1.0` | Opt-in inverse Video VAE round-trip calibrator strength (default `0.0`, omitted when off). Wraps `H3C_Timeline` pixel re-encodes in `CalibratedVAEWrapper` (keeping external refs/guides and `context_noise` raw) and is inherited by Studio continuous export. |
+| `vae_calibrator_strength` | `0.0`–`1.0` | Opt-in inverse Video VAE round-trip calibrator strength (default `0.0`, omitted when off). Applies `H3LatentRoundtripCalibrator` strictly once at encode time on `H3C_Timeline` pixel re-encodes (keeping external refs/guides, `context_noise`, and decode/export paths raw). |
 | `video_slices` | e.g. `["video1"]` | Each box receives only its own Timeline window of that reference video (its start minus the carried frames, through every generated frame) and of its same-numbered soundtrack. |
 
 ### Seamless loop (`loop_to_start` on the last box)

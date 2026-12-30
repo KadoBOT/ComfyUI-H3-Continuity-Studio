@@ -32,6 +32,11 @@ from tools.training.config import (
     resolve_runtime_plan,
     split_checkpoint_spec,
 )
+from tools.training.gates import (
+    DIT_LORA_REGRESSION_METRICS,
+    _check_dit_lora_regression,
+    evaluate_regression_gate,
+)
 
 
 def seed_everything(seed: int = 42) -> None:
@@ -853,11 +858,6 @@ def _compute_dit_hf_overshoot_loss(pred_post: Any, target_post: Any) -> Any:
     return F.relu(gx_h - gx_t).mean() + F.relu(gy_h - gy_t).mean()
 
 
-DIT_LORA_REGRESSION_METRICS = (
-    "val_post_seam_x0_mse",
-    "val_cross_seam_velocity_l1",
-    "val_rf_velocity_mse",
-)
 CHECKPOINT_STEP_RE = re.compile(r"^step_(\d+)\.(safetensors|state\.pt)$")
 CHECKPOINT_BEST_STEP_RE = re.compile(r"^best_step_(\d+)\.safetensors$")
 CHECKPOINT_RETENTION_WINDOW = 2
@@ -989,108 +989,6 @@ def _sanitize_json_value(obj: Any) -> Any:
     if isinstance(obj, (list, tuple)):
         return [_sanitize_json_value(v) for v in obj]
     return obj
-
-
-def _check_dit_lora_regression(
-    before: dict[str, float | None],
-    after: dict[str, float | None],
-) -> tuple[bool, list[str], float]:
-    """Compare DiT LoRA validation metrics against baseline (all lower-is-better).
-
-    Returns ``(passed, reasons, normalized_score)`` where ``passed`` is True iff all
-    tracked metrics are finite, none regressed above baseline, and at least one metric
-    strictly improved.
-    """
-    reasons: list[str] = []
-    ratios: list[float] = []
-    improved_any = False
-    compared = 0
-    non_finite_seen = False
-
-    for key in DIT_LORA_REGRESSION_METRICS:
-        if key not in before or key not in after:
-            continue
-        b_raw = before[key]
-        a_raw = after[key]
-        b_val = float("nan") if b_raw is None else float(b_raw)
-        a_val = float("nan") if a_raw is None else float(a_raw)
-        compared += 1
-        if not math.isfinite(b_val) or not math.isfinite(a_val):
-            non_finite_seen = True
-            reasons.append(f"{key} non-finite: after={a_val}, before={b_val}")
-            continue
-        if a_val > b_val:
-            reasons.append(f"{key} regressed: after={a_val:.5f} > before={b_val:.5f} (delta={a_val - b_val:+.5f})")
-        elif a_val < b_val:
-            improved_any = True
-        denom = abs(b_val)
-        ratios.append((a_val / denom) if denom > 1e-8 else a_val)
-
-    if compared > 0 and not reasons and not improved_any:
-        reasons.append("no validation metric improved over baseline")
-
-    if non_finite_seen or not ratios:
-        score = float("inf")
-    else:
-        score = float(sum(ratios) / len(ratios))
-        if not math.isfinite(score):
-            score = float("inf")
-    return (len(reasons) == 0), reasons, score
-
-
-def evaluate_regression_gate(
-    metrics: dict[str, Any],
-    *,
-    allow_regression: bool = False,
-    packaging_requested: bool = False,
-) -> dict[str, Any]:
-    """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics."""
-    val_eval_windows = metrics.get("val_eval_windows")
-    if val_eval_windows is not None and int(val_eval_windows) <= 0:
-        reasons = ["no held-out validation windows available to evaluate"]
-        overridden = bool(allow_regression)
-        blocked_packaging = bool(packaging_requested and not allow_regression)
-        return {
-            "checked": True,
-            "passed": False,
-            "allow_regression": bool(allow_regression),
-            "overridden": overridden,
-            "blocked_packaging": blocked_packaging,
-            "reasons": reasons,
-        }
-
-    before: dict[str, float] = {}
-    after: dict[str, float] = {}
-    for key in DIT_LORA_REGRESSION_METRICS:
-        b_key = f"{key}_before"
-        a_key = f"{key}_after"
-        if b_key in metrics and a_key in metrics:
-            b_raw = metrics[b_key]
-            a_raw = metrics[a_key]
-            before[key] = float("nan") if b_raw is None else float(b_raw)
-            after[key] = float("nan") if a_raw is None else float(a_raw)
-
-    if not before:
-        return {
-            "checked": False,
-            "passed": True,
-            "allow_regression": bool(allow_regression),
-            "overridden": False,
-            "blocked_packaging": False,
-            "reasons": [],
-        }
-
-    passed, reasons, _ = _check_dit_lora_regression(before, after)
-    overridden = bool(not passed and allow_regression)
-    blocked_packaging = bool(packaging_requested and not passed and not allow_regression)
-    return {
-        "checked": True,
-        "passed": bool(passed),
-        "allow_regression": bool(allow_regression),
-        "overridden": overridden,
-        "blocked_packaging": blocked_packaging,
-        "reasons": reasons,
-    }
 
 
 def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
@@ -2126,10 +2024,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if regression_gate["checked"] and not regression_gate["passed"]:
         reason_text = "; ".join(regression_gate["reasons"])
-        if args.package and not allow_regression:
+        if args.package and not regression_gate["overridden"]:
+            override_hint = (
+                " Non-finite metrics cannot be overridden with --allow-regression."
+                if allow_regression
+                else " Pass --allow-regression to override."
+            )
             print(
                 f"Error: validation regression detected for {recipe.name!r}; refusing to package {out_path}: "
-                f"{reason_text}. Pass --allow-regression to override.",
+                f"{reason_text}.{override_hint}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -2137,7 +2040,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"Warning: validation regression detected for {recipe.name!r}: {reason_text}"
-            + (" (--allow-regression override active)." if allow_regression else "."),
+            + (" (--allow-regression override active)." if regression_gate["overridden"] else "."),
             file=sys.stderr,
             flush=True,
         )
