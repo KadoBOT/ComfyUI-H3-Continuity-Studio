@@ -680,7 +680,14 @@ def _same_spatial_mask_file(a, b) -> bool:
     return a.get("filename") == b.get("filename") and a_sub == b_sub and a_type == b_type
 
 
-def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
+def rebase_spatial_mask_keyframes(
+    patch_copy: dict,
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+    *,
+    map_frame=None,
+) -> None:
     """Rebase `patch_copy["spatial_mask"]["keyframes"]` onto `[keep_in, keep_out)` shifted by `-shift`.
 
     Matches `rebaseSpatialMaskKeyframes` in `web/h3c_timeline_model.mjs`: filters valid integer
@@ -766,10 +773,12 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
             end_entry["file"] = copy.deepcopy(resolved_end_file)
         kept_by_frame[last_keep_frame] = end_entry
 
-    rebased = [
-        {**kf, "frame": kf["frame"] - shift}
-        for kf in sorted(kept_by_frame.values(), key=lambda kf: kf["frame"])
-    ]
+    by_mapped: dict[int, dict] = {}
+    for kf in sorted(kept_by_frame.values(), key=lambda kf: kf["frame"]):
+        next_frame = map_frame(kf["frame"]) if map_frame is not None else kf["frame"] - shift
+        if next_frame not in by_mapped:
+            by_mapped[next_frame] = {**kf, "frame": next_frame}
+    rebased = sorted(by_mapped.values(), key=lambda kf: kf["frame"])
     if rebased:
         next_mask["keyframes"] = rebased
     else:
@@ -777,8 +786,15 @@ def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int,
     patch_copy["spatial_mask"] = next_mask
 
 
-def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
-    """Rebase `patch_copy["visual_boxes"]` onto `[keep_in, keep_out)` shifted by `-shift`."""
+def rebase_visual_boxes(
+    patch_copy: dict,
+    keep_in: int,
+    keep_out: int,
+    shift: int = 0,
+    *,
+    map_frame=None,
+) -> None:
+    """Rebase `patch_copy["visual_boxes"]` onto `[keep_in, keep_out)` shifted by `-shift` (or `map_frame`)."""
     if not isinstance(patch_copy, dict):
         return
     raw_boxes = patch_copy.get("visual_boxes")
@@ -787,7 +803,7 @@ def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: in
     if not _is_int(keep_in) or not _is_int(keep_out) or keep_out <= keep_in:
         return
     rebased = visual_boxes.rebase_visual_boxes_for_range(
-        raw_boxes, keep_in, keep_out, shift=shift
+        raw_boxes, keep_in, keep_out, shift=shift, map_frame=map_frame
     )
     patch_copy["visual_boxes"] = rebased
     has_change = isinstance(rebased, list) and any(

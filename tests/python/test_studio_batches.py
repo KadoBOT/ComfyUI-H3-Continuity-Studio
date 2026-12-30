@@ -1992,6 +1992,82 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rebased_patch["out_frame"], js_box["patches"][0]["out_frame"])
             self.assertEqual(rebased_patch["spatial_mask"], js_box["patches"][0]["spatial_mask"])
 
+    def test_prepare_batch_step_rebases_visual_boxes_and_retimed_annotations_and_matches_js(self):
+        import shutil
+        import subprocess
+        from h3_continuity import patches
+
+        tl = {
+            "version": 1,
+            "prompt": "global",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 90,
+                    "prompt": "clip 1",
+                    "seed": 42,
+                    "seed_mode": "fixed",
+                    "trim_in": 12,
+                    "trim_out": 72,
+                    "speed": 2.0,
+                    "reverse": True,
+                    "patches": [
+                        {
+                            "id": "p_boxes",
+                            "kind": "ai_chunk",
+                            "in_frame": 10,
+                            "out_frame": 70,
+                            "prompt": "recolor lantern",
+                            "seed": 3,
+                            "lock_to_boxes": True,
+                            "visual_boxes": [
+                                {
+                                    "id": 1,
+                                    "intent": "change",
+                                    "note": "Lantern",
+                                    "keyframes": [
+                                        {"frame": 10, "bbox": [0.1, 0.2, 0.2, 0.2], "visible": True},
+                                        {"frame": 40, "bbox": [0.3, 0.2, 0.2, 0.2], "visible": True},
+                                        {"frame": 68, "bbox": [0.5, 0.2, 0.2, 0.2], "visible": True},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+        )
+        rebased_box = prep["timeline"]["boxes"][0]
+        self.assertEqual(rebased_box["frames"], 30)
+        parsed = patches.parse_patches(rebased_box, rendered_frames=rebased_box["frames"])
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(len(parsed[0]["visual_boxes"]), 1)
+
+        node = shutil.which("node")
+        if node:
+            repo_root = Path(__file__).resolve().parents[2]
+            js_script = (
+                "import { commitClipEditsForRender } from './web/h3c_timeline_model.mjs';\n"
+                f"const state = {json.dumps(tl)};\n"
+                "commitClipEditsForRender(state, 0, 39);\n"
+                "console.log(JSON.stringify(state.boxes[0]));\n"
+            )
+            proc = subprocess.run(
+                [node, "--input-type=module", "-e", js_script],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            js_box = json.loads(proc.stdout)
+            self.assertEqual(rebased_box["frames"], js_box["frames"])
+            self.assertEqual(rebased_box["patches"], js_box["patches"])
+
     def test_merge_step_mutation_box_starts_handles_deleted_and_rightward_moved_boxes(self):
         from h3_continuity import tracks as track_rules
 

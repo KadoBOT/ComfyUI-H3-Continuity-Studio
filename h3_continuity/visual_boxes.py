@@ -308,8 +308,9 @@ def rebase_visual_boxes_for_range(
     out_frame: int,
     *,
     shift: int = 0,
+    map_frame: Callable[[int], int] | None = None,
 ) -> list[dict] | None:
-    """Rebase `visual_boxes` onto `[in_frame, out_frame)` and shift frames by `-shift`.
+    """Rebase `visual_boxes` onto `[in_frame, out_frame)` and shift frames by `-shift` (or `map_frame`).
 
     Clamps single-keyframe boxes into `[in_frame, out_frame)`, evaluates boundary keyframes
     when keyframes existed outside the kept window, drops boxes that have zero visible
@@ -368,14 +369,18 @@ def rebase_visual_boxes_for_range(
                     "visible": ev_end["visible"],
                 }
 
-        shifted_kfs = [
-            {
-                "frame": kf["frame"] - shift,
-                "bbox": copy.deepcopy(kf.get("bbox")),
-                "visible": bool(kf.get("visible", True)),
-            }
-            for kf in sorted(kept_by_frame.values(), key=lambda item: item["frame"])
-        ]
+        by_mapped: dict[int, dict] = {}
+        for kf in sorted(kept_by_frame.values(), key=lambda item: item["frame"]):
+            next_frame = map_frame(kf["frame"]) if map_frame is not None else kf["frame"] - shift
+            vis = bool(kf.get("visible", True))
+            prev = by_mapped.get(next_frame)
+            if prev is None or (not prev["visible"] and vis):
+                by_mapped[next_frame] = {
+                    "frame": next_frame,
+                    "bbox": copy.deepcopy(kf.get("bbox")),
+                    "visible": vis,
+                }
+        shifted_kfs = sorted(by_mapped.values(), key=lambda item: item["frame"])
         if not any(kf["visible"] for kf in shifted_kfs):
             continue
 

@@ -5,11 +5,11 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=305563bf4a29';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=305563bf4a29';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=9df863aec927';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -326,7 +326,9 @@ export function hasRenderableClipEdits(state, index) {
   return hasTrimIn || hasTrimOut;
 }
 
-function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgradeIfEmpty = false, fallbackGuideFrame = null } = {}) {
+function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgradeIfEmpty = false, fallbackGuideFrame = null, mapFrame = null } = {}) {
+  const mapFn = typeof mapFrame === 'function' ? mapFrame : null;
+  const mapGuide = (frame) => (mapFn ? mapFn(frame) : frame - shift);
   const downgradeToAiChunk = () => {
     patchCopy.kind = 'ai_chunk';
     patchCopy.keyframe_image = null;
@@ -340,7 +342,7 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgrade
     for (const entry of patchCopy.keyframe_guides) {
       if (!record(entry) || !Number.isInteger(entry.frame)) continue;
       if (entry.frame >= keepIn && entry.frame < keepOut) {
-        const nextFrame = entry.frame - shift;
+        const nextFrame = mapGuide(entry.frame);
         if (seen.has(nextFrame)) continue;
         seen.add(nextFrame);
         kept.push({ ...structuredClone(entry), frame: nextFrame });
@@ -360,7 +362,7 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgrade
   } else if (patchCopy.kind === 'keyframe_chunk') {
     const effectiveGuide = patchCopy.guide_frame ?? fallbackGuideFrame ?? patchCopy.in_frame;
     if (effectiveGuide != null && effectiveGuide >= keepIn && effectiveGuide < keepOut) {
-      patchCopy.guide_frame = effectiveGuide - shift;
+      patchCopy.guide_frame = mapGuide(effectiveGuide);
     } else if (downgradeIfEmpty) {
       downgradeToAiChunk();
     } else {
@@ -369,7 +371,7 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgrade
     }
   } else if (patchCopy.guide_frame != null) {
     if (patchCopy.guide_frame >= keepIn && patchCopy.guide_frame < keepOut) {
-      patchCopy.guide_frame -= shift;
+      patchCopy.guide_frame = mapGuide(patchCopy.guide_frame);
     } else {
       delete patchCopy.guide_frame;
     }
@@ -383,7 +385,7 @@ function sameSpatialMaskFile(a, b) {
     && (a.type ?? 'output') === (b.type ?? 'output');
 }
 
-export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0) {
+export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0, { mapFrame = null } = {}) {
   if (!record(patchCopy?.spatial_mask)) return;
   const mask = patchCopy.spatial_mask;
   if (!Array.isArray(mask.keyframes) || !mask.keyframes.length) return;
@@ -454,20 +456,26 @@ export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0
     }
   }
 
-  const rebased = [...keptByFrame.values()]
-    .sort((a, b) => a.frame - b.frame)
-    .map((kf) => ({ ...kf, frame: kf.frame - shift }));
+  const mapFn = typeof mapFrame === 'function' ? mapFrame : null;
+  const byMapped = new Map();
+  for (const kf of [...keptByFrame.values()].sort((a, b) => a.frame - b.frame)) {
+    const nextFrame = mapFn ? mapFn(kf.frame) : kf.frame - shift;
+    if (!byMapped.has(nextFrame)) {
+      byMapped.set(nextFrame, { ...kf, frame: nextFrame });
+    }
+  }
+  const rebased = [...byMapped.values()].sort((a, b) => a.frame - b.frame);
 
   if (rebased.length) nextMask.keyframes = rebased;
   else delete nextMask.keyframes;
   patchCopy.spatial_mask = nextMask;
 }
 
-export function rebaseVisualBoxes(patchCopy, keepIn, keepOut, shift = 0) {
+export function rebaseVisualBoxes(patchCopy, keepIn, keepOut, shift = 0, { mapFrame = null } = {}) {
   if (!record(patchCopy)) return;
   if (!Array.isArray(patchCopy.visual_boxes) || !patchCopy.visual_boxes.length) return;
   if (!Number.isInteger(keepIn) || !Number.isInteger(keepOut) || keepOut <= keepIn) return;
-  patchCopy.visual_boxes = rebaseVisualBoxesForRange(patchCopy.visual_boxes, keepIn, keepOut, shift);
+  patchCopy.visual_boxes = rebaseVisualBoxesForRange(patchCopy.visual_boxes, keepIn, keepOut, shift, { mapFrame });
   const hasChange = Array.isArray(patchCopy.visual_boxes)
     && patchCopy.visual_boxes.some((b) => record(b) && b.intent === 'change');
   if (!hasChange && patchCopy.lock_to_boxes) {
@@ -475,19 +483,96 @@ export function rebaseVisualBoxes(patchCopy, keepIn, keepOut, shift = 0) {
   }
 }
 
-function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
+export function rebaseAfterLengthChange(
+  box,
+  tIn,
+  newFrames,
+  fresh,
+  { trimOut = null, speed = DEFAULT_CLIP_SPEED, reverse = false, isFreeze = false } = {},
+) {
+  const safeTrimIn = Number.isInteger(tIn) && tIn > 0 ? tIn : 0;
+  const effSpeed = isFreeze
+    ? DEFAULT_CLIP_SPEED
+    : (typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? speed : DEFAULT_CLIP_SPEED);
+  const effReverse = isFreeze ? false : Boolean(reverse);
+  const retimed = !isFreeze && (Math.abs(effSpeed - DEFAULT_CLIP_SPEED) > 1e-6 || effReverse);
+
+  let effTrimOut;
+  if (Number.isInteger(trimOut)) {
+    effTrimOut = Math.max(safeTrimIn + 1, trimOut);
+  } else if (!retimed) {
+    effTrimOut = safeTrimIn + Math.max(1, newFrames);
+  } else {
+    effTrimOut = safeTrimIn + Math.max(1, Math.floor(newFrames * effSpeed + 0.5));
+  }
+
+  const trimmed = Math.max(1, effTrimOut - safeTrimIn);
+  const visible = retimed ? retimedFrames(trimmed, effSpeed) : trimmed;
   const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
+
+  const mapBoundary = (srcEdge) => {
+    if (!retimed) return srcEdge - safeTrimIn;
+    const local = effReverse ? trimmed - (srcEdge - safeTrimIn) : (srcEdge - safeTrimIn);
+    return Math.floor(local / effSpeed + 0.5);
+  };
+
+  const mapPoint = (srcFrame) => {
+    if (!retimed) return srcFrame - safeTrimIn;
+    let local = (srcFrame - safeTrimIn) + 0.5;
+    if (effReverse) local = trimmed - local;
+    const mapped = Math.floor(local / effSpeed);
+    return Math.max(0, Math.min(visible - 1, mapped));
+  };
+
   if (Array.isArray(box.patches)) {
     const kept = [];
     for (const raw of box.patches) {
-      if (raw.kind === 'take') continue;
-      const inF = Math.max(0, raw.in_frame - tIn);
-      const outF = Math.min(newFrames, raw.out_frame - tIn);
-      if (inF >= outF) continue;
-      const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
-      rebaseKeyframeGuides(copy, inF + tIn, outF + tIn, tIn);
-      rebaseSpatialMaskKeyframes(copy, inF + tIn, outF + tIn, tIn);
-      rebaseVisualBoxes(copy, inF + tIn, outF + tIn, tIn);
+      if (!record(raw) || raw.kind === 'take') continue;
+      const rawIn = raw.in_frame;
+      const rawOut = raw.out_frame;
+      const clipIn = Math.max(safeTrimIn, rawIn);
+      const clipOut = Math.min(effTrimOut, rawOut);
+      if (clipIn >= clipOut) continue;
+
+      const edgeA = mapBoundary(clipIn);
+      const edgeB = mapBoundary(clipOut);
+      const rawOutIn = effReverse ? edgeB : edgeA;
+      const rawOutOut = effReverse ? edgeA : edgeB;
+      const outIn = Math.max(0, Math.min(newFrames, rawOutIn));
+      const outOut = Math.max(0, Math.min(newFrames, rawOutOut));
+      if (outIn >= outOut) continue;
+
+      let keepSrcIn;
+      let keepSrcOut;
+      let patchMapFrame = null;
+      if (!retimed) {
+        keepSrcIn = outIn + safeTrimIn;
+        keepSrcOut = outOut + safeTrimIn;
+      } else {
+        if (rawOutIn === outIn && rawOutOut === outOut) {
+          keepSrcIn = clipIn;
+          keepSrcOut = clipOut;
+        } else if (!effReverse) {
+          const srcEnd = safeTrimIn + Math.floor(outOut * effSpeed + 0.5);
+          keepSrcIn = clipIn;
+          keepSrcOut = Math.max(clipIn + 1, Math.min(clipOut, srcEnd));
+        } else {
+          const srcStart = effTrimOut - Math.floor(outOut * effSpeed + 0.5);
+          keepSrcIn = Math.min(clipOut - 1, Math.max(clipIn, srcStart));
+          keepSrcOut = clipOut;
+        }
+        const lo = outIn;
+        const hi = outOut - 1;
+        patchMapFrame = (f) => Math.max(lo, Math.min(hi, mapPoint(f)));
+      }
+
+      const copy = { ...raw, in_frame: outIn, out_frame: outOut, snapped_start: null, snapped_end: null };
+      rebaseKeyframeGuides(copy, keepSrcIn, keepSrcOut, safeTrimIn, {
+        fallbackGuideFrame: rawIn,
+        mapFrame: patchMapFrame,
+      });
+      rebaseSpatialMaskKeyframes(copy, keepSrcIn, keepSrcOut, safeTrimIn, { mapFrame: patchMapFrame });
+      rebaseVisualBoxes(copy, keepSrcIn, keepSrcOut, safeTrimIn, { mapFrame: patchMapFrame });
       kept.push(copy);
     }
     if (kept.length) box.patches = kept;
@@ -496,8 +581,22 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   if (Array.isArray(box.previews)) {
     const kept = [];
     for (const item of box.previews) {
-      if (typeof item.frame === 'number') {
-        const nextFrame = item.frame - tIn;
+      if (record(item) && typeof item.frame === 'number' && Number.isFinite(item.frame)) {
+        const srcFrame = item.frame;
+        let nextFrame;
+        if (!retimed) {
+          if (trimOut != null && srcFrame > effTrimOut - (fresh ? 1 : 0)) continue;
+          nextFrame = srcFrame - safeTrimIn;
+        } else {
+          if (srcFrame < safeTrimIn) continue;
+          if (fresh) {
+            if (srcFrame >= effTrimOut) continue;
+            nextFrame = mapPoint(srcFrame);
+          } else {
+            if (srcFrame > effTrimOut) continue;
+            nextFrame = srcFrame === effTrimOut ? (effReverse ? 0 : visible) : mapPoint(srcFrame);
+          }
+        }
         if (nextFrame < 0 || nextFrame > maxLocal) continue;
         kept.push({ ...item, frame: nextFrame });
       } else {
@@ -509,20 +608,40 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   }
   if (Array.isArray(box.plate_changes)) {
     const atZero = new Map();
-    const later = [];
+    const laterByKey = new Map();
     for (const change of [...box.plate_changes].sort((a, b) => a.frame - b.frame)) {
-      const nextFrame = change.frame - tIn;
-      if (nextFrame <= 0) atZero.set(change.slot, { ...change, frame: 0 });
-      else if (nextFrame <= maxLocal) later.push({ ...change, frame: nextFrame });
+      const srcFrame = change.frame;
+      const slot = change.slot;
+      let nextFrame;
+      if (!retimed) {
+        if (trimOut != null && srcFrame > effTrimOut - (fresh ? 1 : 0)) continue;
+        nextFrame = srcFrame - safeTrimIn;
+      } else {
+        if (srcFrame < safeTrimIn) {
+          if (!effReverse) atZero.set(slot, { ...change, frame: 0 });
+          continue;
+        }
+        if (srcFrame >= effTrimOut) continue;
+        nextFrame = mapPoint(srcFrame);
+      }
+      if (nextFrame <= 0) atZero.set(slot, { ...change, frame: 0 });
+      else if (nextFrame <= maxLocal) laterByKey.set(`${slot}\0${nextFrame}`, { ...change, frame: nextFrame });
     }
-    const kept = [...atZero.values(), ...later].sort((a, b) => a.frame - b.frame);
+    const kept = [...atZero.values(), ...laterByKey.values()].sort((a, b) => a.frame - b.frame);
     if (kept.length) box.plate_changes = kept;
     else delete box.plate_changes;
   }
   if (box.switch && Array.isArray(box.switch.cuts)) {
-    box.switch.cuts = box.switch.cuts
-      .map((cut) => ({ ...cut, at: cut.at - tIn }))
-      .filter((cut) => cut.at > 0 && cut.at < newFrames);
+    const keptCuts = new Map();
+    for (const cut of box.switch.cuts) {
+      const srcAt = cut.at;
+      if (srcAt <= safeTrimIn || srcAt >= effTrimOut) continue;
+      const nextAt = mapBoundary(srcAt);
+      if (nextAt > 0 && nextAt < newFrames && !keptCuts.has(nextAt)) {
+        keptCuts.set(nextAt, { ...cut, at: nextAt });
+      }
+    }
+    box.switch.cuts = [...keptCuts.values()].sort((a, b) => a.at - b.at);
   }
 }
 
@@ -535,11 +654,14 @@ export function commitClipEditsForRender(state, index, context) {
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const isFreeze = Boolean(box.freeze);
+  const speed = clipSpeed(box);
+  const reverse = clipReverse(box);
   const visible = Math.max(1, visibleFrames(state, index));
   const fresh = isFresh(state, index);
   const most = maxFrames(state);
   const wasImported = box.imported === true;
-  const wasTrimmed = tIn > 0 || tOut < rendered || Boolean(box.freeze) || isClipRetimed(box);
+  const wasTrimmed = tIn > 0 || tOut < rendered || isFreeze || isClipRetimed(box);
   const following = tracks.followingIndex(state, index);
   const hasContinuingFollower = following != null && !isFresh(state, following);
 
@@ -573,7 +695,14 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.audio_pitch_preserve;
   delete box.imported;
   delete box.import_name;
-  if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
+  if (wasTrimmed || nextFrames !== rendered) {
+    rebaseAfterLengthChange(box, tIn, nextFrames, fresh, {
+      trimOut: tOut,
+      speed,
+      reverse,
+      isFreeze,
+    });
+  }
   if (tracks.enabled(state)) {
     if (nextFrames > visible) {
       tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });

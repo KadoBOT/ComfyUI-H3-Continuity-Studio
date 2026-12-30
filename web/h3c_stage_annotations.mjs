@@ -629,14 +629,15 @@ export function canHideBoxAtFrame(box, frame) {
 }
 
 /**
- * Rebase `boxes` onto `[keepIn, keepOut)` shifted by `-shift`.
+ * Rebase `boxes` onto `[keepIn, keepOut)` shifted by `-shift` (or mapped via `mapFrame`).
  * Mirrors `h3_continuity/visual_boxes.py:rebase_visual_boxes_for_range` 1:1.
  */
-export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0) {
+export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0, { mapFrame = null } = {}) {
   if (!Array.isArray(boxes) || !boxes.length) return null;
   if (!isInt(keepIn) || !isInt(keepOut) || keepOut <= keepIn) return null;
 
   const shiftVal = isInt(shift) ? shift : 0;
+  const mapFn = typeof mapFrame === 'function' ? mapFrame : null;
   const lastKeep = keepOut - 1;
   const rebased = [];
 
@@ -683,13 +684,20 @@ export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0) {
       }
     }
 
-    const shiftedKfs = [...keptByFrame.values()]
-      .sort((a, b) => a.frame - b.frame)
-      .map((kf) => ({
-        frame: kf.frame - shiftVal,
-        bbox: copyBbox(kf),
-        visible: kf.visible !== false,
-      }));
+    const byMapped = new Map();
+    for (const kf of [...keptByFrame.values()].sort((a, b) => a.frame - b.frame)) {
+      const nextFrame = mapFn ? mapFn(kf.frame) : kf.frame - shiftVal;
+      const vis = kf.visible !== false;
+      const prev = byMapped.get(nextFrame);
+      if (!prev || (!prev.visible && vis)) {
+        byMapped.set(nextFrame, {
+          frame: nextFrame,
+          bbox: copyBbox(kf),
+          visible: vis,
+        });
+      }
+    }
+    const shiftedKfs = [...byMapped.values()].sort((a, b) => a.frame - b.frame);
 
     if (!shiftedKfs.some((kf) => kf.visible)) continue;
 
