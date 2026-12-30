@@ -178,3 +178,173 @@ test('takes render calm 2-row cards with borderless gold stars, seed pill, statu
   const directHoverIdx = css.indexOf('.h3cx-studio .h3ctk-stars .h3ctk-star:hover:not(:disabled)');
   assert.ok(pressedIdx > 0 && groupHoverIdx > pressedIdx && siblingIdx > groupHoverIdx && directHoverIdx > siblingIdx);
 });
+
+test('takes render lazy thumbnails via host.viewUrl and fall back to image placeholder when missing or broken', async () => {
+  const thumb = (filename) => ({filename, subfolder: 'h3_sequences/seq/takes', type: 'output', v: '1'});
+  const take = (n, extra = {}) => ({
+    folder: `takes/t${n}`, created: `2026-12-19T10:0${n}:00`, seed: 200 + n, usable: true,
+    video: output(`t${n}.mp4`), thumb: thumb(`t${n}_last.png`), ...extra,
+  });
+  const editor = {
+    state: {boxes: [{id: 'a'}]}, selected: 0, stale: false, activeTab: 'takes',
+    status: {ok: true, boxes: [{id: 'a', status: 'done', video: output('a.mp4')}]},
+    host: {
+      projectAttached: false,
+      viewUrl: (file) => `/view?filename=${file.filename}&subfolder=${file.subfolder}`,
+      takes: async () => ({
+        ok: true, bridge: null,
+        box: {in_use: take(0), takes: [take(1), take(2, {thumb: null})], warnings: []},
+      }),
+    },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
+  };
+  const panel = new TakesPanel(editor);
+  panel.render();
+  await settle();
+  const section = panel.boxSection;
+
+  // Active take and saved take 1 render lazy <img> via host.viewUrl
+  const activeImg = findAll(section.inUseEl, (n) => n.tagName === 'IMG')[0];
+  assert.ok(activeImg);
+  assert.equal(activeImg.getAttribute('src'), '/view?filename=t0_last.png&subfolder=h3_sequences/seq/takes');
+  assert.equal(activeImg.getAttribute('loading'), 'lazy');
+  assert.equal(activeImg.getAttribute('decoding'), 'async');
+
+  const rows = rowsOf(section);
+  const savedImg = findAll(rows[0], (n) => n.tagName === 'IMG')[0];
+  assert.ok(savedImg);
+  assert.equal(savedImg.getAttribute('src'), '/view?filename=t1_last.png&subfolder=h3_sequences/seq/takes');
+  assert.equal(savedImg.getAttribute('loading'), 'lazy');
+  assert.equal(savedImg.getAttribute('decoding'), 'async');
+
+  // Saved take 2 without thumb renders fallback placeholder with SVG icon
+  assert.equal(findAll(rows[1], (n) => n.tagName === 'IMG').length, 0);
+  const fallback2 = findAll(rows[1], (n) => n.classList?.contains('h3ctk-thumb-fallback'))[0];
+  assert.ok(fallback2);
+  assert.equal(fallback2.children[0]?.tagName, 'SVG');
+
+  // Broken image switches once to placeholder without retrying on redraw
+  savedImg.onerror();
+  assert.equal(findAll(rows[0], (n) => n.tagName === 'IMG').length, 0);
+  assert.equal(findAll(rows[0], (n) => n.classList?.contains('h3ctk-thumb-fallback')).length, 1);
+  assert.equal(savedImg.onerror, null);
+  panel.show();
+  assert.equal(findAll(rowsOf(section)[0], (n) => n.tagName === 'IMG').length, 0, 'redraw must not retry failed thumb URL');
+
+  // Host without viewUrl degrades gracefully to placeholders
+  const noViewEditor = {...editor, host: {...editor.host, viewUrl: undefined}};
+  const noViewPanel = new TakesPanel(noViewEditor);
+  noViewPanel.render();
+  await settle();
+  assert.equal(findAll(noViewPanel.boxSection.root, (n) => n.tagName === 'IMG').length, 0);
+  assert.ok(findAll(noViewPanel.boxSection.root, (n) => n.classList?.contains('h3ctk-thumb-fallback')).length >= 2);
+});
+
+test('List/Grid toggle updates aria-pressed, grid class, and persists safely with localStorage', async () => {
+  const prevStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+  };
+  try {
+    const {section} = await listed(4);
+    assert.equal(section.listViewButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(section.gridViewButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(section.rowsEl.classList.contains('is-grid'), false);
+
+    section.gridViewButton.click();
+    assert.equal(section.listViewButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(section.gridViewButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(section.rowsEl.classList.contains('is-grid'), true);
+    assert.equal(store.get('h3c.takes.viewMode'), 'grid');
+
+    // New panel instance reads persisted grid mode
+    const {section: reloaded} = await listed(2);
+    assert.equal(reloaded.gridViewButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(reloaded.rowsEl.classList.contains('is-grid'), true);
+
+    // Inline confirmation stays positioned after its row in grid mode and spans all grid columns
+    const rows = rowsOf(reloaded);
+    buttonNamed(rows[0], 'Delete').click();
+    await settle();
+    assert.equal(reloaded.confirmEl.hidden, false);
+    assert.equal(after(rows[0]), reloaded.confirmEl);
+    const css = document.getElementById('h3ctk-style')?.textContent ?? '';
+    assert.match(css, /\.h3ctk-rows\.is-grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(150px,\s*1fr\)\)/);
+    assert.match(css, /\.h3ctk-rows\.is-grid\s+\.h3ctk-confirm\s*\{\s*grid-column:\s*1\s*\/\s*-1;\s*\}/);
+
+    // Throwing localStorage degrades gracefully to default list mode
+    globalThis.localStorage = {
+      getItem: () => { throw new Error('denied'); },
+      setItem: () => { throw new Error('denied'); },
+    };
+    const {section: restricted} = await listed(1);
+    assert.equal(restricted.listViewButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(restricted.rowsEl.classList.contains('is-grid'), false);
+    restricted.gridViewButton.click();
+    assert.equal(restricted.rowsEl.classList.contains('is-grid'), true);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
+});
+
+test('thumbnail click plays clip/bridge takes and hover action bar triggers Play and Compare', async () => {
+  const thumb = (filename) => ({filename, subfolder: 'h3_sequences/seq', type: 'output'});
+  const take = (n, extra = {}) => ({
+    folder: `takes/t${n}`, created: `2026-12-19T10:0${n}:00`, seed: 300 + n, usable: true,
+    video: output(`t${n}.mp4`), thumb: thumb(`t${n}_last.png`), ...extra,
+  });
+  const editor = {
+    state: {boxes: [{id: 'b1'}]}, selected: 0, stale: false, activeTab: 'takes',
+    status: {ok: true, boxes: [{id: 'b1', status: 'done', video: output('t0.mp4')}]},
+    host: {
+      projectAttached: false,
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      takes: async () => ({
+        ok: true,
+        box: {in_use: take(0), takes: [take(1)], warnings: []},
+        bridge: {in_use: take(9), takes: []},
+      }),
+    },
+    box() { return this.state.boxes[this.selected]; },
+    statusOf(box) { return this.status.boxes.find((item) => item.id === box?.id); },
+    bridgeStatusOf() { return {video: output('bridge.mp4')}; },
+  };
+  const panel = new TakesPanel(editor);
+  panel.render();
+  await settle();
+
+  const played = [];
+  const compared = [];
+  const playedBridge = [];
+  panel.root.addEventListener('h3c-play-take', (e) => played.push(e.detail));
+  panel.root.addEventListener('h3c-compare-take', (e) => compared.push(e.detail));
+  panel.bridgeRoot.addEventListener('h3c-play-bridge', (e) => playedBridge.push(e.detail));
+
+  // Click saved take thumbnail -> h3c-play-take
+  const savedRow = rowsOf(panel.boxSection)[0];
+  const savedThumbBtn = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-btn'))[0];
+  savedThumbBtn.click();
+  assert.equal(played.length, 1);
+  assert.equal(played[0].take, 'takes/t1');
+
+  // Click hover Play and Compare buttons inside thumbnail overlay
+  const hoverPlay = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-play'))[0];
+  const hoverCompare = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-compare'))[0];
+  hoverPlay.click();
+  assert.equal(played.length, 2);
+  assert.equal(played[1].take, 'takes/t1');
+  hoverCompare.click();
+  assert.equal(compared.length, 1);
+  assert.equal(compared[0].take, 'takes/t1');
+  assert.equal(compared[0].inUseVideo.filename, 't0.mp4');
+
+  // Click active bridge take thumbnail -> h3c-play-bridge
+  const bridgeThumbBtn = findAll(panel.bridgeSection.inUseEl, (n) => n.classList?.contains('h3ctk-thumb-btn'))[0];
+  bridgeThumbBtn.click();
+  assert.equal(playedBridge.length, 1);
+  assert.deepEqual(playedBridge[0], {box: 'b1', autoplay: true});
+});

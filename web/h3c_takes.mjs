@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=7b869e51f10f';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
@@ -12,6 +12,7 @@ export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
   reconcile: '/h3c/timeline/takes/reconcile', delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
 const MUTATING_ACTIONS = new Set(['use', 'clear', 'delete', 'reconcile']);
+const VIEW_MODE_KEY = 'h3c.takes.viewMode';
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
@@ -20,11 +21,63 @@ const CSS = `
 .h3ctk-root .h3ci-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .h3ctk-head, .h3ctk-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3ctk-title { margin-right: auto; font-size: 12px; font-weight: 600; color: #dfe3ea; letter-spacing: .01em; }
+.h3ctk-view-toggle { display: inline-flex; align-items: center; padding: 2px; gap: 2px; border-radius: 6px;
+  background: #101319; border: 1px solid #2a303c; }
+.h3ctk-view-toggle .h3ct-button.h3ctk-view-btn,
+.h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab]) {
+  min-height: 22px; height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: #9ca5b5; }
+.h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:hover:not(:disabled),
+.h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab]):hover:not(:disabled) {
+  color: #dfe3ea; background: #1c212c; border-color: transparent; filter: none; }
+.h3ctk-view-toggle .h3ct-button.h3ctk-view-btn[aria-pressed="true"],
+.h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab])[aria-pressed="true"] {
+  background: #1d2c44; border-color: #3d6bb8; color: #dbe9ff; }
 .h3ctk-rows { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.h3ctk-in-use, .h3ctk-row { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; margin: 0; min-width: 0;
+.h3ctk-rows.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; align-items: start; }
+.h3ctk-in-use, .h3ctk-row { display: flex; flex-direction: row; align-items: stretch; gap: 9px; padding: 8px 9px; margin: 0; min-width: 0;
   background: #1a1d24; border: 1px solid #2c313c; border-radius: 6px; transition: border-color .14s ease, background-color .14s ease; }
 .h3ctk-in-use { background: #19202d; border-color: #354c73; }
 .h3ctk-row:hover { border-color: #3f4859; background: #1e222b; }
+.h3ctk-card-body { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.h3ctk-thumb { position: relative; width: 112px; flex: 0 0 112px; aspect-ratio: 16 / 9; align-self: flex-start;
+  overflow: hidden; border-radius: 5px; background: #101319; border: 1px solid #29303d; }
+.h3ctk-thumb-btn,
+.h3cx-studio .h3ctk-thumb .h3ctk-thumb-btn { appearance: none; display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0;
+  background: transparent; color: #7e889b; cursor: pointer; overflow: hidden; }
+.h3ctk-thumb-btn:disabled,
+.h3cx-studio .h3ctk-thumb .h3ctk-thumb-btn:disabled { cursor: default; opacity: 1; }
+.h3ctk-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .16s ease; }
+.h3ctk-thumb:hover .h3ctk-thumb-btn:not(:disabled) .h3ctk-thumb-img { transform: scale(1.03); }
+.h3ctk-thumb-fallback { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 100%;
+  color: #778296; background: linear-gradient(135deg, #131720 0%, #1b212e 100%); }
+.h3ctk-thumb-fallback svg { width: 22px; height: 22px; opacity: .75; }
+.h3ctk-thumb-actions { position: absolute; right: 3px; bottom: 3px; display: inline-flex; align-items: center; justify-content: center;
+  gap: 3px; padding: 2px; border-radius: 4px; background: rgba(11, 14, 20, 0.86); border: 1px solid rgba(255,255,255,.12);
+  opacity: 0; pointer-events: none; transition: opacity .14s ease; }
+.h3ctk-thumb:hover .h3ctk-thumb-actions,
+.h3ctk-thumb:focus-within .h3ctk-thumb-actions { opacity: 1; pointer-events: auto; }
+.h3ctk-thumb-actions .h3ct-button,
+.h3cx-studio .h3ctk-thumb-actions .h3ct-button:not([role=tab]) {
+  min-width: 20px; width: 20px; min-height: 20px; height: 20px; padding: 0 !important; font-size: 10px; border-radius: 4px; gap: 3px;
+  background: rgba(28, 34, 46, 0.92); border-color: #3d475c; color: #e6ecf7; }
+.h3ctk-thumb-actions .h3ci-caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.h3ctk-thumb-actions .h3ct-button:hover:not(:disabled),
+.h3cx-studio .h3ctk-thumb-actions .h3ct-button:not([role=tab]):hover:not(:disabled) {
+  background: #355a99; border-color: #5b8fe8; color: #ffffff; filter: none; }
+.h3ctk-thumb-actions .h3ci-button svg,
+.h3cx-studio .h3ctk-thumb-actions .h3ci-button svg { width: 11px; height: 11px; flex: 0 0 11px; }
+.h3ctk-rows.is-grid .h3ctk-thumb-actions { left: 4px; right: 4px; bottom: 4px; padding: 3px; gap: 4px; }
+.h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button,
+.h3cx-studio .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button:not([role=tab]) {
+  width: auto; min-width: 0; min-height: 22px; height: 22px; padding: 0 6px 0 5px !important; }
+.h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ci-caption { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; }
+.h3ctk-rows.is-grid .h3ctk-row { flex-direction: column; padding: 7px; gap: 7px; }
+.h3ctk-rows.is-grid .h3ctk-thumb { width: 100%; flex: 0 0 auto; }
+.h3ctk-rows.is-grid .h3ctk-confirm { grid-column: 1 / -1; }
+.h3ctk-rows.is-grid .h3ctk-card-actions { margin-left: 0; width: 100%; }
+.h3ctk-rows.is-grid .h3ctk-marks { flex-wrap: wrap; }
 .h3ctk-card-top, .h3ctk-card-bottom { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3ctk-meta { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; margin-right: auto; }
 .h3ctk-time { font-size: 12px; font-weight: 500; color: #dfe3ea; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -114,9 +167,23 @@ function button(label, title, onClick, className = '') {
   node.title = title;
   node.addEventListener('click', (event) => {
     event.preventDefault();
-    onClick();
+    onClick(event);
   });
   return node;
+}
+
+function loadViewMode() {
+  try {
+    return globalThis.localStorage?.getItem(VIEW_MODE_KEY) === 'grid' ? 'grid' : 'list';
+  } catch {
+    return 'list';
+  }
+}
+
+function saveViewMode(mode) {
+  try {
+    globalThis.localStorage?.setItem(VIEW_MODE_KEY, mode);
+  } catch { /* storage may be unavailable */ }
 }
 
 function withIcon(node, name, label, options) {
@@ -342,15 +409,23 @@ class Section {
     this.kind = this.patch ? 'patch' : this.bridge ? 'bridge' : 'box';
     this.confirm = null;
     this.note = null;
+    this._failedThumbs = new Set();
     this.root = el('div', 'h3ctk-root');
     this.root.setAttribute('aria-label', this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     this.root.hidden = true;
     this.titleEl = el('span', 'h3ctk-title');
+    this.viewToggleEl = el('div', 'h3ctk-view-toggle');
+    this.viewToggleEl.setAttribute('role', 'group');
+    this.viewToggleEl.setAttribute('aria-label', 'Takes view mode');
+    this.listViewButton = button('List', 'Show takes in list view', () => this.setViewMode('list'), 'h3ctk-view-btn');
+    this.gridViewButton = button('Grid', 'Show takes in thumbnail grid view', () => this.setViewMode('grid'), 'h3ctk-view-btn');
+    this.viewToggleEl.append(this.listViewButton, this.gridViewButton);
     const head = el('div', 'h3ctk-head');
-    head.append(this.titleEl);
+    head.append(this.titleEl, this.viewToggleEl);
     this.headEl = head;
     this.inUseEl = el('div', 'h3ctk-in-use');
     this.rowsEl = el('div', 'h3ctk-rows');
+    this.setViewMode(loadViewMode(), {persist: false});
     this.otherButton = button('Delete other takes', '', () => panel.remove(this, {scope: 'other'}));
     this.actions = el('div', 'h3ctk-head h3ctk-actions');
     this.actions.append(this.otherButton);
@@ -373,6 +448,95 @@ class Section {
     this.root.append(head, this.inUseEl, this.rowsEl, this.actions, this.confirmEl, this.noteEl);
   }
 
+  setViewMode(mode, {persist = true} = {}) {
+    const next = mode === 'grid' ? 'grid' : 'list';
+    this.viewMode = next;
+    this.root.setAttribute('data-view', next);
+    this.rowsEl.classList.toggle('is-grid', next === 'grid');
+    this.listViewButton.setAttribute('aria-pressed', String(next === 'list'));
+    this.gridViewButton.setAttribute('aria-pressed', String(next === 'grid'));
+    if (persist) saveViewMode(next);
+  }
+
+  thumbUrl(take) {
+    if (!take?.thumb) return null;
+    const viewUrl = this.panel.editor?.host?.viewUrl;
+    if (typeof viewUrl !== 'function') return null;
+    const url = viewUrl(take.thumb);
+    if (!url || this._failedThumbs.has(url)) return null;
+    return url;
+  }
+
+  thumbPlaceholder() {
+    const holder = el('span', 'h3ctk-thumb-fallback');
+    holder.setAttribute('aria-hidden', 'true');
+    if (typeof document.createElementNS === 'function') holder.append(icon('image'));
+    return holder;
+  }
+
+  thumb(take, {active = false, canPlay = false, onPlay = null, canCompare = false, onCompare = null} = {}) {
+    const wrap = el('div', 'h3ctk-thumb');
+    const label = active
+      ? (canPlay ? 'Play active take' : 'Active take thumbnail')
+      : (canPlay ? `Play take rendered ${when(take?.created)}` : `Take rendered ${when(take?.created)} has no video`);
+    const trigger = el('button', 'h3ctk-thumb-btn');
+    trigger.type = 'button';
+    trigger.title = label;
+    trigger.setAttribute('aria-label', label);
+    trigger.disabled = !canPlay;
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (canPlay && onPlay) onPlay();
+    });
+    const url = this.thumbUrl(take);
+    if (url) {
+      const img = el('img', 'h3ctk-thumb-img');
+      img.setAttribute('src', url);
+      img.setAttribute('alt', '');
+      img.setAttribute('loading', 'lazy');
+      img.setAttribute('decoding', 'async');
+      let failed = false;
+      const onError = () => {
+        if (failed) return;
+        failed = true;
+        img.onerror = null;
+        this._failedThumbs.add(url);
+        trigger.replaceChildren(this.thumbPlaceholder());
+        wrap.classList.add('is-fallback');
+      };
+      img.onerror = onError;
+      img.addEventListener('error', onError, {once: true});
+      trigger.append(img);
+    } else {
+      trigger.append(this.thumbPlaceholder());
+      wrap.classList.add('is-fallback');
+    }
+    wrap.append(trigger);
+    if (!active) {
+      const overlay = el('div', 'h3ctk-thumb-actions');
+      const playOverlay = withIcon(button('Play', canPlay ? 'Play this take in the player' : 'This take has no video', (event) => {
+        event?.stopPropagation?.();
+        if (canPlay && onPlay) onPlay();
+      }, 'h3ctk-thumb-play'), 'play', 'Play', {text: true});
+      playOverlay.disabled = !canPlay;
+      const compareOverlay = withIcon(button(
+        'Compare',
+        !take?.video ? 'This take has no video'
+          : !canCompare ? 'No active take to compare against'
+          : 'Compare this take against the active take in split-wipe or side-by-side mode',
+        (event) => {
+          event?.stopPropagation?.();
+          if (canCompare && onCompare) onCompare();
+        },
+        'h3ctk-thumb-compare',
+      ), 'panelLeft', 'Compare', {text: true});
+      compareOverlay.disabled = !canCompare;
+      overlay.append(playOverlay, compareOverlay);
+      wrap.append(overlay);
+    }
+    return wrap;
+  }
+
   // part: the list's {in_use, takes} for this section, {error} when the list failed, or null. off: why Use and the
   // deletes are off, or ''.
   show(part, off) {
@@ -381,8 +545,27 @@ class Section {
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     const inUse = part.in_use, inUseNodes = [];
+    const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
+    const boxObj = boxId ? this.panel.editor.state?.boxes?.find((b) => b.id === boxId) : this.panel.editor.box?.();
+    const fallbackInUse = this.bridge
+      ? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null)
+      : this.patch ? null : (boxObj ? this.panel.editor.statusOf?.(boxObj)?.video : null);
+    const rawInUseVideo = inUse?.video ?? fallbackInUse ?? null;
+    this.inUseTake = inUse ?? null;
+    this.inUseVideo = rawInUseVideo?.file ?? (rawInUseVideo?.filename ? rawInUseVideo : null);
     if (inUse) {
       const from = this.kind === 'box' ? fromText(inUse.carried_from, this.panel.editor.selected + 1, part.before) : '';
+      const bridgeVideo = this.bridge ? (inUse.video ?? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null)) : null;
+      const playActive = this.bridge
+        ? (bridgeVideo && boxId ? () => {
+          this.root.dispatchEvent(new CustomEvent('h3c-play-bridge',
+            {bubbles: true, detail: {box: boxId, autoplay: true}}));
+        } : null)
+        : this.patch
+          ? (inUse.video ? () => this.panel.play(this, inUse) : null)
+          : (this.inUseVideo ? () => this.panel.play(this, inUse.video ? inUse : {...inUse, video: this.inUseVideo}) : null);
+      const thumbEl = this.thumb(inUse, {active: true, canPlay: Boolean(playActive), onPlay: playActive});
+      const body = el('div', 'h3ctk-card-body');
       const top = el('div', 'h3ctk-card-top');
       const meta = el('div', 'h3ctk-meta');
       if (inUse.imported) {
@@ -397,8 +580,6 @@ class Section {
       bottom.append(el('span', 'h3ctk-why active', 'Active'));
       const cardActions = el('div', 'h3ctk-card-actions');
       if (this.bridge) {
-        const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
-        const bridgeVideo = inUse.video ?? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null);
         if (bridgeVideo && boxId) {
           cardActions.append(withIcon(button('Play', 'Play the active bridge take in the Studio player', () => {
             this.root.dispatchEvent(new CustomEvent('h3c-play-bridge',
@@ -422,19 +603,12 @@ class Section {
         cardActions.append(newTake, removeCurrent);
       }
       if (cardActions.childNodes.length) bottom.append(cardActions);
-      inUseNodes.push(top, bottom);
+      body.append(top, bottom);
       const details = generationLine(inUse.generation);
-      if (details) inUseNodes.push(details);
+      if (details) body.append(details);
+      inUseNodes.push(thumbEl, body);
     }
     this.inUseEl.hidden = !inUse;
-    const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
-    const boxObj = boxId ? this.panel.editor.state?.boxes?.find((b) => b.id === boxId) : this.panel.editor.box?.();
-    const fallbackInUse = this.bridge
-      ? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null)
-      : this.patch ? null : (boxObj ? this.panel.editor.statusOf?.(boxObj)?.video : null);
-    const rawInUseVideo = inUse?.video ?? fallbackInUse ?? null;
-    this.inUseTake = inUse ?? null;
-    this.inUseVideo = rawInUseVideo?.file ?? (rawInUseVideo?.filename ? rawInUseVideo : null);
     const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before, Boolean(this.inUseVideo)));
     // The rows' listeners hold the list's takes; while it is the same list, equal markup keeps them.
     if (part !== this.drawnPart || !drawsSame(this.inUseEl, inUseNodes)) this.inUseEl.replaceChildren(...inUseNodes);
@@ -526,9 +700,18 @@ class Section {
     const cardActions = el('div', 'h3ctk-card-actions');
     cardActions.append(play, compare, ...(addToComp ? [addToComp] : []), use, remove);
     bottom.append(why, cardActions);
-    row.append(top, bottom);
+    const thumbEl = this.thumb(take, {
+      active: false,
+      canPlay: Boolean(take.video),
+      onPlay: () => panel.play(this, take),
+      canCompare: Boolean(take.video && hasInUse),
+      onCompare: () => panel.compare(this, take),
+    });
+    const body = el('div', 'h3ctk-card-body');
+    body.append(top, bottom);
     const details = generationLine(take.generation);
-    if (details) row.append(details);
+    if (details) body.append(details);
+    row.append(thumbEl, body);
     return row;
   }
 
