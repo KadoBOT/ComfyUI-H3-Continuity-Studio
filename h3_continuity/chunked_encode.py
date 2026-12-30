@@ -637,12 +637,16 @@ def encode_audio_chunked(
     core_ticks: int = audio_halo.DEFAULT_CORE_TICKS,
     halo_ticks: int = audio_halo.DEFAULT_HALO_TICKS,
     check_cancel: Callable[[], None] | None = check_interrupted,
+    align: str = "start",
 ) -> torch.Tensor:
     """Encode a stereo waveform to exact ``(1, 32, 2, ticks_for_frames(grid_frames))`` via overlap-discard chunking.
 
     Mirrors ``audio_halo.decode_audio_halo`` at 40 Hz (``DEFAULT_CORE_TICKS = 256``,
     ``DEFAULT_HALO_TICKS = 40``) so long waveforms do not spike Audio VAE VRAM and
     cancel requests abort cleanly between chunks.
+
+    When ``align == "end"``, slices the trailing ``want_samples`` samples and left-pads
+    short waveforms or short latent outputs so real audio stays anchored at the right seam.
     """
     if audio_vae is None or not hasattr(audio_vae, "encode"):
         raise ValueError("H3 Timeline: connect audio_vae to encode audio.")
@@ -650,8 +654,16 @@ def encode_audio_chunked(
         raise ValueError(f"H3 Timeline: core_ticks must be an integer >= 1, got {core_ticks!r}")
     if isinstance(halo_ticks, bool) or not isinstance(halo_ticks, int) or halo_ticks < 0:
         raise ValueError(f"H3 Timeline: halo_ticks must be an integer >= 0, got {halo_ticks!r}")
+    if align not in ("start", "end"):
+        raise ValueError(f"H3 Timeline: align must be 'start' or 'end', got {align!r}")
+    if isinstance(grid_frames, bool):
+        raise ValueError(f"H3 Timeline: grid_frames must be an integer >= 1, got {grid_frames!r}")
 
     expected_ticks = timing.ticks_for_frames(int(grid_frames))
+    if expected_ticks < 1:
+        raise ValueError(
+            f"H3 Timeline: grid_frames must produce at least 1 audio tick, got {grid_frames!r} ({expected_ticks} ticks)"
+        )
     if check_cancel is not None:
         check_cancel()
 
@@ -669,9 +681,10 @@ def encode_audio_chunked(
             w = _resample_audio(w, int(src_sample_rate), vae_sr, check_cancel=check_cancel)
         w = w[:2] if w.shape[0] >= 2 else w.repeat(2, 1)
         if w.shape[1] < want_samples:
-            w = torch.nn.functional.pad(w, (0, want_samples - w.shape[1]))
+            pad = want_samples - w.shape[1]
+            w = torch.nn.functional.pad(w, (pad, 0) if align == "end" else (0, pad))
         elif w.shape[1] > want_samples:
-            w = w[:, :want_samples]
+            w = w[:, -want_samples:] if align == "end" else w[:, :want_samples]
 
     # Single-chunk fast path: zero overlap overhead.
     if expected_ticks <= core_ticks:
@@ -680,9 +693,10 @@ def encode_audio_chunked(
         with torch.no_grad():
             audio_latent = audio_vae.encode(w.unsqueeze(0).movedim(1, -1))[:1]
         if audio_latent.shape[-1] < expected_ticks:
-            audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+            pad = expected_ticks - audio_latent.shape[-1]
+            audio_latent = torch.nn.functional.pad(audio_latent, (pad, 0) if align == "end" else (0, pad))
         elif audio_latent.shape[-1] > expected_ticks:
-            audio_latent = audio_latent[..., :expected_ticks]
+            audio_latent = audio_latent[..., -expected_ticks:] if align == "end" else audio_latent[..., :expected_ticks]
         return audio_latent
 
     # Multi-chunk overlap-discard path at 40 Hz ticks.
@@ -706,7 +720,7 @@ def encode_audio_chunked(
             drop_left = c0 - s0
             keep_ticks = c1 - c0
             core_z = z_chunk[..., drop_left : drop_left + keep_ticks]
-            if core_z.shape[-1] < keep_ticks:
+            if core_z.shape[-1] < keep_ticks and not (align == "end" and c1 == expected_ticks):
                 core_z = torch.nn.functional.pad(core_z, (0, keep_ticks - core_z.shape[-1]))
             parts.append(core_z.contiguous())
             del chunk_w, z_chunk
@@ -714,7 +728,8 @@ def encode_audio_chunked(
 
     audio_latent = torch.cat(parts, dim=-1)
     if audio_latent.shape[-1] < expected_ticks:
-        audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+        pad = expected_ticks - audio_latent.shape[-1]
+        audio_latent = torch.nn.functional.pad(audio_latent, (pad, 0) if align == "end" else (0, pad))
     elif audio_latent.shape[-1] > expected_ticks:
-        audio_latent = audio_latent[..., :expected_ticks]
+        audio_latent = audio_latent[..., -expected_ticks:] if align == "end" else audio_latent[..., :expected_ticks]
     return audio_latent
