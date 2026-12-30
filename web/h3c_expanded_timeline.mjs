@@ -1134,7 +1134,7 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
-const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_WIDTH = 1320;
 const COMPACT_BAR_TAKES_WIDTH = 1400;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
@@ -2479,7 +2479,10 @@ export class ExpandedTimeline {
     if (w > 0) this._lastVpWidth = w;
     const h = this.root.clientHeight || this.viewportEl.clientHeight || 0;
     if (h > 0) this._lastVpHeight = h;
-    if (this.editor?.state && this._isCompactControlBar() !== this._lastCompactBar) {
+    if (this.editor?.state && (
+      this._isCompactControlBar() !== this._lastCompactBar
+      || (!this._lastCompactBar && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth)
+    )) {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
     if (this._spans) {
@@ -3619,7 +3622,7 @@ export class ExpandedTimeline {
   _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
     const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
     const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
-    return w > 0 && w < threshold;
+    return w > 0 && w <= threshold;
   }
 
   _secondaryBarSpecs() {
@@ -3752,7 +3755,7 @@ export class ExpandedTimeline {
     const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
     const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
     const hasTakes = takes.length > 1;
-    const compact = this._isCompactControlBar(hasTakes);
+    let compact = this._isCompactControlBar(hasTakes);
     this._lastCompactBar = compact;
     this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
@@ -3828,6 +3831,14 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
+
+    if (!compact && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth) {
+      compact = true;
+      this._lastCompactBar = true;
+      this.controlBar.classList.toggle('is-compact', true);
+      for (const node of secondaryInlineBtns) node.hidden = true;
+      this._ctxMoreBtn.hidden = !hasSel;
+    }
 
     if (this._activePopover?.key === 'ctx-more') {
       if (!hasSel || !compact) {
@@ -4194,7 +4205,7 @@ export class ExpandedTimeline {
     replaceChanged(this.rulerMarkerLayer, markerNodes, (node) => node.dataset?.rk ?? '');
 
     // 3. Pooled Ruler Ticks — 0 childList adds/removes on zoom after initial high-water mark!
-    const totalSec = Math.ceil(spans.totalFrames / model.FPS);
+    const totalSec = Math.floor(spans.totalFrames / model.FPS);
     const pxPerSec = spans.totalFrames > 0 ? layout.contentW / (spans.totalFrames / model.FPS) : 40;
     const step = pxPerSec >= 75 ? 1 : pxPerSec >= 34 ? 2 : pxPerSec >= 18 ? 4 : 8;
     let used = 0;

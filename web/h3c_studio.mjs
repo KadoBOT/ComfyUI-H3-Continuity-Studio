@@ -4493,11 +4493,18 @@ export class Studio {
     else this.setReferencesVisible(true);
   }
 
+  syncPaneVisibility() {
+    const mobile = Boolean(this.mobileMedia?.matches);
+    if (this.library) this.library.hidden = !this.referencesVisible && !mobile;
+    if (this.inspector) this.inspector.hidden = !this.inspectorVisible && !mobile;
+    this.root?.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
+    this.root?.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
+  }
+
   setReferencesVisible(visible, { user = false } = {}) {
     if (user) this._referencesUserToggled = true;
     this.referencesVisible = !!visible;
-    this.library.hidden = !this.referencesVisible && !this.mobileMedia.matches;
-    this.root.classList.toggle('h3cx-references-hidden', !this.referencesVisible);
+    this.syncPaneVisibility();
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
     this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
@@ -4519,8 +4526,7 @@ export class Studio {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement);
     }
     this.inspectorVisible = next;
-    this.inspector.hidden = !this.inspectorVisible && !this.mobileMedia.matches;
-    this.root.classList.toggle('h3cx-inspector-hidden', !this.inspectorVisible);
+    this.syncPaneVisibility();
     this.root.classList.toggle('h3cx-inspector-open', this.inspectorVisible);
     this.inspectorToggle.setAttribute('aria-expanded', String(this.inspectorVisible));
     this.inspectorToggle.setAttribute('aria-pressed', String(this.inspectorVisible));
@@ -4575,6 +4581,7 @@ export class Studio {
       this.mobilePage = editing && this.inspector.contains(field) ? 'clip'
         : editing && this.library.contains(field) ? 'references' : this.focusPage ? 'focus' : 'viewer';
     }
+    this.syncPaneVisibility();
     this.renderMobile();
     if (this.mobileMedia.matches && field?.isConnected && field.getClientRects().length && this.root.contains(field)
       && field.matches('input, textarea, select')) {
@@ -4586,6 +4593,7 @@ export class Studio {
   }
 
   renderMobile() {
+    this.syncPaneVisibility();
     if (!this.mobileNav) return;
     const mobile = this.mobileMedia.matches;
     if (this.emptyInspectorClipBtn) {
@@ -4738,8 +4746,7 @@ export class Studio {
     const focused = !!this.focusPage;
     this.focus.hidden = !focused;
     this.player.hidden = focused;
-    this.inspector.hidden = !this.inspectorVisible && !this.mobileMedia.matches;
-    this.library.hidden = !this.referencesVisible && !this.mobileMedia.matches;
+    this.syncPaneVisibility();
     this.pages.timeline.hidden = false;
     this.syncCapabilities();
     this.workspaceTabs?.sync(this.focusPage ?? 'viewer');

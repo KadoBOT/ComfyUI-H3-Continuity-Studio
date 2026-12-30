@@ -491,7 +491,7 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
 });
 
-test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1260px and keeps state synchronized', () => {
+test('expanded timeline _renderControlBar() collapses secondary actions into More menu at or below 1320px and keeps state synchronized', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
   et.active = true;
@@ -527,10 +527,18 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(items[1].disabled, false);
 
-  // Widening above 1260px restores inline buttons, hides More, closes overflow menu,
+  // At 1260px and 1320px (<= COMPACT_BAR_WIDTH), compact mode stays active
+  for (const w of [1260, 1320]) {
+    et.controlBar.clientWidth = w;
+    et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+    assert.equal(et.controlBar.classList.contains('is-compact'), true, `clientWidth=${w} should stay compact`);
+    assert.equal(et._ctxMoreBtn.hidden, false, `clientWidth=${w} should keep More visible`);
+  }
+
+  // Widening above 1320px restores inline buttons, hides More, closes overflow menu,
   // and moves focus from the closed menu to a visible inline control instead of dropping it.
   assert.equal(pop.contains(document.activeElement), true);
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, true);
   assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
@@ -549,7 +557,7 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   et.active = true;
   editor.setSelectedIds(['b2', 'b3']);
 
-  // 1. Compact with closed popover, focus on More -> widen past 1260px -> moves focus to Copy Attrs
+  // 1. Compact with closed popover, focus on More -> widen past 1320px -> moves focus to Copy Attrs
   et.controlBar.clientWidth = 1200;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -557,15 +565,15 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   et._ctxMoreBtn.focus();
   assert.equal(document.activeElement, et._ctxMoreBtn);
 
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, true);
   assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
 
-  // 2. Wide with closed popover, focus on an inline secondary button -> narrow below 1260px -> moves focus to More
+  // 2. Wide with closed popover, focus on an inline secondary button -> narrow at/below 1320px -> moves focus to More
   et._ctxDupBtn.focus();
   assert.equal(document.activeElement, et._ctxDupBtn);
-  et.controlBar.clientWidth = 1200;
+  et.controlBar.clientWidth = 1260;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxDupBtn.hidden, true);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -577,16 +585,30 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   assert.equal(document.activeElement, et._ctxAddClipBtn);
 
   // 4. Wide with closed popover, focus on inline secondary button -> deselect -> moves focus to + Clip
-  et.controlBar.clientWidth = 1280;
+  et.controlBar.clientWidth = 1360;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   et._ctxDelBtn.focus();
   assert.equal(document.activeElement, et._ctxDelBtn);
   et._renderControlBar(editor.state, null, null);
   assert.equal(et._ctxDelBtn.hidden, true);
   assert.equal(document.activeElement, et._ctxAddClipBtn);
+
+  // 5. Overflow fallback: even above 1320px, scrollWidth > clientWidth triggers compact mode and migrates focus to More
+  et.controlBar.clientWidth = 1360;
+  et.controlBar.scrollWidth = 1360;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et.controlBar.classList.contains('is-compact'), false);
+  et._ctxDupBtn.focus();
+  assert.equal(document.activeElement, et._ctxDupBtn);
+  et.controlBar.scrollWidth = 1410;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et.controlBar.classList.contains('is-compact'), true);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
 });
 
-test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1280px collapses cleanly', () => {
+test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1340px collapses cleanly', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
   et.active = true;
@@ -604,8 +626,8 @@ test('expanded timeline raises compact-bar threshold when the Takes stepper is v
     },
   };
 
-  // At 1260px bar width (~1280px viewport) with Takes stepper visible, secondary actions collapse into More
-  et.controlBar.clientWidth = 1260;
+  // At 1340px bar width (above 1320px base threshold, below 1400px takes threshold) with Takes stepper visible, secondary actions collapse into More
+  et.controlBar.clientWidth = 1340;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxTakeGroup.hidden, false);
   assert.equal(et._ctxMoreBtn.hidden, false);
@@ -620,8 +642,8 @@ test('expanded timeline raises compact-bar threshold when the Takes stepper is v
   assert.equal(et._ctxCopyAttrsBtn.hidden, false);
   assert.equal(et._ctxDelBtn.hidden, false);
 
-  // At 1260px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
-  et.controlBar.clientWidth = 1260;
+  // At 1340px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
+  et.controlBar.clientWidth = 1340;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   et._ctxMoreBtn.focus();
   assert.equal(document.activeElement, et._ctxMoreBtn);
