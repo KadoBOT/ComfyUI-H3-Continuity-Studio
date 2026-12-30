@@ -476,6 +476,35 @@ def update_batch(
         return public_summary(dict(updated_row), include_steps=True)
 
 
+def _matches_sequence_target(
+    seq: str,
+    *,
+    is_path: bool,
+    target_norm: str,
+    target_real: str | None,
+    seq_root: str | None,
+) -> bool:
+    if not isinstance(seq, str) or not seq.strip():
+        return False
+    if not is_path:
+        return os.path.normcase(seq) == target_norm
+    if not seq_root:
+        return False
+    try:
+        seq_dir = store.sequence_dir(seq_root, seq)
+    except ValueError:
+        return False
+    if os.path.normcase(os.path.normpath(seq_dir)) == target_norm:
+        return True
+    if target_real is not None:
+        try:
+            if os.path.normcase(os.path.realpath(seq_dir)) == target_real:
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def has_active_batch(sequence_or_folder: str) -> bool:
     """Return True iff a `queued` or `running` batch targets `sequence_or_folder` (False for `paused`)."""
     if not isinstance(sequence_or_folder, str) or not sequence_or_folder.strip():
@@ -488,60 +517,105 @@ def has_active_batch(sequence_or_folder: str) -> bool:
         return False
 
     is_path = os.sep in sequence_or_folder or (bool(os.altsep) and os.altsep in sequence_or_folder)
-    target = os.path.normcase(os.path.normpath(sequence_or_folder))
-    seq_root = continuity.sequences_root() if is_path else None
+    target_norm = os.path.normcase(os.path.normpath(sequence_or_folder))
+    target_real = None
+    seq_root = None
+    if is_path:
+        seq_root = continuity.sequences_root()
+        try:
+            target_real = os.path.normcase(os.path.realpath(sequence_or_folder))
+        except OSError:
+            target_real = None
 
     for row in rows:
-        seq = row["sequence"]
-        if not is_path:
-            if os.path.normcase(seq) == target:
-                return True
-        else:
-            try:
-                seq_dir = os.path.normcase(os.path.normpath(store.sequence_dir(seq_root, seq)))
-            except ValueError:
-                continue
-            if seq_dir == target:
-                return True
+        if _matches_sequence_target(
+            row["sequence"],
+            is_path=is_path,
+            target_norm=target_norm,
+            target_real=target_real,
+            seq_root=seq_root,
+        ):
+            return True
     return False
 
 
-def cancel_paused_for_sequence(sequence: str) -> list[str]:
-    """Cancel any `paused` batches for `sequence`, prune payloads, and return cancelled batch IDs."""
+def has_active_draft_build(sequence_or_folder: str, *, runner: "StudioBatchRunner | None" = None) -> bool:
+    """Thread-safely return True iff the active StudioBatchRunner has any unfinished draft build task for the target."""
+    if not isinstance(sequence_or_folder, str) or not sequence_or_folder.strip():
+        return False
+    active = runner if runner is not None else _active_runner()
+    if active is None:
+        return False
+    return active.has_active_draft_tasks(sequence_or_folder)
+
+
+def cancel_paused_for_sequence_in_tx(db, sequence: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Cancel any `paused` batches for `sequence` inside an existing `studio_db` transaction.
+
+    Returns `(cancelled_ids, summaries)` so the caller can emit WebSocket updates after commit.
+    """
     if not isinstance(sequence, str) or not sequence.strip():
-        return []
+        return [], []
     now = time.time()
     error_json = _encode_json(
         {"code": "project_deleted", "message": "Cancelled because the project was deleted."}
     )
+    rows = db.execute(
+        "SELECT id FROM studio_batches WHERE sequence = ? AND state = 'paused'",
+        (sequence,),
+    ).fetchall()
+    if not rows:
+        return [], []
+    ids = [row["id"] for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    db.execute(
+        f"""
+        UPDATE studio_batches
+        SET state = 'cancelled',
+            current_prompt_id = NULL,
+            pause_requested = 0,
+            cancel_requested = 0,
+            pause_reason = '',
+            error_json = ?,
+            graph_json = '{{}}',
+            base_timeline_json = '{{}}',
+            updated = ?,
+            finished = ?
+        WHERE id IN ({placeholders})
+        """,
+        [error_json, now, now, *ids],
+    )
+    updated_rows = db.execute(
+        f"SELECT * FROM studio_batches WHERE id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    summaries = [public_summary(dict(row), include_steps=True) for row in updated_rows]
+    _prune_terminal_rows_in_tx(db, sequence)
+    return ids, summaries
+
+
+def emit_batch_updates(summaries: list[dict[str, Any]], *, step_completed: bool = False) -> None:
+    """Best-effort broadcast of `h3c-batch-updated` WebSocket events via the active runner."""
+    if not summaries:
+        return
+    runner = _active_runner()
+    if runner is None:
+        return
+    for summary in summaries:
+        try:
+            runner._emit_updated(summary, step_completed=step_completed)
+        except Exception:
+            logger.debug("studio_batches: failed to emit batch update", exc_info=True)
+
+
+def cancel_paused_for_sequence(sequence: str) -> list[str]:
+    """Cancel any `paused` batches for `sequence`, prune payloads, notify clients, and return cancelled batch IDs."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return []
     with studio_db.transaction() as db:
-        rows = db.execute(
-            "SELECT id FROM studio_batches WHERE sequence = ? AND state = 'paused'",
-            (sequence,),
-        ).fetchall()
-        if not rows:
-            return []
-        ids = [row["id"] for row in rows]
-        placeholders = ",".join("?" for _ in ids)
-        db.execute(
-            f"""
-            UPDATE studio_batches
-            SET state = 'cancelled',
-                current_prompt_id = NULL,
-                pause_requested = 0,
-                cancel_requested = 0,
-                pause_reason = '',
-                error_json = ?,
-                graph_json = '{{}}',
-                base_timeline_json = '{{}}',
-                updated = ?,
-                finished = ?
-            WHERE id IN ({placeholders})
-            """,
-            [error_json, now, now, *ids],
-        )
-        _prune_terminal_rows_in_tx(db, sequence)
-        return ids
+        ids, summaries = cancel_paused_for_sequence_in_tx(db, sequence)
+    emit_batch_updates(summaries, step_completed=False)
+    return ids
 
 
 # ---------------------------------------------------------------------------
@@ -1970,6 +2044,7 @@ class StudioBatchRunner:
         ] = {}
         self._submit_errors: dict[tuple[str, int, str], str] = {}
         self._draft_tasks: dict[str, set[tuple[asyncio.Task, threading.Event]]] = {}
+        self._draft_tasks_lock = threading.Lock()
 
     def _drop_uncommitted_mutations(self, batch_id: str) -> None:
         for key in [k for k in self._uncommitted_step_mutations if k[0] == batch_id]:
@@ -2007,6 +2082,38 @@ class StudioBatchRunner:
                 batch["sequence"],
             )
 
+    def has_active_draft_tasks(self, sequence_or_folder: str) -> bool:
+        """Thread-safely return True if any unfinished draft build task targets `sequence_or_folder`."""
+        if not isinstance(sequence_or_folder, str) or not sequence_or_folder.strip():
+            return False
+        is_path = os.sep in sequence_or_folder or (bool(os.altsep) and os.altsep in sequence_or_folder)
+        target_norm = os.path.normcase(os.path.normpath(sequence_or_folder))
+        target_real = None
+        seq_root = None
+        if is_path:
+            seq_root = continuity.sequences_root()
+            try:
+                target_real = os.path.normcase(os.path.realpath(sequence_or_folder))
+            except OSError:
+                target_real = None
+
+        with self._draft_tasks_lock:
+            snapshot = [(seq, list(entries)) for seq, entries in self._draft_tasks.items()]
+
+        for seq, entries in snapshot:
+            if not _matches_sequence_target(
+                seq,
+                is_path=is_path,
+                target_norm=target_norm,
+                target_real=target_real,
+                seq_root=seq_root,
+            ):
+                continue
+            for task, _cancel_event in entries:
+                if task is not None and not task.done():
+                    return True
+        return False
+
     def _cancel_draft_tasks(self, sequence: str) -> list[asyncio.Task]:
         """Signal cancellation on all active draft build tasks for `sequence`.
 
@@ -2018,20 +2125,21 @@ class StudioBatchRunner:
         """
         if not sequence:
             return []
-        entries = self._draft_tasks.get(sequence)
-        if not entries:
-            return []
         active: list[asyncio.Task] = []
-        for entry in list(entries):
-            task, cancel_event = entry
-            cancel_event.set()
-            if task.done():
-                entries.discard(entry)
-            else:
-                task.cancel()
-                active.append(task)
-        if not entries:
-            self._draft_tasks.pop(sequence, None)
+        with self._draft_tasks_lock:
+            entries = self._draft_tasks.get(sequence)
+            if not entries:
+                return []
+            for entry in list(entries):
+                task, cancel_event = entry
+                cancel_event.set()
+                if task.done():
+                    entries.discard(entry)
+                else:
+                    task.cancel()
+                    active.append(task)
+            if not entries:
+                self._draft_tasks.pop(sequence, None)
         return active
 
     @staticmethod
@@ -2086,14 +2194,16 @@ class StudioBatchRunner:
             name=f"h3c-draft-video-{batch.get('id', 'batch')}",
         )
         entry = (task, cancel_event)
-        self._draft_tasks.setdefault(sequence, set()).add(entry)
+        with self._draft_tasks_lock:
+            self._draft_tasks.setdefault(sequence, set()).add(entry)
 
         def _cleanup(_done_task: asyncio.Task) -> None:
-            entries = self._draft_tasks.get(sequence)
-            if entries is not None:
-                entries.discard(entry)
-                if not entries:
-                    self._draft_tasks.pop(sequence, None)
+            with self._draft_tasks_lock:
+                entries = self._draft_tasks.get(sequence)
+                if entries is not None:
+                    entries.discard(entry)
+                    if not entries:
+                        self._draft_tasks.pop(sequence, None)
 
         task.add_done_callback(_cleanup)
 
@@ -2214,7 +2324,10 @@ class StudioBatchRunner:
         try:
             send("h3c-batch-updated", payload, None)
         except TypeError:
-            send("h3c-batch-updated", payload)
+            try:
+                send("h3c-batch-updated", payload)
+            except Exception:
+                logger.debug("studio_batches: failed to broadcast h3c-batch-updated", exc_info=True)
         except Exception:
             logger.debug("studio_batches: failed to broadcast h3c-batch-updated", exc_info=True)
 
@@ -2662,17 +2775,18 @@ class StudioBatchRunner:
                 pass
         while True:
             bg_tasks: list[asyncio.Task] = []
-            for seq, entries in list(self._draft_tasks.items()):
-                for entry in list(entries):
-                    bg, cancel_event = entry
-                    cancel_event.set()
-                    if bg.done():
-                        entries.discard(entry)
-                    else:
-                        bg.cancel()
-                        bg_tasks.append(bg)
-                if not entries:
-                    self._draft_tasks.pop(seq, None)
+            with self._draft_tasks_lock:
+                for seq, entries in list(self._draft_tasks.items()):
+                    for entry in list(entries):
+                        bg, cancel_event = entry
+                        cancel_event.set()
+                        if bg.done():
+                            entries.discard(entry)
+                        else:
+                            bg.cancel()
+                            bg_tasks.append(bg)
+                    if not entries:
+                        self._draft_tasks.pop(seq, None)
             if not bg_tasks:
                 break
             await asyncio.gather(*(asyncio.shield(bg) for bg in bg_tasks), return_exceptions=True)
@@ -3151,7 +3265,7 @@ class StudioBatchRunner:
             if batch["state"] in ("running", "queued") and prompt_id:
                 cancel_prompt(self.instance, prompt_id)
                 after_state, _ = await asyncio.to_thread(self._inspect_prompt, prompt_id)
-                if after_state == "running":
+                if after_state != "missing":
                     summary = await asyncio.to_thread(
                         update_batch,
                         batch_id,
@@ -3419,6 +3533,24 @@ class StudioBatchRunner:
                 if 0 <= idx < len(steps):
                     steps[idx]["state"] = "failed"
                     steps[idx]["error"] = error_obj
+                if full_batch["cancel_requested"]:
+                    summary = await asyncio.to_thread(
+                        update_batch,
+                        batch_id,
+                        {
+                            "state": "cancelled",
+                            "current_prompt_id": None,
+                            "pause_requested": False,
+                            "cancel_requested": False,
+                            "pause_reason": "",
+                            "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                            "steps": steps,
+                        },
+                        prune_terminal=True,
+                    )
+                    self._emit_updated(summary, step_completed=False)
+                    self._schedule_draft_video_build(full_batch)
+                    return True
                 summary = await asyncio.to_thread(
                     update_batch,
                     batch_id,
@@ -3559,6 +3691,32 @@ class StudioBatchRunner:
                 updated_row = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
                 if updated_row is not None:
                     await self._submit_current_step(updated_row)
+                return True
+
+            if batch["cancel_requested"]:
+                full_batch = await self._load_full_batch(batch)
+                if full_batch is None:
+                    return False
+                steps = copy.deepcopy(full_batch["steps"])
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "submitting", "queued", "running"):
+                    steps[idx]["state"] = "cancelled"
+                summary = await asyncio.to_thread(
+                    update_batch,
+                    batch_id,
+                    {
+                        "state": "cancelled",
+                        "current_prompt_id": None,
+                        "pause_requested": False,
+                        "cancel_requested": False,
+                        "pause_reason": "",
+                        "error": {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx},
+                        "steps": steps,
+                    },
+                    prune_terminal=True,
+                )
+                self._clear_batch_runtime_state(batch_id)
+                self._emit_updated(summary, step_completed=False)
+                self._schedule_draft_video_build(full_batch)
                 return True
 
             return False
@@ -3990,6 +4148,18 @@ class StudioBatchRunner:
             self._emit_updated(summary, step_completed=False)
             self._schedule_draft_video_build(batch)
             return True
+
+
+def _active_runner(instance=None) -> StudioBatchRunner | None:
+    """Return the active StudioBatchRunner attached to `PromptServer.instance`, or None if unavailable."""
+    if instance is None:
+        server_mod = sys.modules.get("server")
+        prompt_server = getattr(server_mod, "PromptServer", None) if server_mod is not None else None
+        instance = getattr(prompt_server, "instance", None) if prompt_server is not None else None
+    if instance is None:
+        return None
+    runner = getattr(instance, "_h3c_studio_batches", None)
+    return runner if isinstance(runner, StudioBatchRunner) else None
 
 
 def get_runner(instance=None) -> StudioBatchRunner:

@@ -451,9 +451,9 @@ class NodeLifecycleContractTest(unittest.TestCase):
         cls.node_classes = _registered_nodes()
         cls.by_name = {node_cls.__name__: node_cls for node_cls in cls.node_classes}
 
-    def test_all_26_nodes_are_registered(self):
-        self.assertEqual(len(self.node_classes), 26)
-        self.assertEqual(len(self.by_name), 26)
+    def test_all_29_nodes_are_registered(self):
+        self.assertEqual(len(self.node_classes), 29)
+        self.assertEqual(len(self.by_name), 29)
 
     def test_every_node_define_schema_succeeds_without_nodes_minimax_h3(self):
         with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("no nodes_minimax_h3")):

@@ -24,29 +24,40 @@ def _load_module(name, rel_path):
 
 
 def _ensure_stub_pkg():
+    import importlib
     if "h3_continuity" not in sys.modules:
         pkg = types.ModuleType("h3_continuity")
         pkg.__path__ = [str(REPO_ROOT / "h3_continuity")]
         sys.modules["h3_continuity"] = pkg
     if "h3_continuity.layers" not in sys.modules:
-        _layers = types.ModuleType("h3_continuity.layers")
-        _layers.FEATURE = "video-layers-1"
-        _layers.ids = lambda parsed: []
-        _layers.clip_layers = lambda parsed, idx: []
-        _layers.validate = lambda parsed, boxes, requires: ({}, {})
-        _layers.check_memory = lambda parsed: None
-        _layers.layer_of = lambda parsed, target: None
-        _layers.stacked = lambda parsed, index: False
-        _layers.weight = lambda switch, at, frame: 1.0 if frame >= at["at"] else 0.0
-        sys.modules["h3_continuity.layers"] = _layers
+        try:
+            importlib.import_module("h3_continuity.layers")
+        except Exception:
+            _layers = types.ModuleType("h3_continuity.layers")
+            _layers.FEATURE = "video-layers-1"
+            _layers.ids = lambda parsed: []
+            _layers.clip_layers = lambda parsed, idx: []
+            _layers.validate = lambda parsed, boxes, requires: ({}, {})
+            _layers.check_memory = lambda parsed: None
+            _layers.layer_of = lambda parsed, target: None
+            _layers.stacked = lambda parsed, index: False
+            _layers.weight = lambda switch, at, frame: 1.0 if frame >= at["at"] else 0.0
+            sys.modules["h3_continuity.layers"] = _layers
     if "h3_continuity.still_scene" not in sys.modules:
-        _still_scene = types.ModuleType("h3_continuity.still_scene")
-        _still_scene.validate = lambda *a, **kw: None
-        sys.modules["h3_continuity.still_scene"] = _still_scene
+        try:
+            importlib.import_module("h3_continuity.still_scene")
+        except Exception:
+            _still_scene = types.ModuleType("h3_continuity.still_scene")
+            _still_scene.validate = lambda *a, **kw: None
+            sys.modules["h3_continuity.still_scene"] = _still_scene
     if "h3_continuity.reference_assets" not in sys.modules:
-        _ref_assets = types.ModuleType("h3_continuity.reference_assets")
-        _ref_assets.validate = lambda *a, **kw: None
-        sys.modules["h3_continuity.reference_assets"] = _ref_assets
+        try:
+            importlib.import_module("h3_continuity.reference_assets")
+        except Exception:
+            _ref_assets = types.ModuleType("h3_continuity.reference_assets")
+            _ref_assets.validate = lambda *a, **kw: None
+            _ref_assets.native_prompt = lambda *a, **kw: ""
+            sys.modules["h3_continuity.reference_assets"] = _ref_assets
 
 
 _ensure_stub_pkg()
@@ -278,7 +289,7 @@ class MultiTrackRangeSlicingTest(unittest.TestCase):
         }
         cls.funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"],
             ns,
         )
 
@@ -315,14 +326,18 @@ class RangeScopeReadinessTest(unittest.TestCase):
             "store": _FakeStore,
             "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
         }
-        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_trim_offset", "_entries", "edit_list"], track_ns)
-        fake_track_output = types.SimpleNamespace(edit_list=track_funcs["edit_list"])
+        track_funcs = _extract_functions("h3_continuity/track_output.py", ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"], track_ns)
+        fake_track_output = types.SimpleNamespace(
+            edit_list=track_funcs["edit_list"],
+            _entries=track_funcs["_entries"],
+            _active_inserting_bridges=track_funcs["_active_inserting_bridges"],
+        )
         ns = {
             "rules": timeline,
             "store": _FakeStore,
             "track_output": fake_track_output,
         }
-        cls.funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope"], ns)
+        cls.funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope"], ns)
 
     def test_range_scope_single_track_only_requires_overlapping_boxes(self):
         parsed = _make_single_track_timeline((24, 24, 24))
@@ -344,6 +359,33 @@ class RangeScopeReadinessTest(unittest.TestCase):
         self.assertEqual(total, 72)
         # clip_a (0), clip_b (1), overlay (3); clip_c (2) is outside [6, 36)
         self.assertEqual(boxes, {0, 1, 3})
+
+    def test_range_scope_multitrack_active_vs_inactive_inserting_bridge(self):
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                {"id": "clip_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+            ],
+            "bridges": [{"before": "clip_b", "frames": 12, "mode": "insert"}],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        br_entry = {"box": "clip_b", "frames": 12, "context_frames": 0, "timeline": {"mode": "insert"}}
+        manifest = {"segments": [], "bridges": [br_entry]}
+
+        # Unrendered/inactive (spliced=[]): total_frames == 48, [24, 48) covers clip_b (1)
+        total_inact, boxes_inact, spliced_inact, _ = self.funcs["_range_scope"](parsed, manifest, [], [], 24, 48)
+        self.assertEqual(total_inact, 48)
+        self.assertEqual(boxes_inact, {1})
+        self.assertEqual(spliced_inact, [])
+
+        # Active (spliced=[br_entry]): total_frames == 60, [36, 60) covers clip_b (1), [24, 36) covers bridge
+        total_act, boxes_act, spliced_act, _ = self.funcs["_range_scope"](parsed, manifest, [br_entry], [], 24, 36)
+        self.assertEqual(total_act, 60)
+        self.assertEqual(boxes_act, set())
+        self.assertEqual([e["box"] for e in spliced_act], ["clip_b"])
 
     def test_range_scope_strictly_after_inserting_bridge(self):
         parsed = _make_single_track_timeline((24, 24))
@@ -450,7 +492,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": fake_service,
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_video_build"], ns)
                 req_build = funcs["request_video_build"]
 
                 # 1. Full timeline export fails because clip 2 & 3 are unrendered
@@ -571,7 +613,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
                 "h3_continuity.timeline_api.service": types.SimpleNamespace(authorize_sequence=lambda *a, **kw: None),
             }):
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_video_build"], ns)
                 res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
                 self.assertTrue(res["ok"], res)
                 self.assertEqual(len(rebuild_calls), 1)
@@ -624,15 +666,20 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
             ns,
         )
-        rows = funcs["edit_list"](parsed, {"segments": [], "bridges": []}, in_frame=48, out_frame=72)
+        manifest = {
+            "segments": [],
+            "bridges": [{"box": "clip_b", "frames": 12, "context_frames": 0, "timeline": {"mode": "insert"}}],
+        }
+        entries = funcs["_entries"](manifest)
+        rows = funcs["edit_list"](parsed, manifest, in_frame=48, out_frame=72)
         funcs["_assemble_rows_audio"](
             "/tmp",
             parsed,
-            {"segments": []},
-            {},
+            manifest,
+            entries,
             rows,
             spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
         )
@@ -644,8 +691,8 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         funcs["_assemble_rows_audio"](
             "/tmp",
             parsed,
-            {"segments": []},
-            {},
+            manifest,
+            entries,
             rows,
             spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True, "audio_clip_protection": False},
         )
@@ -672,8 +719,8 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         funcs["_assemble_rows_audio"](
             "/tmp",
             parsed,
-            {"segments": []},
-            {},
+            manifest,
+            entries,
             rows,
             spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
         )
@@ -683,6 +730,20 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertEqual(sum(p["frames"] for p in span_calls[0][1]), 84)
         self.assertEqual(audio_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
         self.assertEqual(stem_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
+
+        # With active_bridges=set(), the unrendered/inactive bridge does not shift movie_offset or full coverage
+        rows_inactive = funcs["edit_list"](parsed, manifest, active_bridges=set(), in_frame=48, out_frame=72)
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            manifest,
+            entries,
+            rows_inactive,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
+            active_bridges=set(),
+        )
+        self.assertEqual(audio_calls[-1][2]["movie_offset"], 48)
+        self.assertEqual(sum(p["frames"] for p in span_calls[-1][1]), 72)
 
     def test_non_range_so_far_and_partial_preserve_full_box_windows_clip_spans(self):
         """Non-range so_far / partial / preview exports must compute clip_spans_on_output
@@ -745,7 +806,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         }
         to_funcs = _extract_functions(
             "h3_continuity/track_output.py",
-            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list", "_assemble_rows_audio"],
             to_ns,
         )
         full_rows = to_funcs["edit_list"](parsed, {"segments": [], "bridges": []})
@@ -993,7 +1054,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_stems"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], ns)
                 res = funcs["request_export_stems"]({
                     "name": "demo",
                     "stem_format": "wav",
@@ -1146,7 +1207,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_interchange"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_interchange"], ns)
                 res = funcs["request_export_interchange"]({
                     "name": "demo",
                     "format": "fcpxml",
@@ -1239,7 +1300,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
                 }
                 track_funcs = _extract_functions(
-                    "h3_continuity/track_output.py", ["_trim_offset", "_entries", "edit_list"], track_ns
+                    "h3_continuity/track_output.py", ["_trim_offset", "_clip_disabled", "_placements_by_id", "_entries", "_active_inserting_bridges", "edit_list"], track_ns
                 )
                 ns = {
                     "os": os,
@@ -1280,7 +1341,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     "_invalidate_disk_bytes_cache": lambda folder: None,
                     "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
                 }
-                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_stems"], ns)
+                funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_stems"], ns)
                 res = funcs["request_export_stems"]({
                     "name": "mt_demo",
                     "stem_format": "wav",
@@ -1404,7 +1465,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 "_invalidate_disk_bytes_cache": lambda folder: None,
                 "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
             }
-            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_interchange"], ns)
+            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_track_inserting_bridges", "_range_scope", "request_export_interchange"], ns)
 
             # Range [24, 48): v2_top completely occludes v1_b on V1, and unrendered insert bridge precedes v1_b.
             # Both v1_b (1) and v2_top (3) must be in range_boxes; out-of-range stacked v1_a (0) must NOT be substituted.

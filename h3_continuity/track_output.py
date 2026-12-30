@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions
+from . import tracks, timeline as rules, media, store, stacks, audio_tracks, bridges, color, cut_transitions, sequence_mastering
 from .timing import FPS
 
 _LOCK = threading.RLock()
@@ -47,6 +47,55 @@ def _placements_by_id(parsed):
     if parsed.placements:
         return parsed.placements
     return {p['id']: p for p in tracks.placements(tracks.document(parsed))}
+
+
+def _active_inserting_bridges(parsed, entries, active_bridges=None, *, data=None, placements=None, placement_by_id=None, priority=None):
+    """Return validated, non-occluded `insert`/`flf2va` bridge IDs for multi-track output."""
+    if data is None:
+        data = tracks.document(parsed)
+    if placements is None:
+        placements = tracks.placements(data)
+    if placement_by_id is None:
+        placement_by_id = {p['id']: p for p in placements}
+    if priority is None:
+        priority = {t['id']: i for i, t in enumerate(data['tracks'])}
+    disabled_ids = {b['id'] for b in data.get('boxes', []) if b.get('disabled') is True}
+    active_set = set(active_bridges) if active_bridges is not None else None
+    result = set()
+    for br in parsed.bridges:
+        mode = br.get('mode', 'insert')
+        if mode not in ('insert', 'flf2va') or br.get('bypass') is True:
+            continue
+        bid = br['before']
+        if active_set is not None and bid not in active_set:
+            continue
+        if disabled_ids and (bid in disabled_ids or tracks.predecessor(data, bid) in disabled_ids):
+            continue
+        b_entry = entries.get('bridge:' + bid)
+        if b_entry is None:
+            continue
+        b_rec = b_entry.get('timeline') or {}
+        if b_rec.get('mode', 'insert') != mode:
+            continue
+        frames = int(br.get('frames') or 0)
+        if frames <= 0 or store.played_frames(b_entry) != frames:
+            continue
+        if b_rec.get('layout') is not None and b_rec.get('layout') != bridges.layout(parsed, br):
+            continue
+        after_p = placement_by_id.get(bid)
+        if after_p is None:
+            continue
+        if tracks.bridge_occluded(
+            data,
+            bid,
+            spans=placements,
+            placement_by_id=placement_by_id,
+            disabled_ids=disabled_ids,
+            priority=priority,
+        ):
+            continue
+        result.add(bid)
+    return result
 
 
 def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridges=None, in_frame=None, out_frame=None):
@@ -157,7 +206,16 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
     b_ptr = 0
     prev_span_end = None
 
-    for span in tracks.output_spans(data):
+    active_inserting = _active_inserting_bridges(
+        parsed,
+        entries,
+        active_bridges=active_bridges,
+        data=data,
+        placements=placements,
+        placement_by_id=placement_by_id,
+        priority=priority,
+    )
+    for span in tracks.output_spans(data, active_bridges=active_inserting):
         if span['bridgeId']:
             count = span['outputEnd']-span['outputStart']
             append(span['start'], span['start']+count, span['outputStart'],
@@ -412,8 +470,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     if ct_fp:
         payload['cut_transitions'] = ct_fp
     from . import subtitles as _subtitles
+    fp_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    active_inserting = _active_inserting_bridges(parsed, fp_entries, active_bridges=active_bridges)
     effective_delivery = (
-        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_bridges)
+        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_inserting)
         if delivery else delivery
     )
     dkey = media.delivery_fingerprint_key(effective_delivery)
@@ -605,9 +665,10 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     clip_spans = None
     if soundtrack:
         doc = tracks.document(parsed)
-        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc) if s['bridgeId']}
+        active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges, data=doc)
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc, active_bridges=active_inserting) if s['bridgeId']}
         if has_range:
-            movie_offset = tracks.timeline_frame(doc, in_frame)['frame']
+            movie_offset = tracks.timeline_frame(doc, in_frame, active_bridges=active_inserting)['frame']
         priority = {t['id']: i for i, t in enumerate(doc['tracks'])}
 
         def _rows_to_coverage(row_list, own_list=None):
@@ -713,23 +774,27 @@ def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_b
     )
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None,
-          check_cancel=None):
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, mastering=None,
+          delivery=None, check_cancel=None):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
     if check_cancel is not None:
         check_cancel()
+    opts = sequence_mastering.normalize_options(mastering)
     from . import subtitles as _subtitles
+    raw_entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    raw_active_inserting = _active_inserting_bridges(parsed, raw_entries, active_bridges=active_bridges)
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=active_bridges)
+    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=raw_active_inserting)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
-    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_bridges)
     view, entries, rows, loop_trim, note = _prepare_rows(
         folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
     if rows is None:
         return None, note
+    active_inserting = _active_inserting_bridges(parsed, entries, active_bridges=active_bridges)
+    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_inserting)
     source = manifest.get('source')
     used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
     if not used and parsed.boxes and all(_clip_disabled(parsed, i) for i in range(len(parsed.boxes))):
@@ -841,6 +906,19 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         view=view,
         active_bridges=active_bridges,
     )
+    if sound is not None and sequence_mastering.is_audio_active(opts):
+        has_soundtrack = bool(audio_tracks.marked(parsed, manifest.get('reference_audio')))
+        seam_samples, clip_spans = sequence_mastering.audio_layout_for_track_rows(
+            rows, entries, sound[1], parsed=parsed, has_soundtrack=has_soundtrack
+        )
+        sound, _ = sequence_mastering.master_audio(
+            sound,
+            loudness_preset=opts['loudness_preset'],
+            declick_seams=opts['declick_seams'],
+            balance_clips=opts['balance_clips'] and not has_soundtrack,
+            seam_samples=seam_samples,
+            clip_spans=clip_spans,
+        )
     stems = []
     if spec.get('export_stems'):
         stems = media.export_audio_stems(
@@ -851,8 +929,16 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             mixed=sound,
             stem_format=spec.get('stem_format', 'wav'),
         )
+    row_graders = (
+        sequence_mastering.prepare_track_row_graders(
+            folder, rows, entries, sig_by_id, width, height, color, parsed=parsed, color_match=opts['color_match']
+        )
+        if sequence_mastering.is_video_active(opts)
+        else None
+    )
     ext = spec.get('extension', '.mp4')
-    filename = f'tracks@{key}{ext}'
+    file_key = sequence_mastering.cache_tag(key, opts)
+    filename = f'tracks@{file_key}{ext}'
     path = os.path.join(folder, filename)
     temporary = path+f'.{threading.get_ident()}.tmp{ext}'
     def _continuing_pair(prev_row, curr_row):
@@ -903,6 +989,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
                 if check_cancel is not None:
                     check_cancel()
+                row_grader = row_graders[row_idx] if row_graders is not None else None
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
                     incoming_gain, decay_pos, decay_box_id = 1.0, 0, None
@@ -945,6 +1032,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                             rgb = next(streams[row['sources'][0]['id']])
                         else:
                             rgb = sum(next(streams[s['id']]) * np.float32(s['weight']) for s in row['sources'])
+                        if row_grader is not None and (not row_grader.is_identity or (row_grader.boundary_ramp_frames > 0 and pos < row_grader.boundary_ramp_frames)):
+                            rgb = row_grader.grade_in_space(rgb, target_space, color, frame_idx=pos, total_frames=out_count)
                         if incoming_gain != 1.0 and decay_pos < decay_len:
                             w_decay = 0.5 * (1.0 + math.cos(math.pi * (decay_pos + 1) / (decay_len + 1)))
                             rgb = rgb * np.float32(1.0 + (incoming_gain - 1.0) * w_decay)
@@ -1002,6 +1091,15 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 elif next_overlap is not None and tail_buf:
                     overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
                                                         target_space, width, height, out_rate, color)
+                    next_grader = (row_graders[row_idx + 1]
+                                   if (row_graders is not None and row_idx + 1 < len(row_graders)) else None)
+                    if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
+                        steady_idx = max(0, int(next_grader.boundary_ramp_frames))
+                        overlap_rgb = np.stack(
+                            [next_grader.grade_in_space(o_frame, target_space, color, frame_idx=steady_idx, total_frames=steady_idx + 1)
+                             for o_frame in overlap_rgb],
+                            axis=0,
+                        )
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                     for b_idx, rgb in enumerate(blended):
                         if check_cancel is not None and (b_idx % media._CANCEL_CHECK_INTERVAL == 0):
@@ -1026,7 +1124,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             f'{name}_tracks_{key[:8]}',
             parsed,
             spec,
-            active_bridges=active_bridges,
+            active_bridges=active_inserting,
         )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
@@ -1049,6 +1147,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     in_frame = spec.get('in_frame')
     out_frame = spec.get('out_frame')
+    clock_spans = tracks.output_spans(tracks.document(parsed), active_bridges=active_inserting)
     if in_frame is not None and out_frame is not None:
         clock = [
             [
@@ -1057,15 +1156,17 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 s['start'] + (0 if s['bridgeId'] else max(in_frame, s['outputStart']) - s['outputStart']),
                 0 if s['bridgeId'] else 1,
             ]
-            for s in tracks.output_spans(tracks.document(parsed))
+            for s in clock_spans
             if s['outputEnd'] > in_frame and s['outputStart'] < out_frame
         ]
     else:
         clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
-                 for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
+                 for s in clock_spans if s['outputStart']<frames]
     record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
                   fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
+    if sequence_mastering.is_active(opts):
+        record['mastering'] = opts
     if not spec.get('is_default_mp4'):
         record['delivery'] = {k: v for k, v in spec.items() if k != 'is_default_mp4'}
     if loudness_report:
@@ -1116,7 +1217,7 @@ def _is_request_cancelled(exc):
 
 
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
-           delivery=None, check_cancel=None):
+           mastering=None, delivery=None, check_cancel=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
     if check_cancel is not None:
         check_cancel()
@@ -1126,13 +1227,16 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                       active_bridges=active_bridges, delivery=spec)
     record_key = _record_key(mode, quality) if spec.get('is_default_mp4', True) else 'track_delivery'
     saved = manifest.get(record_key)
-    if saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file'])):
+    if (saved and saved.get('sources') == key and os.path.isfile(os.path.join(folder, saved['file']))
+            and sequence_mastering.options_match(saved.get('mastering'), mastering)):
         return saved, False, saved.get('note', '')
+    opts = sequence_mastering.normalize_options(mastering)
+    build_key = sequence_mastering.cache_tag(key, opts)
     job_key = (os.path.normcase(folder), mode, quality if spec.get('is_default_mp4', True) else f'delivery:{key[:12]}')
     with _LOCK:
         job = _JOBS.get(job_key) or {}
         if job.get('thread') and job['thread'].is_alive(): return None, True, ''
-        if job.get('key') == key and job.get('error'): return None, False, job['error']
+        if job.get('key') == build_key and job.get('error'): return None, False, job['error']
         if not make: return None, False, ''
         snapshot = copy.deepcopy(manifest)
 
@@ -1141,7 +1245,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
             cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
-                                      active_bridges=active_bridges, delivery=spec)
+                                      active_bridges=active_bridges, mastering=opts, delivery=spec)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
@@ -1158,6 +1262,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                                     active_bridges=active_bridges)
                                 master_current = bool(
                                     m_rec and m_rec.get('sources') == m_key
+                                    and sequence_mastering.options_match(m_rec.get('mastering'), opts)
                                     and os.path.isfile(os.path.join(folder, m_rec.get('file', '')))
                                 )
                             if master_current:
@@ -1178,6 +1283,9 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 latest[record_key] = record
                                 if record_key == 'track_full':
                                     latest.pop('track_draft', None)
+                                elif record_key == 'track_draft' and isinstance(latest.get('track_full'), dict):
+                                    if not sequence_mastering.options_match(latest['track_full'].get('mastering'), opts):
+                                        latest.pop('track_full', None)
                                 store.write_manifest(folder, latest)
                                 discard_superseded(folder, latest)
                         else:
@@ -1211,15 +1319,15 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     error = f'Track output could not be built: {failure}'
             with _LOCK:
                 if cancelled_exc:
-                    if (_JOBS.get(job_key) or {}).get('key') == key:
+                    if (_JOBS.get(job_key) or {}).get('key') == build_key:
                         _JOBS.pop(job_key, None)
                 else:
-                    _JOBS[job_key] = dict(key=key, error=error)
+                    _JOBS[job_key] = dict(key=build_key, error=error)
             from .nodes import _notify
             _notify(name)
 
         thread = threading.Thread(target=run, name=f'h3c-tracks-output-{quality}', daemon=True)
-        _JOBS[job_key] = dict(key=key, thread=thread)
+        _JOBS[job_key] = dict(key=build_key, thread=thread)
         thread.start()
         return None, True, ''
 
