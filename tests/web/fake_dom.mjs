@@ -173,7 +173,7 @@ class FakeElement {
 
 export function installDom() {
   const head = new FakeElement('head');
-  const find = (node, id) => node.id === id ? node : node.children.map((child) => find(child, id)).find(Boolean) ?? null;
+  const find = (node, id) => node.id === id ? node : Array.from(node.children).map((child) => find(child, id)).find(Boolean) ?? null;
   globalThis.document = {head, activeElement: null, createElement: (tag) => new FakeElement(tag),
     createElementNS: (namespace, tag) => new FakeElement(tag),
     createTextNode: (text) => Object.assign(new FakeElement('#text'), {text: String(text)}),
@@ -182,7 +182,7 @@ export function installDom() {
 
 // Every element under `root` that `test` accepts, in document order.
 export function findAll(root, test) {
-  return [...(test(root) ? [root] : []), ...root.children.flatMap((child) => findAll(child, test))];
+  return [...(test(root) ? [root] : []), ...Array.from(root.children).flatMap((child) => findAll(child, test))];
 }
 
 export function buttonNamed(root, label) {

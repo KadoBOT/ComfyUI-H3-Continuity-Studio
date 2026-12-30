@@ -25,7 +25,7 @@ def _fallback_output_frames(project, rec, parsed):
     fps = project.get("profile_snapshot", {}).get("output_fps", 24)
     if isinstance(rec, dict) and isinstance(rec.get("frames"), int) and rec["frames"] > 0:
         return round(int(rec["frames"]) * fps / 24)
-    if parsed.tracks is not None:
+    if parsed.tracks is not None or rules.has_disabled_clips(parsed):
         total_tl = rules.total_timeline_frames(parsed)
         if rules.is_loop_trim_active(parsed) and total_tl > 1:
             total_tl -= 1
@@ -58,27 +58,38 @@ def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, par
         return timeline_node.expected_video_export(req, manifest, spec)
     is_default_mp4 = bool(spec.get("is_default_mp4", True))
     effective_crf = spec["crf"] if spec.get("crf") is not None else getattr(timeline_node, "FULL_VIDEO_CRF", 16)
-    track_mode = parsed.tracks is not None
+    track_mode = parsed.tracks is not None or rules.has_disabled_clips(parsed)
     if track_mode:
         if not is_default_mp4:
-            fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality=quality, delivery=spec)
+            fp = track_output.fingerprint(
+                seq_folder, parsed, manifest, "full", effective_crf, quality=quality, delivery=spec
+            )
             return True, [("track_delivery", fp)]
-        master_fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality="master", delivery=spec)
+        master_fp = track_output.fingerprint(
+            seq_folder, parsed, manifest, "full", effective_crf, quality="master", delivery=spec
+        )
         if quality == "master":
             return True, [("track_full", master_fp)]
-        draft_fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality="draft", delivery=spec)
+        draft_fp = track_output.fingerprint(
+            seq_folder, parsed, manifest, "full", effective_crf, quality="draft", delivery=spec
+        )
         return True, [("track_full", master_fp), ("track_draft", draft_fp)]
     loop_trim = rules.is_loop_trim_active(parsed)
     dkey = delivery.delivery_fingerprint_key(spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
-            seq_folder, manifest, (), (), blend_seams=(quality == "master"), loop_trim=loop_trim, delivery_key=dkey,
+            seq_folder, manifest, (), (), blend_seams=(quality == "master"), loop_trim=loop_trim,
+            delivery_key=dkey,
         )
         return False, [("delivery_video", fp)]
-    master_fp = store.full_video_fingerprint(seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim)
+    master_fp = store.full_video_fingerprint(
+        seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim
+    )
     if quality == "master":
         return False, [("full_video", master_fp)]
-    draft_fp = store.full_video_fingerprint(seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim)
+    draft_fp = store.full_video_fingerprint(
+        seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim
+    )
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
 
@@ -164,6 +175,8 @@ class TimelineAPI:
                            "bridge_frames": [12, 29, 46], "bridge_modes": ["insert", "flf2va", "edit"],
                            "flf2va_bridge_presets": list(rules.FLF2VA_BRIDGE_PRESETS),
                            "edit_bridge_presets": list(rules.EDIT_BRIDGE_PRESETS),
+                           "generative_extend_directions": ["head", "tail"],
+                           "generative_extend_snap_modes": ["grid", "exact"],
                            "reference_images_per_box": 9, "reference_audios_per_box": 3,
                            "reference_videos_per_box": 3, "reference_video_audios_per_box": 3,
                            "max_upload_bytes": 2 * 1024**3, "project_page_size": {"default": 50, "max": 100}},
@@ -285,6 +298,40 @@ class TimelineAPI:
         result = self._project_dto(updated)
         if self.planner: result["invalidation"] = self.planner.invalidation(current, updated)
         return result
+
+    def extend_clip(self, project_id, body):
+        from . import operations
+
+        if not isinstance(body, dict):
+            raise APIError("invalid_request", "Request must be a JSON object.", status=400)
+        expected_revision = body.get("expected_revision")
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400, path="/expected_revision")
+        current = self.records.get_project(project_id)
+        self.records._check_edit(current, expected_revision)
+        doc = {
+            key: copy.deepcopy(current[key])
+            for key in ("name", "timeline", "settings", "assets", "consumer", "semantic_boxes")
+            if key in current
+        }
+        plan = operations.extend_clip(
+            doc,
+            box_id=body.get("box_id"),
+            box_index=body.get("box_index", body.get("index")),
+            direction=body.get("direction"),
+            delta_frames=body.get("delta_frames"),
+            snap_mode=body.get("snap_mode", "grid"),
+            context_frames=body.get("context_frames"),
+            ripple=body.get("ripple", True),
+            carry_audio=body.get("carry_audio"),
+            audio_continuation=body.get("audio_continuation"),
+            audio_feather=body.get("audio_feather"),
+            halo_ticks=body.get("halo_ticks", 40),
+            extend_prompt=body.get("extend_prompt", body.get("prompt") or ""),
+            seed=body.get("seed"),
+        )
+        updated = self.update_project(project_id, {**doc, "expected_revision": expected_revision})
+        return {**updated, "extend_plan": plan.to_dict()}
 
     def plan_project(self, project_id, body):
         body = validate("plan_create", body)
@@ -538,7 +585,7 @@ class TimelineAPI:
 
         if kind == "interchange":
             interchange_fields = (
-                "format", "output_fps", "include_stems", "start_tc_frames", "media_path_mode",
+                "format", "output_fps", "include_stems", "include_media", "start_tc_frames", "media_path_mode",
                 "in_frame", "out_frame",
             )
             req = {**native, **{k: body[k] for k in interchange_fields if k in body and body[k] is not None}}
@@ -622,6 +669,7 @@ class TimelineAPI:
             "loudness_target_lufs", "export_stems", "stem_format",
             "export_subtitles", "subtitle_format", "subtitle_source",
             "subtitle_include_speakers", "burn_in_captions",
+            "color_match", "declick_seams", "balance_clips",
             "in_frame", "out_frame",
         )
         req = {**native, **{k: body[k] for k in video_fields if k in body and body[k] is not None}}
@@ -640,11 +688,18 @@ class TimelineAPI:
         is_default_mp4 = bool(spec.get("is_default_mp4", True))
         quality = req.get("quality", "draft")
         parsed = rules.parse(req["timeline"])
+        from .. import sequence_mastering
+        requested_mastering = sequence_mastering.normalize_options(req)
         track_mode, candidates = _expected_export_candidates(
             seq_folder, req, manifest, spec, quality,
             parsed=parsed, store=store, timeline_node=timeline_node, track_output=track_output,
         )
-        expected_fps = {fp for _, fp in candidates if fp is not None}
+        expected_fps = {
+            tag
+            for _, fp in candidates
+            if fp is not None
+            for tag in (fp, sequence_mastering.cache_tag(fp, requested_mastering))
+        }
 
         if track_mode:
             if not is_default_mp4:
@@ -688,7 +743,13 @@ class TimelineAPI:
         rec = None
         for key, expected_fp in candidates:
             cand = manifest.get(key)
-            if isinstance(cand, dict) and cand.get("file") and expected_fp is not None and cand.get("sources") == expected_fp:
+            if (
+                isinstance(cand, dict)
+                and cand.get("file")
+                and expected_fp is not None
+                and cand.get("sources") == expected_fp
+                and sequence_mastering.options_match(cand.get("mastering"), requested_mastering)
+            ):
                 rec = cand
                 break
         if rec is None:
@@ -757,6 +818,8 @@ class TimelineAPI:
         }
         if rec.get("loudness"):
             video_out["loudness"] = rec["loudness"]
+        if rec.get("mastering"):
+            video_out["mastering"] = rec["mastering"]
         return video_out
 
 # static-configuration-interop-v1

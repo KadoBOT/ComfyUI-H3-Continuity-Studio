@@ -26,6 +26,7 @@ const CSS = `
 .h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible,
 .h3ct-audio-gain-bar:focus-visible,
+.h3ct-audio-kf-node:focus-visible,
 .h3ct-audio-fade-handle:focus-visible {
   outline: 2px solid #ffd166 !important;
   outline-offset: 1px;
@@ -164,6 +165,10 @@ export const HANDLE_HINTS = {
   audioFade: {
     id: 'h3c-handle-hint-audio-fade',
     text: 'Use Left or Right Arrow to adjust clip fade by 0.1 s, Shift with Arrow or Page Up and Page Down for 1.0 s, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  audioKeyframe: {
+    id: 'h3c-handle-hint-audio-keyframe',
+    text: 'Use Up or Down Arrow to adjust keyframe gain by 1 dB, Shift with Arrow or Page Up and Page Down for 6 dB, Delete or Backspace to remove keyframe, or drag to move in time and level.',
   },
   range: {
     id: 'h3c-handle-hint-range',

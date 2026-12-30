@@ -1231,4 +1231,54 @@ test('References CSS hides nested details chrome, bindTablist skips disabled tab
   assert.equal(studio.referencesTab, 'prepare', 'destroy() unbinds referencesTablist keyboard listeners');
 });
 
+test('layoutChanged and renderMobile re-sync library.hidden and inspector.hidden across mobile-to-desktop round-trips', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // Start on desktop with both panes visible
+  studio.mobileMedia.matches = false;
+  studio.narrowMedia.matches = false;
+  studio.setReferencesVisible(true);
+  studio.setInspectorVisible(true);
+  assert.equal(studio.library.hidden, false);
+  assert.equal(studio.inspector.hidden, false);
+  assert.equal(studio.root.classList.contains('h3cx-references-hidden'), false);
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), false);
+
+  // Resize into mobile: narrowMedia hides referencesVisible while mobile keeps DOM panes unhidden for drawer routing
+  studio.mobileMedia.matches = true;
+  studio.narrowMedia.matches = true;
+  studio.layoutChanged();
+  assert.equal(studio.referencesVisible, false);
+  assert.equal(studio.inspectorVisible, true);
+  assert.equal(studio.library.hidden, false, 'Mobile keeps library unhidden in DOM for data-mobile-page routing');
+  assert.equal(studio.inspector.hidden, false, 'Mobile keeps inspector unhidden in DOM for data-mobile-page routing');
+  assert.equal(studio.root.classList.contains('h3cx-references-hidden'), true);
+
+  // Resize back to desktop: layoutChanged must immediately re-sync .hidden to match root classes
+  studio.mobileMedia.matches = false;
+  studio.narrowMedia.matches = false;
+  studio.layoutChanged();
+  assert.equal(studio.library.hidden, !studio.referencesVisible);
+  assert.equal(studio.inspector.hidden, !studio.inspectorVisible);
+  assert.equal(studio.library.hidden, true, 'Returning to desktop hides .h3cx-library when referencesVisible is false');
+  assert.equal(studio.inspector.hidden, false);
+  assert.equal(studio.root.classList.contains('h3cx-references-hidden'), true);
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), false);
+
+  // Also verify inspector hidden on mobile re-syncs when returning to desktop via renderMobile()
+  studio.mobileMedia.matches = true;
+  studio.narrowMedia.matches = true;
+  studio.setInspectorVisible(false);
+  assert.equal(studio.inspector.hidden, false, 'Mobile keeps inspector unhidden even when inspectorVisible is false');
+  studio.mobileMedia.matches = false;
+  studio.narrowMedia.matches = false;
+  studio.renderMobile();
+  assert.equal(studio.inspector.hidden, true, 'renderMobile() re-syncs inspector.hidden on desktop');
+  assert.equal(studio.root.classList.contains('h3cx-inspector-hidden'), true);
+
+  studio.destroy();
+});
+
 
