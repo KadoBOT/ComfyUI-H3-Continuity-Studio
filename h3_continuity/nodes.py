@@ -2530,7 +2530,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
     of their `before` tail and `after` head (zero Audio-VAE generational loss).
     Active `cut_transitions` with `audio_offset` or `audio_crossfade` apply per-cut J/L offsets and
-    raised-cosine crossfades using available trim handles first.
+    raised-cosine crossfades strictly bounded to real audio handles (with +/-3 ms de-click fallback).
     When `audio_trim=(offset_frames, count_frames)` is provided, parts outside `[offset_frames, offset_frames + count_frames)`
     tolerate unrendered entries or missing waveforms as silent placeholders, and the assembled waveform is sliced to
     exact sample bounds for `count_frames` starting at `offset_frames`."""

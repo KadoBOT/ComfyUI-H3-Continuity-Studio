@@ -351,53 +351,62 @@ def resolve_audio_cut(
     """Compute clamped audio split-edit sample shift and raised-cosine crossfade width.
 
     - Negative `offset_frames` (J-cut): incoming clip audio starts early by `|shift|` samples,
-      using `curr_head_handle_samples` first and clamping to `prev_visible_samples`.
+      bounded by both `prev_visible_samples` and `curr_head_handle_samples`.
     - Positive `offset_frames` (L-cut): outgoing clip audio trails late by `shift` samples,
-      using `prev_tail_handle_samples` first and clamping to `curr_visible_samples`.
-    - `crossfade_frames`: raised-cosine crossfade width in samples, clamped to both visible spans
-      and remaining real handle samples on each side of the shifted cut boundary.
+      bounded by both `curr_visible_samples` and `prev_tail_handle_samples`.
+    - `crossfade_frames`: raised-cosine crossfade width in samples, bounded strictly by real
+      available overlap on each side of the shifted cut boundary (`curr_handle + shift` on the
+      left and `prev_handle - shift` on the right), borrowing asymmetrically when only one side
+      has handle samples.
     """
     sr = max(1, int(sample_rate or 0))
     prev_vis = max(0, int(prev_visible_samples or 0))
     curr_vis = max(0, int(curr_visible_samples or 0))
     prev_handle = max(0, int(prev_tail_handle_samples or 0))
     curr_handle = max(0, int(curr_head_handle_samples or 0))
+    if prev_vis <= 0 or curr_vis <= 0:
+        return {
+            "shift_samples": 0,
+            "fade_samples": 0,
+            "fade_left_samples": 0,
+            "fade_right_samples": 0,
+            "used_handle_samples": 0,
+        }
 
     raw_shift = round(int(offset_frames or 0) * sr / float(fps))
     if raw_shift < 0:
-        # J-cut: cannot shift earlier than previous clip's visible span (leave at least 1 sample if non-empty)
-        max_earlier = max(0, prev_vis - 1) if prev_vis > 0 else 0
+        # J-cut: bounded by previous clip's visible span (leaving >=1 sample) and incoming head handle
+        max_earlier = min(max(0, prev_vis - 1), curr_handle)
         shift = -min(-raw_shift, max_earlier)
-        used_handle = min(-shift, curr_handle)
+        used_handle = -shift
     elif raw_shift > 0:
-        # L-cut: cannot shift later than incoming clip's visible span (leave at least 1 sample if non-empty)
-        max_later = max(0, curr_vis - 1) if curr_vis > 0 else 0
+        # L-cut: bounded by incoming clip's visible span (leaving >=1 sample) and outgoing tail handle
+        max_later = min(max(0, curr_vis - 1), prev_handle)
         shift = min(raw_shift, max_later)
-        used_handle = min(shift, prev_handle)
+        used_handle = shift
     else:
         shift = 0
         used_handle = 0
 
     want_fade = max(0, round(int(crossfade_frames or 0) * sr / float(fps)))
-    # Available timeline spans around the shifted cut boundary, bounded by each clip's real waveform length
+    # Real overlap around the shifted cut boundary: left needs incoming audio before cut, right needs outgoing audio after cut
     left_span = max(0, prev_vis + shift)
     right_span = max(0, curr_vis - shift)
-    avail_a = prev_vis + prev_handle
-    avail_b = curr_vis + curr_handle
-    max_fade = min(left_span + right_span, avail_a, avail_b)
-    fade_samples = min(want_fade, max_fade)
+    max_left = min(left_span, max(0, curr_handle + shift))
+    max_right = min(right_span, max(0, prev_handle - shift))
+    fade_samples = min(want_fade, max_left + max_right)
     if fade_samples > 0:
         half_l = fade_samples // 2
         half_r = fade_samples - half_l
-        fade_left = min(half_l, left_span)
-        fade_right = min(half_r, right_span)
+        fade_left = min(half_l, max_left)
+        fade_right = min(half_r, max_right)
         rem = fade_samples - (fade_left + fade_right)
-        if rem > 0 and fade_left < left_span:
-            add = min(rem, left_span - fade_left)
+        if rem > 0 and fade_left < max_left:
+            add = min(rem, max_left - fade_left)
             fade_left += add
             rem -= add
-        if rem > 0 and fade_right < right_span:
-            add = min(rem, right_span - fade_right)
+        if rem > 0 and fade_right < max_right:
+            add = min(rem, max_right - fade_right)
             fade_right += add
         fade_samples = fade_left + fade_right
     else:

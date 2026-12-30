@@ -403,7 +403,8 @@ def assemble_entry_audio(items, crossfade_seconds=CROSSFADE_SECONDS, *, loop_wra
     Tracks cumulative decoded sample positions and applies `carried_local_sample` across contiguous
     continuations (`break_seam=False`, `continues_prev=True`, `first == 0`, matching `played` end of previous entry).
     When `cut_audio` is provided (sequence aligned with `items` of `{"offset_frames", "crossfade_frames"}` or None),
-    applies per-cut J/L audio split offsets and raised-cosine crossfades using available trim handles first.
+    applies per-cut J/L audio split offsets and raised-cosine crossfades strictly bounded to real audio handles
+    (with +/-3 ms de-click fallback when no real overlap exists).
     When `loop_wrap=True`, cyclically crossfades the loop wrap boundary using any extra tail samples remaining
     past the final trimmed frame (or falls back to +/-3 ms symmetric wrap de-clicking).
     """
@@ -648,18 +649,20 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         waves.append(w)
         locals_.append(loc)
 
-    # Resolve shifted cut boundaries and raised-cosine fade widths per boundary.
+    # Resolve shifted cut boundaries and raised-cosine fade spans per boundary.
     cuts = [0] + [orig_starts[i] for i in range(1, n)] + [total]
-    fades = [0] * n
-    shifts = [0] * (n + 1)
+    is_custom = [False] * n
+    fade_lefts = [0] * n
+    fade_rights = [0] * n
     for i in range(1, n):
         ca = normalized[i][5]
         if not isinstance(ca, dict):
             continue
         offset_frames = int(ca.get("offset_frames") or 0)
         fade_frames = int(ca.get("crossfade_frames") or 0)
-        if offset_frames == 0 and fade_frames == 0:
+        if offset_frames == 0 and fade_frames <= 0:
             continue
+        is_custom[i] = True
         prev_vis = max(0, orig_ends[i - 1] - cuts[i - 1])
         curr_vis = max(0, orig_ends[i] - orig_starts[i])
         prev_w = waves[i - 1]
@@ -679,8 +682,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         shift = resolved["shift_samples"]
         cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
         cuts[i] = cut_pos
-        shifts[i] = cut_pos - orig_starts[i]
-        fades[i] = resolved["fade_samples"]
+        fade_lefts[i] = resolved["fade_left_samples"]
+        fade_rights[i] = resolved["fade_right_samples"]
 
     def _source_pos_for(idx, out_sample):
         """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
@@ -688,42 +691,28 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
 
     # Fill each segment's non-overlapping primary span `[cuts[i], cuts[i+1])`.
     real_end = 0
+    taper_ends: set[int] = set()
+    std_fade_lefts = [0] * n
+    pending_declicks = []
     for i in range(n):
         seg_s, seg_e = cuts[i], cuts[i + 1]
         span = max(0, seg_e - seg_s)
         w = waves[i]
         if w is None or w.shape[1] <= 0 or span <= 0:
             if w is None and crossfade_seconds > 0 and 0 < real_end <= seg_s:
-                _taper_tail(out, real_end, sample_rate)
+                taper_ends.add(real_end)
             continue
         src_start = _source_pos_for(i, seg_s)
-        head_def = min(span, max(0, -src_start))
-        take_head = 0
-        if head_def > 0:
-            take_head = min(head_def, w.shape[1])
-            out[:, seg_s:seg_s + take_head] = w[:, :take_head]
-            if take_head < head_def:
-                _taper_tail(out, seg_s + take_head, sample_rate)
-        main_s = seg_s + head_def
+        pad_left = min(span, max(0, -src_start))
+        main_s = seg_s + pad_left
         main_src = max(0, src_start)
         avail_main = max(0, min(seg_e - main_s, w.shape[1] - main_src))
         if avail_main > 0:
             out[:, main_s:main_s + avail_main] = w[:, main_src:main_src + avail_main]
-        if head_def > 0 and avail_main > 0 and crossfade_seconds > 0:
-            _declick_cut(out, main_s, avail_main, main_s + avail_main, sample_rate)
-        tail_s = main_s + avail_main
-        tail_def = seg_e - tail_s
-        take_tail = 0
-        if tail_def > 0 and shifts[i + 1] > 0:
-            take_tail = min(tail_def, w.shape[1])
-            out[:, tail_s:tail_s + take_tail] = w[:, w.shape[1] - take_tail:w.shape[1]]
-            if crossfade_seconds > 0 and avail_main > 0:
-                _declick_cut(out, tail_s, take_tail, tail_s + take_tail, sample_rate)
-            if take_tail < tail_def:
-                _taper_tail(out, tail_s + take_tail, sample_rate)
-        # If no custom cut_audio on boundary i, preserve standard continuation crossfade or declick.
-        ca = normalized[i][5]
-        if i > 0 and not (isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)):
+            if main_s + avail_main < seg_e and crossfade_seconds > 0:
+                taper_ends.add(main_s + avail_main)
+        # If no custom cut_audio on boundary i, preserve standard continuation crossfade or defer declick.
+        if i > 0 and not is_custom[i]:
             fade = min(round(crossfade_seconds * sample_rate), locals_[i], seg_s) if w.shape[1] >= locals_[i] else 0
             if fade > 0:
                 valid_fade = max(0, min(fade, real_end - (seg_s - fade)))
@@ -734,60 +723,82 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                     out[:, fstart:fstart + valid_fade] = (
                         out[:, fstart:fstart + valid_fade] * (1 - ramp) + pre * ramp
                     )
+                    std_fade_lefts[i] = fade
             elif crossfade_seconds > 0 and real_end >= seg_s:
-                _declick_cut(out, seg_s, span, seg_e, sample_rate)
-        if avail_main > 0 or take_tail > 0:
-            real_end = min(total, tail_s + take_tail)
-        elif take_head > 0:
-            real_end = min(total, seg_s + take_head)
+                pending_declicks.append((seg_s, span, seg_e))
+        if avail_main > 0:
+            real_end = min(total, main_s + avail_main)
 
-    # Apply per-cut raised-cosine crossfades (or declick when crossfade_frames == 0) at shifted/custom boundaries.
+    # Pre-compute per-cut crossfade windows bounded by actual decoded waveforms and segment spans.
+    eff_fade_l = [0] * n
+    eff_fade_r = [0] * n
     for i in range(1, n):
-        ca = normalized[i][5]
-        if not isinstance(ca, dict):
+        if not is_custom[i]:
             continue
-        if int(ca.get("offset_frames") or 0) == 0 and int(ca.get("crossfade_frames") or 0) == 0:
+        if (fade_lefts[i] + fade_rights[i]) < 2 or waves[i - 1] is None or waves[i] is None:
             continue
         cut_pos = cuts[i]
-        fade_len = fades[i]
-        applied_fade = False
-        if fade_len >= 2 and waves[i - 1] is not None and waves[i] is not None:
-            left_cap = max(0, cut_pos - cuts[i - 1])
-            right_cap = max(0, cuts[i + 1] - cut_pos)
-            actual_fade = min(fade_len, left_cap + right_cap, waves[i - 1].shape[1], waves[i].shape[1])
-            if actual_fade >= 2:
-                half_l = actual_fade // 2
-                half_r = actual_fade - half_l
-                fade_l = min(half_l, left_cap)
-                fade_r = min(half_r, right_cap)
-                rem = actual_fade - (fade_l + fade_r)
-                if rem > 0 and fade_l < left_cap:
-                    add = min(rem, left_cap - fade_l)
-                    fade_l += add
-                    rem -= add
-                if rem > 0 and fade_r < right_cap:
-                    add = min(rem, right_cap - fade_r)
-                    fade_r += add
-                c0 = cut_pos - fade_l
-                c1 = cut_pos + fade_r
-                actual_fade = c1 - c0
-                if actual_fade >= 2:
-                    a_src = _source_pos_for(i - 1, c0)
-                    b_src = _source_pos_for(i, c0)
-                    a_start = max(0, min(a_src, waves[i - 1].shape[1] - actual_fade))
-                    b_start = max(0, min(b_src, waves[i].shape[1] - actual_fade))
-                    a_slice = waves[i - 1][:, a_start:a_start + actual_fade]
-                    b_slice = waves[i][:, b_start:b_start + actual_fade]
-                    t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
-                    w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
-                    w_out = 1.0 - w_in
-                    out[:, c0:c1] = a_slice * w_out + b_slice * w_in
-                    applied_fade = True
-        if not applied_fade and crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
-            _declick_cut(out, cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1], sample_rate)
+        len_a = waves[i - 1].shape[1]
+        len_b = waves[i].shape[1]
+        a_cut = _source_pos_for(i - 1, cut_pos)
+        b_cut = _source_pos_for(i, cut_pos)
+        if 0 <= a_cut <= len_a and 0 <= b_cut <= len_b:
+            avail_l = min(max(0, cut_pos - cuts[i - 1]), a_cut, b_cut)
+            avail_r = min(max(0, cuts[i + 1] - cut_pos), len_a - a_cut, len_b - b_cut)
+            eff_fade_l[i] = min(fade_lefts[i], avail_l)
+            eff_fade_r[i] = min(fade_rights[i], avail_r)
 
+    # Clamp adjacent fade pairs so windows stay disjoint (`c1[j] <= c0[j + 1]`) and never clobber Loop-1 fades.
+    for j in range(1, n - 1):
+        span_mid = max(0, cuts[j + 1] - cuts[j])
+        r = eff_fade_r[j]
+        if r <= 0:
+            continue
+        if not is_custom[j + 1]:
+            l_std = std_fade_lefts[j + 1]
+            if r + l_std > span_mid:
+                eff_fade_r[j] = max(0, span_mid - l_std)
+        else:
+            l = eff_fade_l[j + 1]
+            if l > 0 and r + l > span_mid:
+                new_r = (span_mid * r) // (r + l)
+                new_l = min(l, span_mid - new_r)
+                eff_fade_r[j] = new_r
+                eff_fade_l[j + 1] = new_l
+
+    # Write all custom raised-cosine crossfades; queue de-click fallbacks for boundaries with no real overlap.
+    for i in range(1, n):
+        if not is_custom[i]:
+            continue
+        ca = normalized[i][5]
+        fade_frames = int(ca.get("crossfade_frames") or 0)
+        cut_pos = cuts[i]
+        fade_l = eff_fade_l[i]
+        fade_r = eff_fade_r[i]
+        actual_fade = fade_l + fade_r
+        if actual_fade >= 2 and waves[i - 1] is not None and waves[i] is not None:
+            c0 = cut_pos - fade_l
+            c1 = cut_pos + fade_r
+            a_src = _source_pos_for(i - 1, c0)
+            b_src = _source_pos_for(i, c0)
+            a_slice = waves[i - 1][:, a_src:a_src + actual_fade]
+            b_slice = waves[i][:, b_src:b_src + actual_fade]
+            t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
+            w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
+            w_out = 1.0 - w_in
+            out[:, c0:c1] = a_slice * w_out + b_slice * w_in
+        elif (crossfade_seconds > 0 or fade_frames > 0) and waves[i - 1] is not None and waves[i] is not None:
+            pending_declicks.append((cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1]))
+
+    # Apply deferred de-click fallbacks after all crossfades so adjacent fades cannot overwrite them.
+    for cut_pos, span, seg_e in pending_declicks:
+        _declick_cut(out, cut_pos, span, seg_e, sample_rate)
+
+    # Apply deficit/silence tail tapers once per unique end after all crossfades and de-clicks finish.
     if crossfade_seconds > 0 and 0 < real_end < total:
-        _taper_tail(out, real_end, sample_rate)
+        taper_ends.add(real_end)
+    for end in sorted(taper_ends):
+        _taper_tail(out, end, sample_rate)
     return out, sample_rate
 
 

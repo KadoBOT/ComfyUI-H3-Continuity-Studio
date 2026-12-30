@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=f9af243c91ff';
 import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=6f86006543fc';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=beb5aa310ce5';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ef4f279ff9b3';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=c471f21b824b';
 import {historyShortcut} from './h3c_history.mjs?v=4c05d0cc546f';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
