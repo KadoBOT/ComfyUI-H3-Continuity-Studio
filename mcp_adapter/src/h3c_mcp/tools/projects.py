@@ -179,7 +179,7 @@ class ProjectTools(ToolGroup):
 
     @studio_tool(
         'h3_project_export_archive',
-        read_only=True,
+        read_only=False,
         destructive=False,
         idempotent=True,
         open_world=False,

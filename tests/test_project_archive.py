@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import importlib
 import json
 import os
+import sqlite3
 import stat
+import sys
 import tempfile
+import threading
+import types
 import unittest
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 from h3_continuity import project_archive
 
@@ -261,17 +269,19 @@ class ProjectArchiveTest(unittest.TestCase):
         restored_manifest = json.loads((restored_seq / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(restored_manifest["name"], "harbor_seq_import_1")
 
-        # Verify rewritten paths in timeline
+        # Verify timeline descriptors reuse identical existing assets alongside original
         tl = project["timeline"]
         audio_desc = tl["audio_clips"][0]["file"]
         self.assertEqual(audio_desc["type"], "input")
-        self.assertEqual(audio_desc["subfolder"], "h3c_imports/harbor_seq_import_1/audio")
+        self.assertEqual(audio_desc["subfolder"], "audio")
+        self.assertEqual(audio_desc["filename"], "score.wav")
         self.assertTrue(
             (Path(self.fp.dirs["input"]) / audio_desc["subfolder"] / audio_desc["filename"]).is_file()
         )
 
         pic_desc = tl["pictures"][0]["file"]
-        self.assertEqual(pic_desc["subfolder"], "h3c_imports/harbor_seq_import_1/refs")
+        self.assertEqual(pic_desc["subfolder"], "refs")
+        self.assertEqual(pic_desc["filename"], "hero.png")
         self.assertTrue(
             (Path(self.fp.dirs["input"]) / pic_desc["subfolder"] / pic_desc["filename"]).is_file()
         )
@@ -401,6 +411,7 @@ class ProjectArchiveTest(unittest.TestCase):
 
     def test_checksum_mismatch_rejects_and_rolls_back(self):
         bad_zip = self.root / "bad_hash.zip"
+        proj_bytes = json.dumps({"format": "h3c-project-json", "timeline": {}}).encode("utf-8")
         with zipfile.ZipFile(bad_zip, "w") as zf:
             zf.writestr("sequence/seg_0001.mp4", b"tampered-bytes")
             zf.writestr(
@@ -409,6 +420,11 @@ class ProjectArchiveTest(unittest.TestCase):
                     {
                         "format": "h3c-project-archive",
                         "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+                        },
                         "sequence_files": [
                             {
                                 "archive_path": "sequence/seg_0001.mp4",
@@ -420,7 +436,7 @@ class ProjectArchiveTest(unittest.TestCase):
                     }
                 ),
             )
-            zf.writestr("project.json", json.dumps({"format": "h3c-project-json", "timeline": {}}))
+            zf.writestr("project.json", proj_bytes)
 
         with self.assertRaises(ValueError):
             project_archive.import_archive_from_path(
@@ -431,6 +447,689 @@ class ProjectArchiveTest(unittest.TestCase):
                 save_project=lambda new_id, **kw: {"id": new_id, **kw},
             )
         self.assertFalse((self.seq_root / "tampered_seq").exists())
+
+    def test_mid_asset_checksum_mismatch_unlinks_partial_file_and_cleans_dirs(self):
+        clean_root = self.root / "mid_asset_rollback"
+        clean_fp = _FakeFolderPaths(clean_root)
+        clean_seq_root = Path(clean_fp.dirs["output"]) / "h3_sequences"
+        clean_seq_root.mkdir(parents=True, exist_ok=True)
+
+        # Pre-seed colliding different bytes so assets unpack into new h3c_imports/<seq>/... dirs
+        (Path(clean_fp.dirs["input"]) / "audio").mkdir(parents=True, exist_ok=True)
+        (Path(clean_fp.dirs["input"]) / "audio" / "first.wav").write_bytes(b"different-first")
+        (Path(clean_fp.dirs["input"]) / "audio" / "second.wav").write_bytes(b"different-second")
+
+        proj_bytes = json.dumps({"format": "h3c-project-json", "timeline": {}}).encode("utf-8")
+        first_bytes = b"good-first-audio"
+        second_bytes = b"tampered-second-audio"
+        bad_zip = self.root / "mid_asset_bad.zip"
+        with zipfile.ZipFile(bad_zip, "w") as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr("assets/asset_0001/first.wav", first_bytes)
+            zf.writestr("assets/asset_0002/second.wav", second_bytes)
+            zf.writestr(
+                "archive_manifest.json",
+                json.dumps(
+                    {
+                        "format": "h3c-project-archive",
+                        "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+                        },
+                        "sequence_files": [],
+                        "assets": [
+                            {
+                                "id": "asset_0001",
+                                "archive_path": "assets/asset_0001/first.wav",
+                                "type": "input",
+                                "subfolder": "audio",
+                                "filename": "first.wav",
+                                "sha256": hashlib.sha256(first_bytes).hexdigest(),
+                            },
+                            {
+                                "id": "asset_0002",
+                                "archive_path": "assets/asset_0002/second.wav",
+                                "type": "input",
+                                "subfolder": "audio",
+                                "filename": "second.wav",
+                                "sha256": hashlib.sha256(b"expected-different-bytes").hexdigest(),
+                            },
+                        ],
+                    }
+                ),
+            )
+
+        with self.assertRaises(ValueError):
+            project_archive.import_archive_from_path(
+                str(bad_zip),
+                sequences_root=str(clean_seq_root),
+                folder_paths_mod=clean_fp,
+                allocate_sequence=lambda base: "mid_fail_seq",
+                save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            )
+        # Neither asset file nor the h3c_imports/mid_fail_seq directory should remain.
+        self.assertFalse((Path(clean_fp.dirs["input"]) / "h3c_imports" / "mid_fail_seq").exists())
+        self.assertFalse((clean_seq_root / "mid_fail_seq").exists())
+
+    def test_zip_bomb_entry_count_and_uncompressed_byte_caps(self):
+        proj_bytes = json.dumps({"format": "h3c-project-json", "timeline": {}}).encode("utf-8")
+        big_data = b"A" * 4096
+        bomb_zip = self.root / "bomb.zip"
+        with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr("sequence/seg_0001.mp4", big_data)
+            zf.writestr(
+                "archive_manifest.json",
+                json.dumps(
+                    {
+                        "format": "h3c-project-archive",
+                        "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+                        },
+                        "sequence_files": [
+                            {
+                                "archive_path": "sequence/seg_0001.mp4",
+                                "relative_path": "seg_0001.mp4",
+                                "sha256": hashlib.sha256(big_data).hexdigest(),
+                            }
+                        ],
+                        "assets": [],
+                    }
+                ),
+            )
+
+        with mock.patch.object(project_archive, "MAX_ARCHIVE_ENTRIES", 2):
+            with self.assertRaisesRegex(ValueError, "maximum entry count"):
+                project_archive.import_archive_from_path(
+                    str(bomb_zip),
+                    sequences_root=str(self.seq_root),
+                    folder_paths_mod=self.fp,
+                    allocate_sequence=lambda base: "bomb_entries",
+                    save_project=lambda new_id, **kw: {"id": new_id, **kw},
+                )
+
+        with mock.patch.object(project_archive, "MAX_ARCHIVE_UNCOMPRESSED_BYTES", 2048):
+            with self.assertRaisesRegex(ValueError, "maximum uncompressed size"):
+                project_archive.import_archive_from_path(
+                    str(bomb_zip),
+                    sequences_root=str(self.seq_root),
+                    folder_paths_mod=self.fp,
+                    allocate_sequence=lambda base: "bomb_bytes",
+                    save_project=lambda new_id, **kw: {"id": new_id, **kw},
+                )
+
+    def test_rejects_undeclared_members_missing_checksums_and_project_json_tamper(self):
+        proj_bytes = json.dumps({"format": "h3c-project-json", "timeline": {}}).encode("utf-8")
+
+        # 1. project.json SHA-256 mismatch
+        z1 = self.root / "bad_proj_sha.zip"
+        with zipfile.ZipFile(z1, "w") as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr(
+                "archive_manifest.json",
+                json.dumps(
+                    {
+                        "format": "h3c-project-archive",
+                        "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": "0" * 64,
+                        },
+                        "sequence_files": [],
+                        "assets": [],
+                    }
+                ),
+            )
+        with self.assertRaisesRegex(ValueError, "Checksum mismatch"):
+            project_archive.import_archive_from_path(
+                str(z1),
+                sequences_root=str(self.seq_root),
+                folder_paths_mod=self.fp,
+                allocate_sequence=lambda base: "bad_proj",
+                save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            )
+
+        # 2. Undeclared sequence file
+        z2 = self.root / "undeclared_seq.zip"
+        with zipfile.ZipFile(z2, "w") as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr("sequence/sneaky.mp4", b"sneaky")
+            zf.writestr(
+                "archive_manifest.json",
+                json.dumps(
+                    {
+                        "format": "h3c-project-archive",
+                        "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+                        },
+                        "sequence_files": [],
+                        "assets": [],
+                    }
+                ),
+            )
+        with self.assertRaisesRegex(ValueError, "undeclared sequence entry"):
+            project_archive.import_archive_from_path(
+                str(z2),
+                sequences_root=str(self.seq_root),
+                folder_paths_mod=self.fp,
+                allocate_sequence=lambda base: "undeclared_seq",
+                save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            )
+
+        # 3. Undeclared asset file
+        z3 = self.root / "undeclared_asset.zip"
+        with zipfile.ZipFile(z3, "w") as zf:
+            zf.writestr("project.json", proj_bytes)
+            zf.writestr("assets/asset_9999/sneaky.png", b"sneaky")
+            zf.writestr(
+                "archive_manifest.json",
+                json.dumps(
+                    {
+                        "format": "h3c-project-archive",
+                        "version": 1,
+                        "project_json": {
+                            "archive_path": "project.json",
+                            "size": len(proj_bytes),
+                            "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+                        },
+                        "sequence_files": [],
+                        "assets": [],
+                    }
+                ),
+            )
+        with self.assertRaisesRegex(ValueError, "undeclared asset entry"):
+            project_archive.import_archive_from_path(
+                str(z3),
+                sequences_root=str(self.seq_root),
+                folder_paths_mod=self.fp,
+                allocate_sequence=lambda base: "undeclared_asset",
+                save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            )
+
+    def test_rejects_double_slash_colon_and_case_colliding_duplicates(self):
+        proj_bytes = json.dumps({"format": "h3c-project-json", "timeline": {}}).encode("utf-8")
+        manifest = {
+            "format": "h3c-project-archive",
+            "version": 1,
+            "project_json": {
+                "archive_path": "project.json",
+                "size": len(proj_bytes),
+                "sha256": hashlib.sha256(proj_bytes).hexdigest(),
+            },
+            "sequence_files": [],
+            "assets": [],
+        }
+
+        for label, bad_names in [
+            ("double_slash", ["sequence//seg_0001.mp4"]),
+            ("ntfs_colon", ["sequence/seg_0001.mp4:stream"]),
+            ("case_dup", ["sequence/Seg_0001.mp4", "sequence/seg_0001.mp4"]),
+        ]:
+            zpath = self.root / f"{label}.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("project.json", proj_bytes)
+                zf.writestr("archive_manifest.json", json.dumps(manifest))
+                for name in bad_names:
+                    zf.writestr(name, b"x")
+            with self.assertRaises(ValueError, msg=f"Expected rejection for {label}"):
+                project_archive.import_archive_from_path(
+                    str(zpath),
+                    sequences_root=str(self.seq_root),
+                    folder_paths_mod=self.fp,
+                    allocate_sequence=lambda base: f"bad_{label}",
+                    save_project=lambda new_id, **kw: {"id": new_id, **kw},
+                )
+
+    def test_rendered_take_layout_freshness_preserved_on_reuse_and_collision_remap(self):
+        payload, seq_dir = self._seed_sample_project("fresh_seq")
+
+        def _fake_layout_keys(tl_dict, index, context):
+            digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "box": tl_dict["boxes"][index]["id"],
+                        "context": context,
+                        "audio": tl_dict.get("audio_clips"),
+                        "pictures": tl_dict.get("pictures"),
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+            ).hexdigest()
+            return (digest,)
+
+        orig_layout_0 = _fake_layout_keys(payload["timeline"], 0, 39)[0]
+        seq_manifest = json.loads((seq_dir / "manifest.json").read_text(encoding="utf-8"))
+        seq_manifest["segments"][0]["timeline"] = {"box": "b1", "layout": orig_layout_0}
+        seq_manifest["segments"][0]["settings"] = {"context_frames": 39}
+        seq_manifest["takes"][0]["timeline"] = {"box": "b1", "layout": orig_layout_0}
+        seq_manifest["takes"][0]["settings"] = {"context_frames": 39}
+        (seq_dir / "manifest.json").write_text(json.dumps(seq_manifest, indent=2), encoding="utf-8")
+
+        archive_path = self.root / "fresh.h3c-archive.zip"
+        project_archive.export_archive_to_path(
+            payload,
+            str(seq_dir),
+            str(archive_path),
+            folder_paths_mod=self.fp,
+            include_archived_takes=True,
+        )
+
+        # Case A: Clean target -> original asset paths reused -> layout hash matches directly.
+        clean_root = self.root / "fresh_clean"
+        clean_fp = _FakeFolderPaths(clean_root)
+        clean_seq_root = Path(clean_fp.dirs["output"]) / "h3_sequences"
+        clean_seq_root.mkdir(parents=True, exist_ok=True)
+        res_clean = project_archive.import_archive_from_path(
+            str(archive_path),
+            sequences_root=str(clean_seq_root),
+            folder_paths_mod=clean_fp,
+            allocate_sequence=lambda base: base,
+            save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            compute_layout_keys=_fake_layout_keys,
+        )
+        clean_manifest = json.loads((clean_seq_root / "fresh_seq" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            clean_manifest["segments"][0]["timeline"]["layout"],
+            _fake_layout_keys(res_clean["project"]["timeline"], 0, 39)[0],
+        )
+        self.assertEqual(res_clean["project"]["timeline"]["audio_clips"][0]["file"]["subfolder"], "audio")
+
+        # Case B: Colliding different bytes at input/audio/score.wav -> remapped to h3c_imports/...
+        # and manifest.json layout hashes are updated to match the remapped timeline.
+        collide_root = self.root / "fresh_collide"
+        collide_fp = _FakeFolderPaths(collide_root)
+        collide_seq_root = Path(collide_fp.dirs["output"]) / "h3_sequences"
+        collide_seq_root.mkdir(parents=True, exist_ok=True)
+        (Path(collide_fp.dirs["input"]) / "audio").mkdir(parents=True, exist_ok=True)
+        (Path(collide_fp.dirs["input"]) / "audio" / "score.wav").write_bytes(b"other-project-audio")
+
+        res_collide = project_archive.import_archive_from_path(
+            str(archive_path),
+            sequences_root=str(collide_seq_root),
+            folder_paths_mod=collide_fp,
+            allocate_sequence=lambda base: "fresh_seq_import_1",
+            save_project=lambda new_id, **kw: {"id": new_id, **kw},
+            compute_layout_keys=_fake_layout_keys,
+        )
+        remapped_tl = res_collide["project"]["timeline"]
+        self.assertEqual(
+            remapped_tl["audio_clips"][0]["file"]["subfolder"],
+            "h3c_imports/fresh_seq_import_1/audio",
+        )
+        expected_new_layout = _fake_layout_keys(remapped_tl, 0, 39)[0]
+        self.assertNotEqual(expected_new_layout, orig_layout_0)
+        collide_manifest = json.loads(
+            (collide_seq_root / "fresh_seq_import_1" / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(collide_manifest["segments"][0]["timeline"]["layout"], expected_new_layout)
+        self.assertEqual(collide_manifest["takes"][0]["timeline"]["layout"], expected_new_layout)
+
+
+class ProjectStoreAndRoutesArchiveTest(unittest.TestCase):
+    """Offline tests for project_store (takes.busy, LOCK release, project_take_refs rollback) and HTTP routes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="h3c-archive-store-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.fp = _FakeFolderPaths(self.root)
+        self.seq_root = Path(self.fp.dirs["output"]) / "h3_sequences"
+        self.seq_root.mkdir(parents=True, exist_ok=True)
+
+    def _load_project_store_with_stubs(self):
+        saved_modules = {}
+        stub_names = [
+            "folder_paths",
+            "h3_continuity.studio_db",
+            "h3_continuity.nodes",
+            "h3_continuity.store",
+            "h3_continuity.takes",
+            "h3_continuity.timeline",
+            "h3_continuity.project_store",
+        ]
+        for name in stub_names:
+            saved_modules[name] = sys.modules.get(name)
+
+        def _restore_modules():
+            for name, mod in saved_modules.items():
+                if mod is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = mod
+
+        self.addCleanup(_restore_modules)
+
+        fp_mod = types.ModuleType("folder_paths")
+        fp_mod.get_directory_by_type = self.fp.get_directory_by_type
+        fp_mod.is_within_directory = self.fp.is_within_directory
+        fp_mod.get_output_directory = lambda: self.fp.dirs["output"]
+        fp_mod.get_user_directory = lambda: str(self.root / "user")
+        sys.modules["folder_paths"] = fp_mod
+
+        sys.modules.pop("h3_continuity.studio_db", None)
+        studio_db = importlib.import_module("h3_continuity.studio_db")
+        db_path = self.root / "studio.sqlite3"
+        orig_db_path = studio_db.db_path
+        studio_db.db_path = lambda: str(db_path)
+        self.addCleanup(setattr, studio_db, "db_path", orig_db_path)
+
+        read_lock_events = []
+
+        @contextmanager
+        def _seq_read_lock(folder):
+            read_lock_events.append(("enter", folder))
+            try:
+                yield
+            finally:
+                read_lock_events.append(("exit", folder))
+
+        @contextmanager
+        def _seq_lock(folder):
+            yield
+
+        nodes_mod = types.ModuleType("h3_continuity.nodes")
+        nodes_mod.sequences_root = lambda: str(self.seq_root)
+        nodes_mod.sequence_read_lock = _seq_read_lock
+        nodes_mod.sequence_lock = _seq_lock
+        sys.modules["h3_continuity.nodes"] = nodes_mod
+
+        store_mod = types.ModuleType("h3_continuity.store")
+        store_mod.sequence_dir = lambda root, name: os.path.join(root, name)
+        store_mod.validate_name = lambda name: str(name).strip()
+        sys.modules["h3_continuity.store"] = store_mod
+
+        busy_state = {"busy": False}
+        takes_mod = types.ModuleType("h3_continuity.takes")
+        takes_mod.BUSY = "Sequence is currently busy rendering."
+        takes_mod.busy = lambda folder: busy_state["busy"]
+        sys.modules["h3_continuity.takes"] = takes_mod
+
+        timeline_mod = types.ModuleType("h3_continuity.timeline")
+        timeline_mod.EMPTY = {"version": 1, "boxes": []}
+        sys.modules["h3_continuity.timeline"] = timeline_mod
+
+        sys.modules.pop("h3_continuity.project_store", None)
+        ps = importlib.import_module("h3_continuity.project_store")
+        return ps, studio_db, busy_state, read_lock_events
+
+    def test_project_store_export_checks_busy_uses_read_lock_and_releases_global_lock(self):
+        ps, studio_db, busy_state, read_lock_events = self._load_project_store_with_stubs()
+        seq_dir = self.seq_root / "alpha_seq"
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        (seq_dir / "seg_0001.mp4").write_bytes(b"video")
+
+        ps.save_current(
+            "proj_alpha",
+            title="Alpha",
+            sequence="alpha_seq",
+            timeline={"version": 1, "boxes": []},
+            story_settings={},
+            folder="General",
+            _notify=False,
+        )
+
+        # 1. takes.busy blocks both check_export_archive and export_archive
+        busy_state["busy"] = True
+        with self.assertRaisesRegex(ValueError, "busy"):
+            ps.check_export_archive("proj_alpha")
+        with self.assertRaisesRegex(ValueError, "busy"):
+            ps.export_archive("proj_alpha", str(self.root / "busy.zip"))
+
+        # 2. When not busy, export_archive uses sequence_read_lock and releases ps.LOCK before zip I/O
+        busy_state["busy"] = False
+        lock_was_free_during_zip = {"free": False}
+        orig_export = project_archive.export_archive_to_path
+
+        def _spy_export(*args, **kwargs):
+            # Another thread must be able to acquire ps.LOCK without blocking during zip I/O!
+            acquired = [False]
+
+            def _probe():
+                if ps.LOCK.acquire(blocking=False):
+                    acquired[0] = True
+                    ps.LOCK.release()
+
+            t = threading.Thread(target=_probe)
+            t.start()
+            t.join(timeout=2.0)
+            lock_was_free_during_zip["free"] = acquired[0]
+            return orig_export(*args, **kwargs)
+
+        out_zip = self.root / "alpha.h3c-archive.zip"
+        with mock.patch.object(project_archive, "export_archive_to_path", side_effect=_spy_export):
+            ps.export_archive("proj_alpha", str(out_zip))
+
+        self.assertTrue(lock_was_free_during_zip["free"], "project_store.LOCK must not be held across zip I/O")
+        self.assertTrue(any(ev[0] == "enter" for ev in read_lock_events))
+        self.assertTrue(out_zip.is_file())
+
+    def test_project_store_import_rollback_deletes_project_take_refs(self):
+        ps, studio_db, _busy, _events = self._load_project_store_with_stubs()
+        seq_dir = self.seq_root / "ref_seq"
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        (seq_dir / "seg_0001.mp4").write_bytes(b"video")
+        ps.save_current(
+            "proj_ref",
+            title="Ref Project",
+            sequence="ref_seq",
+            timeline={"version": 1, "boxes": [{"id": "b1", "created": "20261229-120000"}]},
+            story_settings={},
+            folder="General",
+            _notify=False,
+        )
+        out_zip = self.root / "ref.h3c-archive.zip"
+        ps.export_archive("proj_ref", str(out_zip))
+
+        # Force meta_upsert to fail AFTER save_current wrote projects + project_take_refs
+        with mock.patch.object(studio_db, "meta_upsert", side_effect=RuntimeError("simulated meta_upsert failure")):
+            with self.assertRaisesRegex(RuntimeError, "simulated meta_upsert failure"):
+                ps.import_archive(str(out_zip))
+
+        with studio_db.transaction() as db:
+            proj_ids = [r[0] for r in db.execute("SELECT id FROM projects").fetchall()]
+            ref_owners = [r[0] for r in db.execute("SELECT owner_id FROM project_take_refs").fetchall()]
+        self.assertEqual(proj_ids, ["proj_ref"])
+        self.assertTrue(all(owner == "proj_ref" for owner in ref_owners))
+
+    def test_routes_preflight_upload_caps_and_cancellation_cleanup(self):
+        # Load routes.project_export_archive & routes.project_import_archive with lightweight web stubs
+        # when aiohttp/av are absent in bare sandbox python3.
+        saved_modules = {}
+        stub_names = [
+            "av",
+            "aiohttp",
+            "h3_continuity.routes",
+        ]
+        for name in stub_names:
+            saved_modules[name] = sys.modules.get(name)
+
+        class _StubResponse:
+            def __init__(self, data=None, status=200, headers=None):
+                self.data = data
+                self.status = status
+                self.headers = headers or {}
+
+        class _StubStreamResponse(_StubResponse):
+            def __init__(self, status=200, headers=None):
+                super().__init__(data=None, status=status, headers=headers)
+                self.written = bytearray()
+                self.eof = False
+
+            async def prepare(self, request):
+                return self
+
+            async def write(self, chunk):
+                self.written.extend(chunk)
+
+            async def write_eof(self):
+                self.eof = True
+
+        fake_web = types.SimpleNamespace(
+            Response=_StubResponse,
+            StreamResponse=_StubStreamResponse,
+            json_response=lambda data, status=200: _StubResponse(data=data, status=status),
+        )
+
+        # Build minimal fake request / multipart reader for testing route handlers directly
+        class _FakeField:
+            def __init__(self, name, chunks):
+                self.name = name
+                self._chunks = list(chunks)
+
+            async def read_chunk(self, size=65536):
+                if not self._chunks:
+                    return b""
+                return self._chunks.pop(0)
+
+        class _FakeMultipartReader:
+            def __init__(self, fields):
+                self._fields = list(fields)
+
+            async def next(self):
+                if not self._fields:
+                    return None
+                return self._fields.pop(0)
+
+        class _FakeRequest:
+            def __init__(self, *, match_info=None, query=None, content_type="application/json", fields=None):
+                self.match_info = match_info or {}
+                self.query = query or {}
+                self.content_type = content_type
+                self._fields = fields or []
+
+            async def multipart(self):
+                return _FakeMultipartReader(self._fields)
+
+        # Test route handler logic via a lightweight namespace importing just the handler functions
+        # if full routes module cannot be imported without ComfyUI dependencies.
+        routes_mod = None
+        try:
+            routes_mod = importlib.import_module("h3_continuity.routes")
+        except Exception:
+            # Verify the route functions' source directly via exec in a controlled module namespace
+            routes_src = Path(__file__).resolve().parents[1] / "h3_continuity" / "routes.py"
+            source = routes_src.read_text(encoding="utf-8")
+            import ast
+
+            tree = ast.parse(source)
+            wanted = {
+                "_ARCHIVE_FOLDER_FIELD_MAX_BYTES",
+                "_archive_download_name",
+                "_create_export_archive_temp",
+                "_open_import_upload_temp",
+                "_cleanup_import_upload_temp",
+                "project_export_archive",
+                "project_import_archive",
+            }
+            selected = [
+                node
+                for node in tree.body
+                if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted)
+                or (
+                    isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id in wanted for t in node.targets)
+                )
+            ]
+            mod_tree = ast.Module(body=selected, type_ignores=[])
+            ns = {
+                "asyncio": asyncio,
+                "os": os,
+                "re": __import__("re"),
+                "sqlite3": sqlite3,
+                "tempfile": tempfile,
+                "threading": threading,
+                "web": fake_web,
+                "project_archive": project_archive,
+                "studio_db": types.SimpleNamespace(StudioStorageError=type("StudioStorageError", (Exception,), {})),
+                "_storage_error_response": lambda err, route="": fake_web.json_response({"error": str(err)}, status=503),
+                "_FAST_EXECUTOR": None,
+                "_SEQUENCE_EXECUTOR": None,
+                "continuity": types.SimpleNamespace(sequences_root=lambda: str(self.seq_root)),
+                "project_store": types.SimpleNamespace(),
+            }
+
+            def _run(executor, fn, *args, **kwargs):
+                loop = asyncio.get_running_loop()
+                return loop.run_in_executor(None, lambda: fn(*args, **kwargs))
+
+            ns["_run"] = _run
+            exec(compile(mod_tree, str(routes_src), "exec"), ns)
+            routes_mod = types.SimpleNamespace(**ns)
+
+        async def _exercise():
+            # 1. Preflight returns filename and surfaces busy error as 400
+            routes_mod.project_store.check_export_archive = lambda pid: {
+                "ok": True,
+                "project_id": pid,
+                "sequence": "harbor_seq",
+            }
+            req_ok = _FakeRequest(match_info={"id": "p1"}, query={"preflight": "1"})
+            resp_ok = await routes_mod.project_export_archive(req_ok)
+            self.assertEqual(resp_ok.status, 200)
+            self.assertEqual(resp_ok.data["filename"], "harbor_seq.h3c-archive.zip")
+
+            def _busy_check(pid):
+                raise ValueError("Sequence is currently busy rendering.")
+
+            routes_mod.project_store.check_export_archive = _busy_check
+            resp_busy = await routes_mod.project_export_archive(req_ok)
+            self.assertEqual(resp_busy.status, 400)
+            self.assertIn("busy", resp_busy.data["error"])
+
+            # 2. Folder field > 4096 bytes rejected with HTTP 400
+            req_big_folder = _FakeRequest(
+                content_type="multipart/form-data",
+                fields=[_FakeField("folder", [b"x" * 2048, b"y" * 2049])],
+            )
+            resp_big_folder = await routes_mod.project_import_archive(req_big_folder)
+            self.assertEqual(resp_big_folder.status, 400)
+            self.assertIn("Folder field", resp_big_folder.data["error"])
+
+            # 3. Upload exceeding ARCHIVE_MAX_BYTES rejected with HTTP 400 and temp file cleaned up
+            before_files = set(os.listdir(self.seq_root))
+            with mock.patch.object(project_archive, "ARCHIVE_MAX_BYTES", 1024):
+                req_big_upload = _FakeRequest(
+                    content_type="multipart/form-data",
+                    fields=[_FakeField("archive", [b"A" * 600, b"B" * 600])],
+                )
+                resp_big_upload = await routes_mod.project_import_archive(req_big_upload)
+            self.assertEqual(resp_big_upload.status, 400)
+            self.assertIn("maximum upload size", resp_big_upload.data["error"])
+            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+            # 4. Cancellation mid-export sets cancel_event, awaits worker, and cleans up temp file
+            started = threading.Event()
+            saw_cancel = threading.Event()
+
+            def _slow_export(pid, tmp_path, *, include_archived_takes=False, cancel_event=None):
+                started.set()
+                with open(tmp_path, "wb") as f:
+                    f.write(b"partial")
+                    if cancel_event is not None and cancel_event.wait(timeout=3.0):
+                        saw_cancel.set()
+                        raise RuntimeError("cancelled")
+                return {"metadata": {"sequence": "slow"}}
+
+            routes_mod.project_store.export_archive = _slow_export
+            req_export = _FakeRequest(match_info={"id": "p1"}, query={"include_archived_takes": "0"})
+            task = asyncio.create_task(routes_mod.project_export_archive(req_export))
+            await asyncio.get_running_loop().run_in_executor(None, lambda: started.wait(timeout=2.0))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(saw_cancel.is_set(), "cancel_event must be signalled on client disconnect")
+            self.assertEqual(set(os.listdir(self.seq_root)), before_files)
+
+        asyncio.run(_exercise())
 
 
 if __name__ == "__main__":

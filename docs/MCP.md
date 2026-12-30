@@ -111,7 +111,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Behavior**: Exports a lightweight `h3c-project-json` archive (metadata, `timeline`, `bible`, `story_settings`; zero media bytes).
 
 #### `h3_project_export_archive`
-- **Safety**: `RO`, `IDEM`
+- **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `project_id`, `destination` (workspace-contained `.h3c-archive.zip` path), `include_archived_takes` (default `false`)
 - **Routes**: `GET /h3c/projects/{id}/export-archive`
 - **Behavior**: Streams a self-contained `.h3c-archive.zip` project backup containing `archive_manifest.json`, `project.json`, sequence media/manifests (excluding `.latent_cache`, optionally including `takes/` when `include_archived_takes=true`), and referenced external audio tracks, reference images, stills, and scene maps directly to `destination` and returns `{project_id, include_archived_takes, path, sha256, size, content_type}`.

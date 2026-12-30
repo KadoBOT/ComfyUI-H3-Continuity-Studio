@@ -3532,11 +3532,9 @@ export class Studio {
           if (proj?.id && proj.id === host.projectStore.projectId) {
             await host.saved?.flush?.();
           }
-          const {blob, filename} = await host.projectStore.exportArchive(proj.id, opts);
-          const url = URL.createObjectURL(blob);
-          const link = Object.assign(document.createElement('a'), {href: url, download: filename});
+          const {url, filename} = await host.projectStore.exportArchive(proj.id, opts);
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
           document.body.append(link); link.click(); link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
           return {filename};
         },
         clientId: () => this.host?.projectStore?.clientId ?? null,
@@ -3828,14 +3826,12 @@ export class Studio {
         try {
           await host.saved.flush();
           const includeArchivedTakes = Boolean(this.archiveIncludeTakesInput?.checked);
-          const {blob, filename} = await host.projectStore.exportArchive(undefined, {includeArchivedTakes});
-          const url = URL.createObjectURL(blob);
-          const link = Object.assign(document.createElement('a'), {href: url, download: filename});
+          const {url, filename} = await host.projectStore.exportArchive(undefined, {includeArchivedTakes});
+          const link = Object.assign(document.createElement('a'), {href: url, download: filename, rel: 'noopener'});
           document.body.append(link); link.click(); link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
           this.projectActionNote.textContent = includeArchivedTakes
-            ? `Exported project archive (${filename}) with archived takes.`
-            : `Exported project archive (${filename}).`;
+            ? `Exporting project archive (${filename}) with archived takes…`
+            : `Exporting project archive (${filename})…`;
         } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project archive. Try again.'); }
       });
     });

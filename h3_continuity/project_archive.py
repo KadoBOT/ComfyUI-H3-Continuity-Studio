@@ -16,6 +16,7 @@ import posixpath
 import re
 import shutil
 import stat
+import threading
 import uuid
 import zipfile
 from typing import Any, Callable
@@ -26,6 +27,9 @@ ARCHIVE_MANIFEST = "archive_manifest.json"
 PROJECT_JSON = "project.json"
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming buffer
 _MAX_METADATA_JSON_BYTES = 64 * 1024 * 1024  # 64 MiB cap for manifest/project JSON
+MAX_ARCHIVE_ENTRIES = 10_000
+MAX_ARCHIVE_UNCOMPRESSED_BYTES = 50 * 1024 * 1024 * 1024  # 50 GiB cumulative uncompressed cap
+ARCHIVE_MAX_BYTES = 50 * 1024 * 1024 * 1024  # 50 GiB multipart upload cap
 
 # Already-compressed or large binary media formats stored without re-compression
 # to keep CPU usage and export latency low.
@@ -55,6 +59,18 @@ _STORED_EXTENSIONS = frozenset(
 _FILENAME_FORBIDDEN = re.compile(r"[\\/:\x00]")
 _PREVIEW_FILENAME_RE = re.compile(r"[A-Za-z0-9_-]+\.png")
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _validate_sha256(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+        raise ValueError(f"Archive entry {label!r} is missing a valid SHA-256 checksum.")
+    return value.lower()
+
+
+def _check_cancelled(cancel_event: threading.Event | None, action: str) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError(f"Project archive {action} cancelled.")
 
 
 def _compression_for(name: str) -> int:
@@ -174,7 +190,13 @@ def _write_bytes_to_zip(zf: zipfile.ZipFile, arcname: str, data: bytes, *, compr
     }
 
 
-def _stream_file_to_zip(zf: zipfile.ZipFile, src_path: str, arcname: str) -> dict[str, Any]:
+def _stream_file_to_zip(
+    zf: zipfile.ZipFile,
+    src_path: str,
+    arcname: str,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
     compress_type = _compression_for(arcname)
     zi = zipfile.ZipInfo.from_file(src_path, arcname)
     zi.compress_type = compress_type
@@ -182,6 +204,7 @@ def _stream_file_to_zip(zf: zipfile.ZipFile, src_path: str, arcname: str) -> dic
     total = 0
     with open(src_path, "rb") as src, zf.open(zi, "w") as dst:
         while True:
+            _check_cancelled(cancel_event, "export")
             chunk = src.read(_CHUNK_SIZE)
             if not chunk:
                 break
@@ -216,7 +239,14 @@ def _filter_manifest_takes(raw_bytes: bytes) -> bytes:
 def _validate_zip_member_name(name: str) -> str:
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError(f"Invalid archive entry path: {name!r}")
-    if "\\" in name or name.startswith("/") or ntpath.isabs(name) or bool(ntpath.splitdrive(name)[0]):
+    if (
+        "\\" in name
+        or "//" in name
+        or ":" in name
+        or name.startswith("/")
+        or ntpath.isabs(name)
+        or bool(ntpath.splitdrive(name)[0])
+    ):
         raise ValueError(f"Unsafe archive entry path: {name!r}")
     normalized = posixpath.normpath(name)
     if normalized in (".", "..") or normalized.startswith("../") or normalized.startswith("/"):
@@ -233,14 +263,24 @@ def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
 
 
 def _validate_archive_zip(zf: zipfile.ZipFile) -> None:
+    infos = zf.infolist()
+    if len(infos) > MAX_ARCHIVE_ENTRIES:
+        raise ValueError(f"Archive exceeds maximum entry count ({MAX_ARCHIVE_ENTRIES}).")
     seen: set[str] = set()
-    for info in zf.infolist():
+    total_declared_bytes = 0
+    for info in infos:
         if _is_zip_symlink(info):
             raise ValueError(f"Archive contains forbidden symlink entry: {info.filename!r}")
         name = _validate_zip_member_name(info.filename)
-        if name in seen:
-            raise ValueError(f"Archive contains duplicate entry: {name!r}")
-        seen.add(name)
+        norm_key = os.path.normcase(name).lower()
+        if norm_key in seen:
+            raise ValueError(f"Archive contains duplicate or case-colliding entry: {name!r}")
+        seen.add(norm_key)
+        if info.file_size < 0:
+            raise ValueError(f"Archive entry has invalid size: {name!r}")
+        total_declared_bytes += info.file_size
+        if total_declared_bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+            raise ValueError("Archive exceeds maximum uncompressed size limit.")
         if name in (ARCHIVE_MANIFEST, PROJECT_JSON):
             continue
         if name.startswith("sequence/") or name.startswith("assets/"):
@@ -248,7 +288,13 @@ def _validate_archive_zip(zf: zipfile.ZipFile) -> None:
         raise ValueError(f"Archive contains unexpected top-level entry: {name!r}")
 
 
-def _read_zip_json(zf: zipfile.ZipFile, name: str) -> dict[str, Any]:
+def _read_zip_json(
+    zf: zipfile.ZipFile,
+    name: str,
+    *,
+    expected_sha256: str | None = None,
+    remaining_bytes: int | None = None,
+) -> tuple[dict[str, Any], int]:
     try:
         info = zf.getinfo(name)
     except KeyError as exc:
@@ -257,7 +303,11 @@ def _read_zip_json(zf: zipfile.ZipFile, name: str) -> dict[str, Any]:
         raise ValueError(f"Archive entry {name} must be a file.")
     if info.file_size > _MAX_METADATA_JSON_BYTES:
         raise ValueError(f"Archive entry {name} exceeds metadata size limit.")
+    if remaining_bytes is not None and info.file_size > remaining_bytes:
+        raise ValueError("Archive exceeds maximum uncompressed size limit.")
+    expected = _validate_sha256(expected_sha256, name) if expected_sha256 is not None else None
     chunks = []
+    hasher = hashlib.sha256()
     total = 0
     with zf.open(info, "r") as handle:
         while True:
@@ -267,14 +317,19 @@ def _read_zip_json(zf: zipfile.ZipFile, name: str) -> dict[str, Any]:
             total += len(chunk)
             if total > _MAX_METADATA_JSON_BYTES:
                 raise ValueError(f"Archive entry {name} exceeds metadata size limit.")
+            if remaining_bytes is not None and total > remaining_bytes:
+                raise ValueError("Archive exceeds maximum uncompressed size limit.")
+            hasher.update(chunk)
             chunks.append(chunk)
+    if expected is not None and hasher.hexdigest() != expected:
+        raise ValueError(f"Checksum mismatch while restoring {name!r}.")
     try:
         data = json.loads(b"".join(chunks).decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"Archive entry {name} is not valid JSON.") from exc
     if not isinstance(data, dict):
         raise ValueError(f"Archive entry {name} must be a JSON object.")
-    return data
+    return data, total
 
 
 def _stream_zip_member_to_file(
@@ -282,23 +337,37 @@ def _stream_zip_member_to_file(
     info: zipfile.ZipInfo,
     target_path: str,
     *,
-    expected_sha256: str | None = None,
+    expected_sha256: str,
+    remaining_bytes: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
+    expected = _validate_sha256(expected_sha256, info.filename)
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     hasher = hashlib.sha256()
     total = 0
-    with zf.open(info, "r") as src, open(target_path, "wb") as dst:
-        while True:
-            chunk = src.read(_CHUNK_SIZE)
-            if not chunk:
-                break
-            hasher.update(chunk)
-            dst.write(chunk)
-            total += len(chunk)
-    digest = hasher.hexdigest()
-    if expected_sha256 and digest != expected_sha256:
-        raise ValueError(f"Checksum mismatch while restoring {info.filename!r}.")
-    return {"size": total, "sha256": digest}
+    try:
+        with zf.open(info, "r") as src, open(target_path, "wb") as dst:
+            while True:
+                _check_cancelled(cancel_event, "import")
+                chunk = src.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if remaining_bytes is not None and total > remaining_bytes:
+                    raise ValueError("Archive exceeds maximum uncompressed size limit.")
+                hasher.update(chunk)
+                dst.write(chunk)
+        digest = hasher.hexdigest()
+        if digest != expected:
+            raise ValueError(f"Checksum mismatch while restoring {info.filename!r}.")
+        return {"size": total, "sha256": digest}
+    except BaseException:
+        try:
+            if os.path.lexists(target_path) and not os.path.isdir(target_path):
+                os.unlink(target_path)
+        except OSError:
+            pass
+        raise
 
 
 def _file_sha256(path: str) -> str:
@@ -328,8 +397,10 @@ def export_archive_to_path(
     folder_paths_mod,
     include_archived_takes: bool = False,
     project_folder: str | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Write a self-contained `.h3c-archive.zip` to `output_path` using streaming I/O."""
+    _check_cancelled(cancel_event, "export")
     payload = copy.deepcopy(project_payload)
     meta = payload.setdefault("metadata", {})
     if project_folder and not meta.get("folder"):
@@ -364,6 +435,7 @@ def export_archive_to_path(
                 dirnames[:] = kept_dirs
 
                 for fname in sorted(filenames):
+                    _check_cancelled(cancel_event, "export")
                     full_path = os.path.join(dirpath, fname)
                     if os.path.islink(full_path) or not os.path.isfile(full_path):
                         continue
@@ -376,7 +448,7 @@ def export_archive_to_path(
                             filtered = _filter_manifest_takes(mf.read())
                         stats = _write_bytes_to_zip(zf, arcname, filtered, compress_type=zipfile.ZIP_DEFLATED)
                     else:
-                        stats = _stream_file_to_zip(zf, full_path, arcname)
+                        stats = _stream_file_to_zip(zf, full_path, arcname, cancel_event=cancel_event)
                     sequence_entries.append(
                         {
                             "archive_path": arcname,
@@ -419,7 +491,7 @@ def export_archive_to_path(
             asset_index += 1
             asset_id = f"asset_{asset_index:04d}"
             arcname = f"assets/{asset_id}/{filename}"
-            stats = _stream_file_to_zip(zf, candidate, arcname)
+            stats = _stream_file_to_zip(zf, candidate, arcname, cancel_event=cancel_event)
             asset_entries.append(
                 {
                     "id": asset_id,
@@ -479,8 +551,13 @@ def _allocate_asset_destination(
         candidate_path = os.path.join(base_dir, candidate_name)
         if not _is_within_directory(root, candidate_path, folder_paths_mod):
             raise ValueError(f"Restored still path escapes output directory: {filename!r}")
-        if os.path.isfile(candidate_path):
-            if expected_sha256 and _file_sha256(candidate_path) == expected_sha256:
+        if os.path.lexists(candidate_path):
+            if (
+                not os.path.islink(candidate_path)
+                and os.path.isfile(candidate_path)
+                and expected_sha256
+                and _file_sha256(candidate_path) == expected_sha256
+            ):
                 return dest_type, dest_sub, candidate_name, candidate_path, True
             stem, ext = os.path.splitext(filename)
             safe_stem = _SAFE_STEM_RE.sub("_", stem).strip("_") or "still"
@@ -488,7 +565,7 @@ def _allocate_asset_destination(
             for _ in range(100):
                 candidate_name = f"{safe_stem}_{uuid.uuid4().hex[:8]}{ext}"
                 candidate_path = os.path.join(base_dir, candidate_name)
-                if not os.path.exists(candidate_path):
+                if not os.path.lexists(candidate_path):
                     break
             else:
                 raise ValueError("Could not allocate unique still filename during restore.")
@@ -507,14 +584,19 @@ def _allocate_asset_destination(
         candidate_path = os.path.join(base_dir, candidate_name)
         if not _is_within_directory(root, candidate_path, folder_paths_mod):
             raise ValueError(f"Restored scene map path escapes input directory: {filename!r}")
-        if os.path.isfile(candidate_path):
-            if expected_sha256 and _file_sha256(candidate_path) == expected_sha256:
+        if os.path.lexists(candidate_path):
+            if (
+                not os.path.islink(candidate_path)
+                and os.path.isfile(candidate_path)
+                and expected_sha256
+                and _file_sha256(candidate_path) == expected_sha256
+            ):
                 return dest_type, dest_sub, candidate_name, candidate_path, True
             stem, ext = os.path.splitext(filename)
             for _ in range(100):
                 candidate_name = f"{stem}_{uuid.uuid4().hex[:8]}{ext}"
                 candidate_path = os.path.join(base_dir, candidate_name)
-                if not os.path.exists(candidate_path):
+                if not os.path.lexists(candidate_path):
                     break
             else:
                 raise ValueError("Could not allocate unique scene map filename during restore.")
@@ -523,24 +605,42 @@ def _allocate_asset_destination(
         return dest_type, dest_sub, candidate_name, candidate_path, False
 
     # General external assets (audio tracks, voice clips, reference images, masks):
-    # isolate under `<type>/h3c_imports/<new_seq>/<orig_subfolder>` so restoring alongside
-    # the original project never collides with existing files.
+    # reuse the original (type, subfolder, filename) when unoccupied or SHA-256-identical
+    # so restored rendered takes keep matching `timeline.layout_key()` hashes. Only isolate
+    # under `<type>/h3c_imports/<new_seq>/<orig_subfolder>` on collision with different bytes,
+    # symlinks, directories, or ephemeral `temp` sources.
     dest_type = "output" if ftype == "output" else "input"
     root = folder_paths_mod.get_directory_by_type(dest_type)
     if not root:
         raise ValueError(f"ComfyUI {dest_type} directory is not configured.")
+
+    if ftype in ("input", "output"):
+        orig_dir = os.path.join(root, norm_sub) if norm_sub else root
+        orig_path = os.path.join(orig_dir, filename)
+        if not _is_within_directory(root, orig_path, folder_paths_mod):
+            raise ValueError(f"Restored asset path escapes ComfyUI {dest_type} directory: {filename!r}")
+        if not os.path.lexists(orig_path):
+            return dest_type, norm_sub, filename, orig_path, False
+        if (
+            not os.path.islink(orig_path)
+            and os.path.isfile(orig_path)
+            and expected_sha256
+            and _file_sha256(orig_path) == expected_sha256
+        ):
+            return dest_type, norm_sub, filename, orig_path, True
+
     stripped = _strip_previous_import_prefix(norm_sub)
     dest_sub = f"h3c_imports/{new_seq}/{stripped}" if stripped else f"h3c_imports/{new_seq}"
     dest_sub = _normalize_subfolder(dest_sub)
     base_dir = os.path.join(root, dest_sub)
     candidate_name = filename
     candidate_path = os.path.join(base_dir, candidate_name)
-    if os.path.exists(candidate_path):
+    if os.path.lexists(candidate_path):
         stem, ext = os.path.splitext(filename)
         for _ in range(100):
             candidate_name = f"{stem}_{uuid.uuid4().hex[:8]}{ext}"
             candidate_path = os.path.join(base_dir, candidate_name)
-            if not os.path.exists(candidate_path):
+            if not os.path.lexists(candidate_path):
                 break
         else:
             raise ValueError(f"Could not allocate unique filename for {filename!r}.")
@@ -578,6 +678,93 @@ def _track_new_parent_dirs(target_path: str, stop_root: str, created_dirs: list[
     created_dirs.extend(missing)
 
 
+def _default_layout_keys_fn() -> Callable[[dict[str, Any], int, int], tuple[str, ...]] | None:
+    try:
+        from . import timeline as timeline_mod
+    except Exception:
+        return None
+
+    def _keys(tl_dict: dict[str, Any], index: int, context: int) -> tuple[str, ...]:
+        parsed = timeline_mod.parse(tl_dict)
+        if index < 0 or index >= len(parsed.boxes):
+            return ()
+        return tuple(timeline_mod.layout_keys(parsed, index, context))
+
+    return _keys
+
+
+def _remap_manifest_layouts(
+    seq_manifest: dict[str, Any],
+    old_tl: dict[str, Any],
+    new_tl: dict[str, Any],
+    *,
+    compute_layout_keys: Callable[[dict[str, Any], int, int], tuple[str, ...]] | None = None,
+) -> bool:
+    """Update rendered entry layout hashes in `manifest.json` when remapped asset paths change `layout_key()`."""
+    fn = compute_layout_keys if compute_layout_keys is not None else _default_layout_keys_fn()
+    if fn is None:
+        return False
+    old_boxes = old_tl.get("boxes") if isinstance(old_tl.get("boxes"), list) else []
+    new_boxes = new_tl.get("boxes") if isinstance(new_tl.get("boxes"), list) else []
+    box_count = min(len(old_boxes), len(new_boxes))
+    if box_count <= 0:
+        return False
+
+    contexts: set[int] = {0, 39}
+    entries: list[dict[str, Any]] = []
+    for list_key in ("segments", "takes"):
+        raw = seq_manifest.get(list_key)
+        if isinstance(raw, list):
+            for entry in raw:
+                if isinstance(entry, dict):
+                    entries.append(entry)
+                    for container in (entry, entry.get("timeline")):
+                        if isinstance(container, dict):
+                            settings = container.get("settings")
+                            if isinstance(settings, dict) and isinstance(settings.get("context_frames"), int):
+                                contexts.add(settings["context_frames"])
+                            ctx = container.get("context")
+                            if isinstance(ctx, int):
+                                contexts.add(ctx)
+    if not entries:
+        return False
+
+    layout_remap: dict[str, str] = {}
+    for idx in range(box_count):
+        for ctx in sorted(contexts):
+            try:
+                old_keys = fn(old_tl, idx, ctx)
+                new_keys = fn(new_tl, idx, ctx)
+            except Exception:
+                continue
+            if not old_keys or not new_keys:
+                continue
+            new_canonical = new_keys[0]
+            for ok in old_keys:
+                if isinstance(ok, str) and ok and ok != new_canonical:
+                    layout_remap[ok] = new_canonical
+
+    if not layout_remap:
+        return False
+
+    changed = False
+    for entry in entries:
+        tl_rec = entry.get("timeline")
+        if not isinstance(tl_rec, dict):
+            continue
+        cur_layout = tl_rec.get("layout")
+        if isinstance(cur_layout, str) and cur_layout in layout_remap:
+            tl_rec["layout"] = layout_remap[cur_layout]
+            changed = True
+        memories = tl_rec.get("memories")
+        if isinstance(memories, list):
+            for mem in memories:
+                if isinstance(mem, dict) and isinstance(mem.get("layout"), str) and mem["layout"] in layout_remap:
+                    mem["layout"] = layout_remap[mem["layout"]]
+                    changed = True
+    return changed
+
+
 def import_archive_from_path(
     archive_path: str,
     *,
@@ -591,8 +778,11 @@ def import_archive_from_path(
     normalize_folder: Callable[[str], str] | None = None,
     normalize_title: Callable[[Any, str], str] | None = None,
     normalize_timeline: Callable[[Any], dict[str, Any]] | None = None,
+    compute_layout_keys: Callable[[dict[str, Any], int, int], tuple[str, ...]] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Validate and restore a `.h3c-archive.zip` into a new independent project with full rollback on error."""
+    _check_cancelled(cancel_event, "import")
     if not archive_path or not os.path.isfile(archive_path):
         raise ValueError("Archive file does not exist.")
     if folder is not None and not isinstance(folder, str):
@@ -604,6 +794,7 @@ def import_archive_from_path(
         raise ValueError(f"Invalid project archive zip: {exc}") from exc
 
     created_seq_dir: str | None = None
+    reserved_seq_dir = False
     created_asset_files: list[str] = []
     created_asset_dirs: list[str] = []
     created_project_id: str | None = None
@@ -611,13 +802,30 @@ def import_archive_from_path(
     try:
         with zf:
             _validate_archive_zip(zf)
-            manifest = _read_zip_json(zf, ARCHIVE_MANIFEST)
+            streamed_bytes = 0
+            manifest, manifest_bytes = _read_zip_json(
+                zf,
+                ARCHIVE_MANIFEST,
+                remaining_bytes=MAX_ARCHIVE_UNCOMPRESSED_BYTES - streamed_bytes,
+            )
+            streamed_bytes += manifest_bytes
             if manifest.get("format") != ARCHIVE_FORMAT:
                 raise ValueError(f"Unsupported archive format: {manifest.get('format')!r}")
             if manifest.get("version") != ARCHIVE_VERSION:
                 raise ValueError(f"Unsupported archive version: {manifest.get('version')!r}")
 
-            payload = _read_zip_json(zf, PROJECT_JSON)
+            project_meta = manifest.get("project_json")
+            if not isinstance(project_meta, dict):
+                raise ValueError("Archive manifest is missing 'project_json' checksum metadata.")
+            project_expected_sha = _validate_sha256(project_meta.get("sha256"), PROJECT_JSON)
+
+            payload, project_bytes = _read_zip_json(
+                zf,
+                PROJECT_JSON,
+                expected_sha256=project_expected_sha,
+                remaining_bytes=MAX_ARCHIVE_UNCOMPRESSED_BYTES - streamed_bytes,
+            )
+            streamed_bytes += project_bytes
             if "timeline" not in payload and payload.get("format") != "h3c-project-json":
                 raise ValueError("Archive project.json is missing 'timeline'.")
 
@@ -650,19 +858,70 @@ def import_archive_from_path(
             if not isinstance(story_settings, dict):
                 raise ValueError("Imported story_settings must be a JSON object.")
 
-            new_seq = allocate_sequence(old_seq)
-            new_id = uuid.uuid4().hex[:16]
-
-            # Build lookup of manifest checksums for sequence files.
+            # Validate manifest sequence_files and assets declarations strictly before allocating/writing anything.
             seq_checksums: dict[str, str] = {}
             raw_seq_entries = manifest.get("sequence_files")
-            if raw_seq_entries is not None:
-                if not isinstance(raw_seq_entries, list):
-                    raise ValueError("Archive manifest 'sequence_files' must be a list.")
-                for entry in raw_seq_entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("archive_path"), str):
-                        if isinstance(entry.get("sha256"), str):
-                            seq_checksums[entry["archive_path"]] = entry["sha256"]
+            if raw_seq_entries is None:
+                raw_seq_entries = []
+            if not isinstance(raw_seq_entries, list):
+                raise ValueError("Archive manifest 'sequence_files' must be a list.")
+            for entry in raw_seq_entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("Invalid sequence_files entry in archive manifest.")
+                arcname = entry.get("archive_path")
+                if not isinstance(arcname, str) or not arcname.startswith("sequence/"):
+                    raise ValueError(f"Invalid sequence archive_path: {arcname!r}")
+                _validate_zip_member_name(arcname)
+                if arcname in seq_checksums:
+                    raise ValueError(f"Duplicate sequence_files manifest entry: {arcname!r}")
+                seq_checksums[arcname] = _validate_sha256(entry.get("sha256"), arcname)
+
+            seq_members = [
+                info for info in zf.infolist() if info.filename.startswith("sequence/") and not info.is_dir()
+            ]
+            seq_member_names = {info.filename for info in seq_members}
+            for info in seq_members:
+                if info.filename not in seq_checksums:
+                    raise ValueError(f"Archive contains undeclared sequence entry: {info.filename!r}")
+            for declared_seq in seq_checksums:
+                if declared_seq not in seq_member_names:
+                    raise ValueError(f"Archive is missing declared sequence entry: {declared_seq!r}")
+
+            raw_assets = manifest.get("assets")
+            if raw_assets is None:
+                raw_assets = []
+            if not isinstance(raw_assets, list):
+                raise ValueError("Archive manifest 'assets' must be a list.")
+            declared_asset_entries: list[tuple[dict[str, Any], zipfile.ZipInfo, str]] = []
+            declared_asset_paths: set[str] = set()
+            for entry in raw_assets:
+                if not isinstance(entry, dict):
+                    raise ValueError("Invalid asset entry in archive manifest.")
+                arcname = entry.get("archive_path")
+                ftype = entry.get("type")
+                if not isinstance(arcname, str) or not arcname.startswith("assets/"):
+                    raise ValueError(f"Invalid asset archive_path: {arcname!r}")
+                _validate_zip_member_name(arcname)
+                if arcname in declared_asset_paths:
+                    raise ValueError(f"Duplicate asset manifest entry: {arcname!r}")
+                if ftype not in ("input", "output", "temp"):
+                    raise ValueError(f"Invalid asset folder type: {ftype!r}")
+                expected_sha = _validate_sha256(entry.get("sha256"), arcname)
+                try:
+                    info = zf.getinfo(arcname)
+                except KeyError as exc:
+                    raise ValueError(f"Archive is missing declared asset {arcname!r}.") from exc
+                if info.is_dir():
+                    raise ValueError(f"Declared asset {arcname!r} is a directory.")
+                declared_asset_paths.add(arcname)
+                declared_asset_entries.append((entry, info, expected_sha))
+
+            for info in zf.infolist():
+                if info.filename.startswith("assets/") and not info.is_dir() and info.filename not in declared_asset_paths:
+                    raise ValueError(f"Archive contains undeclared asset entry: {info.filename!r}")
+
+            new_seq = allocate_sequence(old_seq)
+            new_id = uuid.uuid4().hex[:16]
 
             # 1. Unpack sequence files into sequences_root/<new_seq>.
             real_seq_root = os.path.realpath(sequences_root)
@@ -670,15 +929,19 @@ def import_archive_from_path(
             if not _is_within_directory(real_seq_root, dst_seq_dir, folder_paths_mod):
                 raise ValueError(f"Restored sequence path escapes sequences root: {new_seq!r}")
 
-            seq_members = [
-                info for info in zf.infolist() if info.filename.startswith("sequence/") and not info.is_dir()
-            ]
-            restored_seq_count = 0
-            if seq_members:
-                os.makedirs(dst_seq_dir, exist_ok=False)
+            if os.path.isdir(dst_seq_dir):
+                reserved_seq_dir = True
                 created_seq_dir = dst_seq_dir
+
+            restored_seq_count = 0
+            real_dst_seq: str | None = None
+            if seq_members:
+                if not reserved_seq_dir:
+                    os.makedirs(dst_seq_dir, exist_ok=False)
+                    created_seq_dir = dst_seq_dir
                 real_dst_seq = os.path.realpath(dst_seq_dir)
                 for info in seq_members:
+                    _check_cancelled(cancel_event, "import")
                     rel = info.filename[len("sequence/"):]
                     if not rel:
                         continue
@@ -687,70 +950,52 @@ def import_archive_from_path(
                         raise ValueError(f"Sequence entry escapes sequences root: {info.filename!r}")
                     if not _is_within_directory(real_dst_seq, target_path, folder_paths_mod):
                         raise ValueError(f"Sequence entry escapes sequence directory: {info.filename!r}")
-                    _stream_zip_member_to_file(
+                    stats = _stream_zip_member_to_file(
                         zf,
                         info,
                         target_path,
-                        expected_sha256=seq_checksums.get(info.filename),
+                        expected_sha256=seq_checksums[info.filename],
+                        remaining_bytes=MAX_ARCHIVE_UNCOMPRESSED_BYTES - streamed_bytes,
+                        cancel_event=cancel_event,
                     )
+                    streamed_bytes += stats["size"]
                     restored_seq_count += 1
 
-                # Update manifest.json["name"] to new_seq.
-                manifest_json_path = os.path.join(real_dst_seq, "manifest.json")
-                if os.path.isfile(manifest_json_path):
-                    with open(manifest_json_path, "r", encoding="utf-8") as mf:
-                        seq_manifest = json.load(mf)
-                    if isinstance(seq_manifest, dict):
-                        seq_manifest["name"] = new_seq
-                        with open(manifest_json_path, "w", encoding="utf-8") as mf:
-                            json.dump(seq_manifest, mf, ensure_ascii=False, indent=2)
-
             # 2. Unpack external assets and build descriptor rewrite map.
-            raw_assets = manifest.get("assets") or []
-            if not isinstance(raw_assets, list):
-                raise ValueError("Archive manifest 'assets' must be a list.")
-
             asset_remap: dict[tuple[str, str, str], dict[str, str]] = {}
+            any_asset_remapped = False
             restored_asset_count = 0
-            for entry in raw_assets:
-                if not isinstance(entry, dict):
-                    raise ValueError("Invalid asset entry in archive manifest.")
-                arcname = entry.get("archive_path")
-                ftype = entry.get("type")
+            for entry, info, expected_sha in declared_asset_entries:
+                _check_cancelled(cancel_event, "import")
+                ftype = entry["type"]
                 orig_sub = entry.get("subfolder", "")
                 filename = entry.get("filename")
-                expected_sha = entry.get("sha256")
-                if not isinstance(arcname, str) or not arcname.startswith("assets/"):
-                    raise ValueError(f"Invalid asset archive_path: {arcname!r}")
-                if ftype not in ("input", "output", "temp"):
-                    raise ValueError(f"Invalid asset folder type: {ftype!r}")
-                try:
-                    info = zf.getinfo(arcname)
-                except KeyError as exc:
-                    raise ValueError(f"Archive is missing declared asset {arcname!r}.") from exc
-                if info.is_dir():
-                    raise ValueError(f"Declared asset {arcname!r} is a directory.")
 
                 dest_type, dest_sub, dest_name, target_path, reuse_existing = _allocate_asset_destination(
                     ftype=ftype,
                     orig_subfolder=orig_sub,
                     filename=filename,
                     new_seq=new_seq,
-                    expected_sha256=expected_sha if isinstance(expected_sha, str) else None,
+                    expected_sha256=expected_sha,
                     folder_paths_mod=folder_paths_mod,
                 )
                 if not reuse_existing:
                     root = folder_paths_mod.get_directory_by_type(dest_type)
                     _track_new_parent_dirs(target_path, root, created_asset_dirs)
-                    _stream_zip_member_to_file(
+                    created_asset_files.append(target_path)
+                    stats = _stream_zip_member_to_file(
                         zf,
                         info,
                         target_path,
-                        expected_sha256=expected_sha if isinstance(expected_sha, str) else None,
+                        expected_sha256=expected_sha,
+                        remaining_bytes=MAX_ARCHIVE_UNCOMPRESSED_BYTES - streamed_bytes,
+                        cancel_event=cancel_event,
                     )
-                    created_asset_files.append(target_path)
+                    streamed_bytes += stats["size"]
 
                 orig_key = (ftype, _normalize_subfolder(orig_sub), filename)
+                if (dest_type, dest_sub, dest_name) != orig_key:
+                    any_asset_remapped = True
                 asset_remap[orig_key] = {
                     "type": dest_type,
                     "subfolder": dest_sub,
@@ -759,11 +1004,30 @@ def import_archive_from_path(
                 restored_asset_count += 1
 
             # 3. Rewrite all restored asset paths in timeline & bible.
+            old_tl_snapshot = copy.deepcopy(tl) if (real_dst_seq and (any_asset_remapped or old_seq != new_seq)) else None
             _rewrite_descriptors(tl, asset_remap, old_seq, new_seq)
             if isinstance(tl.get("story"), dict):
                 tl["story"]["title"] = title
             elif "story" in tl and title:
                 tl["story"] = {"title": title}
+
+            # Update manifest.json["name"] and remap rendered take layout hashes if any paths changed.
+            if real_dst_seq:
+                manifest_json_path = os.path.join(real_dst_seq, "manifest.json")
+                if os.path.isfile(manifest_json_path):
+                    with open(manifest_json_path, "r", encoding="utf-8") as mf:
+                        seq_manifest = json.load(mf)
+                    if isinstance(seq_manifest, dict):
+                        seq_manifest["name"] = new_seq
+                        if old_tl_snapshot is not None:
+                            _remap_manifest_layouts(
+                                seq_manifest,
+                                old_tl_snapshot,
+                                tl,
+                                compute_layout_keys=compute_layout_keys,
+                            )
+                        with open(manifest_json_path, "w", encoding="utf-8") as mf:
+                            json.dump(seq_manifest, mf, ensure_ascii=False, indent=2)
 
             # 4. Persist project in SQLite.
             created_project_id = new_id
@@ -775,6 +1039,14 @@ def import_archive_from_path(
                 story_settings=story_settings,
                 folder=resolved_folder,
             )
+
+            # If a sequence directory was reserved solely for concurrency safety but the
+            # archive had no sequence files, remove the empty directory now that SQLite owns `new_seq`.
+            if reserved_seq_dir and not seq_members and created_seq_dir and os.path.isdir(created_seq_dir):
+                try:
+                    os.rmdir(created_seq_dir)
+                except OSError:
+                    pass
 
             return {
                 "project": project,

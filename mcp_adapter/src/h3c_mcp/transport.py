@@ -258,6 +258,8 @@ class StudioClient:
 
     def import_project_archive(self, path, *, folder=None):
         path = self.local_path(path)
+        if not path.is_file():
+            raise StudioError(f'Project archive file does not exist: {path}', code='invalid_arguments')
         data = {'folder': folder} if folder else None
         with path.open('rb') as stream:
             raw = self._request('/h3c/projects/import-archive', method='POST', data=data,

@@ -15,8 +15,9 @@ test('ProjectStoreClient.archiveExportUrl encodes project id and include_archive
   );
 });
 
-test('ProjectStoreClient.exportArchive streams zip blob and extracts Content-Disposition filename', async () => {
+test('ProjectStoreClient.exportArchive runs preflight check and returns streaming download URL without buffering a Blob', async () => {
   const seen = [];
+  let blobCalled = false;
   const client = new ProjectStoreClient({
     baseUrl: '/h3c/projects',
     fetchImpl: async (url, init) => {
@@ -24,17 +25,21 @@ test('ProjectStoreClient.exportArchive streams zip blob and extracts Content-Dis
       return {
         ok: true,
         status: 200,
-        headers: new Map([['content-disposition', 'attachment; filename="harbor.h3c-archive.zip"']]),
-        blob: async () => new Blob(['PK\x03\x04'], {type: 'application/zip'}),
+        text: async () => JSON.stringify({ok: true, project_id: 'p1', filename: 'harbor.h3c-archive.zip'}),
+        blob: async () => {
+          blobCalled = true;
+          return new Blob(['PK\x03\x04'], {type: 'application/zip'});
+        },
       };
     },
   });
   client.projectId = 'p1';
   const res = await client.exportArchive(undefined, {includeArchivedTakes: true});
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, '/h3c/projects/p1/export-archive?include_archived_takes=1');
+  assert.equal(seen[0].url, '/h3c/projects/p1/export-archive?include_archived_takes=1&preflight=1');
+  assert.equal(res.url, '/h3c/projects/p1/export-archive?include_archived_takes=1');
   assert.equal(res.filename, 'harbor.h3c-archive.zip');
-  assert.equal(res.blob.size, 4);
+  assert.equal(blobCalled, false);
 });
 
 test('ProjectStoreClient.exportArchive surfaces HTTP 400 error details', async () => {

@@ -751,26 +751,26 @@ export class ProjectStoreClient {
   async exportArchive(id = this.projectId, {includeArchivedTakes = false} = {}) {
     const pid = this._requireProjectId(id);
     const url = this.archiveExportUrl(pid, {includeArchivedTakes});
+    const preflightUrl = `${url}&preflight=1`;
     let response;
     try {
-      response = await this._fetch(url, {method: 'GET'});
+      response = await this._fetch(preflightUrl, {method: 'GET'});
     } catch (cause) {
       const err = new Error(cause?.message || 'Network error');
       err.isNetworkError = true;
       throw err;
     }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
     if (!response.ok) {
-      const {data} = await readJsonResponseSafe(response, {parseJSON});
       const err = new Error(data?.error || `HTTP ${response.status}`);
       err.status = response.status;
       if (data?.error_code) err.error_code = data.error_code;
       throw err;
     }
-    const disp = response.headers?.get?.('content-disposition') || '';
-    const match = /filename="([^"]+)"/i.exec(disp);
-    const filename = match?.[1] || `${pid}.h3c-archive.zip`;
-    const blob = await response.blob();
-    return {blob, filename, url};
+    const filename = (typeof data?.filename === 'string' && data.filename.trim())
+      ? data.filename.trim()
+      : `${pid}.h3c-archive.zip`;
+    return {url, filename};
   }
 
   async importArchive(file, {folder = null} = {}) {
