@@ -1014,6 +1014,36 @@ def _coalesce_coverage_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]
     return merged
 
 
+def _cover_for_box(
+    parsed: Any,
+    box_id: str,
+    ba: dict[str, Any],
+    raw_first: int,
+    cnt: int,
+) -> dict[str, Any]:
+    idx = ba.get("index")
+    if idx is not None:
+        boxes = getattr(parsed, "boxes", None) or ()
+        base_frames = (
+            int(getattr(boxes[idx], "frames", 0) or 0)
+            if idx < len(boxes)
+            else int(ba.get("source_frames") or 0)
+        )
+        ti, trimmed_src, vis, spd, rev, _ = _trim_bounds(parsed, idx, base_frames)
+        if abs(spd - 1.0) > 1e-6 or rev:
+            return {
+                "box": box_id,
+                "first": raw_first,
+                "frames": cnt,
+                "speed": spd,
+                "reverse": rev,
+                "source_start": ti,
+                "source_end": ti + trimmed_src,
+                "visible_frames": vis,
+            }
+    return {"box": box_id, "first": ba["audio_trim_in"] + raw_first, "frames": cnt}
+
+
 def _build_multitrack_coverage_parts(
     parsed: Any,
     box_assets: dict[str, dict[str, Any]],
@@ -1089,10 +1119,10 @@ def _build_multitrack_coverage_parts(
             if ba is None:
                 parts.append({"frames": cnt, "coverage": [], "inserted": False})
                 continue
-            first = ba["audio_trim_in"] + (seg_start - owner_p["start"])
+            cov = _cover_for_box(parsed, owner_id, ba, seg_start - owner_p["start"], cnt)
             parts.append({
                 "frames": cnt,
-                "coverage": [{"box": owner_id, "first": first, "frames": cnt}],
+                "coverage": [cov],
                 "inserted": False,
             })
     return parts
@@ -1664,18 +1694,10 @@ def _collect_interchange_model(
                     if after_idx > 0 and br_info["left"] > 0:
                         prev_id = boxes[after_idx - 1].id
                         prev_ba = box_assets[prev_id]
-                        cov.append({
-                            "box": prev_id,
-                            "first": prev_ba["audio_trim_in"] + prev_ba["visible_frames"] - br_info["left"],
-                            "frames": br_info["left"],
-                        })
+                        cov.append(_cover_for_box(parsed, prev_id, prev_ba, prev_ba["visible_frames"] - br_info["left"], br_info["left"]))
                     if br_info["right"] > 0:
                         after_ba = box_assets[after_id]
-                        cov.append({
-                            "box": after_id,
-                            "first": after_ba["audio_trim_in"],
-                            "frames": br_info["right"],
-                        })
+                        cov.append(_cover_for_box(parsed, after_id, after_ba, 0, br_info["right"]))
                     coverage_parts.append({"frames": dur, "coverage": cov, "inserted": False})
                 else:
                     coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
@@ -1685,10 +1707,10 @@ def _collect_interchange_model(
                 if ba.get("disabled"):
                     coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
                 else:
-                    first = ba["audio_trim_in"] + edit_left_trim.get(bid, 0)
+                    cov = _cover_for_box(parsed, bid, ba, edit_left_trim.get(bid, 0), dur)
                     coverage_parts.append({
                         "frames": dur,
-                        "coverage": [{"box": bid, "first": first, "frames": dur}],
+                        "coverage": [cov],
                         "inserted": False,
                     })
             else:

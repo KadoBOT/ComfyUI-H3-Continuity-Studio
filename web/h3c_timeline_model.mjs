@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=272a071b6b44';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54af1ded95e3';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=272a071b6b44';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=8b7c2fca1593';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=8b7c2fca1593';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -2417,6 +2417,7 @@ export function totalFrames(state, trackIndex = null) {
 export function buildAudioIndex(state, trackIndex = null) {
   const ti = trackIndex ?? tracks.buildIndex(state);
   const spans = audioBoxSpans(state, ti);
+  const baseSpans = baseAudioBoxSpans(state, ti);
   let hasBoxWindows = false;
   for (const clip of state.audio_clips ?? []) {
     if (Object.hasOwn(clip, 'box_windows')) { hasBoxWindows = true; break; }
@@ -2428,6 +2429,7 @@ export function buildAudioIndex(state, trackIndex = null) {
   return {
     trackIndex: ti,
     spans,
+    baseSpans,
     hasBoxWindows,
     clipWindows: new Map(),
     cueFrames: null,
@@ -2676,7 +2678,7 @@ function activeAudioClipsPair(state, index, context = 0, renderIndex = null) {
   const start = frames / FPS, end = start + rendered / FPS;
   const ctx = Number(context) || 0;
   const afterContext = start - ctx / FPS;
-  let spans = renderIndex?.spans ?? null;
+  let spans = renderIndex?.baseSpans ?? null;
   const activeZero = [];
   const activeContext = [];
   for (let i = 0; i < audioClips.length; i++) {
@@ -2693,7 +2695,7 @@ function activeAudioClipsPair(state, index, context = 0, renderIndex = null) {
     if (renderIndex) {
       maxEnd = windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end);
     } else {
-      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      const windows = resolveWindows(clip, spans ??= baseAudioBoxSpans(state));
       maxEnd = -Infinity;
       for (let j = 0; j < windows.length; j++) {
         const w = windows[j];
@@ -2719,7 +2721,7 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   const start = frames / FPS, end = start + rendered / FPS;
   const fresh = isFresh(state, index, ti);
   const lockedAfter = start - (!fresh ? context / FPS : 0);
-  let spans = renderIndex?.spans ?? null;
+  let spans = renderIndex?.baseSpans ?? null;
   const result = [];
   for (let i = 0; i < audioClips.length; i++) {
     const clip = audioClips[i];
@@ -2733,11 +2735,28 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
     if (renderIndex) {
       if (windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end) > after) result.push(clip);
     } else {
-      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      const windows = resolveWindows(clip, spans ??= baseAudioBoxSpans(state));
       if (windows.some(w => w.start < end && w.start + w.duration > after)) result.push(clip);
     }
   }
   return result;
+}
+
+// Un-retimed base-take spans `{id, start, duration[, inserted]}` in seconds for base generation callers,
+// matching `timeline.base_audio_box_spans`.
+export function baseAudioBoxSpans(state, index = null) {
+  if (index?.baseSpans) return index.baseSpans;
+  const list = index?.placements ?? index?.trackIndex?.placements ?? tracks.placements(state);
+  const isTracks = tracks.enabled(state);
+  const bridges = (state.bridges ?? []).length ? keptBridges(state).filter((bridge) => !isReplacement(bridge)) : [];
+  const at = new Map(bridges.length ? list.map((p) => [p.id, p.start]) : []);
+  return list.map((p, i) => {
+    const box = state.boxes[i];
+    const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const duration = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+    const inserted = bridges.reduce((frames, bridge) => at.get(bridge.before) <= p.start ? frames + bridge.frames : frames, 0);
+    return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS, ...(inserted ? { inserted: inserted / FPS } : {}) };
+  });
 }
 
 // Where each box hears the audio lanes, as timeline.audio_box_spans: {id, start, duration} in seconds, and after an
@@ -3175,9 +3194,9 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   if (!Object.hasOwn(clip, 'box_windows') && clip.through_bridges !== true) {
     windows = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
   } else if (renderIndex) {
-    windows = getClipWindows(clip, renderIndex, renderIndex.spans).windows;
+    windows = getClipWindows(clip, renderIndex, renderIndex.baseSpans).windows;
   } else {
-    windows = resolveWindows(clip, spans ?? audioBoxSpans(state));
+    windows = resolveWindows(clip, spans ?? baseAudioBoxSpans(state));
   }
   return windows.flatMap(window => {
   const start = Math.max(cue.start, window.source_start), end = Math.min(cue.end, window.source_start + window.duration);
@@ -3207,7 +3226,7 @@ export function speaks(state, index, renderIndex = null) {
     else {
       const cue = cues[i];
       const clip = (state.audio_clips ?? []).find((item) => item.slot === cue.recording?.slot);
-      if (clip && Object.hasOwn(clip, 'box_windows') && !lazySpans) lazySpans = audioBoxSpans(state);
+      if (clip && Object.hasOwn(clip, 'box_windows') && !lazySpans) lazySpans = baseAudioBoxSpans(state);
       ranges = cueFrames(state, cue, null, lazySpans);
     }
     if (ranges.some(([first, last, portrayal]) => portrayal !== 'voiceover' && first < end && last > start)) return true;
@@ -3227,7 +3246,7 @@ export function swapWarnings(state, index, renderIndex = null) {
   if (renderIndex) lines = getCueFrames(state, renderIndex).flat();
   else {
     const needsSpans = (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows'));
-    const spans = needsSpans ? audioBoxSpans(state) : null;
+    const spans = needsSpans ? baseAudioBoxSpans(state) : null;
     lines = cues.flatMap((cue) => cueFrames(state, cue, null, spans));
   }
   return sw.cuts.filter((cut) => lines.some(([first, last]) => first < start + cut.at && last > start + cut.at))

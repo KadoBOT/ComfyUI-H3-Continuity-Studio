@@ -132,7 +132,11 @@ def on_output(clip, windows, parts, *, movie_offset=0):
                 began = None
             output += frames
         return result
-    is_locked = ('box_windows' in clip) or ('windows' in clip and clip.get('through_bridges') is not True)
+    is_locked = (
+        'box_windows' in clip
+        or clip.get('box_locked') is True
+        or ('windows' in clip and clip.get('through_bridges') is not True)
+    )
     result, output, empty = [], 0, []
     for part in parts:
         cursor = 0

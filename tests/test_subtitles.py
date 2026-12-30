@@ -1624,6 +1624,99 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in cutaway_cues], ["d_survives"])
         self.assertEqual((cutaway_cues[0]["start_ms"], cutaway_cues[0]["end_ms"]), (2500, 3500))
 
+        # 5. audio_windows.on_output honors box_locked=True even when box_windows is stripped and through_bridges=True
+        marked_clip = {
+            "slot": "audio1",
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "through_bridges": True,
+            "box_locked": True,
+            "windows": [{"box": "b_rev", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+        }
+        rev_parts = [
+            {
+                "frames": 96,
+                "coverage": [{
+                    "box": "b_rev",
+                    "first": 0,
+                    "frames": 96,
+                    "speed": 1.0,
+                    "reverse": True,
+                    "source_start": 0,
+                    "source_end": 96,
+                    "visible_frames": 96,
+                }],
+            }
+        ]
+        marked_out = audio_windows.on_output(marked_clip, marked_clip["windows"], rev_parts)
+        self.assertEqual(len(marked_out), 1)
+        self.assertTrue(marked_out[0].get("reverse"))
+
+        # 6. _projected_dialogue reverses segments order and frame intervals on reversed windows
+        tl_rev_segs = SimpleNamespace(
+            boxes=[SimpleNamespace(id="b_rev", frames=96, cut=True)],
+            tracks=None,
+            placements={},
+            bridges=[],
+            all_bridges=[],
+            overlap_switches=[],
+            trim_in=[0],
+            trim_out=[None],
+            freeze=[None],
+            speed=[1.0],
+            reverse=[True],
+            disabled=[False],
+            disabled_refs=[],
+            pictures=[],
+            voice_clips=[],
+            manual_dialogue=[],
+            loop_to_start=False,
+            reference_replacements={},
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": {"file": rec_file},
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {"b_rev": {"offset": 0.0, "source_start": 0.0, "duration": 4.0}},
+                    },
+                }
+            ],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_mixed",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 0.5,
+                        "end": 2.5,
+                        "text": "Mixed portrayal line",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                        "spans": [{"start": 1.5, "end": 2.5, "portrayal": "voiceover"}],
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+        spans = subtitles._output_spans(tl_rev_segs)
+        placements = subtitles._box_placements(tl_rev_segs)
+        parts = subtitles._output_parts(tl_rev_segs, placements, spans)
+        audio_boxes = subtitles._audio_box_spans_from_spans(placements, spans)
+        proj = subtitles._projected_dialogue(tl_rev_segs, spans=spans, parts=parts, audio_boxes=audio_boxes)
+        self.assertEqual(len(proj), 1)
+        # Source [0.5, 1.5) on_screen and [1.5, 2.5) voiceover invert inside [0, 4) to:
+        #   voiceover [1.5, 2.5) -> frames (36, 60), then on_screen [2.5, 3.5) -> frames (60, 84).
+        self.assertEqual(proj[0]["segments"], [(36, 60, "voiceover"), (60, 84, "on_screen")])
+
 
 class SubtitleImportAndRoundTripTest(unittest.TestCase):
     def test_parse_srt_bom_crlf_multiline_speakers_and_tags(self):

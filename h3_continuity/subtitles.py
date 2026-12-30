@@ -835,10 +835,19 @@ def _projected_dialogue(
                     src_s, src_e = where["source"]
                     rev_start = win["start"] + (win_high - src_e)
                     rev_end = win["start"] + (win_high - src_s)
+                    rev_segments = []
+                    for seg_first, seg_last, portrayal in dialogue._segments(cue):
+                        seg_first, seg_last = max(seg_first, src_s), min(seg_last, src_e)
+                        if seg_last - seg_first > dialogue.EPSILON:
+                            r_s = win["start"] + (win_high - seg_last)
+                            r_e = win["start"] + (win_high - seg_first)
+                            rev_segments.append((dialogue.frame_floor(r_s), dialogue.frame_ceil(r_e), portrayal))
+                    rev_segments.reverse()
                     where = {
                         **where,
                         "sequence": (rev_start, rev_end),
                         "frames": (dialogue.frame_floor(rev_start), dialogue.frame_ceil(rev_end)),
+                        "segments": rev_segments,
                     }
                 places.append(where)
             for where in places or [None]:

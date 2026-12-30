@@ -157,7 +157,9 @@ export function outputWindows(clip, windows, parts) {
     }
     list.push(window);
   }
-  const isLocked = Object.hasOwn(clip, 'box_windows') || (Object.hasOwn(clip, 'windows') && clip.through_bridges !== true);
+  const isLocked = Object.hasOwn(clip, 'box_windows')
+    || clip.box_locked === true
+    || (Object.hasOwn(clip, 'windows') && clip.through_bridges !== true);
   const result = [], empty = []; let output = 0;
   for (const part of parts) {
     let cursor = 0;
@@ -339,7 +341,7 @@ export function lockEligibility(state, clip) {
   if(!state.boxes.length)return {ok:false,conflicts:['Add clips before locking their audio ranges.']};
   const parts=timelineAudioParts(state);let start=0,inserted=0;
   const boxes=state.boxes.map((box,index)=>{
-    if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace')?.frames??0;
+    if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)?.frames??0;
     const vis=visibleBoxFrames(box);const span={id:box.id,start,duration:vis/24,...(inserted?{inserted:inserted/24}:{})};start+=span.duration;return span;
   });
   const candidate={...clip,box_windows:captureWindows(clip,boxes,sourceOrigin(state,clip))};

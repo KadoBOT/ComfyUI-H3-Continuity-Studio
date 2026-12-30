@@ -2412,6 +2412,12 @@ def _ordered_parts_for_range(manifest, spliced, replaced, in_frame, out_frame, *
 
 def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
     """(base_in, visible_frames) for `entry` in its clip's local frame coordinates."""
+    if timeline is not None and box_indices is not None and box_id in box_indices:
+        from . import timeline as rules
+        b_idx = box_indices[box_id]
+        if rules.clip_speed(timeline, b_idx) != 1.0 or rules.clip_reverse(timeline, b_idx):
+            vis = store.played_frames(entry) if "stack" in entry else rules.visible_frames(timeline, b_idx)
+            return 0, vis
     if "stack" in entry:
         return int(entry.get("trim_in") or 0), store.played_frames(entry)
     total_played = store.played_frames(entry)
@@ -2427,6 +2433,36 @@ def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
         )
         return trim_in, max(0, trim_end - trim_in)
     return 0, total_played
+
+
+def _cover_for_box(box_id, raw_first, count, timeline=None, box_indices=None):
+    if timeline is not None and box_indices is not None and box_id in box_indices:
+        from . import timeline as rules
+        b_idx = box_indices[box_id]
+        spd = rules.clip_speed(timeline, b_idx)
+        rev = rules.clip_reverse(timeline, b_idx)
+        if spd != 1.0 or rev:
+            ti_list = getattr(timeline, "trim_in", None) or ()
+            to_list = getattr(timeline, "trim_out", None) or ()
+            t_in = int(ti_list[b_idx] or 0) if b_idx < len(ti_list) else 0
+            played = rules._rendered_frames(timeline, b_idx)
+            t_out = (
+                min(played, int(to_list[b_idx]))
+                if (b_idx < len(to_list) and to_list[b_idx] is not None)
+                else played
+            )
+            vis = rules.visible_frames(timeline, b_idx)
+            return dict(
+                box=box_id,
+                first=raw_first,
+                frames=count,
+                speed=spd,
+                reverse=rev,
+                source_start=t_in,
+                source_end=t_out,
+                visible_frames=vis,
+            )
+    return dict(box=box_id, first=raw_first, frames=count)
 
 
 def audio_parts(manifest, ordered, *, timeline=None):
@@ -2454,13 +2490,19 @@ def audio_parts(manifest, ordered, *, timeline=None):
                     dict(box=after_box, first=after_base, frames=right_n),
                 ]
             else:
-                base_offset = int(entry.get("trim_in") or 0) if "stack" in entry else 0
-                original = [dict(box=record.get("box"), first=base_offset, frames=store.played_frames(entry))]
+                box_id = record.get("box")
+                is_retimed = False
+                if timeline is not None and box_id in box_indices:
+                    from . import timeline as rules
+                    b_idx = box_indices[box_id]
+                    is_retimed = rules.clip_speed(timeline, b_idx) != 1.0 or rules.clip_reverse(timeline, b_idx)
+                base_offset = 0 if is_retimed else (int(entry.get("trim_in") or 0) if "stack" in entry else 0)
+                original = [dict(box=box_id, first=base_offset, frames=store.played_frames(entry))]
             cursor = 0
             for span in original:
                 left, right = max(first, cursor), min(first + count, cursor + span["frames"])
                 if right > left:
-                    coverage.append(dict(box=span["box"], first=span["first"] + left - cursor, frames=right - left))
+                    coverage.append(_cover_for_box(span["box"], span["first"] + left - cursor, right - left, timeline, box_indices))
                 cursor += span["frames"]
         result.append(dict(frames=count, coverage=coverage))
     return result
@@ -2481,12 +2523,20 @@ def _virtual_audio_parts(manifest, virtual_parts, *, timeline=None):
             label = part[4] if len(part) > 4 else ""
             match = re.search(r"\(([^)]+)\)$", label) if isinstance(label, str) else None
             box_id = match.group(1) if match else None
-            trim_in = 0
-            if box_id in box_indices:
+            is_retimed = False
+            if box_id and timeline is not None and box_id in box_indices:
+                from . import timeline as rules
                 b_idx = box_indices[box_id]
-                if b_idx < len(ti_list) and ti_list[b_idx]:
-                    trim_in = int(ti_list[b_idx])
-            cov = [dict(box=box_id, first=trim_in + first, frames=count)] if box_id else []
+                is_retimed = rules.clip_speed(timeline, b_idx) != 1.0 or rules.clip_reverse(timeline, b_idx)
+            if is_retimed:
+                cov = [_cover_for_box(box_id, first, count, timeline, box_indices)]
+            else:
+                trim_in = 0
+                if box_id in box_indices:
+                    b_idx = box_indices[box_id]
+                    if b_idx < len(ti_list) and ti_list[b_idx]:
+                        trim_in = int(ti_list[b_idx])
+                cov = [dict(box=box_id, first=trim_in + first, frames=count)] if box_id else []
             result.append(dict(frames=count, coverage=cov, inserted=False))
     return result
 

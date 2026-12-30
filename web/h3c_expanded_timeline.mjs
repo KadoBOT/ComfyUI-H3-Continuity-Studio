@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=272a071b6b44';
+import * as model from './h3c_timeline_model.mjs?v=8b7c2fca1593';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=94ecfdf3afe6';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=272a071b6b44';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=3ed2233bc494';
-import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=54af1ded95e3';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b91a9a194afa';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=40be5a47958d';
+} from './h3c_partial_video.mjs?v=7b507cff81b1';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8b7c2fca1593';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=7ffa8bd3e977';
+import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=376cfafc0f58';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=c6bf3fe6e5aa';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,22 +23,22 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=6dea3dc7f824';
+} from './h3c_audio_mix_overlay.mjs?v=c1a2427ce2dc';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=f988ba399e18';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=29e9bb35a0c0';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a3acdf79935d';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=cec0ef5a14d5';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f25a00bb5d26';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=a7a570e3de3c';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=272a071b6b44';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=ce7b2be4a565';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8b7c2fca1593';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a4a9c1af438d';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=61b4a9714c60';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=2b83b1dc4104';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -50,16 +50,16 @@ import {
   fitSvgPillLabel,
   measureSvgPillWidth,
 } from './h3c_visual_memory_diagrams.mjs?v=d39923169c56';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=e260313f1fab';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=9e9b114af304';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=fa9ea16e5170';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=c91ed1dcfc12';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=862b6fe1ddac';
-import { placeClip } from './h3c_track_editor.mjs?v=ead9bddcc99f';
+} from './h3c_timeline_interactions.mjs?v=d28879fc143c';
+import { placeClip } from './h3c_track_editor.mjs?v=5741c88174dd';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -812,7 +812,7 @@ export function heardAudioSlices(state, index, renderIndex = null) {
     const windows = parts ? outputWindows(clip, resolved, parts) : resolved;
     const title = clip.title || clip.file?.filename || clip.slot;
 
-  const trimInSec = (Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0) / model.FPS;
+  const trimInSec = (!model.isClipRetimed(box) && Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0) / model.FPS;
   const pausedShiftFrames = (clipStartSec) => {
     const startFrame = clipStartSec * model.FPS;
     let paused = 0;
@@ -6737,7 +6737,7 @@ export class ExpandedTimeline {
         } else if (isBoxLocked) {
           const boxSpan = spans.boxSpans[w.box];
           const b = state.boxes.find((item) => item.id === w.box);
-          const trimInSec = (Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
+          const trimInSec = (!model.isClipRetimed(b) && Number.isInteger(b?.trim_in) && b.trim_in > 0 ? b.trim_in : 0) / model.FPS;
           const rawStart = boxSpan ? (boxSpan.startFrame / model.FPS) + w.offset - trimInSec : shiftAudioStart(w.start);
           const clipStart = boxSpan ? boxSpan.startFrame / model.FPS : rawStart;
           const clipEnd = boxSpan ? boxSpan.endFrame / model.FPS : rawStart + w.duration;

@@ -2858,7 +2858,7 @@ def text_window(timeline, index, context):
     start = base_start(timeline, index)
     if timeline.text_lanes:
         windows = [timed_text.project(lane['attachment'], timeline.audio_clips, start, frames, carried,
-                                      placements=resolved_audio(timeline)) for lane in timeline.text_lanes]
+                                      placements=_base_resolved_audio(timeline)) for lane in timeline.text_lanes]
         merged = dict(windows[0], lanes=windows, cues=[], words=[], direction='\n'.join(w['direction'] for w in windows))
         for lane, window in zip(timeline.text_lanes, windows):
             for key_name in ('cues', 'words'):
@@ -2866,7 +2866,7 @@ def text_window(timeline, index, context):
         cache[key] = merged
         return merged
     result = timed_text.project(timeline.timed_text, timeline.audio_clips, start, frames, carried,
-                                placements=resolved_audio(timeline))
+                                placements=_base_resolved_audio(timeline))
     cache[key] = result
     return result
 
@@ -2935,7 +2935,7 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
         # The frames later this box hears a clip that plays through bridges without being locked to its boxes.
         later = {}
         for clip in clips:
-            window = next((w for w in resolved_audio(timeline) if w['slot'] == clip['slot'] and w['box'] == box.id), None)
+            window = next((w for w in _base_resolved_audio(timeline) if w['slot'] == clip['slot'] and w['box'] == box.id), None)
             if window and 'box_windows' not in clip:
                 frames = round((window['source_start'] - clip['source_start'] - window['start'] + clip['start']) * FPS)
                 if frames:
@@ -2948,7 +2948,7 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
         min_span = 1e-9 if round_audio_windows else 0.0
         for clip in clips:
             if 'box_windows' not in clip: continue
-            for window in audio_windows.coalesce(w for w in resolved_audio(timeline) if w['slot']==clip['slot']):
+            for window in audio_windows.coalesce(w for w in _base_resolved_audio(timeline) if w['slot']==clip['slot']):
                 left, right = max(origin,window['start']), min(end,window['start']+window['duration'])
                 if right - left > min_span:
                     if round_audio_windows:

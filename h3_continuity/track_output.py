@@ -728,15 +728,24 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                     else:
                         cov = []
                 else:
-                    cov = [
-                        _cover_for_box(
-                            s['id'],
-                            s['first'],
-                            cnt,
-                            is_stacked='stack' in (entries.get(s['id']) or {}),
+                    cov = []
+                    for s in row['sources'][:1]:
+                        s_id = s['id']
+                        s_idx = box_index.get(s_id)
+                        s_retimed = (
+                            s_idx is not None
+                            and (rules.clip_speed(parsed, s_idx) != 1.0 or rules.clip_reverse(parsed, s_idx))
                         )
-                        for s in row['sources'][:1]
-                    ]
+                        s_p = placements_by_id.get(s_id) if s_retimed else None
+                        raw_first = (row['start'] - s_p['start']) if s_p is not None else s['first']
+                        cov.append(
+                            _cover_for_box(
+                                s_id,
+                                raw_first,
+                                cnt,
+                                is_stacked='stack' in (entries.get(s_id) or {}),
+                            )
+                        )
                 entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
                 if is_inserting and own:
                     entry_cov['own'] = own

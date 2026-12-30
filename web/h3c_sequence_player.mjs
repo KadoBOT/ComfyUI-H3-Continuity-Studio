@@ -3,19 +3,20 @@
 import {
   FPS,
   visibleFrames,
+  isClipRetimed,
   isLoopTrimActive,
   clipAudioPitchPreserve,
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=272a071b6b44';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=94ecfdf3afe6';
+} from './h3c_timeline_model.mjs?v=8b7c2fca1593';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=7b507cff81b1';
 import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=54af1ded95e3';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=b501620214ab';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=724f6ed1ca52';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -395,17 +396,16 @@ function buildAudioBoxSpans(state, trackIndex) {
   for (let i = 0; i < cutBridges.length; i++) {
     prefixFrames[i + 1] = prefixFrames[i] + cutBridges[i].frames;
   }
+  const isTracks = tracks.enabled(state);
   return state.boxes.map((box, index) => {
     const p = trackIndex.placements[index];
     const vis = Math.max(0, p.end - p.start);
-    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const retimed = isClipRetimed(box);
+    const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const isFreeze = Boolean(Number.isInteger(box.freeze?.frames) && box.freeze.frames > 0);
-    const spd = (!isFreeze && typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0)
-      ? box.speed
-      : 1.0;
-    const baseFrames = isFreeze
-      ? box.freeze.frames
-      : Math.max(vis + (spd === 1.0 ? tIn : 0), Number(box.frames) || vis);
+    const baseFrames = retimed
+      ? vis
+      : (isFreeze ? box.freeze.frames : (Number(box.frames) || vis));
     let insertedFrames = 0;
     if (cutBridges.length) {
       let lo = 0, hi = cutBridges.length;
@@ -418,11 +418,36 @@ function buildAudioBoxSpans(state, trackIndex) {
     }
     return {
       id: box.id,
-      start: p.start / FPS,
+      start: (p.start - trimIn) / FPS,
       duration: baseFrames / FPS,
       ...(insertedFrames ? {inserted: insertedFrames / FPS} : {}),
     };
   });
+}
+
+function buildBoxAudioCover(box, placement, spanOffset, frames) {
+  const tIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const isFreeze = Boolean(Number.isInteger(box?.freeze?.frames) && box.freeze.frames > 0);
+  const rendered = isFreeze ? box.freeze.frames : (Number(box?.frames) || frames);
+  const tOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const spd = (!isFreeze && typeof box?.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0)
+    ? box.speed
+    : 1.0;
+  const rev = !isFreeze && box?.reverse === true;
+  if (spd !== 1.0 || rev) {
+    const vis = Math.max(0, placement.end - placement.start);
+    return {
+      box: box.id,
+      first: spanOffset,
+      frames,
+      speed: spd,
+      reverse: rev,
+      source_start: tIn,
+      source_end: tOut,
+      visible_frames: vis,
+    };
+  }
+  return {box: box.id, first: tIn + spanOffset, frames};
 }
 
 export function dbToLinear(db) {
@@ -1041,16 +1066,14 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         const bIdx = trackIndex.indexById.get(eb.beforeId);
         const bBox = boxes[bIdx];
         const bPlacement = trackIndex.placementById.get(eb.beforeId);
-        const bTrim = Number.isInteger(bBox?.trim_in) && bBox.trim_in > 0 ? bBox.trim_in : 0;
-        coverage.push({box: eb.beforeId, first: bTrim + (piece.start - bPlacement.start), frames: leftEnd - piece.start});
+        coverage.push(buildBoxAudioCover(bBox, bPlacement, piece.start - bPlacement.start, leftEnd - piece.start));
       }
       const rightStart = Math.max(piece.start, eb.seamFrame);
       if (piece.end > rightStart) {
         const aIdx = trackIndex.indexById.get(eb.afterId);
         const aBox = boxes[aIdx];
         const aPlacement = trackIndex.placementById.get(eb.afterId);
-        const aTrim = Number.isInteger(aBox?.trim_in) && aBox.trim_in > 0 ? aBox.trim_in : 0;
-        coverage.push({box: eb.afterId, first: aTrim + (rightStart - aPlacement.start), frames: piece.end - rightStart});
+        coverage.push(buildBoxAudioCover(aBox, aPlacement, rightStart - aPlacement.start, piece.end - rightStart));
       }
       segmentAudioParts.push({frames, coverage});
       outputFrameCursor += frames;
@@ -1128,7 +1151,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         tailHandleFrames,
       });
       clock.push([outputFrameCursor, frames, piece.start, 1]);
-      segmentAudioParts.push({frames, coverage: [{box: piece.boxId, first: tIn + spanOffset, frames}]});
+      segmentAudioParts.push({frames, coverage: [buildBoxAudioCover(box, placement, spanOffset, frames)]});
       outputFrameCursor += frames;
     } else {
       const frames = piece.end - piece.start;

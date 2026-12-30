@@ -175,11 +175,36 @@ def wait(folder, timeout=None):
 
 def _build_audio(folder, parsed, source, found, soundtrack, *, clip_protect=True):
     if soundtrack:
-        wave, rate = audio_tracks.soundtrack_audio(
-            soundtrack,
-            [dict(frames=count, coverage=[dict(box=parsed.boxes[index].id, first=0, frames=count)])
-             for index, (_, _, count) in enumerate(found)],
-        )
+        parts = []
+        ti_list = getattr(parsed, "trim_in", None) or ()
+        to_list = getattr(parsed, "trim_out", None) or ()
+        for index, (_, _, count) in enumerate(found):
+            box_id = parsed.boxes[index].id
+            spd = rules.clip_speed(parsed, index)
+            rev = rules.clip_reverse(parsed, index)
+            if spd != 1.0 or rev:
+                t_in = int(ti_list[index] or 0) if index < len(ti_list) else 0
+                played = rules._rendered_frames(parsed, index)
+                t_out = (
+                    min(played, int(to_list[index]))
+                    if (index < len(to_list) and to_list[index] is not None)
+                    else played
+                )
+                vis = rules.visible_frames(parsed, index)
+                cov = dict(
+                    box=box_id,
+                    first=0,
+                    frames=count,
+                    speed=spd,
+                    reverse=rev,
+                    source_start=t_in,
+                    source_end=t_out,
+                    visible_frames=vis,
+                )
+            else:
+                cov = dict(box=box_id, first=0, frames=count)
+            parts.append(dict(frames=count, coverage=[cov]))
+        wave, rate = audio_tracks.soundtrack_audio(soundtrack, parts)
         return delivery._scale_and_clip_protect(wave, 0.0, clip_protect=clip_protect), rate
     heard, pieces = _source_audio(folder, source), []
     idx = 0

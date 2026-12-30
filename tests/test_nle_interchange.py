@@ -3041,6 +3041,83 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             self.assertEqual(self._tc_to_frames(r_in_s), 45)   # 48 - 3
             self.assertEqual(m2s_s[0][2], s_in_s)
 
+    def test_fcpxml_retimed_trimmed_soundtrack_projects_without_trim_in_leak(self):
+        """Retimed trimmed clip (trim_in=24, trim_out=72, speed=0.5, vis=96) projects full 4.0s soundtrack in single- and multi-track FCPXML."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "retimed_trim.mp4")
+            sc_file = _touch_media(tmp, "score.wav")
+
+            # Single-track: vis = round((72 - 24) / 0.5) = 96 frames (4.0s)
+            parsed_seq = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[24],
+                trim_out=[72],
+                freeze=[None],
+                speed=[0.5],
+                reverse=[False],
+                audio_pitch_preserve=[True],
+                exact=[True],
+                imported=[],
+                audio_clips=[],
+            )
+            manifest_seq = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 96, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            sc_clip = {
+                "slot": "audio1",
+                "path": str(tmp / sc_file),
+                "start": 0.0,
+                "source_start": 0.0,
+                "duration": 4.0,
+                "windows": [{"box": "b1", "offset": 0.0, "start": 0.0, "source_start": 0.0, "duration": 4.0}],
+            }
+            xml_seq, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retimed_seq_sc", parsed_seq, manifest_seq, soundtrack_clips=[sc_clip]
+            )
+            root_seq = ET.fromstring(xml_seq.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_seq = [el for el in root_seq.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
+            self.assertEqual(len(aud_seq), 1)
+            self.assertEqual(aud_seq[0].attrib["start"], "0s")
+            self.assertEqual(aud_seq[0].attrib["duration"], "9600/2400s")
+
+            # Multi-track: same clip on track v1 at [0, 96)
+            parsed_mt = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=96, cut=True)],
+                tracks=[{"id": "v1", "type": "video", "name": "V1"}],
+                placements={"b1": {"id": "b1", "track": "v1", "start": 0, "end": 96}},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[24],
+                trim_out=[72],
+                freeze=[None],
+                speed=[0.5],
+                reverse=[False],
+                audio_pitch_preserve=[True],
+                exact=[True],
+                imported=[],
+                audio_clips=[],
+            )
+            xml_mt, _ = nle_interchange.build_fcpxml(
+                str(tmp), "retimed_mt_sc", parsed_mt, manifest_seq, soundtrack_clips=[sc_clip]
+            )
+            root_mt = ET.fromstring(xml_mt.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_mt = [el for el in root_mt.findall(".//spine//asset-clip") if el.attrib.get("lane") == "-1"]
+            self.assertEqual(len(aud_mt), 1)
+            self.assertEqual(aud_mt[0].attrib["start"], "0s")
+            self.assertEqual(aud_mt[0].attrib["duration"], "9600/2400s")
+
 
 if __name__ == "__main__":
     unittest.main()

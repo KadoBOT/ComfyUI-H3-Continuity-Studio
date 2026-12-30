@@ -65,6 +65,7 @@ def _heard(clip, windows):
     per box, and that it plays through bridges."""
     found = audio_windows.clock(clip, windows)
     return {**({'windows': windows, 'sample_clock': found} if found else {}),
+            **({'box_locked': True} if 'box_windows' in clip else {}),
             **({'through_bridges': True} if clip.get('through_bridges') is True else {})}
 
 
@@ -149,11 +150,23 @@ def samples(source, windows, first, last, placement=None):
             source_first = round(window['source_start']*rate)
             offset = source_first-round(window['start']*rate)
             source_last = round((window['start']+window['duration'])*rate)+offset
-        # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
-        left = max(first, round(window['start']*rate), source_first-offset, -offset)
-        right = min(last, round((window['start']+window['duration'])*rate), source_last-offset, wave.shape[-1]-offset)
-        if right > left:
-            chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
+        win_start = round(window['start']*rate)
+        win_end = round((window['start']+window['duration'])*rate)
+        if window.get('reverse'):
+            src_lo = max(0, source_first)
+            src_hi = min(wave.shape[-1], source_last)
+            left = max(first, win_start, source_last + win_start - src_hi)
+            right = min(last, win_end, source_last + win_start - src_lo)
+            if right > left:
+                s_left = source_last + win_start - right
+                s_right = source_last + win_start - left
+                chunk[..., left-first:right-first] = wave[..., s_left:s_right].flip(-1)
+        else:
+            # A quantized destination can be one sample longer: pad, never borrow the next owner's sample.
+            left = max(first, win_start, source_first-offset, -offset)
+            right = min(last, win_end, source_last-offset, wave.shape[-1]-offset)
+            if right > left:
+                chunk[...,left-first:right-first] = wave[...,left+offset:right+offset]
     return chunk
 
 
@@ -245,18 +258,30 @@ def _unsliced_clip_span(clip, resolved, windows, *, is_full_output=False):
         res_end = max(float(w["start"]) + float(w["duration"]) for w in box_resolved)
         r_first = by_box.get(first_w.get("box"))
         if r_first is not None:
-            first_tl = float(r_first["start"]) + (float(first_w["offset"]) - float(r_first["offset"]))
+            if first_w.get("reverse"):
+                r_first_end_off = float(r_first["offset"]) + float(r_first["duration"])
+                w_first_end_off = float(first_w["offset"]) + float(first_w["duration"])
+                first_tl = float(r_first["start"]) + (r_first_end_off - w_first_end_off)
+            else:
+                first_tl = float(r_first["start"]) + (float(first_w["offset"]) - float(r_first["offset"]))
             span_start = float(first_w["start"]) - (first_tl - res_start)
         else:
             res_src_start = min(float(w["source_start"]) for w in box_resolved)
             span_start = float(first_w["start"]) - (float(first_w["source_start"]) - res_src_start)
         r_last = by_box.get(last_w.get("box"))
         if r_last is not None:
-            last_tl_end = (
-                float(r_last["start"])
-                + (float(last_w["offset"]) - float(r_last["offset"]))
-                + float(last_w["duration"])
-            )
+            if last_w.get("reverse"):
+                last_tl_end = (
+                    float(r_last["start"])
+                    + float(r_last["duration"])
+                    - (float(last_w["offset"]) - float(r_last["offset"]))
+                )
+            else:
+                last_tl_end = (
+                    float(r_last["start"])
+                    + (float(last_w["offset"]) - float(r_last["offset"]))
+                    + float(last_w["duration"])
+                )
             span_end = last_w_end + (res_end - last_tl_end)
         else:
             res_src_end = max(float(w["source_start"]) + float(w["duration"]) for w in box_resolved)
