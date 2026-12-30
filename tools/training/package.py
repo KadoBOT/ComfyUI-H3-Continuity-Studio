@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import re
@@ -13,6 +12,13 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+from h3_continuity.weights_manifest import (
+    SHA256_HEX_RE as SHA256_HEX_RE,
+    VALID_EXTERNAL_STATUS,
+    sha256_file,
+    verify_bundled_weight_entry,
+    verify_external_weight_entry,
+)
 from tools.training import MANIFEST_PATH, REPO_ROOT, WEIGHTS_DIR
 from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
 from tools.training.gates import evaluate_regression_gate, find_non_finite_metric_items
@@ -20,20 +26,6 @@ from tools.training.gates import evaluate_regression_gate, find_non_finite_metri
 COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
 )
-SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
-
-
-def sha256_file(path: str | Path) -> str:
-    """Compute hex SHA-256 digest of a file using 1 MiB streaming chunks."""
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def format_comfyui_lora_state_dict(
@@ -847,85 +839,33 @@ def verify_manifest(
 
         storage = entry.get("storage")
         if storage == "bundled":
-            fp = w_dir / filename
-            if fp.is_symlink():
-                raise ValueError(f"Bundled artifact must not be a symlink: {fp}")
-            if not fp.is_file():
-                raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
-            if resolved_w_dir is not None and not fp.resolve().is_relative_to(resolved_w_dir):
-                raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
-            actual_size = fp.stat().st_size
-            expected_size = entry.get("size_bytes")
-            if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size < 0:
-                raise ValueError(f"Invalid size_bytes for bundled artifact {filename!r}: {expected_size!r}")
-            if actual_size != expected_size:
-                raise ValueError(f"Size mismatch for {filename}: expected {expected_size}, got {actual_size}")
-            actual_sha = sha256_file(fp)
-            expected_sha = entry.get("sha256")
-            if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                raise ValueError(f"Invalid sha256 for bundled artifact {filename!r}: {expected_sha!r}")
-            if actual_sha.lower() != expected_sha.lower():
-                raise ValueError(f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual_sha}")
-            bundled_total += actual_size
+            bundled_result = verify_bundled_weight_entry(
+                filename,
+                entry,
+                weights_dir=w_dir,
+                resolved_weights_dir=resolved_w_dir,
+            )
+            bundled_total += int(bundled_result["size_bytes"])
             bundled_verified.append(filename)
         elif storage == "external":
-            ext_status = entry.get("external_status")
-            if ext_status not in VALID_EXTERNAL_STATUS:
-                raise ValueError(
-                    f"External artifact {filename!r} has invalid or missing external_status: {ext_status!r}"
-                )
-            expected_size = entry.get("size_bytes")
-            expected_sha = entry.get("sha256")
-            download_url = entry.get("download_url")
-
-            if ext_status == "published":
-                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires positive integer size_bytes, got {expected_size!r}"
-                    )
-                if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires 64-char hex sha256, got {expected_sha!r}"
-                    )
-                if not isinstance(download_url, str) or not download_url.strip():
-                    raise ValueError(
-                        f"Published external artifact {filename!r} requires a non-empty download_url"
-                    )
-            elif strict_external:
-                raise ValueError(f"External artifact {filename!r} is unpublished (strict external verification enabled)")
-
-            locally_verified = False
-            if ext_dir is not None:
-                ext_fp = ext_dir / filename
-                if ext_fp.is_file():
-                    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                        raise ValueError(
-                            f"Local external artifact {filename!r} cannot be verified: manifest size_bytes is missing"
-                        )
-                    if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
-                        raise ValueError(
-                            f"Local external artifact {filename!r} cannot be verified: manifest sha256 is missing or invalid"
-                        )
-                    actual_size = ext_fp.stat().st_size
-                    if actual_size != expected_size:
-                        raise ValueError(
-                            f"Size mismatch for external artifact {filename}: expected {expected_size}, got {actual_size}"
-                        )
-                    actual_sha = sha256_file(ext_fp)
-                    if actual_sha.lower() != expected_sha.lower():
-                        raise ValueError(
-                            f"SHA-256 mismatch for external artifact {filename}: expected {expected_sha}, got {actual_sha}"
-                        )
-                    locally_verified = True
-                    external_locally_verified.append(filename)
-                elif ext_status == "published":
-                    raise FileNotFoundError(
-                        f"Published external artifact {filename!r} missing from external_dir: {ext_fp}"
-                    )
-
-            if ext_status == "published":
+            local_ext_fp = (ext_dir / filename) if ext_dir is not None else None
+            ext_result = verify_external_weight_entry(
+                filename,
+                entry,
+                local_path=local_ext_fp if (local_ext_fp is not None and local_ext_fp.is_file()) else None,
+                external_dir=ext_dir,
+                recipe_rel=recipe_rel,
+                allow_unpublished=not strict_external,
+                strict_external=strict_external,
+                default_unpublished=False,
+                require_manifest_hash_for_local=True,
+                raise_on_missing_published=True,
+            )
+            if ext_result["local_verified"]:
+                external_locally_verified.append(filename)
+            if ext_result["external_status"] == "published":
                 external_verified.append(filename)
-                if not locally_verified:
+                if not ext_result["local_verified"]:
                     external_metadata_only.append(filename)
             else:
                 external_unpublished.append(filename)

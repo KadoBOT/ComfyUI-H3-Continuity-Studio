@@ -473,6 +473,122 @@ test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked 
   );
 });
 
+test('sourceFrameToTimelineOffset and timelineOffsetToSourceFrame round-trip across speeds, reverse, trim, and freeze', () => {
+  const cases = [
+    { label: '0.25x forward', box: { id: 'b0', frames: 48, exact: true, speed: 0.25, prompt: 'A' } },
+    { label: '0.5x forward trimmed', box: { id: 'b1', frames: 73, exact: true, trim_in: 10, trim_out: 50, speed: 0.5, prompt: 'B' } },
+    { label: '1.5x forward trimmed', box: { id: 'b2', frames: 73, exact: true, trim_in: 5, trim_out: 68, speed: 1.5, prompt: 'C' } },
+    { label: '2.0x forward half-up tie', box: { id: 'b3', frames: 48, exact: true, trim_in: 10, trim_out: 15, speed: 2.0, prompt: 'D' } },
+    { label: '1.0x reversed trimmed', box: { id: 'b4', frames: 48, exact: true, trim_in: 10, trim_out: 40, reverse: true, prompt: 'E' } },
+    { label: '0.5x reversed trimmed', box: { id: 'b5', frames: 48, exact: true, trim_in: 10, trim_out: 40, speed: 0.5, reverse: true, prompt: 'F' } },
+    { label: '1.5x reversed', box: { id: 'b6', frames: 73, exact: true, speed: 1.5, reverse: true, prompt: 'G' } },
+    { label: '2.0x reversed trimmed', box: { id: 'b7', frames: 48, exact: true, trim_in: 8, trim_out: 44, speed: 2.0, reverse: true, prompt: 'H' } },
+    { label: '0.25x reversed', box: { id: 'b8', frames: 48, exact: true, speed: 0.25, reverse: true, prompt: 'I' } },
+    {
+      label: 'freeze ignores speed/reverse',
+      box: {
+        id: 'b9',
+        frames: 48,
+        exact: true,
+        speed: 0.5,
+        reverse: true,
+        freeze: { source_take: 'T1', source_frame: 12, frames: 30 },
+        prompt: 'J',
+      },
+    },
+  ];
+
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: cases.map((c, idx) => ({ ...c.box, ...(idx > 0 ? { cut: true } : {}) })),
+  }));
+
+  for (let i = 0; i < cases.length; i += 1) {
+    const { label } = cases[i];
+    const box = state.boxes[i];
+    const rendered = model.renderedFrames(state, i);
+    const tIn = Number.isInteger(box.trim_in) ? box.trim_in : 0;
+    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const vis = model.visibleFrames(state, i);
+
+    // Boundary-space round-trip: source -> offset -> source within 1 frame
+    for (let src = tIn; src <= tOut; src += 1) {
+      const off = model.sourceFrameToTimelineOffset(state, i, src);
+      assert.ok(off >= 0 && off <= vis, `${label}: boundary offset ${off} out of [0, ${vis}]`);
+      const back = model.timelineOffsetToSourceFrame(state, i, off);
+      assert.ok(Math.abs(back - src) <= 1, `${label}: boundary round-trip src=${src} -> off=${off} -> ${back}`);
+    }
+
+    // Inclusive frame-index round-trip: source in [tIn, tOut) -> offset in [0, vis) -> source in [tIn, tOut) within 1 frame
+    for (let src = tIn; src < tOut; src += 1) {
+      const off = model.sourceFrameToTimelineOffset(state, i, src, { inclusive: true });
+      assert.ok(off >= 0 && off < vis, `${label}: inclusive offset ${off} out of [0, ${vis})`);
+      const back = model.timelineOffsetToSourceFrame(state, i, off, { inclusive: true });
+      assert.ok(back >= tIn && back < tOut, `${label}: inclusive source ${back} out of [${tIn}, ${tOut})`);
+      assert.ok(Math.abs(back - src) <= 1, `${label}: inclusive round-trip src=${src} -> off=${off} -> ${back}`);
+    }
+
+    // Reversed boundary frames resolve inside [tIn, tOut) at visOffset = 0 and visOffset = vis - 1
+    if (model.clipReverse(box)) {
+      assert.equal(
+        model.timelineOffsetToSourceFrame(state, i, 0, { inclusive: true }),
+        tOut - 1,
+        `${label}: first visible frame of reversed clip must resolve to tOut - 1`,
+      );
+      assert.equal(
+        model.sourceFrameToTimelineOffset(state, i, tOut - 1, { inclusive: true }),
+        0,
+        `${label}: tOut - 1 on reversed clip must map to timeline offset 0`,
+      );
+      assert.ok(
+        model.sourceFrameToTimelineOffset(state, i, tIn, { inclusive: true }) < vis,
+        `${label}: tIn on reversed clip must stay inside [0, vis)`,
+      );
+    }
+  }
+});
+
+test('sourceSpanToTimelineRange projects clamped source spans for forward, slowed, sped-up, reversed, trimmed, and freeze clips', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'slow', frames: 48, exact: true, speed: 0.5, prompt: 'Slow' },
+      { id: 'fast', frames: 48, exact: true, cut: true, speed: 2.0, prompt: 'Fast' },
+      { id: 'rev', frames: 48, exact: true, cut: true, trim_in: 10, trim_out: 40, reverse: true, prompt: 'Rev' },
+      { id: 'slow_rev', frames: 48, exact: true, cut: true, trim_in: 10, trim_out: 40, speed: 0.5, reverse: true, prompt: 'Slow rev' },
+      { id: 'ultra_fast', frames: 48, exact: true, cut: true, speed: 4.0, prompt: 'Ultra fast' },
+      { id: 'frz', frames: 48, exact: true, cut: true, speed: 0.5, reverse: true, freeze: { source_take: 'T1', source_frame: 5, frames: 24 }, prompt: 'Freeze' },
+    ],
+  }));
+
+  // 0.5x slow [0, 48) -> vis 96: span [12, 24) -> [24, 48]
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 0, 12, 24), { startOffset: 24, endOffset: 48 });
+
+  // 2.0x fast [0, 48) -> vis 24: span [10, 30) -> [5, 15]
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 1, 10, 30), { startOffset: 5, endOffset: 15 });
+
+  // 1.0x reversed trimmed [10, 40) -> vis 30: patch near end [30, 40) maps to left edge [0, 10]
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 2, 30, 40), { startOffset: 0, endOffset: 10 });
+  // Patch overlapping trim bounds [0, 20) clamps to [10, 20) -> right edge [20, 30]
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 2, 0, 20), { startOffset: 20, endOffset: 30 });
+  // Patch completely outside trim bounds returns null
+  assert.equal(model.sourceSpanToTimelineRange(state, 2, 0, 10), null);
+  assert.equal(model.sourceSpanToTimelineRange(state, 2, 40, 48), null);
+
+  // 0.5x reversed trimmed [10, 40) -> vis 60: patch [30, 40) -> [0, 20]
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 3, 30, 40), { startOffset: 0, endOffset: 20 });
+
+  // 4.0x ultra-fast: 1-frame patch [10, 11) still yields a non-zero 1-frame visible range
+  const narrow = model.sourceSpanToTimelineRange(state, 4, 10, 11);
+  assert.ok(narrow && narrow.endOffset > narrow.startOffset);
+  assert.ok(narrow.startOffset >= 0 && narrow.endOffset <= model.visibleFrames(state, 4));
+
+  // Freeze clip maps linearly without speed/reverse scaling
+  assert.deepEqual(model.sourceSpanToTimelineRange(state, 5, 6, 18), { startOffset: 6, endOffset: 18 });
+});
+
 test('setVisibleFramesByTrim & maxVisibleFramesByTrim scale by speed and honor reverse without wiping retime', () => {
   const state = model.parseState(JSON.stringify({
     version: 1,
@@ -756,6 +872,4 @@ test('outputWindows honors box_locked with through_bridges=true and lockEligibil
   const elig = lockEligibility(state, state.audio_clips[0]);
   assert.equal(elig.ok, true);
 });
-
-
 
