@@ -2769,13 +2769,24 @@ class BatchedCorpusSnapshotTest(unittest.TestCase):
                         fp_mod,
                         "get_system_user_directory",
                         side_effect=lambda name: os.path.join(tmp_root, name),
+                        create=True,
                     )
                 )
                 stack.enter_context(
-                    mock.patch.object(fp_mod, "get_user_directory", return_value=os.path.join(tmp_root, "user"))
+                    mock.patch.object(
+                        fp_mod,
+                        "get_user_directory",
+                        return_value=os.path.join(tmp_root, "user"),
+                        create=True,
+                    )
                 )
                 stack.enter_context(
-                    mock.patch.object(fp_mod, "get_output_directory", return_value=os.path.join(tmp_root, "output"))
+                    mock.patch.object(
+                        fp_mod,
+                        "get_output_directory",
+                        return_value=os.path.join(tmp_root, "output"),
+                        create=True,
+                    )
                 )
 
             if not had_nodes:
@@ -2787,9 +2798,14 @@ class BatchedCorpusSnapshotTest(unittest.TestCase):
                 stack.enter_context(mock.patch.object(h3_pkg, "nodes", nodes_stub, create=True))
             else:
                 nodes_mod = sys.modules["h3_continuity.nodes"]
-                stack.enter_context(mock.patch.object(nodes_mod, "sequences_root", return_value=seq_root))
+                stack.enter_context(mock.patch.object(nodes_mod, "sequences_root", return_value=seq_root, create=True))
                 stack.enter_context(
-                    mock.patch.object(nodes_mod, "sequence_read_lock", side_effect=lambda folder: contextlib.nullcontext())
+                    mock.patch.object(
+                        nodes_mod,
+                        "sequence_read_lock",
+                        side_effect=lambda folder: contextlib.nullcontext(),
+                        create=True,
+                    )
                 )
 
             if not had_store:
@@ -2944,16 +2960,17 @@ class BatchedCorpusSnapshotTest(unittest.TestCase):
             project_store.save_current("p_older", title="Older", sequence="seq_older", timeline=tl_older, folder="Curated")
             project_store.save_current("p_archived", title="Archived", sequence="seq_archived", timeline=tl_archived, folder="Curated")
             project_store.save_current("p_trashed", title="Trashed", sequence="seq_trashed", timeline=tl_trashed, folder="Curated")
-            project_store.save_current("p_no_seq", title="No Seq", sequence="", timeline={}, folder="Curated")
+            project_store.save_current("p_no_seq", title="No Seq", sequence="tmp_no_seq", timeline={}, folder="Curated")
             project_store.save_current(
                 "p_missing_dir", title="Missing Dir", sequence="never_created_seq", timeline={}, folder="Curated"
             )
 
-            # Set explicit timestamps, archived/trashed flags, and insert an unindexed legacy project missing library_meta
+            # Set explicit timestamps, archived/trashed flags, clear sequence for p_no_seq,
+            # and insert an unindexed legacy project missing library_meta
             with studio_db.transaction() as db:
                 db.execute("UPDATE projects SET updated = 200.0 WHERE id = 'p_active'")
                 db.execute("UPDATE projects SET updated = 100.0 WHERE id = 'p_older'")
-                db.execute("UPDATE projects SET updated = 100.0 WHERE id = 'p_no_seq'")
+                db.execute("UPDATE projects SET sequence = '', updated = 100.0 WHERE id = 'p_no_seq'")
                 db.execute("UPDATE projects SET updated = 50.0 WHERE id = 'p_missing_dir'")
                 db.execute("UPDATE library_meta SET archived = 1 WHERE project_key = 'p_archived'")
                 db.execute("UPDATE library_meta SET trashed_at = 999.0 WHERE project_key = 'p_trashed'")
@@ -3062,6 +3079,80 @@ class BatchedCorpusSnapshotTest(unittest.TestCase):
                     output_dir="missing_dir_id_out",
                     dry_run=True,
                 )
+
+    def test_load_corpus_projects_chunking_parity_whitespace_and_validation(self):
+        with self._real_sqlite_project_env() as (studio_db, project_store):
+            # 1. Input validation
+            with self.assertRaisesRegex(ValueError, "Specify either folder or project_ids, not both."):
+                project_store.load_corpus_projects(folder="Curated", project_ids=["p1"])
+            with self.assertRaisesRegex(ValueError, "Specify folder or project_ids."):
+                project_store.load_corpus_projects()
+            with self.assertRaisesRegex(ValueError, "folder must be a non-empty string."):
+                project_store.load_corpus_projects(folder="   ")
+            with self.assertRaisesRegex(ValueError, "project_ids must be a list or tuple of project IDs."):
+                project_store.load_corpus_projects(project_ids="p1")
+
+            connect_calls = 0
+            real_connect = studio_db.connect
+
+            @contextlib.contextmanager
+            def _counted_connect(*args, **kwargs):
+                nonlocal connect_calls
+                connect_calls += 1
+                with real_connect(*args, **kwargs) as conn:
+                    yield conn
+
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                self.assertEqual(project_store.load_corpus_projects(project_ids=[]), [])
+            self.assertEqual(connect_calls, 0)
+
+            # 2. Folder whitespace collapsing and disk_sig / dict parity with load_current
+            tl_a = {"version": 1, "boxes": [{"id": "b1", "frames": 81, "seed": 501, "prompt": "alpha"}]}
+            tl_b = {"version": 1, "boxes": [{"id": "b2", "frames": 81, "seed": 502, "prompt": "beta"}]}
+            project_store.save_current(
+                "p_space_a",
+                title="Space A",
+                sequence="seq_space_a",
+                timeline=tl_a,
+                story_settings={"tone": "noir"},
+                folder="My Folder",
+            )
+            project_store.save_current(
+                "p_space_b",
+                title="Space B",
+                sequence="seq_space_b",
+                timeline=tl_b,
+                story_settings={"tone": "bright"},
+                folder="My Folder",
+            )
+
+            loaded_by_folder = project_store.load_corpus_projects(folder="  My   Folder \t\n ")
+            self.assertEqual({p["id"] for p in loaded_by_folder}, {"p_space_a", "p_space_b"})
+            for snap in loaded_by_folder:
+                self.assertEqual(snap, project_store.load_current(snap["id"]))
+
+            # 3. IN (...) chunking (> 400 IDs) in a single SQLite connection with order & deduplication
+            chunk_targets = ["p_chunk_000", "p_chunk_399", "p_chunk_400", "p_chunk_449"]
+            for idx, pid in enumerate(chunk_targets):
+                project_store.save_current(
+                    pid,
+                    title=f"Chunk {idx}",
+                    sequence=f"seq_chunk_{idx}",
+                    timeline={"version": 1, "boxes": [{"id": f"c{idx}", "frames": 81, "seed": 600 + idx}]},
+                    folder="Chunked",
+                )
+
+            many_ids = [f"p_chunk_{i:03d}" for i in range(450)]
+            # Duplicate an earlier target at the tail to verify deduplication preserves first position
+            many_ids.append("p_chunk_000")
+
+            connect_calls = 0
+            with mock.patch.object(studio_db, "connect", side_effect=_counted_connect):
+                chunked_loaded = project_store.load_corpus_projects(project_ids=many_ids)
+            self.assertEqual(connect_calls, 1)
+            self.assertEqual([p["id"] for p in chunked_loaded], chunk_targets)
+            for snap in chunked_loaded:
+                self.assertEqual(snap, project_store.load_current(snap["id"]))
 
 
 if __name__ == "__main__":
