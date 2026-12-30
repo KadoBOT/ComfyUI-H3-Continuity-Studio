@@ -940,7 +940,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(ds_dedup["continuation_pairs"][0]["prev_sample_id"], "seg_0001_primary")
 
             # 3) Whitespace-padded created/carried_from resolves cleanly, context_frames==0 does not load
-            #    unused lineage_parent, and Pass 2 rejects self-reference by value across distinct records.
+            #    unused lineage_parent, Pass 1 skips duplicate created primaries, and Pass 2 rejects self-reference.
             edge_dir = root / "edge_bundle"
             _write_bundle(
                 edge_dir,
@@ -970,17 +970,17 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                         "carried_from": "2026-12-05T00:02:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/zero_ctx_child.safetensors"},
                     },
-                    # Distinct primary records sharing the same created value -> Pass 2 rejects self-ref by value
+                    # Self-referencing primary + duplicate created primary -> Pass 1 skips duplicate, Pass 2 rejects self-ref
                     {
-                        "sample_id": "self_a", "sequence": "edge_seq", "index": 5, "frames": 56,
-                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
-                        "files": {"latent": "samples/self_a.safetensors"},
-                    },
-                    {
-                        "sample_id": "self_b", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "sample_id": "self_b", "sequence": "edge_seq", "index": 5, "frames": 56,
                         "context_frames": 22, "created": "2026-12-05T00:04:00Z",
                         "carried_from": "2026-12-05T00:04:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/self_b.safetensors"},
+                    },
+                    {
+                        "sample_id": "self_a", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_a.safetensors"},
                     },
                 ],
                 {
@@ -1687,6 +1687,275 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(raw_bundle["meta"]["split_source"], "held_out_sequences")
             self.assertEqual(raw_bundle["meta"]["held_out_test_sequences"], ["raw_seq_0"])
             self.assertEqual(raw_bundle["meta"]["train_sequences"], ["raw_seq_1", "raw_seq_2"])
+
+    def test_capped_archived_primary_parent_promoted_in_pass2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            t_grand = "2026-09-10T09:59:00Z"
+            t_parent = "2026-09-10T10:00:00Z"
+            t_active_1 = "2026-09-10T10:01:00Z"
+            t_active_2 = "2026-09-10T10:02:00Z"
+
+            def _write_case(case_dir: Path, records: list[dict]) -> None:
+                (case_dir / "samples").mkdir(parents=True)
+                for rec in records:
+                    sid = rec["sample_id"]
+                    save_file(
+                        {"video": torch.randn(1, 24, 17, 16, 24)},
+                        str(case_dir / f"samples/{sid}.safetensors"),
+                    )
+                (case_dir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (case_dir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": "p_cap", "title": "Capped", "sequence": "seq_cap", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            # 1) 3-clip bundle: 2 active clips + 1 archived primary take parent sorted past max_per_sequence=2
+            repro_dir = tmp_path / "repro_3clip"
+            _write_case(
+                repro_dir,
+                [
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_parent,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            bundle = train_ds.build_dataset_bundle(repro_dir, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+            # 2) Promoted capped parent with its own carried_from does not become a continuation child
+            #    and does not load transitive grandparents.
+            transitive_dir = tmp_path / "transitive_4clip"
+            _write_case(
+                transitive_dir,
+                [
+                    {
+                        "sample_id": "take_grandparent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_grand,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_grandparent.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_parent,
+                        "carried_from": t_grand,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            t_bundle = train_ds.build_dataset_bundle(transitive_dir, max_per_sequence=2)
+            self.assertEqual(t_bundle["meta"]["num_clips"], 2)
+            self.assertEqual(t_bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(t_bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(t_bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(t_bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(t_bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+    def test_pass1_skips_duplicate_created_timestamps_without_consuming_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            corpus_root = tmp_path / "overlapping_bundles"
+            t0 = "2026-09-11T10:00:00Z"
+            t1 = "2026-09-11T10:01:00Z"
+            t2 = "2026-09-11T10:02:00Z"
+
+            def _write_bundle(bdir: Path, records: list[dict], latents: dict[str, dict]) -> None:
+                (bdir / "samples").mkdir(parents=True)
+                for fname, tensors in latents.items():
+                    save_file(tensors, str(bdir / "samples" / fname))
+                (bdir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": bdir.name, "title": bdir.name, "sequence": "dup_seq", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            v_lat = {"video": torch.randn(1, 24, 17, 16, 24)}
+            # Bundle A has an audio-only broken record for t1 (index 0) and a valid primary for t1 (index 1) + archived parent t0.
+            _write_bundle(
+                corpus_root / "bundle_a",
+                [
+                    {
+                        "sample_id": "active_0000_no_video",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/no_video.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001_a",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/active_0001_a.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "dup_seq",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t0,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                ],
+                {
+                    "no_video.safetensors": {"audio": torch.zeros(1, 4)},
+                    "active_0001_a.safetensors": v_lat,
+                    "take_0000_parent.safetensors": v_lat,
+                },
+            )
+            # Bundle B repeats t1 (with surrounding whitespace) and adds active_0002_cont carrying from t0.
+            _write_bundle(
+                corpus_root / "bundle_b",
+                [
+                    {
+                        "sample_id": "active_0001_b_dup",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": f"{t1}  ",
+                        "files": {"latent": "samples/active_0001_b_dup.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t2,
+                        "carried_from": t0,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+                {
+                    "active_0001_b_dup.safetensors": v_lat,
+                    "active_0002_cont.safetensors": v_lat,
+                },
+            )
+
+            bundle = train_ds.build_dataset_bundle(corpus_root, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001_a", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
 
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
