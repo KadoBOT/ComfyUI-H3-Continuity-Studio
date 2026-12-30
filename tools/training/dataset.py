@@ -548,9 +548,15 @@ def _load_h3c_bundles(
         needed_parents: set[str] = set()
         loaded_created: set[str] = set()
 
-        for bdir, st_path, proj, rec in primary_entries:
+        capped_primary_entries: list[tuple[Path, Path, dict[str, Any], dict[str, Any]]] = []
+        for primary_idx, (bdir, st_path, proj, rec) in enumerate(primary_entries):
             if per_seq_limit is not None and primary_loaded >= per_seq_limit:
+                capped_primary_entries = primary_entries[primary_idx:]
                 break
+
+            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
+            if created and created in loaded_created:
+                continue
 
             loaded = _read_video_latent_crop(
                 st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
@@ -562,7 +568,6 @@ def _load_h3c_bundles(
             ctx_frames = int(rec.get("context_frames") or 0)
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
             carried_from = (
                 _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
             )
@@ -631,41 +636,42 @@ def _load_h3c_bundles(
             if ctx_frames > 0 and carried_from and carried_from != created:
                 needed_parents.add(carried_from)
 
-        for bdir, st_path, _proj, rec in parent_entries:
-            created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
-            if not created or created not in needed_parents or created in loaded_created:
-                continue
+        if needed_parents:
+            for bdir, st_path, _proj, rec in (*parent_entries, *capped_primary_entries):
+                created = _clean_label(rec.get("created")) if isinstance(rec.get("created"), str) else None
+                if not created or created not in needed_parents or created in loaded_created:
+                    continue
 
-            parent_meta = _read_video_latent_metadata(
-                st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
-            )
-            if parent_meta is None:
-                continue
-            full_shape, _t_tok, _lh, _lw, y0, x0, ch, cw = parent_meta
-            ctx_frames = int(rec.get("context_frames") or 0)
-            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
-            sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            carried_from = (
-                _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
-            )
-            rating = int(rec.get("rating") or 0)
+                parent_meta = _read_video_latent_metadata(
+                    st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+                )
+                if parent_meta is None:
+                    continue
+                full_shape, _t_tok, _lh, _lw, y0, x0, ch, cw = parent_meta
+                ctx_frames = int(rec.get("context_frames") or 0)
+                idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+                sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
+                carried_from = (
+                    _clean_label(rec.get("carried_from")) if isinstance(rec.get("carried_from"), str) else None
+                )
+                rating = int(rec.get("rating") or 0)
 
-            loaded_created.add(created)
-            num_lineage_parents += 1
-            seq_samples.append(
-                {
-                    "sample_id": sample_id,
-                    "sample_role": "lineage_parent",
-                    "index": idx_val,
-                    "context_frames": ctx_frames,
-                    "created": created,
-                    "carried_from": carried_from,
-                    "rating": rating,
-                    "crop_box": (y0, x0, ch, cw),
-                    "latent_path": st_path,
-                    "full_shape": full_shape,
-                }
-            )
+                loaded_created.add(created)
+                num_lineage_parents += 1
+                seq_samples.append(
+                    {
+                        "sample_id": sample_id,
+                        "sample_role": "lineage_parent",
+                        "index": idx_val,
+                        "context_frames": ctx_frames,
+                        "created": created,
+                        "carried_from": carried_from,
+                        "rating": rating,
+                        "crop_box": (y0, x0, ch, cw),
+                        "latent_path": st_path,
+                        "full_shape": full_shape,
+                    }
+                )
 
     loaded_sequences = sorted(
         seq

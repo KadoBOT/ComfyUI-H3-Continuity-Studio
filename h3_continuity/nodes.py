@@ -2520,7 +2520,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     Zero-time `edit` bridges with `audio_mode == 'keep_original'` expand into the untouched original audio
     of their `before` tail and `after` head (zero Audio-VAE generational loss).
     Active `cut_transitions` with `audio_offset` or `audio_crossfade` apply per-cut J/L offsets and
-    raised-cosine crossfades using available trim handles first."""
+    raised-cosine crossfades strictly bounded to real audio handles (with +/-3 ms de-click fallback)."""
     from . import cut_transitions as ct
 
     items = []
