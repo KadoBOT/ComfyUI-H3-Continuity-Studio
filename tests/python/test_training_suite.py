@@ -263,10 +263,14 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             "ps-pf11-bf16base",
             "ps-s1-base",
             "ps-s1-noguide",
+            "noguide",
         )
         dataset_src = (REPO_ROOT / "tools" / "training" / "dataset.py").read_text(encoding="utf-8")
         for token in forbidden:
             self.assertNotIn(token, dataset_src, f"Hardcoded sequence {token!r} found in tools/training/dataset.py")
+        evaluate_src = (REPO_ROOT / "tools" / "training" / "evaluate.py").read_text(encoding="utf-8")
+        for token in forbidden:
+            self.assertNotIn(token, evaluate_src, f"Hardcoded sequence {token!r} found in tools/training/evaluate.py")
         self.assertFalse(hasattr(train_ds, "DEFAULT_SEQUENCES"))
         self.assertFalse(hasattr(train_ds, "DEFAULT_HELD_OUT_SEQUENCES"))
 
@@ -5732,11 +5736,199 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 },
                 str(fallback_pt),
             )
-            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            fb_latents, fb_pairs, fb_summary = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
             self.assertEqual(len(fb_latents), 1)
             self.assertEqual(len(fb_pairs), 1)
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
+            self.assertIs(fb_summary["used_train_clips_fallback"], False)
+            self.assertIs(fb_summary["used_train_pairs_fallback"], True)
+
+    def test_evaluate_seam_adapter_excludes_noguide_train_pairs_and_tracks_pair_fallback(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(123)
+        test_latents = [torch.randn(1, 24, 15, 4, 4)]
+        test_pair = {
+            "seq": "heldout_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        noguide_train_pair = {
+            "seq": "seq_noguide_train",
+            "split": "train",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+
+        # 1) When held-out test pairs exist, train pairs containing "noguide" must NOT be evaluated.
+        details_heldout: dict = {}
+        vae_heldout = _MockVideoVAE()
+        metrics_heldout = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_heldout,
+            test_latents,
+            [test_pair, noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_heldout,
+        )
+        self.assertEqual(details_heldout["real_pairs_evaluated"], 1)
+        self.assertIs(details_heldout["used_train_pair_fallback"], False)
+        # 1 clip * 3 decodes + 1 real pair * 2 decodes = 5 decode_01 calls
+        self.assertEqual(vae_heldout.decode_calls, 5)
+        self.assertIsNotNone(metrics_heldout["real_pairs_seam_pop_ratio_after"])
+
+        # 2) When only non-test pairs exist, fallback evaluates them and records used_train_pair_fallback=True.
+        details_fallback: dict = {}
+        vae_fallback = _MockVideoVAE()
+        metrics_fallback = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_fallback,
+            test_latents,
+            [noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_fallback,
+        )
+        self.assertEqual(details_fallback["real_pairs_evaluated"], 1)
+        self.assertIs(details_fallback["used_train_pair_fallback"], True)
+        self.assertIsNotNone(metrics_fallback["real_pairs_seam_pop_ratio_after"])
+
+        # 3) When cont_pairs is empty, real-pair metrics stay None and used_train_pair_fallback stays False.
+        details_empty: dict = {}
+        metrics_empty = train_eval.evaluate_seam_adapter(
+            adapter,
+            _MockVideoVAE(),
+            test_latents,
+            [],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_empty,
+        )
+        self.assertEqual(details_empty["real_pairs_evaluated"], 0)
+        self.assertIs(details_empty["used_train_pair_fallback"], False)
+        for real_key in (
+            "real_pairs_seam_pop_ratio_before",
+            "real_pairs_seam_pop_ratio_after",
+            "real_pairs_luma_step_u8_before",
+            "real_pairs_luma_step_u8_after",
+        ):
+            self.assertIsNone(metrics_empty[real_key])
+
+    def test_calibrator_and_seam_dataset_evaluators_report_used_train_split_fallback(self) -> None:
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        cpu_plan_cal = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        cpu_plan_seam = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+
+        torch.manual_seed(77)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Held-out bundle: both test_clips and lineage-verified test_pairs exist -> False for both
+            heldout_pt = tmp_dir / "heldout.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(heldout_pt),
+            )
+            cal_heldout = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, heldout_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_heldout = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, heldout_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_heldout["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_heldout["evaluation_config"]["used_train_split_fallback"], False)
+
+            # 2) Train-only fallback bundle: no test_clips or test_pairs -> True for both
+            train_only_pt = tmp_dir / "train_only.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(train_only_pt),
+            )
+            cal_train_only = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, train_only_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_train_only = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, train_only_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_train_only["evaluation_config"]["used_train_split_fallback"], True)
+            self.assertIs(seam_train_only["evaluation_config"]["used_train_split_fallback"], True)
+
+            # 3) Partial fallback bundle: test_clips exist, but test_pairs has no lineage-verified entries
+            #    while train_pairs does -> False for calibrator (clips only), True for seam adapter.
+            pair_fallback_pt = tmp_dir / "pair_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(pair_fallback_pt),
+            )
+            cal_pair_fb = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, pair_fallback_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_pair_fb = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, pair_fallback_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_pair_fb["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_pair_fb["evaluation_config"]["used_train_split_fallback"], True)
 
     def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
         from safetensors import safe_open
