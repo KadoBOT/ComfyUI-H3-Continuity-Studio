@@ -239,6 +239,241 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
         self.assertEqual(payload["entries"], [{"name": "style.safetensors"}])
         self.assertEqual(payload["continuity_weights"], [])
 
+    def test_sha256_cache_5_tuple_invalidation_lru_eviction_and_thread_safety(self):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "weight.safetensors"
+            payload_v1 = b"0123456789abcdef"
+            payload_v2 = b"fedcba9876543210"
+            self.assertEqual(len(payload_v1), len(payload_v2))
+            target.write_bytes(payload_v1)
+
+            expected_v1 = hashlib.sha256(payload_v1).hexdigest()
+            expected_v2 = hashlib.sha256(payload_v2).hexdigest()
+
+            real_sha256 = hashlib.sha256
+            with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_hash:
+                d1 = weights_manifest.file_sha256(target)
+                d2 = weights_manifest.file_sha256(target)
+                self.assertEqual(d1, expected_v1)
+                self.assertEqual(d2, expected_v1)
+                # Second call must hit the 5-tuple cache without re-hashing
+                self.assertEqual(spy_hash.call_count, 1)
+
+                # Atomic same-size replacement preserving st_mtime_ns must invalidate via st_ino / st_ctime_ns
+                orig_st = os.stat(target)
+                replacement = root / "weight.tmp"
+                replacement.write_bytes(payload_v2)
+                os.utime(replacement, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+                os.replace(replacement, target)
+
+                d3 = weights_manifest.file_sha256(target)
+                self.assertEqual(d3, expected_v2)
+                self.assertEqual(spy_hash.call_count, 2)
+
+            # Bounded LRU eviction (max 128 entries)
+            weights_manifest.clear_caches()
+            max_entries = weights_manifest._SHA256_CACHE_MAX_ENTRIES
+            self.assertEqual(max_entries, 128)
+            files = []
+            for idx in range(max_entries + 10):
+                fp = root / f"f_{idx:03d}.safetensors"
+                fp.write_bytes(f"payload-{idx:03d}".encode())
+                files.append(fp)
+                weights_manifest.file_sha256(fp)
+            self.assertEqual(len(weights_manifest._SHA256_CACHE), max_entries)
+
+            # Concurrent reads across threads stay consistent
+            def _hash_one(fp: Path) -> tuple[str, str]:
+                return weights_manifest.file_sha256(fp), hashlib.sha256(fp.read_bytes()).hexdigest()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(_hash_one, files[-32:]))
+            for got, want in results:
+                self.assertEqual(got, want)
+
+    def test_resolve_bundled_weight_manifest_version_bump_fallback_and_pure_stdlib(self):
+        import os
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        # Guardrail: weights_manifest.py and continuity_resolution.py must remain pure-stdlib
+        for rel in ("weights_manifest.py", "continuity_resolution.py"):
+            tree = ast.parse((ROOT / "h3_continuity" / rel).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name.split(".")[0], {"torch", "safetensors"})
+                elif isinstance(node, ast.ImportFrom):
+                    mod = (node.module or "").split(".")[0]
+                    self.assertNotIn(mod, {"torch", "safetensors"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Missing manifest falls back to default constants
+            fname, path, entry = weights_manifest.resolve_bundled_weight("seam_lora", weights_dir=root)
+            self.assertEqual(fname, weights_manifest.SEAM_LORA_FILENAME)
+            self.assertEqual(path, root / weights_manifest.SEAM_LORA_FILENAME)
+            self.assertIsNone(entry)
+
+            # Manifest version bump (v1 -> v2) resolves v2 for both dit_lora and seam_lora alias
+            manifest_v2 = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "h3_seam_continuity_lora_v2.safetensors": {
+                        "filename": "h3_seam_continuity_lora_v2.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v2",
+                        "storage": "bundled",
+                        "sha256": "a" * 64,
+                    },
+                    "h3_seam_transition_adapter_v2.safetensors": {
+                        "filename": "h3_seam_transition_adapter_v2.safetensors",
+                        "kind": "seam_adapter",
+                        "version": "v2",
+                        "storage": "bundled",
+                        "sha256": "b" * 64,
+                    },
+                    "h3_vae_roundtrip_calibrator_v2.safetensors": {
+                        "filename": "h3_vae_roundtrip_calibrator_v2.safetensors",
+                        "kind": "vae_calibrator",
+                        "version": "v2",
+                        "storage": "bundled",
+                        "sha256": "c" * 64,
+                    },
+                },
+            }
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest_v2), encoding="utf-8")
+
+            for kind, expected_name in (
+                ("seam_lora", "h3_seam_continuity_lora_v2.safetensors"),
+                ("dit_lora", "h3_seam_continuity_lora_v2.safetensors"),
+                ("seam_adapter", "h3_seam_transition_adapter_v2.safetensors"),
+                ("vae_calibrator", "h3_vae_roundtrip_calibrator_v2.safetensors"),
+            ):
+                fname, path, entry = weights_manifest.resolve_bundled_weight(kind, weights_dir=root)
+                self.assertEqual(fname, expected_name)
+                self.assertEqual(path, root / expected_name)
+                self.assertIsNotNone(entry)
+
+            # Same-size atomic manifest replace preserving st_mtime_ns invalidates _MANIFEST_CACHE
+            orig_st = os.stat(manifest_path)
+            manifest_v3_text = json.dumps(manifest_v2).replace("_v2.safetensors", "_v3.safetensors")
+            self.assertEqual(len(manifest_v3_text.encode("utf-8")), orig_st.st_size)
+            tmp_manifest = root / "manifest.tmp"
+            tmp_manifest.write_text(manifest_v3_text, encoding="utf-8")
+            os.utime(tmp_manifest, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(tmp_manifest, manifest_path)
+
+            fname3, path3, _ = weights_manifest.resolve_bundled_weight("seam_lora", weights_dir=root)
+            self.assertEqual(fname3, "h3_seam_continuity_lora_v3.safetensors")
+            self.assertEqual(path3, root / "h3_seam_continuity_lora_v3.safetensors")
+
+    def test_continuity_resolution_and_run_record_follow_manifest_and_monkeypatches(self):
+        from h3_continuity import continuity_resolution, run_record
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            v2_names = {
+                "seam_lora": "h3_seam_continuity_lora_v2.safetensors",
+                "seam_adapter": "h3_seam_transition_adapter_v2.safetensors",
+                "vae_calibrator": "h3_vae_roundtrip_calibrator_v2.safetensors",
+            }
+            manifest_v2 = {
+                "manifest_version": 1,
+                "artifacts": {
+                    v2_names["seam_lora"]: {
+                        "filename": v2_names["seam_lora"],
+                        "kind": "dit_lora",
+                        "version": "v2",
+                        "storage": "bundled",
+                    },
+                    v2_names["seam_adapter"]: {
+                        "filename": v2_names["seam_adapter"],
+                        "kind": "seam_adapter",
+                        "version": "v2",
+                        "storage": "bundled",
+                    },
+                    v2_names["vae_calibrator"]: {
+                        "filename": v2_names["vae_calibrator"],
+                        "kind": "vae_calibrator",
+                        "version": "v2",
+                        "storage": "bundled",
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest_v2), encoding="utf-8")
+            for name in v2_names.values():
+                (root / name).write_bytes(f"bytes-{name}".encode())
+
+            fake_lc = types.SimpleNamespace(
+                WEIGHTS_DIR=root,
+                SEAM_LORA_FILENAME=weights_manifest.SEAM_LORA_FILENAME,
+                SEAM_ADAPTER_FILENAME=weights_manifest.SEAM_ADAPTER_FILENAME,
+                VAE_CALIBRATOR_FILENAME=weights_manifest.VAE_CALIBRATOR_FILENAME,
+            )
+            with mock.patch.dict(sys.modules, {"h3_continuity.learned_continuity": fake_lc}):
+                self.assertEqual(continuity_resolution.seam_lora_filename(), v2_names["seam_lora"])
+                self.assertEqual(continuity_resolution.seam_lora_path(), root / v2_names["seam_lora"])
+                self.assertEqual(continuity_resolution.seam_adapter_filename(), v2_names["seam_adapter"])
+                self.assertEqual(continuity_resolution.seam_adapter_path(), root / v2_names["seam_adapter"])
+                self.assertEqual(continuity_resolution.vae_calibrator_filename(), v2_names["vae_calibrator"])
+                self.assertEqual(continuity_resolution.vae_calibrator_path(), root / v2_names["vae_calibrator"])
+
+                prompt = {
+                    "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "cont": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["m", 0], "seam_lora_strength": 0.6, "seam_lora_scoped": True},
+                    },
+                    "prot": {
+                        "class_type": "H3C_ContinuityProtection",
+                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.5},
+                    },
+                    "dec": {
+                        "class_type": "H3C_ContextAVDecode",
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.8},
+                    },
+                }
+                fingerprinted_paths: list[Path] = []
+
+                def _fake_fp(path):
+                    fingerprinted_paths.append(Path(path))
+                    return f"fp:{Path(path).name}"
+
+                with mock.patch.object(run_record, "_weight_fingerprint_for_path", side_effect=_fake_fp):
+                    gen = run_record.generation(prompt, "dec", continues=True, protection_active=True)
+                self.assertEqual(
+                    gen["loras"],
+                    [{"name": v2_names["seam_lora"], "strength": 0.6, "scoped": True}],
+                )
+                self.assertEqual(
+                    gen["bundled_weights"],
+                    [
+                        {"kind": "seam_adapter", "name": v2_names["seam_adapter"], "strength": 0.5},
+                        {"kind": "vae_calibrator", "name": v2_names["vae_calibrator"], "strength": 0.8},
+                    ],
+                )
+                for expected_name in v2_names.values():
+                    self.assertIn(expected_name, gen["fingerprints"])
+                    self.assertIn(root / expected_name, fingerprinted_paths)
+
+                # Live monkeypatch override on learned_continuity filename still takes precedence
+                fake_lc.SEAM_LORA_FILENAME = "override_lora.safetensors"
+                self.assertEqual(continuity_resolution.seam_lora_filename(), "override_lora.safetensors")
+                self.assertEqual(continuity_resolution.seam_lora_path(), root / "override_lora.safetensors")
+
 
 if __name__ == "__main__":
     unittest.main()

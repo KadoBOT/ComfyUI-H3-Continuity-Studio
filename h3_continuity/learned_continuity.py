@@ -34,32 +34,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
-from . import continuity_resolution
+from . import continuity_resolution, weights_manifest
 
-WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
-MANIFEST_FILENAME = "manifest.json"
-VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
-SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
-SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
+WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
+MANIFEST_FILENAME = weights_manifest.MANIFEST_FILENAME
+VAE_CALIBRATOR_FILENAME = weights_manifest.VAE_CALIBRATOR_FILENAME
+SEAM_LORA_FILENAME = weights_manifest.SEAM_LORA_FILENAME
+SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
 
 
 def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
     """Load the versioned weight manifest from ``h3_continuity/weights/manifest.json``."""
-    src = Path(path) if path is not None else (WEIGHTS_DIR / MANIFEST_FILENAME)
-    if not src.is_file():
-        raise FileNotFoundError(f"H3 weights manifest not found at {src}")
-    return json.loads(src.read_text(encoding="utf-8"))
+    return weights_manifest.load_weights_manifest(path=path, weights_dir=WEIGHTS_DIR)
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    return weights_manifest.file_sha256(path)
 
 
 def _resolve_manifest_weight_entry(
@@ -67,21 +57,17 @@ def _resolve_manifest_weight_entry(
     fallback_filename: str,
 ) -> tuple[Path, dict[str, Any] | None]:
     """Resolve the default bundled weight file path and manifest entry for ``kind``."""
-    manifest = load_weights_manifest()
-    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
-    if isinstance(artifacts, dict):
-        matches = [
-            (fname, entry)
-            for fname, entry in artifacts.items()
-            if isinstance(entry, dict) and entry.get("kind") == kind and entry.get("storage") == "bundled"
-        ]
-        if matches:
-            for fname, entry in matches:
-                if fname == fallback_filename:
-                    return WEIGHTS_DIR / str(entry.get("filename") or fname), entry
-            fname, entry = matches[0]
-            return WEIGHTS_DIR / str(entry.get("filename") or fname), entry
-    return WEIGHTS_DIR / fallback_filename, None
+    try:
+        manifest = load_weights_manifest()
+    except FileNotFoundError:
+        manifest = None
+    _, resolved_path, entry = weights_manifest.resolve_bundled_weight(
+        kind,
+        weights_dir=WEIGHTS_DIR,
+        fallback_filename=fallback_filename,
+        manifest=manifest,
+    )
+    return resolved_path, entry
 
 
 def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> None:
@@ -94,6 +80,11 @@ def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> Non
             candidate = artifacts.get(src.name)
             if isinstance(candidate, dict):
                 meta = candidate
+            else:
+                for item in artifacts.values():
+                    if isinstance(item, dict) and item.get("filename") == src.name:
+                        meta = item
+                        break
     expected_sha = meta.get("sha256") if isinstance(meta, dict) else None
     if not isinstance(expected_sha, str) or not expected_sha.strip():
         raise ValueError(f"No SHA-256 digest recorded in weights manifest for {src.name!r}")
@@ -983,7 +974,7 @@ def load_vae_roundtrip_calibrator(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator]:
     """Load bundled ``(PhasePhotometricProjector, H3LatentRoundtripCalibrator)`` on CPU in eval mode."""
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
@@ -995,7 +986,8 @@ def load_vae_roundtrip_calibrator(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 VAE calibrator weights not found at {src}")
-    if verify_hash:
+    should_verify = (path is None and entry is not None) if verify_hash is None else bool(verify_hash)
+    if should_verify:
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
@@ -1097,7 +1089,7 @@ def load_seam_transition_adapter(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> H3SeamTransitionAdapter:
     """Load bundled ``H3SeamTransitionAdapter`` on CPU in eval mode."""
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
@@ -1109,7 +1101,8 @@ def load_seam_transition_adapter(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam transition adapter weights not found at {src}")
-    if verify_hash:
+    should_verify = (path is None and entry is not None) if verify_hash is None else bool(verify_hash)
+    if should_verify:
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
@@ -1161,7 +1154,7 @@ def load_seam_continuity_lora_tensors(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> dict[str, torch.Tensor]:
     """Load ComfyUI-format Rank-4 MiniMax H3 DiT seam-continuity LoRA state dict."""
     global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
@@ -1173,7 +1166,8 @@ def load_seam_continuity_lora_tensors(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam continuity LoRA not found at {src}")
-    if verify_hash:
+    should_verify = (path is None and entry is not None) if verify_hash is None else bool(verify_hash)
+    if should_verify:
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None

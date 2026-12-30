@@ -2,28 +2,178 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-_DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
-_SHA256_CACHE: dict[tuple[str, int, int], str] = {}
+DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+_DEFAULT_WEIGHTS_DIR = DEFAULT_WEIGHTS_DIR
+MANIFEST_FILENAME = "manifest.json"
+SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
+SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
+VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
+
+_KIND_ALIASES: dict[str, str] = {
+    "seam_lora": "dit_lora",
+}
+DEFAULT_FILENAMES_BY_KIND: dict[str, str] = {
+    "dit_lora": SEAM_LORA_FILENAME,
+    "seam_lora": SEAM_LORA_FILENAME,
+    "seam_adapter": SEAM_ADAPTER_FILENAME,
+    "vae_calibrator": VAE_CALIBRATOR_FILENAME,
+}
+
+_SHA256_CACHE_MAX_ENTRIES = 128
+_SHA256_CACHE_LOCK = threading.Lock()
+_SHA256_CACHE: OrderedDict[tuple[str, int, int, int, int], str] = OrderedDict()
+
+_MANIFEST_CACHE_MAX_ENTRIES = 32
+_MANIFEST_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE: OrderedDict[tuple[str, int, int, int, int], dict[str, Any]] = OrderedDict()
+
+_UNSET = object()
 
 
-def _file_sha256(path: Path) -> str:
-    stat = path.stat()
-    cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
-    cached = _SHA256_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
+def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | None, int | None, int | None]:
+    """Build a 5-tuple cache key from resolved path and stat metadata, falling back on OSError.
+
+    Includes ``st_ctime_ns`` and ``st_ino`` alongside ``st_mtime_ns`` and ``st_size`` so
+    atomic same-size replacements that preserve mtime still invalidate in-memory caches.
+    """
+    try:
+        st = os.stat(path)
+        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return (str(path), None, None, None, None)
+
+
+def clear_caches() -> None:
+    """Clear the in-memory SHA-256 and manifest caches in a thread-safe manner."""
+    with _SHA256_CACHE_LOCK:
+        _SHA256_CACHE.clear()
+    with _MANIFEST_CACHE_LOCK:
+        _MANIFEST_CACHE.clear()
+
+
+def file_sha256(path: str | os.PathLike[str]) -> str:
+    """Compute and cache the SHA-256 hex digest for ``path`` keyed by a 5-tuple stat signature."""
+    src = Path(path)
+    st = src.stat()
+    cache_key = (os.path.realpath(src), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    with _SHA256_CACHE_LOCK:
+        cached = _SHA256_CACHE.get(cache_key)
+        if cached is not None:
+            _SHA256_CACHE.move_to_end(cache_key)
+            return cached
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with src.open("rb") as handle:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     result = digest.hexdigest()
-    _SHA256_CACHE[cache_key] = result
+    with _SHA256_CACHE_LOCK:
+        _SHA256_CACHE[cache_key] = result
+        _SHA256_CACHE.move_to_end(cache_key)
+        while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
+            _SHA256_CACHE.popitem(last=False)
     return result
+
+
+def _file_sha256(path: str | os.PathLike[str]) -> str:
+    return file_sha256(path)
+
+
+def _load_manifest_cached(manifest_path: Path) -> dict[str, Any]:
+    """Load and parse a weights manifest JSON dict using a bounded 5-tuple stat-keyed cache."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"H3 weights manifest not found at {manifest_path}")
+    st = manifest_path.stat()
+    cache_key = (os.path.realpath(manifest_path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    with _MANIFEST_CACHE_LOCK:
+        cached = _MANIFEST_CACHE.get(cache_key)
+        if cached is not None:
+            _MANIFEST_CACHE.move_to_end(cache_key)
+            return cached
+    parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError(f"H3 weights manifest at {manifest_path} must be a JSON object")
+    with _MANIFEST_CACHE_LOCK:
+        _MANIFEST_CACHE[cache_key] = parsed
+        _MANIFEST_CACHE.move_to_end(cache_key)
+        while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
+            _MANIFEST_CACHE.popitem(last=False)
+    return parsed
+
+
+def load_weights_manifest(
+    path: str | os.PathLike[str] | None = None,
+    *,
+    weights_dir: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Load the versioned weight manifest from ``h3_continuity/weights/manifest.json``."""
+    if path is not None:
+        src = Path(path)
+    else:
+        root = Path(weights_dir) if weights_dir is not None else DEFAULT_WEIGHTS_DIR
+        src = root / MANIFEST_FILENAME
+    return copy.deepcopy(_load_manifest_cached(src))
+
+
+def resolve_bundled_weight(
+    kind: str,
+    *,
+    weights_dir: str | os.PathLike[str] | None = None,
+    fallback_filename: str | None = None,
+    manifest: dict[str, Any] | None | object = _UNSET,
+) -> tuple[str, Path, dict[str, Any] | None]:
+    """Resolve ``(filename, path, manifest_entry)`` for a bundled continuity weight ``kind``.
+
+    Uses the stat-keyed manifest cache when ``manifest`` is not explicitly provided, and falls
+    back to ``fallback_filename`` (or the built-in default constant for ``kind``) when the
+    manifest is absent or contains no bundled artifact for ``kind``.
+    """
+    root = Path(weights_dir) if weights_dir is not None else DEFAULT_WEIGHTS_DIR
+    manifest_kind = _KIND_ALIASES.get(kind, kind)
+    fallback = (
+        fallback_filename
+        if fallback_filename is not None
+        else DEFAULT_FILENAMES_BY_KIND.get(kind, DEFAULT_FILENAMES_BY_KIND.get(manifest_kind, ""))
+    )
+
+    resolved_manifest: dict[str, Any] | None
+    if manifest is _UNSET:
+        try:
+            resolved_manifest = _load_manifest_cached(root / MANIFEST_FILENAME)
+        except (OSError, ValueError, TypeError):
+            resolved_manifest = None
+    elif isinstance(manifest, dict):
+        resolved_manifest = manifest
+    else:
+        resolved_manifest = None
+
+    artifacts = resolved_manifest.get("artifacts") if isinstance(resolved_manifest, dict) else None
+    if isinstance(artifacts, dict):
+        matches = [
+            (fname, entry)
+            for fname, entry in artifacts.items()
+            if isinstance(entry, dict)
+            and entry.get("kind") == manifest_kind
+            and str(entry.get("storage") or "bundled") == "bundled"
+        ]
+        if matches:
+            for fname, entry in matches:
+                resolved_name = str(entry.get("filename") or fname)
+                if fname == fallback or resolved_name == fallback:
+                    return resolved_name, root / resolved_name, entry
+            fname, entry = matches[0]
+            resolved_name = str(entry.get("filename") or fname)
+            return resolved_name, root / resolved_name, entry
+
+    return fallback, root / fallback, None
 
 
 def _safe_is_file(path: Path) -> bool:
@@ -70,12 +220,10 @@ def list_continuity_weights(
 ) -> list[dict[str, Any]]:
     """Return manifest metadata and on-disk availability for bundled and external H3 continuity weights."""
     root = Path(weights_dir) if weights_dir is not None else _DEFAULT_WEIGHTS_DIR
-    manifest_path = root / "manifest.json"
+    manifest_path = root / MANIFEST_FILENAME
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = _load_manifest_cached(manifest_path)
     except (OSError, ValueError, TypeError):
-        return []
-    if not isinstance(manifest, dict):
         return []
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):

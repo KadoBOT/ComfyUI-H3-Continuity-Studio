@@ -2650,6 +2650,170 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lc.load_seam_continuity_lora_tensors(use_cache=False, verify_hash=True)
 
+    def test_default_bundled_loaders_verify_hash_cache_and_allow_custom_paths(self) -> None:
+        import hashlib
+        import shutil
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(MANIFEST_PATH, w_dir / "manifest.json")
+            bundled_files = {
+                "vae_calibrator": (lc.VAE_CALIBRATOR_FILENAME, lc.load_vae_roundtrip_calibrator),
+                "seam_adapter": (lc.SEAM_ADAPTER_FILENAME, lc.load_seam_transition_adapter),
+                "dit_lora": (lc.SEAM_LORA_FILENAME, lc.load_seam_continuity_lora_tensors),
+            }
+            for fname, _ in bundled_files.values():
+                shutil.copy2(WEIGHTS_DIR / fname, w_dir / fname)
+
+            manifest_data = json.loads((w_dir / "manifest.json").read_text(encoding="utf-8"))
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # 1. Default bundled loads (path=None, verify_hash omitted) verify and hit 5-tuple SHA-256 cache
+                real_sha256 = hashlib.sha256
+                with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_hash:
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    first_hash_count = spy_hash.call_count
+                    self.assertEqual(first_hash_count, 3)
+
+                    # Repeated loads of unchanged weights must hit the 5-tuple SHA-256 cache (no disk re-hash)
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    self.assertEqual(spy_hash.call_count, first_hash_count)
+
+                # 2. Explicit custom path outside manifest.json loads normally unless verify_hash=True
+                custom_cal = Path(tmp) / "custom_calibrator_checkpoint.safetensors"
+                shutil.copy2(WEIGHTS_DIR / lc.VAE_CALIBRATOR_FILENAME, custom_cal)
+                proj, cal = lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False)
+                self.assertIsNotNone(proj)
+                self.assertIsNotNone(cal)
+                with self.assertRaises(ValueError):
+                    lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False, verify_hash=True)
+
+                # 3. Corrupted bundled weight (same-size atomic replace preserving st_mtime_ns) fails fast by default
+                for fname, loader in bundled_files.values():
+                    fp = w_dir / fname
+                    orig_bytes = fp.read_bytes()
+                    orig_st = os.stat(fp)
+                    corrupted = bytearray(orig_bytes)
+                    corrupted[-1] ^= 0xFF
+                    tmp_fp = w_dir / f"{fname}.tmp"
+                    tmp_fp.write_bytes(bytes(corrupted))
+                    self.assertEqual(os.path.getsize(tmp_fp), orig_st.st_size)
+                    os.utime(tmp_fp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+                    os.replace(tmp_fp, fp)
+
+                    expected_sha = manifest_data["artifacts"][fname]["sha256"]
+                    actual_sha = hashlib.sha256(bytes(corrupted)).hexdigest()
+                    with self.assertRaises(ValueError) as ctx:
+                        loader(use_cache=True)
+                    msg = str(ctx.exception)
+                    self.assertIn(expected_sha, msg)
+                    self.assertIn(actual_sha, msg)
+
+    def test_manifest_version_bump_syncs_loaders_resolution_and_run_record(self) -> None:
+        import shutil
+        from h3_continuity import continuity_resolution, run_record, weights_manifest
+        from h3_continuity import learned_continuity as lc
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            manifest_data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            v1_to_v2 = {
+                lc.VAE_CALIBRATOR_FILENAME: "h3_vae_roundtrip_calibrator_v2.safetensors",
+                lc.SEAM_ADAPTER_FILENAME: "h3_seam_transition_adapter_v2.safetensors",
+                lc.SEAM_LORA_FILENAME: "h3_seam_continuity_lora_v2.safetensors",
+            }
+            new_artifacts: dict[str, Any] = {}
+            for old_name, entry in manifest_data["artifacts"].items():
+                if old_name in v1_to_v2:
+                    new_name = v1_to_v2[old_name]
+                    shutil.copy2(WEIGHTS_DIR / old_name, w_dir / new_name)
+                    updated = dict(entry)
+                    updated["filename"] = new_name
+                    updated["version"] = "v2"
+                    new_artifacts[new_name] = updated
+                else:
+                    new_artifacts[old_name] = entry
+            manifest_data["artifacts"] = new_artifacts
+            (w_dir / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # All 3 runtime loaders resolve and verify the v2 files
+                lc.load_vae_roundtrip_calibrator(use_cache=False)
+                lc.load_seam_transition_adapter(use_cache=False)
+                lc.load_seam_continuity_lora_tensors(use_cache=False)
+
+                # continuity_resolution resolves the exact same v2 filenames and paths
+                bw_lora = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuationModel",
+                    {"seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    continues=True,
+                )
+                bw_adapter = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuityProtection",
+                    {"enabled": True, "seam_adapter_strength": 0.4},
+                    continues=True,
+                )
+                bw_cal = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContextAVDecode",
+                    {"vae_calibrator_strength": 0.7},
+                    continues=False,
+                )
+                self.assertEqual(bw_lora[0].name, v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_lora[0].path, w_dir / v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_adapter[0].name, v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_adapter[0].path, w_dir / v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_cal[0].name, v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+                self.assertEqual(bw_cal[0].path, w_dir / v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+
+                # run_record.generation records the exact same v2 filenames and fingerprints
+                prompt = {
+                    "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "cont": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["m", 0], "seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    },
+                    "prot": {
+                        "class_type": "H3C_ContinuityProtection",
+                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.4},
+                    },
+                    "dec": {
+                        "class_type": "H3C_ContextAVDecode",
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.7},
+                    },
+                }
+                fingerprinted_paths: list[Path] = []
+
+                def _fake_fp(path: Path) -> str:
+                    fingerprinted_paths.append(Path(path))
+                    return f"fp:{Path(path).name}"
+
+                with mock.patch.object(run_record, "_weight_fingerprint_for_path", side_effect=_fake_fp):
+                    gen = run_record.generation(prompt, "dec", continues=True, protection_active=True)
+                self.assertEqual(gen["loras"][0]["name"], v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(
+                    [item["name"] for item in gen["bundled_weights"]],
+                    [v1_to_v2[lc.SEAM_ADAPTER_FILENAME], v1_to_v2[lc.VAE_CALIBRATOR_FILENAME]],
+                )
+                for new_name in v1_to_v2.values():
+                    self.assertIn(new_name, gen["fingerprints"])
+                    self.assertIn(w_dir / new_name, fingerprinted_paths)
+
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
     def test_all_smoke_specs_resolve_weights_in_manifest_and_configs(self) -> None:
