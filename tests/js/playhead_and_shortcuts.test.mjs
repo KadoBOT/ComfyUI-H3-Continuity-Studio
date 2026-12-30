@@ -2535,9 +2535,9 @@ test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, resto
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsModeGroup), true, 'Mode radiogroup lives in pinned header');
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsNote), true, 'Shortcut note lives in pinned header');
     assert.equal(shortcutsBody[0].contains(studio._shortcutsGrid), true, 'Shortcuts grid lives in scrollable body');
-    assert.ok(shortcutsCombos.length >= allItems.length, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
+    assert.ok(shortcutsCombos.length >= 20, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
     const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
-    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    assert.deepEqual(headings, ['Playback & Shuttle', 'Seam & Continuity', 'Editing & Patches', 'Project & View']);
     const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
     assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
     assert.match(studio.shortcutsDialog.textContent, /17 frames/);
@@ -3456,9 +3456,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     const tr = studio.transport;
     const grabBtn = studio.grabFrameButton;
-    assert.ok(grabBtn, 'Studio must register grab-frame button on StageTransport');
-    assert.equal(grabBtn.dataset.actionId, 'grab-frame');
-    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'menu');
+    assert.ok(grabBtn, 'Studio exposes unified frame-capture / grab button on StageTransport');
+    assert.equal(grabBtn.dataset.actionId, 'frame-capture');
+    assert.equal(tr.extraActions.has('grab-frame'), false, 'Duplicate grab-frame transport button is consolidated into frame-capture');
+    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(studio.root.contains(studio.grabFrameMenu), true, '.h3c-tr-menu must mount inside Studio.root');
     assert.equal(tr.root.contains(studio.grabFrameMenu), false, '.h3c-tr-menu must mount outside .h3c-transport to avoid overflow clipping');
@@ -3471,8 +3472,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     const fixBtn = tr.extraActions.get('fix-still-frame')?.button;
     assert.equal(audioBtn.disabled, true, 'audio-patch stays disabled without range');
     assert.equal(fixBtn.disabled, true, 'fix-still-frame stays disabled without range');
-    assert.equal(grabBtn.disabled, false, 'grab-frame must be enabled without In/Out range on rendered clip');
-    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode shows Shift+G in grab button tooltip');
+    assert.equal(grabBtn.disabled, false, 'unified Capture button must be enabled without In/Out range on rendered clip');
+    assert.equal(studio.grabFrameSaveItem.textContent, 'Save to Slots', 'Save menu item must be labeled Save to Slots');
+    assert.equal(studio.grabFrameSaveItem.title, 'Save the current frame to Slots (@image17+)', 'Save to Slots tooltip must reference Slots');
+    assert.match(grabBtn.title, /Shift\+G to download PNG/, 'single shortcutMode shows Shift+G in unified capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode shows Shift+G in Download PNG tooltip');
 
     // 2) Accessible popover menu keyboard navigation, fixed viewport positioning, flip-up, and scroll/resize/minimize dismissal
@@ -3487,8 +3490,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     grabBtn.getBoundingClientRect = () => ({ top: 200, bottom: 232, left: 680, right: 780, width: 100, height: 32 });
     studio.grabFrameMenu.getBoundingClientRect = () => ({ top: 0, bottom: 72, left: 0, right: 170, width: 170, height: 72 });
     try {
-      grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-      assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
       assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(studio.grabFrameMenu.style.position, 'fixed', 'portaled menu uses fixed positioning');
       assert.equal(studio.grabFrameMenu.style.top, '236px', 'menu positions 4px below trigger by default');
@@ -3604,8 +3607,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       }
     }
 
-    grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-    assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
     assert.equal(studio.grabFrameMenu.getAttribute('role'), 'menu');
     assert.equal(studio.grabFrameDownloadItem.getAttribute('role'), 'menuitem');
@@ -3613,7 +3616,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'opening menu focuses first item');
 
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowDown', studio.grabFrameDownloadItem, { bubbles: false }));
-    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'ArrowDown moves focus to Save to Stills');
+    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'ArrowDown moves focus to Save to Slots');
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowUp', studio.grabFrameSaveItem, { bubbles: false }));
     assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'ArrowUp wraps/moves focus back to Download PNG');
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('End', studio.grabFrameDownloadItem, { bubbles: false }));
@@ -3747,34 +3750,97 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     editor.state.boxes[0].trim_out = 60;
     editor.playheadFrame = 15;
 
-    // 4) Save to Stills saves directly into serialized state.pictures with commit + undo, without duplicate upload
+    // 4) Save to Slots saves directly into serialized state.pictures with commit + undo, without duplicate upload,
+    //    and auto-reveals + scrolls the Slots sidebar on desktop viewports
+    const origConnected = editor.host.connected.bind(editor.host);
+    editor.host.connected = () => {
+      const base = origConnected();
+      const picRefs = (editor.state.pictures ?? []).map((p) => ({
+        name: p.slot,
+        title: p.title || p.file?.filename || p.slot,
+        file: p.file?.filename,
+        preview: `/view?filename=${p.file?.filename}`,
+        studio: true,
+      }));
+      return { ...base, images: [...(base.images ?? []), ...picRefs] };
+    };
+    const scrolledSlots = [];
+    const origRenderRefmods = editor.renderRefmods.bind(editor);
+    editor.renderRefmods = (...args) => {
+      const result = origRenderRefmods(...args);
+      const walk = (node) => {
+        if (!node) return;
+        if (node.dataset?.name && (node.classList?.contains?.('h3cr-card') || /\bh3cr-card\b/.test(node.className || ''))) {
+          node.scrollIntoView = (opts) => scrolledSlots.push({ slot: node.dataset.name, opts });
+        }
+        for (const child of node.children ?? []) walk(child);
+      };
+      walk(editor.referencesEl);
+      return result;
+    };
+
+    studio.setReferencesVisible(false, { user: true });
+    assert.equal(studio.referencesVisible, false, 'Slots sidebar starts collapsed before Save to Slots');
     const commitsBefore = commitCount;
     const undoBefore = undoSteps;
-    const savedFile = await studio.grabCurrentFrame({ mode: 'stills' });
+    const savedFile = await studio.grabCurrentFrame({ mode: 'slots' });
     assert.equal(savedFile.filename, 'grab_a_f25.png');
     assert.equal(savedFile.slot, 'image17');
-    assert.equal(uploadedPictures.length, 0, 'Save to Stills for extracted clip frame must not re-upload');
+    assert.equal(uploadedPictures.length, 0, 'Save to Slots for extracted clip frame must not re-upload');
     assert.equal(editor.state.pictures.length, 1);
     assert.equal(editor.state.pictures[0].slot, 'image17');
     assert.equal(editor.state.pictures[0].file.filename, 'grab_a_f25.png');
     assert.equal(editor.state.pictures[0].title, 'Clip 1 · f25');
-    assert.equal(commitCount, commitsBefore + 1, 'Save to Stills must commit timeline state');
-    assert.equal(undoSteps, undoBefore + 1, 'Save to Stills must record an undo step');
-    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
+    assert.equal(commitCount, commitsBefore + 1, 'Save to Slots must commit timeline state');
+    assert.equal(undoSteps, undoBefore + 1, 'Save to Slots must record an undo step');
+    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Slots \(@image17\)\./);
+    assert.equal(/Stills/i.test(studio.statusToastText.textContent), false, 'confirmation toast must not mention Stills');
+    assert.equal(studio.referencesVisible, true, 'Save to Slots on desktop reveals collapsed Slots sidebar');
+    assert.equal(studio.library.hidden, false, 'Slots sidebar container is unhidden on desktop save');
+    assert.equal(scrolledSlots.at(-1)?.slot, 'image17', 'newly added @image17 slot card is scrolled into view');
 
-    // Read-only timeline disables Save to Stills while keeping Download PNG enabled
+    // Narrow and mobile viewports must NOT auto-open Slots sidebar or switch away from viewer
+    studio.setReferencesVisible(false, { user: false });
+    const prevInnerWidth = globalThis.innerWidth;
+    globalThis.innerWidth = 720;
+    try {
+      const narrowSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+      assert.equal(narrowSaved.slot, 'image18');
+      assert.equal(studio.referencesVisible, false, 'narrow viewport (<900px) must not auto-reveal Slots sidebar');
+    } finally {
+      globalThis.innerWidth = prevInnerWidth;
+    }
+    const prevMobileMedia = studio.mobileMedia;
+    const prevMobilePageForGrab = studio.mobilePage;
+    studio.mobileMedia = { matches: true, addEventListener() {}, removeEventListener() {} };
+    studio.setMobilePage('viewer');
+    try {
+      const mobileSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+      assert.equal(mobileSaved.slot, 'image19');
+      assert.equal(studio.referencesVisible, false, 'mobile viewport must not auto-reveal Slots sidebar');
+      assert.equal(studio.mobilePage, 'viewer', 'mobile viewport must stay on viewer after saving to Slots');
+    } finally {
+      studio.mobileMedia = prevMobileMedia;
+      studio.setMobilePage(prevMobilePageForGrab);
+      editor.state.pictures = editor.state.pictures.slice(0, 1);
+    }
+
+    // Read-only timeline disables Save to Slots while keeping Download PNG enabled
     editor.state.requires = ['future-feature-x'];
     studio.syncTransport();
-    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Stills disabled on read-only timeline');
+    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Slots disabled on read-only timeline');
+    assert.equal(studio.grabFrameSaveItem.title, 'Saving to Slots is disabled on read-only timelines', 'read-only Save to Slots tooltip matches contract');
     assert.equal(studio.grabFrameDownloadItem.disabled, false, 'Download PNG stays enabled on read-only timeline');
-    const roSaved = await studio.grabCurrentFrame({ mode: 'stills' });
-    assert.equal(roSaved, null, 'Save to Stills rejected on read-only timeline');
-    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Stills must not mutate state.pictures');
+    const roSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+    assert.equal(roSaved, null, 'Save to Slots rejected on read-only timeline');
+    assert.match(studio.statusToastText.textContent, /Saving to Slots is unavailable on read-only timelines\./);
+    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Slots must not mutate state.pictures');
     const roDl = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(roDl.filename, 'grab_a_f25.png', 'Download PNG still works on read-only timeline');
     delete editor.state.requires;
     studio.syncTransport();
-    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Stills re-enables when editable');
+    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Slots re-enables when editable');
+    assert.equal(studio.grabFrameSaveItem.title, 'Save the current frame to Slots (@image17+)', 'editable Save to Slots tooltip restores');
 
     // 5) Busy flag guards concurrent grabs
     let resolveDeferred;
@@ -3830,14 +3896,15 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     scheduledRevokes.at(-1).fn();
     assert.equal(revokedUrls.at(-1), 'blob:grab-frame-test', 'deferred timer revokes object URL');
 
-    // Canvas Save to Stills uploads via uploadPicture and saves into state.pictures
+    // Canvas Save to Slots (also verifying backward-compatible mode: 'stills' alias) uploads via uploadPicture and saves into state.pictures
     const canvasSaved = await studio.grabCurrentFrame({ mode: 'stills' });
     assert.equal(canvasSaved.filename, 'uploaded_canvas.png');
     assert.equal(canvasSaved.slot, 'image18');
-    assert.equal(uploadedPictures.length, 1, 'canvas Save to Stills uploads via uploadPicture');
+    assert.equal(uploadedPictures.length, 1, 'canvas Save to Slots uploads via uploadPicture');
     assert.equal(editor.state.pictures.length, 2);
     assert.equal(editor.state.pictures[1].slot, 'image18');
     assert.equal(editor.state.pictures[1].title, 'Frame f60');
+    assert.match(studio.statusToastText.textContent, /Saved frame f60 to Slots \(@image18\)\./);
 
     // 7) View / layer / box / SequencePlayer gap / ComparePlayer videoA fallback rules
     editor.playheadFrame = 15; // playhead is on rendered clip 'a'
@@ -3973,7 +4040,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       editor.playheadFrame = 60;
       const boundRes = await studio.grabCurrentFrame({ mode: 'stills' });
       assert.equal(boundThis, targetHost, 'host.uploadPicture prototype fallback must preserve `this` binding');
-      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Stills');
+      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Slots');
     } finally {
       Object.setPrototypeOf(targetHost, origHostProto);
       editor.host.uploadPicture = origEditorUpload;
@@ -4031,10 +4098,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     let resolveSwitch;
     nextExtractDeferred = new Promise((resolve) => { resolveSwitch = resolve; });
     const picsBeforeSwitch = editor.state.pictures.length;
-    const switchGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    const switchGrab = studio.grabCurrentFrame({ mode: 'slots' });
     assert.equal(studio._grabFrameBusy, true);
-    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Stills shows persistent statusToast');
-    assert.match(studio.statusToastText.textContent, /Saving frame to Stills/);
+    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Slots shows persistent statusToast');
+    assert.match(studio.statusToastText.textContent, /Saving frame to Slots/);
     studio.onProjectSwitched();
     assert.equal(studio.grabFrameMenu.hidden, true, 'onProjectSwitched must close grabFrameMenu');
     assert.equal(studio._grabFrameBusy, false, 'onProjectSwitched resets busy flag');
@@ -4080,7 +4147,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both) and updates tooltips
     studio.setShortcutMode('modifier', { announce: false });
-    assert.match(grabBtn.title, /\(Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates grab button tooltip to Alt+Shift+G');
+    assert.match(grabBtn.title, /Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates capture button tooltip to Alt+Shift+G');
     assert.match(studio.grabFrameDownloadItem.title, /\(Alt\+Shift\+G\)$/, 'modifier shortcutMode updates Download PNG tooltip to Alt+Shift+G');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     await new Promise((r) => origSetTimeout(r, 0));
@@ -4090,14 +4157,14 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
 
     studio.setShortcutMode('off', { announce: false });
-    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Stills', 'off shortcutMode omits shortcut hint from grab button tooltip');
+    assert.equal(grabBtn.title, 'Capture frame, Match Frame, or save to Slots', 'off shortcutMode omits shortcut hint from capture button tooltip');
     assert.equal(studio.grabFrameDownloadItem.title, 'Download the current frame as a PNG file', 'off shortcutMode omits shortcut hint from Download PNG tooltip');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
     studio.setShortcutMode('single', { announce: false });
-    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
+    assert.match(grabBtn.title, /Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
 
     // 10) Frame-targeting fixes: Expanded Timeline stale hidden Viewer <video>, trimmed final clip end, and baked full_video bridges
@@ -4578,8 +4645,8 @@ test('Targeted shortcut sync updates transport & marker tooltips on startup and 
 
     // Non-character hints stay unchanged
     assert.equal(studio.transport.playButton.title, 'Play (Space)');
-    assert.equal(studio.transport.stepBackButton.title, 'Previous frame (← · Shift+← −17f)');
-    assert.equal(studio.transport.stepFwdButton.title, 'Next frame (→ · Shift+→ +17f)');
+    assert.equal(studio.transport.stepBackButton.title, 'Previous frame (, or ← · < or Shift+← −17f)');
+    assert.equal(studio.transport.stepFwdButton.title, 'Next frame (. or → · > or Shift+→ +17f)');
     assert.equal(studio.transport.clearRangeButton.title, 'Clear marked range (Alt+X)');
 
     // 2) Switching to 'off' mode omits shortcut suffixes

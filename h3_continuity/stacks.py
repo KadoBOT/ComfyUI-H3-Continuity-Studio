@@ -802,7 +802,9 @@ def waiting(folder, timeline, manifest, count, *, indices=None):
     return [
         f"Clip {index + 1}'s video {layers.label(timeline, index, video)} has no take yet."
         for index, clip in enumerate(timeline.boxes[:count])
-        if (indices is None or index in indices) and clip.id in timeline.layers
+        if (indices is None or index in indices)
+        and not rules.clip_disabled(timeline, index)
+        and clip.id in timeline.layers
         for video in _takes(folder, timeline, manifest, clip.id)[1]
     ]
 
@@ -1016,7 +1018,7 @@ def substitute(folder, timeline, manifest, count, crf=16, partial=False, make=Tr
 
 def restacker(timeline, count, partial=False):
     """`substitute` bound to a Timeline, for nodes.rebuild_full_video: (folder, manifest, crf, make) -> manifest."""
-    if timeline.tracks is not None:
+    if timeline.tracks is not None or rules.has_disabled_clips(timeline):
         from . import track_output
         return track_output.restacker(timeline)
     return lambda folder, manifest, crf, make=True: substitute(folder, timeline, manifest, count, crf, partial, make)[0]

@@ -330,10 +330,10 @@ class CastTrackScopingAndPropsTest(unittest.TestCase):
             cast_memory.windows(parsed, 1),
             [(0, 14, 'showing <Subject 1>'), (0, 43, 'showing Lantern')],
         )
-        # Box c mentions @image1 (e1's active picture), so e1 is suppressed while e2 still gets its window.
+        # Box c mentions @image1 (e1's active picture), so e1 is suppressed while e2 pulls its most recent clip (box b).
         self.assertEqual(
             cast_memory.windows(parsed, 2),
-            [(0, 43, 'showing Lantern')],
+            [(1, 43, 'showing Lantern')],
         )
 
     def test_characters_prioritized_over_props_within_max_windows_budget(self):
@@ -371,8 +371,27 @@ class CastTrackScopingAndPropsTest(unittest.TestCase):
         parsed = rules.parse(json.dumps(doc))
         wins = cast_memory.windows(parsed, 1)
         self.assertEqual(len(wins), cast_memory.MAX_WINDOWS)
+        # Same-scene cut prioritizes characters (Mara, Jon) over props while reserving slot 3 for the pre-cut moment.
         self.assertEqual(
             wins,
+            [
+                (0, 15, 'showing Mara'),
+                (0, 20, 'showing Jon'),
+                (0, 43, 'the moment before this cut'),
+            ],
+        )
+        # On a new_scene cut (no pre-cut moment slot), characters fill first and the first prop fills slot 3.
+        doc_new = {
+            **doc,
+            'boxes': [
+                doc['boxes'][0],
+                {**doc['boxes'][1], 'new_scene': True},
+            ],
+        }
+        wins_new = cast_memory.windows(rules.parse(json.dumps(doc_new)), 1)
+        self.assertEqual(len(wins_new), cast_memory.MAX_WINDOWS)
+        self.assertEqual(
+            wins_new,
             [
                 (0, 15, 'showing Mara'),
                 (0, 20, 'showing Jon'),
@@ -473,16 +492,16 @@ class CastTrackScopingAndPropsTest(unittest.TestCase):
         self.assertIn('@image2', assigned_v2['prompts']['v2_b'])
         self.assertNotIn('red coat', assigned_v2['prompts']['v2_b'])
 
-        # 3. cast_memory.windows isolates pins per track:
-        #    v1_mid (index 2) gets v1_a (index 1) pins for e1 (frame 11) and e2 (frame 7), ignoring v2_a (index 0)
+        # 3. cast_memory.windows isolates pins and pre-cut tail per track:
+        #    v1_mid (index 2) gets v1_a (index 1) pins for e1 (frame 11) and e2 (frame 7) plus v1_a's pre-cut tail, ignoring v2_a (index 0)
         self.assertEqual(
             cast_memory.windows(parsed, 2),
-            [(1, 11, 'showing Mara'), (1, 7, 'showing Compass')],
+            [(1, 11, 'showing Mara'), (1, 7, 'showing Compass'), (1, 43, 'the moment before this cut')],
         )
-        #    v2_b (index 4) gets v2_a (index 0) pins for e1 (frame 22) and e2 (frame 19), ignoring v1_a/v1_b
+        #    v2_b (index 4) gets v2_a (index 0) pins for e1 (frame 22) and e2 (frame 19) plus v2_a's pre-cut tail, ignoring v1_a/v1_b
         self.assertEqual(
             cast_memory.windows(parsed, 4),
-            [(0, 22, 'showing Mara'), (0, 19, 'showing Compass')],
+            [(0, 22, 'showing Mara'), (0, 19, 'showing Compass'), (0, 43, 'the moment before this cut')],
         )
 
         # 4. story_check.request resolves track-scoped wording and pictures

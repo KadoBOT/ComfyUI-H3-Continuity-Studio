@@ -16,6 +16,9 @@
     "H3C_ContinuationModel",
     "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
+    "H3C_SceneMemoryLoRA",
+    "H3C_LearnedContinuity",
+    "H3C_SeamLatentPolish",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
     "H3C_Timeline",
@@ -294,7 +297,8 @@
     "POST /h3c/api/v1/assets": {
       "status": "mcp_covered",
       "tools": [
-        "h3_upload_media"
+        "h3_upload_media",
+        "h3_import_subtitles"
       ]
     },
     "POST /h3c/api/v1/jobs/{job_id}/abandon": {
@@ -319,6 +323,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_create_project"
+      ]
+    },
+    "POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_edit"
       ]
     },
     "POST /h3c/api/v1/projects/{project_id}/export": {
@@ -445,6 +455,18 @@
       "reason": "One-shot browser migration from pre-v2.0 legacy project files into SQLite-backed h3c_projects/."
     },
     "POST /h3c/projects/{id}/checkpoints": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_checkpoints"
+      ]
+    },
+    "POST /h3c/projects/{id}/checkpoints/{cid}/cherry-pick": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_checkpoints"
+      ]
+    },
+    "POST /h3c/projects/{id}/checkpoints/{cid}/diff": {
       "status": "mcp_covered",
       "tools": [
         "h3_checkpoints"
@@ -706,6 +728,12 @@
         "h3_story_bible_update"
       ]
     },
+    "POST /h3c/timeline/export-nle": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_export_nle"
+      ]
+    },
     "POST /h3c/timeline/continuous-export/preflight": {
       "status": "ui_only",
       "tools": [],
@@ -715,6 +743,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_timeline_flatten"
+      ]
+    },
+    "POST /h3c/timeline/identity-matrix": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_continuity_identity_matrix"
       ]
     },
     "POST /h3c/timeline/import-video": {
@@ -770,6 +804,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_export_subtitles"
+      ]
+    },
+    "POST /h3c/timeline/import/subtitles": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_import_subtitles"
       ]
     },
     "POST /h3c/timeline/takes/delete": {
@@ -914,6 +954,7 @@
         "h3_save_project",
         "h3_timeline_edit",
         "h3_timeline_flatten",
+        "h3_timeline_export_nle",
         "h3_extract_frame",
         "h3_story_draft"
       ],
@@ -1167,7 +1208,8 @@
         "h3_save_project",
         "h3_timeline_edit",
         "h3_upload_media",
-        "h3_inspect_audio"
+        "h3_inspect_audio",
+        "h3_import_subtitles"
       ],
       "source": "docs/MCP.md"
     },
@@ -1268,9 +1310,46 @@
         "h3_timeline_build_video",
         "h3_export_stems",
         "h3_export_interchange",
+        "h3_timeline_export_nle",
         "h3_export_subtitles"
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
+    },
+    "identity_consistency": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-joins",
+        "h3-continuity-story"
+      ],
+      "tools": [
+        "h3_continuity_identity_matrix"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "cinematography_continuity": {
+      "exposure": "browser",
+      "skills": [
+        "h3-continuity-joins"
+      ],
+      "tools": [],
+      "source": "guide/build/scene-maps.md"
+    },
+    "cutaway_broll": {
+      "exposure": "browser",
+      "skills": [
+        "h3-continuity-video",
+        "h3-continuity-editing"
+      ],
+      "tools": [],
+      "source": "guide/build/video-layers.md"
+    },
+    "pacing_rough_cut": {
+      "exposure": "browser",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [],
+      "source": "guide/build/video-editing.md"
     },
     "audio_clip_mixing": {
       "exposure": "tools",
