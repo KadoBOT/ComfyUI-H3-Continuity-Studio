@@ -144,8 +144,14 @@ def detect_dataset_format(path: str | Path) -> str:
     )
 
 
-def _crop_video_latent(v: Any, *, crop_h: int, crop_w: int, max_tokens: int) -> tuple[Any, int, int, int, int, int, int, int]:
-    t_tok, lh, lw = int(v.shape[2]), int(v.shape[3]), int(v.shape[4])
+def _compute_latent_crop_spec(
+    shape: Any,
+    *,
+    crop_h: int,
+    crop_w: int,
+    max_tokens: int,
+) -> tuple[int, int, int, int, int, int, int, int]:
+    t_tok, lh, lw = int(shape[2]), int(shape[3]), int(shape[4])
     ch = min(lh, crop_h) - (min(lh, crop_h) % 2)
     cw = min(lw, crop_w) - (min(lw, crop_w) % 2)
     y0, x0 = (lh - ch) // 2, (lw - cw) // 2
@@ -153,8 +159,75 @@ def _crop_video_latent(v: Any, *, crop_h: int, crop_w: int, max_tokens: int) -> 
     t_keep = min(t_tok, max_tokens)
     if t_keep > 7:
         t_keep = ((t_keep - 2) // 5) * 5 + 2
+    return t_tok, lh, lw, y0, x0, ch, cw, t_keep
+
+
+def _crop_video_latent(v: Any, *, crop_h: int, crop_w: int, max_tokens: int) -> tuple[Any, int, int, int, int, int, int, int]:
+    t_tok, lh, lw, y0, x0, ch, cw, t_keep = _compute_latent_crop_spec(
+        v.shape, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+    )
     v_crop = v[:, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].clone()
     return v_crop, t_tok, lh, lw, y0, x0, ch, cw
+
+
+def _read_video_latent_crop(
+    st_path: Path,
+    *,
+    crop_h: int,
+    crop_w: int,
+    max_tokens: int,
+) -> tuple[Any, tuple[int, int, int, int, int], int, int, int, int, int, int, int] | None:
+    import torch
+    from safetensors import safe_open
+
+    with safe_open(str(st_path), framework="pt", device="cpu") as f:
+        if "video" not in f.keys():
+            return None
+        sl = f.get_slice("video")
+        raw_shape = sl.get_shape()
+        t_tok, lh, lw, y0, x0, ch, cw, t_keep = _compute_latent_crop_spec(
+            raw_shape, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+        )
+        v_crop = sl[:1, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].to(torch.float16).contiguous()
+        full_shape = (1, int(raw_shape[1]), t_tok, lh, lw)
+    return v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw
+
+
+def _read_video_latent_metadata(
+    st_path: Path,
+    *,
+    crop_h: int,
+    crop_w: int,
+    max_tokens: int,
+) -> tuple[tuple[int, int, int, int, int], int, int, int, int, int, int, int] | None:
+    from safetensors import safe_open
+
+    with safe_open(str(st_path), framework="pt", device="cpu") as f:
+        if "video" not in f.keys():
+            return None
+        raw_shape = f.get_slice("video").get_shape()
+        t_tok, lh, lw, y0, x0, ch, cw, _t_keep = _compute_latent_crop_spec(
+            raw_shape, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+        )
+        full_shape = (1, int(raw_shape[1]), t_tok, lh, lw)
+    return full_shape, t_tok, lh, lw, y0, x0, ch, cw
+
+
+def _read_video_latent_window(
+    st_path: Path,
+    *,
+    t_slice: slice,
+    crop_box: tuple[int, int, int, int],
+) -> Any | None:
+    import torch
+    from safetensors import safe_open
+
+    y0, x0, ch, cw = crop_box
+    with safe_open(str(st_path), framework="pt", device="cpu") as f:
+        if "video" not in f.keys():
+            return None
+        sl = f.get_slice("video")
+        return sl[:1, :, t_slice, y0 : y0 + ch, x0 : x0 + cw].to(torch.float16).contiguous()
 
 
 def _build_continuation_pair(
@@ -165,22 +238,42 @@ def _build_continuation_pair(
     curr_sample: dict[str, Any],
     lineage_verified: bool,
 ) -> dict[str, Any] | None:
-    pv = prev_sample["video_full"]
-    v = curr_sample["video_full"]
+    prev_shape = prev_sample["full_shape"]
+    curr_shape = curr_sample["full_shape"]
     ctx_frames = int(curr_sample["context_frames"])
-    if ctx_frames <= 0 or pv.shape[3:] != v.shape[3:]:
+    if ctx_frames <= 0 or prev_shape[3:] != curr_shape[3:]:
         return None
     ctx_tok = tokens_for_frames(ctx_frames)
-    if pv.shape[2] < ctx_tok + 5 or v.shape[2] < ctx_tok + 8:
+    if prev_shape[2] < ctx_tok + 5 or curr_shape[2] < ctx_tok + 8:
         return None
 
-    win_end = min(int(v.shape[2]), ctx_tok + 10)
+    win_end = min(int(curr_shape[2]), ctx_tok + 10)
     if win_end > 7:
         win_end = ((win_end - 2) // 5) * 5 + 2
     if win_end <= ctx_tok + 3:
-        win_end = min(int(v.shape[2]), ctx_tok + 10)
+        win_end = min(int(curr_shape[2]), ctx_tok + 10)
 
-    y0, x0, ch, cw = curr_sample["crop_box"]
+    crop_box = curr_sample["crop_box"]
+    prev_tail = _read_video_latent_window(
+        prev_sample["latent_path"],
+        t_slice=slice(-(ctx_tok + 5), None),
+        crop_box=crop_box,
+    )
+    if prev_tail is None:
+        return None
+
+    v_crop = curr_sample.get("video_crop")
+    if v_crop is not None and win_end <= int(v_crop.shape[2]):
+        curr_window = v_crop[:, :, :win_end].clone().contiguous()
+    else:
+        curr_window = _read_video_latent_window(
+            curr_sample["latent_path"],
+            t_slice=slice(None, win_end),
+            crop_box=crop_box,
+        )
+        if curr_window is None:
+            return None
+
     return {
         "seq": seq_name,
         "split": split_label,
@@ -196,8 +289,8 @@ def _build_continuation_pair(
         "prev_rating": int(prev_sample.get("rating", 0)),
         "context_frames": ctx_frames,
         "ctx_tok": ctx_tok,
-        "prev_tail": pv[:, :, -(ctx_tok + 5) :, y0 : y0 + ch, x0 : x0 + cw].clone(),
-        "curr_window": v[:, :, :win_end, y0 : y0 + ch, x0 : x0 + cw].clone(),
+        "prev_tail": prev_tail,
+        "curr_window": curr_window,
     }
 
 
@@ -314,9 +407,6 @@ def _load_h3c_bundles(
     split_seed: int,
     max_per_sequence: int | None,
 ) -> dict[str, Any]:
-    import torch
-    from safetensors import safe_open
-
     records_by_seq: dict[str, list[tuple[Path, Path, dict[str, Any], dict[str, Any]]]] = {}
     exported_splits: dict[str, str] = {}
     cross_bundle_conflicts: list[tuple[str, str, str]] = []
@@ -432,15 +522,13 @@ def _load_h3c_bundles(
             if per_seq_limit is not None and primary_loaded >= per_seq_limit:
                 break
 
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
-
-            split_label = splits.get(seq_name, "train")
-            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+            loaded = _read_video_latent_crop(
+                st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )
+            if loaded is None:
+                continue
+            v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw = loaded
+            split_label = splits.get(seq_name, "train")
             ctx_frames = int(rec.get("context_frames") or 0)
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
@@ -502,7 +590,9 @@ def _load_h3c_bundles(
                     "carried_from": carried_from,
                     "rating": rating,
                     "crop_box": (y0, x0, ch, cw),
-                    "video_full": v,
+                    "latent_path": st_path,
+                    "full_shape": full_shape,
+                    "video_crop": v_crop,
                 }
             )
             primary_loaded += 1
@@ -516,14 +606,12 @@ def _load_h3c_bundles(
             if not created or created not in needed_parents or created in loaded_created:
                 continue
 
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
-
-            _v_crop, _t_tok, _lh, _lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+            parent_meta = _read_video_latent_metadata(
+                st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )
+            if parent_meta is None:
+                continue
+            full_shape, _t_tok, _lh, _lw, y0, x0, ch, cw = parent_meta
             ctx_frames = int(rec.get("context_frames") or 0)
             idx_val = int(rec["index"]) if rec.get("index") is not None else 0
             sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
@@ -544,7 +632,8 @@ def _load_h3c_bundles(
                     "carried_from": carried_from,
                     "rating": rating,
                     "crop_box": (y0, x0, ch, cw),
-                    "video_full": v,
+                    "latent_path": st_path,
+                    "full_shape": full_shape,
                 }
             )
 
@@ -648,9 +737,6 @@ def _load_raw_sequences(
     split_seed: int,
     max_per_sequence: int,
 ) -> dict[str, Any]:
-    import torch
-    from safetensors import safe_open
-
     seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
     seq_names = [name for name, _ in seq_entries]
     explicit_held_out = {
@@ -684,14 +770,12 @@ def _load_raw_sequences(
             st_path = seq_dir / f"{stem}.safetensors"
             if not st_path.is_file():
                 continue
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
-
-            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+            loaded = _read_video_latent_crop(
+                st_path, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
             )
+            if loaded is None:
+                continue
+            v_crop, full_shape, t_tok, lh, lw, y0, x0, ch, cw = loaded
             ctx_frames = int(s.get("context_frames") or 0)
             idx_val = int(s["index"])
             created = s.get("created") if isinstance(s.get("created"), str) and s.get("created") else None
@@ -728,7 +812,9 @@ def _load_raw_sequences(
                 "has_carried_from_key": "carried_from" in s,
                 "rating": int(s.get("rating") or 0),
                 "crop_box": (y0, x0, ch, cw),
-                "video_full": v,
+                "latent_path": st_path,
+                "full_shape": full_shape,
+                "video_crop": v_crop,
             }
             seq_samples.append(sample_entry)
             loaded_by_idx[idx_val] = sample_entry

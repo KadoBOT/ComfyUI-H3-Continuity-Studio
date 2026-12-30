@@ -6814,5 +6814,298 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertFalse(manifest_path.exists())
 
 
+class SafetensorsDirectSlicingTests(unittest.TestCase):
+    def test_h3c_bundle_and_raw_sequence_use_get_slice_never_get_tensor_and_match_baseline(self) -> None:
+        import safetensors
+
+        real_safe_open = safetensors.safe_open
+        get_slice_calls: list[tuple[str, str]] = []
+        get_tensor_calls: list[tuple[str, str]] = []
+        slice_reads: list[tuple[str, str]] = []
+
+        class _SpySlice:
+            def __init__(self, inner, path: str, key: str) -> None:
+                self._inner = inner
+                self._path = path
+                self._key = key
+
+            def get_shape(self):
+                return self._inner.get_shape()
+
+            def __getitem__(self, item):
+                slice_reads.append((self._path, self._key))
+                return self._inner[item]
+
+        class _SpySafeOpen:
+            def __init__(self, filename: str, *args, **kwargs) -> None:
+                self._filename = str(filename)
+                self._ctx = real_safe_open(filename, *args, **kwargs)
+                self._handle = None
+
+            def __enter__(self):
+                self._handle = self._ctx.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc_val, exc_tb):
+                return self._ctx.__exit__(exc_type, exc_val, exc_tb)
+
+            def keys(self):
+                return self._handle.keys()
+
+            def get_slice(self, key: str):
+                get_slice_calls.append((self._filename, key))
+                return _SpySlice(self._handle.get_slice(key), self._filename, key)
+
+            def get_tensor(self, key: str):
+                get_tensor_calls.append((self._filename, key))
+                return self._handle.get_tensor(key)
+
+        real_build_pair = train_ds._build_continuation_pair
+        seen_pair_sample_keys: list[set[str]] = []
+
+        def _spy_build_pair(**kwargs):
+            seen_pair_sample_keys.append(set(kwargs["prev_sample"].keys()))
+            seen_pair_sample_keys.append(set(kwargs["curr_sample"].keys()))
+            return real_build_pair(**kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1) H3C bundle covering lineage_parent (batch>1, fp32), win_end <= t_keep (fp16),
+            #    win_end > t_keep (bf16), and missing "video" key.
+            bundle_dir = tmp_path / "h3c_bundle"
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True)
+
+            torch.manual_seed(1234)
+            t_parent = torch.randn(2, 24, 27, 32, 48, dtype=torch.float32)
+            t_curr1 = torch.randn(1, 24, 27, 32, 48, dtype=torch.float16)
+            t_curr2 = torch.randn(1, 24, 32, 32, 48, dtype=torch.bfloat16)
+
+            p_parent = samples_dir / "0000_parent.safetensors"
+            p_curr1 = samples_dir / "0001_seg_0001.safetensors"
+            p_curr2 = samples_dir / "0002_seg_0002.safetensors"
+            p_missing = samples_dir / "0003_no_video.safetensors"
+
+            save_file({"video": t_parent}, str(p_parent))
+            save_file({"video": t_curr1}, str(p_curr1))
+            save_file({"video": t_curr2}, str(p_curr2))
+            save_file({"other": torch.zeros(1, 4)}, str(p_missing))
+
+            manifest_records = [
+                {
+                    "sample_id": "0000_parent",
+                    "sample_role": "lineage_parent",
+                    "source": "active",
+                    "index": 0,
+                    "stem": "seg_0000",
+                    "created": "2026-08-01T10:00:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 90,
+                    "rating": 2,
+                    "files": {"latent": "samples/0000_parent.safetensors"},
+                },
+                {
+                    "sample_id": "0001_seg_0001",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "created": "2026-08-01T10:01:00Z",
+                    "carried_from": "2026-08-01T10:00:00Z",
+                    "context_frames": 22,  # ctx_tok=7, win_end=17 <= t_keep(17)
+                    "frames": 90,
+                    "rating": 5,
+                    "files": {"latent": "samples/0001_seg_0001.safetensors"},
+                },
+                {
+                    "sample_id": "0002_seg_0002",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 2,
+                    "stem": "seg_0002",
+                    "created": "2026-08-01T10:02:00Z",
+                    "carried_from": "2026-08-01T10:01:00Z",
+                    "context_frames": 40,  # ctx_tok=12, win_end=22 > t_keep(17)
+                    "frames": 107,
+                    "rating": 5,
+                    "files": {"latent": "samples/0002_seg_0002.safetensors"},
+                },
+                {
+                    "sample_id": "0003_no_video",
+                    "sample_role": "primary",
+                    "source": "active",
+                    "index": 3,
+                    "stem": "seg_0003",
+                    "created": "2026-08-01T10:03:00Z",
+                    "carried_from": None,
+                    "context_frames": 0,
+                    "frames": 56,
+                    "rating": 5,
+                    "files": {"latent": "samples/0003_no_video.safetensors"},
+                },
+            ]
+            (bundle_dir / "manifest.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in manifest_records) + "\n",
+                encoding="utf-8",
+            )
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "version": 1,
+                        "project": {"id": "p_slice", "title": "slice_seq", "sequence": "slice_seq", "revision": 1},
+                        "manifest_file": "manifest.jsonl",
+                        "samples_dir": "samples",
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 2) Raw sequence directory covering batch>1 fp32 + fp16 continuation pair + missing "video"
+            raw_root = tmp_path / "raw_sequences"
+            raw_seq = raw_root / "raw_seq_01"
+            raw_seq.mkdir(parents=True)
+            save_file({"video": t_parent}, str(raw_seq / "seg_0001.safetensors"))
+            save_file({"video": t_curr1}, str(raw_seq / "seg_0002.safetensors"))
+            save_file({"other": torch.zeros(1, 2)}, str(raw_seq / "seg_0003.safetensors"))
+            (raw_seq / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {"index": 1, "stem": "seg_0001", "frames": 90, "context_frames": 0},
+                            {"index": 2, "stem": "seg_0002", "frames": 90, "context_frames": 22},
+                            {"index": 3, "stem": "seg_0003", "frames": 56, "context_frames": 0},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.object(safetensors, "safe_open", side_effect=_SpySafeOpen),
+                mock.patch.object(train_ds, "_build_continuation_pair", side_effect=_spy_build_pair),
+            ):
+                h3c_bundle = train_ds.build_dataset_bundle(
+                    bundle_dir, crop_h=16, crop_w=24, max_tokens=17
+                )
+                raw_bundle = train_ds.build_dataset_bundle(
+                    raw_root, crop_h=16, crop_w=24, max_tokens=17
+                )
+                h3c_splits = train_mod._load_dataset_splits(bundle_dir)
+                raw_splits = train_mod._load_dataset_splits(raw_root)
+
+            # Must use get_slice("video") and NEVER get_tensor
+            self.assertGreater(len(get_slice_calls), 0)
+            self.assertTrue(all(key == "video" for _, key in get_slice_calls))
+            self.assertEqual(get_tensor_calls, [], f"get_tensor must never be called, got {get_tensor_calls}")
+
+            # Must never retain "video_full" in seq_samples
+            self.assertGreater(len(seen_pair_sample_keys), 0)
+            for keys in seen_pair_sample_keys:
+                self.assertNotIn("video_full", keys)
+
+            # Verify bit-exact equivalence against full-tensor reference slicing
+            ref_parent = t_parent[:1].to(torch.float16).contiguous()
+            ref_curr1 = t_curr1[:1].to(torch.float16).contiguous()
+            ref_curr2 = t_curr2[:1].to(torch.float16).contiguous()
+            y0, x0, ch, cw = 8, 12, 16, 24
+
+            self.assertEqual(len(h3c_bundle["clips"]), 2)
+            self.assertEqual(h3c_bundle["clips"][0]["full_shape"], (1, 24, 27, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][1]["full_shape"], (1, 24, 32, 32, 48))
+            self.assertEqual(h3c_bundle["clips"][0]["video"].dtype, torch.float16)
+            self.assertTrue(h3c_bundle["clips"][0]["video"].is_contiguous())
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][0]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    h3c_bundle["clips"][1]["video"],
+                    ref_curr2[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            self.assertEqual(len(h3c_bundle["continuation_pairs"]), 2)
+            pair1, pair2 = h3c_bundle["continuation_pairs"]
+            # Pair 1: parent -> curr1 (ctx_tok=7, win_end=17 <= t_keep=17)
+            self.assertEqual(pair1["prev_tail"].dtype, torch.float16)
+            self.assertEqual(pair1["curr_window"].dtype, torch.float16)
+            self.assertTrue(pair1["prev_tail"].is_contiguous())
+            self.assertTrue(pair1["curr_window"].is_contiguous())
+            self.assertNotEqual(
+                pair1["curr_window"].data_ptr(),
+                h3c_bundle["clips"][0]["video"].data_ptr(),
+                "curr_window must be cloned so it does not alias clip['video']",
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair1["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            # Pair 2: curr1 -> curr2 (ctx_tok=13, win_end=22 > t_keep=17 -> disk slice)
+            ctx_tok2 = train_ds.tokens_for_frames(40)
+            self.assertEqual(pair2["ctx_tok"], ctx_tok2)
+            self.assertEqual(pair2["curr_window"].shape, (1, 24, 22, 16, 24))
+            self.assertTrue(
+                torch.equal(
+                    pair2["prev_tail"],
+                    ref_curr1[:, :, -(ctx_tok2 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    pair2["curr_window"],
+                    ref_curr2[:, :, :22, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify raw sequences match baseline bit-for-bit
+            self.assertEqual(len(raw_bundle["clips"]), 2)
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][0]["video"],
+                    ref_parent[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_bundle["clips"][1]["video"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertEqual(len(raw_bundle["continuation_pairs"]), 1)
+            raw_pair = raw_bundle["continuation_pairs"][0]
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["prev_tail"],
+                    ref_parent[:, :, -(7 + 5) :, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+            self.assertTrue(
+                torch.equal(
+                    raw_pair["curr_window"],
+                    ref_curr1[:, :, :17, y0 : y0 + ch, x0 : x0 + cw],
+                )
+            )
+
+            # Verify _load_dataset_splits preserves float32 clips and pairs
+            self.assertEqual(len(h3c_splits[0]) + len(h3c_splits[1]), 2)
+            self.assertEqual(h3c_splits[0][0]["video"].dtype, torch.float32)
+            self.assertEqual(len(raw_splits[0]) + len(raw_splits[1]), 2)
+            self.assertEqual(raw_splits[0][0]["video"].dtype, torch.float32)
+
+
 if __name__ == "__main__":
     unittest.main()
