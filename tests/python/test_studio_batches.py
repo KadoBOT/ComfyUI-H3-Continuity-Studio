@@ -2267,16 +2267,19 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         if node:
             repo_root = Path(__file__).resolve().parents[2]
             js_script = (
+                "import { readFileSync } from 'node:fs';\n"
                 "import { commitClipEditsForRender } from './web/h3c_timeline_model.mjs';\n"
-                f"const state = {json.dumps(tl)};\n"
+                "const state = JSON.parse(readFileSync(0, 'utf8'));\n"
                 "commitClipEditsForRender(state, 0, 39);\n"
                 "console.log(JSON.stringify(state.boxes[0]));\n"
             )
             proc = subprocess.run(
                 [node, "--input-type=module", "-e", js_script],
+                input=json.dumps(tl),
                 cwd=str(repo_root),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=True,
             )
             js_box = json.loads(proc.stdout)

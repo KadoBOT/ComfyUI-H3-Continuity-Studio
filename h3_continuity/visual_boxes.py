@@ -318,12 +318,15 @@ def rebase_visual_boxes_for_range(
     *,
     shift: int = 0,
     map_frame: Callable[[int], int] | None = None,
+    reverse: bool = False,
 ) -> list[dict] | None:
     """Rebase `visual_boxes` onto `[in_frame, out_frame)` and shift frames by `-shift` (or `map_frame`).
 
     Clamps single-keyframe boxes into `[in_frame, out_frame)`, evaluates boundary keyframes
-    when keyframes existed outside the kept window, drops boxes that have zero visible
-    keyframes surviving in the new range, and returns `None` when no boxes survive.
+    when keyframes existed outside the kept window, inverts right-continuous visibility
+    transitions when `reverse` is True (or `map_frame` reverses frame order), drops boxes
+    that have zero visible keyframes surviving in the new range, and returns `None` when no
+    boxes survive.
     """
     if not isinstance(visual_boxes, list) or not visual_boxes:
         return None
@@ -331,6 +334,9 @@ def rebase_visual_boxes_for_range(
         return None
 
     last_keep = out_frame - 1
+    is_reversed = bool(reverse) or (
+        map_frame is not None and last_keep > in_frame and map_frame(in_frame) > map_frame(last_keep)
+    )
     rebased_boxes: list[dict] = []
 
     for box in visual_boxes:
@@ -366,20 +372,65 @@ def rebase_visual_boxes_for_range(
 
         if has_after and last_keep not in kept_by_frame:
             ev_end = evaluate_box_at_frame(eval_box, last_keep)
-            # Avoid appending a redundant trailing hidden keyframe if already hidden.
-            last_kept_vis = None
-            if kept_by_frame:
-                last_kept_key = max(kept_by_frame)
-                last_kept_vis = bool(kept_by_frame[last_kept_key].get("visible", True))
-            if ev_end["visible"] or last_kept_vis is None or last_kept_vis:
+            if is_reversed:
                 kept_by_frame[last_keep] = {
                     "frame": last_keep,
                     "bbox": ev_end["bbox"],
                     "visible": ev_end["visible"],
                 }
+            else:
+                # Avoid appending a redundant trailing hidden keyframe if already hidden.
+                last_kept_vis = None
+                if kept_by_frame:
+                    last_kept_key = max(kept_by_frame)
+                    last_kept_vis = bool(kept_by_frame[last_kept_key].get("visible", True))
+                if ev_end["visible"] or last_kept_vis is None or last_kept_vis:
+                    kept_by_frame[last_keep] = {
+                        "frame": last_keep,
+                        "bbox": ev_end["bbox"],
+                        "visible": ev_end["visible"],
+                    }
+
+        if is_reversed:
+            src_kfs = sorted(kept_by_frame.values(), key=lambda item: item["frame"])
+            rev_by_frame: dict[int, dict] = {}
+            for kf in src_kfs:
+                if bool(kf.get("visible", True)):
+                    rev_by_frame[kf["frame"]] = {
+                        "frame": kf["frame"],
+                        "bbox": copy.deepcopy(kf.get("bbox")),
+                        "visible": True,
+                    }
+            idx = 0
+            count = len(src_kfs)
+            while idx < count:
+                if bool(src_kfs[idx].get("visible", True)):
+                    idx += 1
+                    continue
+                run_start = in_frame if idx == 0 else src_kfs[idx]["frame"]
+                end_idx = idx
+                while end_idx + 1 < count and not bool(src_kfs[end_idx + 1].get("visible", True)):
+                    end_idx += 1
+                run_end = out_frame if end_idx == count - 1 else src_kfs[end_idx + 1]["frame"]
+                rev_by_frame[run_end - 1] = {
+                    "frame": run_end - 1,
+                    "bbox": None,
+                    "visible": False,
+                }
+                if run_start > in_frame:
+                    ev_prev = evaluate_box_at_frame(eval_box, run_start - 1)
+                    rev_by_frame[run_start - 1] = {
+                        "frame": run_start - 1,
+                        "bbox": ev_prev["bbox"],
+                        "visible": ev_prev["visible"],
+                    }
+                idx = end_idx + 1
+            ordered_for_map = sorted(rev_by_frame.values(), key=lambda item: item["frame"], reverse=True)
+        else:
+            ordered_for_map = sorted(kept_by_frame.values(), key=lambda item: item["frame"])
 
         by_mapped: dict[int, dict] = {}
-        for kf in sorted(kept_by_frame.values(), key=lambda item: item["frame"]):
+        for kf in ordered_for_map:
             next_frame = map_frame(kf["frame"]) if map_frame is not None else kf["frame"] - shift
             vis = bool(kf.get("visible", True))
             prev = by_mapped.get(next_frame)

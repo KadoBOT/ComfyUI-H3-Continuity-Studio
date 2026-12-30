@@ -201,6 +201,7 @@ def rebase_clip_annotations(
                     keep_src_out,
                     t_in,
                     map_frame=patch_map_frame,
+                    reverse=eff_reverse,
                 )
             if isinstance(copied.get("visual_boxes"), list):
                 patches.rebase_visual_boxes(
@@ -209,8 +210,17 @@ def rebase_clip_annotations(
                     keep_src_out,
                     t_in,
                     map_frame=patch_map_frame,
+                    reverse=eff_reverse,
                 )
             kept_patches.append(copied)
+        if eff_reverse and len(kept_patches) > 1:
+            ordered_patches = sorted(kept_patches, key=lambda p: (p["in_frame"], p["out_frame"]))
+            has_overlap = any(
+                ordered_patches[i]["out_frame"] > ordered_patches[i + 1]["in_frame"]
+                for i in range(len(ordered_patches) - 1)
+            )
+            if not has_overlap:
+                kept_patches = ordered_patches
         if kept_patches:
             box["patches"] = kept_patches
         else:
@@ -252,25 +262,54 @@ def rebase_clip_annotations(
     if isinstance(box.get("plate_changes"), list):
         at_zero: dict[Any, dict[str, Any]] = {}
         later_by_key: dict[tuple[Any, int | float], dict[str, Any]] = {}
-        for change in sorted(box["plate_changes"], key=lambda item: item["frame"]):
-            src_frame = change["frame"]
-            slot = change["slot"]
-            if not retimed:
-                if trim_out is not None and src_frame > eff_trim_out - (1 if fresh else 0):
+        if eff_reverse:
+            by_slot: dict[Any, list[dict[str, Any]]] = {}
+            for change in sorted(box["plate_changes"], key=lambda item: item["frame"]):
+                if change["frame"] >= eff_trim_out:
                     continue
-                next_frame = src_frame - t_in
-            else:
-                if src_frame < t_in:
-                    if not eff_reverse:
+                by_slot.setdefault(change["slot"], []).append(change)
+            for slot, entries in by_slot.items():
+                initial: dict[str, Any] | None = None
+                inside_by_frame: dict[int | float, dict[str, Any]] = {}
+                for entry in entries:
+                    if entry["frame"] <= t_in:
+                        initial = entry
+                    else:
+                        inside_by_frame[entry["frame"]] = entry
+                segments: list[tuple[int | float, dict[str, Any]]] = []
+                if initial is not None:
+                    segments.append((t_in, initial))
+                for src_f in sorted(inside_by_frame):
+                    segments.append((src_f, inside_by_frame[src_f]))
+                if not segments:
+                    continue
+                at_zero[slot] = {**segments[-1][1], "frame": 0}
+                for idx in range(len(segments) - 2, -1, -1):
+                    src_last = segments[idx + 1][0] - 1
+                    next_frame = map_point(src_last)
+                    if next_frame <= 0:
+                        at_zero[slot] = {**segments[idx][1], "frame": 0}
+                    elif next_frame <= max_local:
+                        later_by_key[(slot, next_frame)] = {**segments[idx][1], "frame": next_frame}
+        else:
+            for change in sorted(box["plate_changes"], key=lambda item: item["frame"]):
+                src_frame = change["frame"]
+                slot = change["slot"]
+                if not retimed:
+                    if trim_out is not None and src_frame > eff_trim_out - (1 if fresh else 0):
+                        continue
+                    next_frame = src_frame - t_in
+                else:
+                    if src_frame < t_in:
                         at_zero[slot] = {**change, "frame": 0}
-                    continue
-                if src_frame >= eff_trim_out:
-                    continue
-                next_frame = map_point(src_frame)
-            if next_frame <= 0:
-                at_zero[slot] = {**change, "frame": 0}
-            elif next_frame <= max_local:
-                later_by_key[(slot, next_frame)] = {**change, "frame": next_frame}
+                        continue
+                    if src_frame >= eff_trim_out:
+                        continue
+                    next_frame = map_point(src_frame)
+                if next_frame <= 0:
+                    at_zero[slot] = {**change, "frame": 0}
+                elif next_frame <= max_local:
+                    later_by_key[(slot, next_frame)] = {**change, "frame": next_frame}
         kept_changes = sorted([*at_zero.values(), *later_by_key.values()], key=lambda item: item["frame"])
         if kept_changes:
             box["plate_changes"] = kept_changes
@@ -279,12 +318,48 @@ def rebase_clip_annotations(
 
     switch = box.get("switch")
     if isinstance(switch, dict) and isinstance(switch.get("cuts"), list):
-        kept_cuts: dict[int, dict[str, Any]] = {}
-        for cut in switch["cuts"]:
+        fade_raw = switch.get("fade")
+        fade = fade_raw if _is_int(fade_raw) and fade_raw > 0 else 0
+        before_fade = fade // 2
+        after_fade = math.ceil(fade / 2)
+        min_at = 1 + before_fade
+        max_at = min(new_frames - 1, new_frames - after_fade)
+        base_video = box.get("id") if isinstance(box.get("id"), str) else None
+
+        src_cuts = sorted(
+            (cut for cut in switch["cuts"] if isinstance(cut, dict) and _is_int(cut.get("at"))),
+            key=lambda cut: cut["at"],
+        )
+        candidates: list[tuple[int, Any, dict[str, Any]]] = []
+        src_screen = base_video
+        for cut in src_cuts:
             src_at = cut["at"]
+            cut_to = cut.get("to")
+            prev_video = src_screen
+            if cut_to is not None:
+                src_screen = cut_to
             if src_at <= t_in or src_at >= eff_trim_out:
                 continue
             next_at = map_boundary(src_at)
-            if 0 < next_at < new_frames and next_at not in kept_cuts:
-                kept_cuts[next_at] = {**cut, "at": next_at}
-        switch["cuts"] = sorted(kept_cuts.values(), key=lambda cut: cut["at"])
+            target_to = prev_video if eff_reverse else cut_to
+            candidates.append((next_at, target_to, cut))
+
+        candidates.sort(key=lambda item: item[0])
+        kept_cuts: list[dict[str, Any]] = []
+        out_screen = base_video
+        last_at: int | None = None
+        for next_at, target_to, raw_cut in candidates:
+            if next_at < min_at or next_at > max_at:
+                continue
+            if last_at is not None and (next_at <= last_at or next_at - last_at < fade):
+                continue
+            if out_screen is not None and target_to is not None and target_to == out_screen:
+                continue
+            entry = {**raw_cut, "at": next_at}
+            if target_to is not None:
+                entry["to"] = target_to
+            kept_cuts.append(entry)
+            if target_to is not None:
+                out_screen = target_to
+            last_at = next_at
+        switch["cuts"] = kept_cuts

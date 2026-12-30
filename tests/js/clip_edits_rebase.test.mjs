@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commitClipEditsForRender, rebaseAfterLengthChange } from '../../web/h3c_timeline_model.mjs?v=49b498cee656';
+import { commitClipEditsForRender, rebaseAfterLengthChange } from '../../web/h3c_timeline_model.mjs?v=bb9d39221fb4';
 
 function makeBox(overrides = {}) {
   const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
@@ -50,7 +50,7 @@ function makeBox(overrides = {}) {
     ],
     previews: [{ frame: 10, image: imgA }, { frame: 80, image: imgB }],
     plate_changes: [{ frame: 5, slot: 'image1', revision: 'r1' }, { frame: 40, slot: 'image1', revision: 'r2' }],
-    switch: { cuts: [{ at: 20, video: 'v2' }, { at: 60, video: 'v1' }] },
+    switch: { fade: 0, cuts: [{ at: 20, to: 'l2' }, { at: 60, to: 'b1' }] },
     ...overrides,
   };
 }
@@ -81,8 +81,16 @@ test('commitClipEditsForRender remaps patches, visual_boxes, spatial_mask, guide
   // Keyframe guides deduplicated on 2x collision (20 & 21 both map to 24) and sorted ascending
   const kgFrames = patch.keyframe_guides.map((g) => g.frame);
   assert.deepEqual(kgFrames, [4, 24]);
-  // Switch cuts reversed and sorted ascending
-  assert.deepEqual(box.switch.cuts.map((c) => c.at), [5, 25]);
+  // Switch cuts reversed with pre-cut target video and sorted ascending
+  assert.deepEqual(box.switch.cuts, [
+    { at: 5, to: 'l2' },
+    { at: 25, to: 'b1' },
+  ]);
+  // Plate changes reversed: frame 0 carries r2 (active at 69), transitioning to r1 at mapPoint(39) = 15
+  assert.deepEqual(box.plate_changes, [
+    { frame: 0, slot: 'image1', revision: 'r2' },
+    { frame: 15, slot: 'image1', revision: 'r1' },
+  ]);
 });
 
 test('rebaseAfterLengthChange ignores speed and reverse when isFreeze is true', () => {

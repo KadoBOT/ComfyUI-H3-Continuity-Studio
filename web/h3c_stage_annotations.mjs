@@ -632,13 +632,16 @@ export function canHideBoxAtFrame(box, frame) {
  * Rebase `boxes` onto `[keepIn, keepOut)` shifted by `-shift` (or mapped via `mapFrame`).
  * Mirrors `h3_continuity/visual_boxes.py:rebase_visual_boxes_for_range` 1:1.
  */
-export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0, { mapFrame = null } = {}) {
+export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0, { mapFrame = null, reverse = false } = {}) {
   if (!Array.isArray(boxes) || !boxes.length) return null;
   if (!isInt(keepIn) || !isInt(keepOut) || keepOut <= keepIn) return null;
 
   const shiftVal = isInt(shift) ? shift : 0;
   const mapFn = typeof mapFrame === 'function' ? mapFrame : null;
   const lastKeep = keepOut - 1;
+  const isReversed = Boolean(reverse) || (
+    mapFn !== null && lastKeep > keepIn && mapFn(keepIn) > mapFn(lastKeep)
+  );
   const rebased = [];
 
   for (const box of boxes) {
@@ -670,22 +673,76 @@ export function rebaseVisualBoxesForRange(boxes, keepIn, keepOut, shift = 0, { m
 
     if (hasAfter && !keptByFrame.has(lastKeep)) {
       const evEnd = evaluateBoxAtFrame(evalBox, lastKeep);
-      let lastKeptVis = null;
-      if (keptByFrame.size) {
-        const maxKey = Math.max(...keptByFrame.keys());
-        lastKeptVis = keptByFrame.get(maxKey).visible !== false;
-      }
-      if (evEnd.visible || lastKeptVis === null || lastKeptVis) {
+      if (isReversed) {
         keptByFrame.set(lastKeep, {
           frame: lastKeep,
           bbox: evEnd.bbox,
           visible: evEnd.visible,
         });
+      } else {
+        let lastKeptVis = null;
+        if (keptByFrame.size) {
+          const maxKey = Math.max(...keptByFrame.keys());
+          lastKeptVis = keptByFrame.get(maxKey).visible !== false;
+        }
+        if (evEnd.visible || lastKeptVis === null || lastKeptVis) {
+          keptByFrame.set(lastKeep, {
+            frame: lastKeep,
+            bbox: evEnd.bbox,
+            visible: evEnd.visible,
+          });
+        }
       }
     }
 
+    let orderedForMap;
+    if (isReversed) {
+      const srcKfs = [...keptByFrame.values()].sort((a, b) => a.frame - b.frame);
+      const revByFrame = new Map();
+      for (const kf of srcKfs) {
+        if (kf.visible !== false) {
+          revByFrame.set(kf.frame, {
+            frame: kf.frame,
+            bbox: copyBbox(kf),
+            visible: true,
+          });
+        }
+      }
+      let idx = 0;
+      const count = srcKfs.length;
+      while (idx < count) {
+        if (srcKfs[idx].visible !== false) {
+          idx += 1;
+          continue;
+        }
+        const runStart = idx === 0 ? keepIn : srcKfs[idx].frame;
+        let endIdx = idx;
+        while (endIdx + 1 < count && srcKfs[endIdx + 1].visible === false) {
+          endIdx += 1;
+        }
+        const runEnd = endIdx === count - 1 ? keepOut : srcKfs[endIdx + 1].frame;
+        revByFrame.set(runEnd - 1, {
+          frame: runEnd - 1,
+          bbox: null,
+          visible: false,
+        });
+        if (runStart > keepIn) {
+          const evPrev = evaluateBoxAtFrame(evalBox, runStart - 1);
+          revByFrame.set(runStart - 1, {
+            frame: runStart - 1,
+            bbox: evPrev.bbox,
+            visible: evPrev.visible,
+          });
+        }
+        idx = endIdx + 1;
+      }
+      orderedForMap = [...revByFrame.values()].sort((a, b) => b.frame - a.frame);
+    } else {
+      orderedForMap = [...keptByFrame.values()].sort((a, b) => a.frame - b.frame);
+    }
+
     const byMapped = new Map();
-    for (const kf of [...keptByFrame.values()].sort((a, b) => a.frame - b.frame)) {
+    for (const kf of orderedForMap) {
       const nextFrame = mapFn ? mapFn(kf.frame) : kf.frame - shiftVal;
       const vis = kf.visible !== false;
       const prev = byMapped.get(nextFrame);
