@@ -539,8 +539,10 @@ def inspect(
     store.align(manifest, [box.id for box in parsed.boxes])
     entries = {entry["index"]: entry for entry in manifest["segments"]}
     stale_cache = {}
+    take_index = stacks.TakeIndex(folder) if folder else None
     is_done, reasons = timeline_node.status_test(
-        parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest,
+        parsed, folder, entries, known, context,
+        stale_cache=stale_cache, manifest=manifest, take_index=take_index,
     )
 
     count = len(parsed.boxes)
@@ -548,7 +550,6 @@ def inspect(
     done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
     kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
     status_done = set(done)
-    take_index = stacks.TakeIndex(folder) if folder else None
     for i in range(count):
         if i in status_done or i in kept:
             continue

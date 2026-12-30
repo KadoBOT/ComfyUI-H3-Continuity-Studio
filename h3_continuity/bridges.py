@@ -826,7 +826,7 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
 
 def splice(timeline, known, *, folder=None, manifest=None, pin_target_audio=False, take_index=None):
     """Every bridge's key by its box id, for H3 Save Segment (bypassed bridges stay in keys so takes are kept)."""
-    if take_index is None and folder:
+    if take_index is None and folder and manifest is not None and timeline.bridges:
         from . import stacks
         take_index = stacks.TakeIndex(folder)
     return {
@@ -840,8 +840,10 @@ def splicer(timeline, known, *, pin_target_audio=False):
     """Post-save `(folder, manifest) -> list[dict]` callback that recomputes bridge splice keys against the updated
     manifest and resolves `spliced(..., timeline=timeline)`."""
     def resolve(folder, manifest):
-        from . import stacks
-        take_index = stacks.TakeIndex(folder) if folder else None
+        take_index = None
+        if folder and manifest is not None and timeline.bridges:
+            from . import stacks
+            take_index = stacks.TakeIndex(folder)
         keys = splice(timeline, known, folder=folder, manifest=manifest,
                       pin_target_audio=pin_target_audio, take_index=take_index)
         return spliced(folder, manifest, keys, timeline=timeline, take_index=take_index) if keys else []
@@ -969,7 +971,7 @@ def keep(folder, manifest, ids, now):
 def spliced(folder, manifest, keys, *, timeline=None, take_index=None):
     """The saved bridges the full video plays, in segment order: those whose box is in `keys`, not bypassed,
     between the two saved segments they were rendered from, and current."""
-    if take_index is None and folder:
+    if take_index is None and folder and timeline is not None:
         from . import stacks
         take_index = stacks.TakeIndex(folder)
     boxes = {(entry.get("timeline") or {}).get("box"): entry for entry in manifest["segments"]}
@@ -1021,9 +1023,6 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
            timeline=None, manifest=None, before_index=None, after_index=None, bridge=None, take_index=None):
     """Why saved bridge `entry` needs a render, against `wanted` and the segments it joins, or "" when it is current.
     Its video and latent are looked for in `files`, or in `folder`."""
-    if take_index is None and folder:
-        from . import stacks
-        take_index = stacks.TakeIndex(folder)
     rec = entry.get("timeline") or {}
     recorded = rec.get("settings") or {}
     if rec.get("layout") != wanted["layout"]:
@@ -1044,6 +1043,10 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
     if wanted.get("pinned_audio_digest") != rec.get("pinned_audio_digest"):
         if wanted.get("pinned_audio_digest") is not None or rec.get("pinned_audio_digest") is not None:
             return "the pinned audio track changed"
+
+    if take_index is None and folder and timeline is not None:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
 
     b_dir = before_dir or folder
     a_dir = after_dir or folder

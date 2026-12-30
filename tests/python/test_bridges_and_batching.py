@@ -1506,6 +1506,142 @@ class SharedTakeIndexTests(unittest.TestCase):
         self.assertEqual(found[0].status, "next")
         self.assertEqual(plan["bridges_meta"][0]["status"], "next")
 
+    def test_batch_plan_inspect_shares_take_index_across_status_test_pinned_clips_and_bridges(self):
+        # Clip 1 ("a") is a pinned source_take archived in takes/, Clip 2 ("b") is a pinned freeze clip,
+        # Clip 3 ("c") is a rendered segment with loop_to_start=True so status_test -> box_problem ->
+        # _resolve_loop_source resolves Clip 1's archived take via take_index.
+        take_a_dir = os.path.join(self.folder, "takes", "seg_001_archived")
+        os.makedirs(take_a_dir, exist_ok=True)
+        _write_segment(
+            take_a_dir, "seg_001", coded(90, 0, SIZE), 0.1,
+            created="2026-11-30T00:45:00", index=1, box_id="a_orig",
+        )
+        take_b_dir = os.path.join(self.folder, "takes", "seg_002_archived")
+        os.makedirs(take_b_dir, exist_ok=True)
+        _write_segment(
+            take_b_dir, "seg_002", coded(90, 1, SIZE), 0.15,
+            created="2026-11-30T00:46:00", index=2, box_id="b_orig",
+        )
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", 90, "Pinned Clip 1.", cut=True,
+                    source_take="2026-11-30T00:45:00", source_box="a_orig"),
+                box("b", 90, "Freeze Clip 2.", cut=True,
+                    freeze={"source_take": "2026-11-30T00:46:00", "source_frame": 10, "frames": 90}),
+                box("c", 90, "Looped Clip 3.", cut=True, loop_to_start=True),
+            ],
+            bridges=[
+                {"before": "b", "frames": 29, "seed": 21, "prompt": "Bridge A->B."},
+                {"before": "c", "frames": 29, "seed": 22, "prompt": "Bridge B->C."},
+            ],
+            requires=[patches.FEATURE],
+        )))
+
+        slots_c = rules.box_slots(tl, 2, 39)
+        settings_c = rules.box_settings(
+            True, slots_c.mode, SIZE, SIZE, 39, True, None,
+            audio_context_frames=0, trigger_words="",
+        )
+        layout_c = next(iter(rules.layout_keys(tl, 2, 39)))
+        seg_c = _write_segment(
+            self.folder, "seg_003", coded(90, 2, SIZE), 0.2,
+            created="2026-11-30T01:02:00", index=3, box_id="c",
+            timeline_extra={"layout": layout_c, "settings": settings_c, "memories": []},
+        )
+        manifest = {"version": 1, "segments": [seg_c], "bridges": [], "patches": []}
+        store.write_manifest(self.folder, manifest)
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            plan = batch_plan.inspect(self.folder, tl, self.known)
+
+        self.assertEqual(
+            spy_scan.call_count, 1,
+            "batch_plan.inspect must scan takes/ at most once across status_test, pinned clips, and bridges",
+        )
+        bridge_statuses = {b["id"]: b["status"] for b in plan["bridges_meta"]}
+        self.assertEqual(bridge_statuses, {"b": "next", "c": "pending"})
+
+    def test_bridges_record_scans_takes_at_most_once(self):
+        tl, manifest, _seg_a, take_b, take_c = self._build_pinned_multi_bridge_sequence()
+        plan_c = bridges.plan(tl, tl.bridges[1], 39, True, SIZE, SIZE, take_b, take_c)
+
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            rec = bridges.record(
+                self.folder, tl, tl.bridges[1], plan_c, None, None,
+                self.bridge_known, manifest=manifest,
+            )
+
+        self.assertEqual(spy_scan.call_count, 1, "bridges.record must scan takes/ at most once per call")
+        self.assertEqual(rec["bridge"], "c")
+        self.assertTrue(rec["before_edge_digest"])
+        self.assertTrue(rec["after_edge_digest"])
+        self.assertEqual(set(rec["splice"].keys()), {"b", "c", "d"})
+
+    def test_bridges_splicer_picks_up_newly_archived_takes_across_calls(self):
+        seg_a = _write_segment(
+            self.folder, "seg_001", coded(90, 0, SIZE), 0.1,
+            created="2026-11-30T01:00:00", index=1, box_id="a",
+        )
+        manifest = {"version": 1, "segments": [seg_a], "bridges": [], "patches": []}
+        store.write_manifest(self.folder, manifest)
+
+        tl = rules.parse(json.dumps(document(
+            [
+                box("a", 90, "First.", cut=True),
+                box("b", 90, "Pinned split.", cut=True,
+                    source_take="2026-11-30T00:55:00", source_box="b_orig"),
+            ],
+            bridges=[{"before": "b", "frames": 29, "seed": 31, "prompt": "Bridge A->B."}],
+            requires=[patches.FEATURE],
+        )))
+
+        resolve_fn = bridges.splicer(tl, self.bridge_known)
+
+        # Call 1: archived take does not exist yet -> scans once, bridge cannot be spliced.
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            first_result = resolve_fn(self.folder, manifest)
+        self.assertEqual(spy_scan.call_count, 1)
+        self.assertEqual(first_result, [])
+
+        # Archive the referenced take and save a matching bridge into manifest.
+        take_b_dir = os.path.join(self.folder, "takes", "seg_002_newly_archived")
+        os.makedirs(take_b_dir, exist_ok=True)
+        take_b = _write_segment(
+            take_b_dir, "seg_002", coded(90, 1, SIZE), 0.15,
+            created="2026-11-30T00:55:00", index=2, box_id="b_orig",
+        )
+        plan_b = bridges.plan(tl, tl.bridges[0], 39, True, SIZE, SIZE, seg_a, take_b)
+        br_b = _write_bridge_entry(self.folder, tl, tl.bridges[0], plan_b, seg_a, None, self.bridge_known, manifest)
+        manifest["bridges"] = [br_b]
+        store.write_manifest(self.folder, manifest)
+
+        # Call 2 on the same closure must allocate a fresh TakeIndex and see the newly archived take.
+        with mock.patch.object(takes, "saved_takes", wraps=takes.saved_takes) as spy_scan:
+            second_result = resolve_fn(self.folder, manifest)
+        self.assertEqual(spy_scan.call_count, 1)
+        self.assertEqual([entry["box"] for entry in second_result], ["b"])
+
+    def test_early_returns_do_not_instantiate_take_index(self):
+        tl, manifest, seg_a, take_b, _take_c = self._build_pinned_multi_bridge_sequence()
+        tl_no_bridges = rules.parse(json.dumps(document(
+            [box("a", 90, "First.", cut=True)],
+        )))
+        br_entry = manifest["bridges"][0]
+        wanted_mismatch = {**bridges.key(tl, tl.bridges[0], self.bridge_known), "layout": "mismatch"}
+
+        with mock.patch.object(stacks, "TakeIndex", wraps=stacks.TakeIndex) as spy_ctor:
+            bridges.splice(tl, self.bridge_known, folder=self.folder, manifest=None)
+            bridges.splice(tl_no_bridges, self.bridge_known, folder=self.folder, manifest=manifest)
+            bridges.spliced(self.folder, manifest, {}, timeline=None)
+            why = bridges.reason(
+                self.folder, br_entry, wanted_mismatch, seg_a, take_b,
+                timeline=tl, manifest=manifest,
+            )
+
+        self.assertEqual(spy_ctor.call_count, 0, "early returns must not instantiate TakeIndex")
+        self.assertEqual(why, "its prompt, length or seed changed")
+
     def test_empty_folder_keeps_take_index_none(self):
         tl = rules.parse(json.dumps(document(
             [box("a", 90, "First.", cut=True), box("b", 90, "Second.", cut=True)],
