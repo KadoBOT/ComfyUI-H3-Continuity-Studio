@@ -777,5 +777,113 @@ class ProjectStoreGetCheckpointRouteTest(unittest.TestCase):
         self.assertIn("Invalid checkpoint_id", body_400["error"])
 
 
+class CheckpointDiffAndCherryPickRouteTest(unittest.IsolatedAsyncioTestCase):
+    async def test_checkpoint_diff_and_cherry_pick_routes_end_to_end(self) -> None:
+        import sqlite3
+        import tempfile
+        from unittest import mock
+        from h3_continuity import project_store, routes
+
+        class _Req:
+            def __init__(self, match_info, body=None):
+                self.match_info = match_info
+                self._body = body
+                self.can_read_body = body is not None
+
+            async def json(self):
+                if isinstance(self._body, Exception):
+                    raise self._body
+                return self._body
+
+        tl_v1 = {
+            "version": 1,
+            "prompt": "Shared v1",
+            "story": {"title": "Film v1", "premise": "Original premise"},
+            "boxes": [
+                {"id": "b1", "frames": 56, "cut": True, "seed": 11, "prompt": "Original opening shot"},
+                {"id": "b2", "frames": 56, "cut": True, "seed": 22, "prompt": "Original second shot"},
+            ],
+        }
+        tl_v2 = {
+            "version": 1,
+            "prompt": "Shared v2",
+            "story": {"title": "Film v2", "premise": "Edited premise"},
+            "boxes": [
+                {"id": "b1", "frames": 56, "cut": True, "seed": 99, "prompt": "Edited opening shot"},
+                {"id": "b2", "frames": 56, "cut": True, "seed": 22, "prompt": "Original second shot"},
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(project_store, "projects_root", return_value=tmp):
+                project_store.save_current("p_cp", title="CP Project", sequence="cp_seq", timeline=tl_v1)
+                cp = project_store.save_checkpoint("p_cp", "Baseline v1", timeline=tl_v1, sequence="cp_seq")
+                cid = cp["id"]
+                saved_v2 = project_store.save_current("p_cp", title="CP Project", sequence="cp_seq", timeline=tl_v2)
+                rev_v2 = saved_v2["revision"]
+
+                # 1. Diff route returns structured diff between current v2 and checkpoint v1
+                resp_diff = await routes.project_checkpoint_diff(_Req({"id": "p_cp", "cid": cid}, {}))
+                self.assertEqual(resp_diff.status, 200)
+                diff_data = json.loads(resp_diff.body.decode("utf-8"))
+                self.assertTrue(diff_data["ok"])
+                self.assertEqual(diff_data["checkpoint_id"], cid)
+                b1_entry = next(c for c in diff_data["diff"]["clips"] if c["box_id"] == "b1")
+                self.assertTrue(b1_entry["prompt_changed"])
+
+                # 2. Cherry-pick dry run (save=False): restores b1 prompt_only without mutating stored project
+                resp_dry = await routes.project_checkpoint_cherry_pick(
+                    _Req(
+                        {"id": "p_cp", "cid": cid},
+                        {"selection": {"clips": [{"box_id": "b1", "mode": "prompt_only"}]}, "save": False},
+                    )
+                )
+                self.assertEqual(resp_dry.status, 200)
+                dry_data = json.loads(resp_dry.body.decode("utf-8"))
+                self.assertFalse(dry_data["saved"])
+                self.assertEqual(dry_data["timeline"]["boxes"][0]["prompt"], "Original opening shot")
+                self.assertEqual(dry_data["timeline"]["boxes"][0]["seed"], 99)  # settings untouched!
+                self.assertEqual(project_store.load_current("p_cp")["timeline"]["boxes"][0]["prompt"], "Edited opening shot")
+
+                # 3. Cherry-pick persisted (save=True) + 409 conflict on stale expected_revision
+                resp_409 = await routes.project_checkpoint_cherry_pick(
+                    _Req(
+                        {"id": "p_cp", "cid": cid},
+                        {
+                            "selection": {"clips": [{"id": "b1", "mode": "prompt_only"}]},
+                            "save": True,
+                            "expected_revision": rev_v2 + 10,
+                        },
+                    )
+                )
+                self.assertEqual(resp_409.status, 409)
+
+                resp_save = await routes.project_checkpoint_cherry_pick(
+                    _Req(
+                        {"id": "p_cp", "cid": cid},
+                        {
+                            "selection": {"clips": [{"id": "b1", "mode": "prompt_only"}]},
+                            "save": True,
+                            "expected_revision": rev_v2,
+                        },
+                    )
+                )
+                self.assertEqual(resp_save.status, 200)
+                save_data = json.loads(resp_save.body.decode("utf-8"))
+                self.assertTrue(save_data["saved"])
+                self.assertEqual(project_store.load_current("p_cp")["timeline"]["boxes"][0]["prompt"], "Original opening shot")
+
+                # 4. 404 on missing checkpoint and 503 on SQLite error
+                resp_404 = await routes.project_checkpoint_diff(_Req({"id": "p_cp", "cid": "missing_cp"}, {}))
+                self.assertEqual(resp_404.status, 404)
+                with mock.patch.object(project_store, "load_current", side_effect=sqlite3.OperationalError("database is locked")):
+                    resp_503_diff = await routes.project_checkpoint_diff(_Req({"id": "p_cp", "cid": cid}, {}))
+                    resp_503_cp = await routes.project_checkpoint_cherry_pick(
+                        _Req({"id": "p_cp", "cid": cid}, {"selection": {"story": True}})
+                    )
+                    self.assertEqual(resp_503_diff.status, 503)
+                    self.assertEqual(resp_503_cp.status, 503)
+
+
 if __name__ == "__main__":
     unittest.main()

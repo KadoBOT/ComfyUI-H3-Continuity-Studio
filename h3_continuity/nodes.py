@@ -166,6 +166,7 @@ UNSAVED = (
     "flatten_meta",
     "loop_trim",
     "unfreeze_ending",
+    "generative_extend_stitch",
 )
 # Sentinel distinguishing an omitted/unconnected optional lazy socket from a connected unevaluated one (None).
 _UNCONNECTED = object()
@@ -551,6 +552,13 @@ class H3C_ContinuationModel(io.ComfyNode):
                 SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
                 io.Model.Input("continuation_model", optional=True,
                                tooltip="The model for continuing boxes. Unconnected: every box uses model."),
+                io.Float.Input("seam_lora_strength", default=0.0, min=0.0, max=2.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes "
+                                       "(0 = off, default render output unchanged)."),
+                io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
+                                 tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
+                                         "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
                 io.Float.Input("stg_scale", default=continuity_stg.DEFAULT_STG_SCALE, min=0.0, max=5.0, step=0.05,
                                optional=True,
                                tooltip="Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 "
@@ -568,13 +576,6 @@ class H3C_ContinuationModel(io.ComfyNode):
                 io.Float.Input("stg_end", default=continuity_stg.DEFAULT_STG_END, min=0.0, max=1.0, step=0.01,
                                optional=True,
                                tooltip="Normalized step/sigma progress where STG ends (default 0.38; ~2 of 8 steps)."),
-                io.Float.Input("seam_lora_strength", default=0.0, min=0.0, max=2.0, step=0.05,
-                               optional=True, advanced=True,
-                               tooltip="Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes "
-                                       "(0 = off, default render output unchanged)."),
-                io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
-                                 tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
-                                         "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
@@ -1040,9 +1041,7 @@ class H3C_SaveSegment(io.ComfyNode):
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
                              "received its latent.")
-        if (getattr(segment, "soft_prefix", None) is not None
-                and segment.protection_receipt is None
-                and '_h3c_protection_receipt' not in latent):
+        if getattr(segment, "soft_prefix", None) is not None:
             from . import soft_prefix_subspace
             latent = soft_prefix_subspace.restore_exact_carried_prefix(
                 latent, segment.carried_video, segment.carried_audio,
@@ -1103,22 +1102,58 @@ class H3C_SaveSegment(io.ComfyNode):
                 archived = store.archive_from(folder, manifest, sequence.index, now, only=segment.preserve_following)
                 stem = store.stem(sequence.index)
             context = segment.context_frames
+            carried_audio_flag = segment.carried_ticks > 0
+            audio_pin_rec = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks} if segment.carried_audio_start else None
+            carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
+            ge_applied_rec = None
+            ge_stitch = (segment.timeline or {}).get("generative_extend_stitch")
+            if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
+                from . import generative_extend
+                base_stub = {"stem": ge_stitch["base_stem"]}
+                base_video, base_audio = store.load_segment_latents(folder, base_stub)
+                stitched = generative_extend.stitch_extended_latents(
+                    base_video,
+                    base_audio,
+                    video,
+                    audio_latent,
+                    direction=ge_stitch["direction"],
+                    context_frames=int(ge_stitch["anchor_context_frames"]),
+                )
+                video = stitched["video"]
+                audio_latent = stitched["audio"]
+                frames = int(stitched["stitched_frames"])
+                context = int(ge_stitch.get("base_context_frames") or 0)
+                carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
+                audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
+                carried_from_rec = ge_stitch.get("base_carried_from")
+                ge_applied_rec = {
+                    "direction": ge_stitch["direction"],
+                    "added_frames": int(stitched["added_frames"]),
+                    "anchor_context_frames": int(ge_stitch["anchor_context_frames"]),
+                    "anchor_max_diff": round(float(stitched["anchor_max_diff"]), 8),
+                }
+                notes.append(
+                    f"Stitched generative {ge_stitch['direction']} extend (+{stitched['added_frames']}f, "
+                    f"total {frames}f, carryErr=0.0)."
+                )
             width, height = latents.pixel_size(video)
             entry = {
                 "index": sequence.index, "stem": stem, "frames": frames,
-                "context_frames": context, "carried_audio": segment.carried_ticks > 0,
+                "context_frames": context, "carried_audio": carried_audio_flag,
                 "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
                 "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
             }
-            if segment.carried_audio_start:
-                entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
-            if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
+            if audio_pin_rec:
+                entry['audio_pin'] = audio_pin_rec
+            if getattr(segment, "audio_continuation", "freeze") != "freeze" and carried_audio_flag:
                 entry['audio_continuation'] = segment.audio_continuation
-            if segment.carried_video is not None and (sequence.base or {}).get("created"):
+            if carried_from_rec:
                 # the render this box continued, for takes and lineage
-                entry["carried_from"] = sequence.base["created"]
+                entry["carried_from"] = carried_from_rec
             if segment.timeline:
                 entry["timeline"] = {key: value for key, value in segment.timeline.items() if key not in UNSAVED}
+                if ge_applied_rec is not None:
+                    entry["timeline"]["generative_extend_applied"] = ge_applied_rec
             # A box that drops generated frames plays only its first `played` new frames; its latent keeps them all.
             played = (segment.timeline or {}).get("played")
             if played is not None:

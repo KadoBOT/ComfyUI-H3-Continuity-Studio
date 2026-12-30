@@ -10,6 +10,7 @@ import copy
 from dataclasses import dataclass, field
 import json
 import math
+import os
 import re
 from typing import Any, Mapping, Sequence
 
@@ -43,6 +44,7 @@ __all__ = [
     "phase_aligned_moments",
     "recommend_memory_anchors",
     "apply_recommended_anchors",
+    "analyze_sequence_folder",
 ]
 
 MAX_WINDOWS = 3
@@ -58,6 +60,8 @@ DRIFT_KINDS = (
     DRIFT_FOREGROUND_POP_IN,
     DRIFT_SCENE_RETURN,
 )
+DEFAULT_CUSUM_ALLOWANCE = 0.075
+DEFAULT_CUSUM_THRESHOLD = 0.18
 
 # Precomputed 16385-entry sRGB -> linear float32 LUT (L1-cache resident, < 1.5e-5 max error)
 _LUT_STEPS = 16384
@@ -1638,19 +1642,25 @@ def analyze_sequence_consistency(
     parsed, raw_boxes = _coerce_timeline(timeline)
     n = len(parsed.boxes)
     chrono_order, chrono_pos = _chronological_order(parsed)
+    disabled_flags = [
+        bool(rules.clip_disabled(parsed, i) or (i < len(raw_boxes) and raw_boxes[i].get("disabled") is True))
+        for i in range(n)
+    ]
+    active_chrono = [idx for idx in chrono_order if not disabled_flags[idx]]
     signatures = _resolve_signatures(parsed, clip_frames, context_frames=context_frames)
     is_new_scene, locations, loc_aliases, cast_per_clip, cast_aliases = _parse_timeline_metadata(
-        parsed, raw_boxes, chrono_order
+        parsed, raw_boxes, active_chrono
     )
-    ordered_sigs = [signatures[i] for i in chrono_order]
+    active_pos = {idx: pos for pos, idx in enumerate(active_chrono)}
+    ordered_sigs = [signatures[i] for i in active_chrono]
     fg_seams, bg_seams, adj_seams = _precompute_adjacent_seams(ordered_sigs)
     full_scene_mat = _pairwise_matrix_vectorized(signatures, mode="scene")
-    has_any_cast = any(bool(c) for c in cast_per_clip)
+    has_any_cast = any(bool(cast_per_clip[i]) for i in active_chrono)
     full_cast_mat = _pairwise_matrix_vectorized(signatures, mode="cast") if has_any_cast else full_scene_mat
 
-    # 1. Scene Continuity Runs (contiguous non-new_scene runs in chronological playback order)
+    # 1. Scene Continuity Runs (contiguous non-new_scene runs in chronological playback order, skipping disabled clips)
     run_groups: list[list[int]] = []
-    for pos_c, idx in enumerate(chrono_order):
+    for pos_c, idx in enumerate(active_chrono):
         if pos_c == 0 or is_new_scene[idx] or not run_groups:
             run_groups.append([idx])
         else:
@@ -1670,7 +1680,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
-            chrono_pos,
+            active_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1685,7 +1695,7 @@ def analyze_sequence_consistency(
 
     # 2. Recurring Location Clusters
     loc_index_map: dict[str, list[int]] = {}
-    for idx in chrono_order:
+    for idx in active_chrono:
         loc = locations[idx]
         if loc:
             loc_index_map.setdefault(loc, []).append(idx)
@@ -1700,7 +1710,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
-            chrono_pos,
+            active_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1715,9 +1725,9 @@ def analyze_sequence_consistency(
         for pos, clip_i in enumerate(indices):
             loc_lookup[clip_i] = (cluster, pos)
 
-    # 3. Cast Appearance Trajectories (@char across all clips mentioning that entity)
+    # 3. Cast Appearance Trajectories (@char across all active clips mentioning that entity)
     cast_index_map: dict[str, list[int]] = {}
-    for idx in chrono_order:
+    for idx in active_chrono:
         for handle in cast_per_clip[idx]:
             cast_index_map.setdefault(handle, []).append(idx)
 
@@ -1730,7 +1740,7 @@ def analyze_sequence_consistency(
             parsed,
             signatures,
             is_new_scene,
-            chrono_pos,
+            active_pos,
             fg_seams,
             bg_seams,
             adj_seams,
@@ -1752,6 +1762,25 @@ def analyze_sequence_consistency(
 
     clips: list[ClipConsistencyStatus] = []
     for idx in range(n):
+        if disabled_flags[idx] or idx not in run_lookup:
+            clips.append(ClipConsistencyStatus(
+                index=idx,
+                box_id=parsed.boxes[idx].id,
+                location=locations[idx],
+                cast=(),
+                is_cut=bool(parsed.boxes[idx].cut),
+                is_new_scene=is_new_scene[idx],
+                root_fidelity=1.0,
+                location_root_fidelity=1.0,
+                adjacent_fidelity=1.0,
+                quality_health=1.0,
+                foreground_seam_similarity=1.0,
+                background_seam_similarity=1.0,
+                drifted=False,
+                drift_kind=None,
+                drift_kinds=(),
+            ))
+            continue
         run_cluster, run_pos = run_lookup[idx]
         loc_pair = loc_lookup.get(idx)
         loc_root_fid = (
@@ -1764,7 +1793,7 @@ def analyze_sequence_consistency(
             if loc_pair is not None
             else run_cluster.quality_health[run_pos]
         )
-        p_c = chrono_pos[idx]
+        p_c = active_pos[idx]
         if p_c > 0 and not is_new_scene[idx]:
             fg_seam = float(fg_seams[p_c - 1])
             bg_seam = float(bg_seams[p_c - 1])
@@ -1852,7 +1881,7 @@ def phase_aligned_moments(
     2. Start strictly on/after `context_frames` (`generated_frame >= ceil(context_frames / 17) * 17`),
     3. Lie strictly within `[trim_in, trim_out - 5]` and `[0, played_frames - 1]`.
     """
-    if rules.is_freeze(timeline, source_index):
+    if rules.is_freeze(timeline, source_index) or rules.clip_disabled(timeline, source_index):
         return []
     entry = _lookup_entry(entries, timeline, source_index, context_frames=context_frames)
     ctx = int(entry.get("context_frames", 0) or 0)
@@ -1928,7 +1957,7 @@ def recommend_memory_anchors(
     the upgraded clip, deducts active video RefMod slots, and snaps every recommended `frame` strictly
     onto H3's 17-frame `visual_memory.window_frame(entry, moment)` phase grid inside `[trim_in, trim_out - 5]`.
     """
-    parsed, _ = _coerce_timeline(timeline)
+    parsed, raw_boxes = _coerce_timeline(timeline)
     if isinstance(consistency, SequenceConsistencyReport):
         report = consistency
     else:
@@ -1938,8 +1967,12 @@ def recommend_memory_anchors(
     if n == 0:
         return []
 
+    disabled_flags = [
+        bool(rules.clip_disabled(parsed, i) or (i < len(raw_boxes) and raw_boxes[i].get("disabled") is True))
+        for i in range(n)
+    ]
     valid_grid_by_clip = [
-        phase_aligned_moments(parsed, idx, context_frames=context_frames, entries=entries)
+        [] if disabled_flags[idx] else phase_aligned_moments(parsed, idx, context_frames=context_frames, entries=entries)
         for idx in range(n)
     ]
     has_valid_grid = np.array([bool(g) for g in valid_grid_by_clip], dtype=bool)
@@ -2049,6 +2082,18 @@ def recommend_memory_anchors(
 
     for idx in range(n):
         status = report.clips[idx]
+        if disabled_flags[idx]:
+            recommendations.append(ClipAnchorRecommendation(
+                box_id=parsed.boxes[idx].id,
+                box_index=idx,
+                drifted=False,
+                drift_kinds=(),
+                replays_previous=False,
+                reserved_replay_slots=0,
+                explicit_slot_budget=0,
+                anchors=[],
+            ))
+            continue
         replays = replays_by_clip[idx]
         prev_for_cut = rules.previous_index(parsed, idx, False)
         box_obj = parsed.boxes[idx]
@@ -2345,3 +2390,427 @@ def apply_recommended_anchors(
                 f"(exceeds MAX_WINDOWS={MAX_WINDOWS})."
             )
     return patched
+
+
+def _round_matrix(mat: np.ndarray | None) -> list[list[float]]:
+    if mat is None or mat.size == 0:
+        return []
+    return [[round(float(val), 4) for val in row] for row in mat.tolist()]
+
+
+def _serialize_cluster(cluster: ClusterConsistency, *, idx_map: Sequence[int] | None = None) -> dict[str, Any]:
+    def _map(i: int | None) -> int | None:
+        if i is None:
+            return None
+        return int(idx_map[i]) if idx_map is not None else int(i)
+
+    return {
+        "cluster_kind": cluster.cluster_kind,
+        "cluster_id": cluster.cluster_id,
+        "clip_indices": [_map(i) for i in cluster.clip_indices],
+        "box_ids": list(cluster.box_ids),
+        "similarity_matrix": _round_matrix(cluster.similarity_matrix),
+        "root_fidelity": [round(float(x), 4) for x in cluster.root_fidelity],
+        "adjacent_fidelity": [round(float(x), 4) for x in cluster.adjacent_fidelity],
+        "quality_health": [round(float(x), 4) for x in cluster.quality_health],
+        "cusum_curve": [round(float(x), 4) for x in cluster.cusum_curve],
+        "drifted": bool(cluster.drifted),
+        "drift_onset_index": _map(cluster.drift_onset_index),
+        "cusum_alarm_index": _map(cluster.cusum_alarm_index),
+        "drift_kind": cluster.drift_kind,
+        "flagged_clip_indices": [_map(i) for i in cluster.flagged_clip_indices],
+    }
+
+
+def _resize_frame_rgb(arr: np.ndarray, max_side: int = 256) -> np.ndarray:
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    if max(h, w) <= max_side:
+        return arr
+    scale = float(max_side) / float(max(h, w))
+    nh = max(8, int(round(h * scale)))
+    nw = max(8, int(round(w * scale)))
+    return np.asarray(Image.fromarray(arr).resize((nw, nh), Image.BILINEAR))
+
+
+def _load_clip_sample_from_disk(
+    folder: str,
+    entry: Mapping[str, Any] | None,
+    *,
+    max_side: int = 256,
+) -> tuple[np.ndarray | None, str]:
+    """Load `(3, H, W, 3)` uint8 RGB frames from a manifest segment's MP4 or `_last.png` thumbnail."""
+    if not isinstance(entry, Mapping) or not folder:
+        return None, "missing"
+    base = os.path.realpath(folder)
+
+    def _safe_path(rel_name: Any) -> str | None:
+        if not isinstance(rel_name, str) or not rel_name.strip():
+            return None
+        cand = os.path.realpath(os.path.join(base, rel_name.strip()))
+        try:
+            if os.path.commonpath([base, cand]) != base:
+                return None
+        except ValueError:
+            return None
+        return cand if os.path.isfile(cand) else None
+
+    video_info = entry.get("video")
+    video_path = _safe_path(video_info.get("file") if isinstance(video_info, Mapping) else None)
+    if video_path:
+        try:
+            import av  # type: ignore[import-not-found]
+            with av.open(video_path) as container:
+                stream = next((s for s in container.streams if s.type == "video"), None)
+                if stream is not None:
+                    decoded: list[np.ndarray] = []
+                    for frame in container.decode(stream):
+                        decoded.append(frame.to_ndarray(format="rgb24"))
+                    if decoded:
+                        n_f = len(decoded)
+                        picks = [decoded[0], decoded[n_f // 2], decoded[n_f - 1]]
+                        resized = [_resize_frame_rgb(f, max_side=max_side) for f in picks]
+                        return np.stack(resized, axis=0), "video"
+        except Exception:
+            pass
+
+    stem = entry.get("stem")
+    thumb_candidates = []
+    if isinstance(entry.get("thumbnail"), str):
+        thumb_candidates.append(entry["thumbnail"])
+    if isinstance(stem, str) and stem:
+        thumb_candidates.append(f"{stem}_last.png")
+    for rel in thumb_candidates:
+        tpath = _safe_path(rel)
+        if tpath:
+            try:
+                with Image.open(tpath) as im:
+                    rgb = _resize_frame_rgb(np.asarray(im.convert("RGB")), max_side=max_side)
+                return np.stack([rgb, rgb, rgb], axis=0), "thumbnail"
+            except Exception:
+                continue
+    return None, "missing"
+
+
+def analyze_sequence_folder(
+    timeline: Any,
+    *,
+    folder: str | None = None,
+    manifest: Mapping[str, Any] | None = None,
+    context_frames: int = 39,
+    cusum_allowance: float = DEFAULT_CUSUM_ALLOWANCE,
+    cusum_threshold: float = DEFAULT_CUSUM_THRESHOLD,
+    include_recommendations: bool = True,
+    apply_anchors: bool = False,
+    only_drifted: bool = True,
+    max_side: int = 256,
+) -> dict[str, Any]:
+    """Run identity consistency analysis and memory-anchor recommendations against rendered clips in `folder`."""
+    parsed, raw_boxes = _coerce_timeline(timeline)
+    raw_tl_dict: dict[str, Any] | None = None
+    if isinstance(timeline, Mapping):
+        raw_tl_dict = copy.deepcopy(dict(timeline))
+    elif isinstance(timeline, str):
+        loaded_tl = json.loads(timeline)
+        if isinstance(loaded_tl, dict):
+            raw_tl_dict = loaded_tl
+
+    total_clips = len(parsed.boxes)
+    box_ids = [b.id for b in parsed.boxes]
+
+    man: Mapping[str, Any] = manifest if isinstance(manifest, Mapping) else {}
+    if not man and folder and os.path.isdir(folder):
+        from . import store
+        man = store.load_manifest(folder)
+
+    seg_by_box: dict[str, Mapping[str, Any]] = {}
+    seg_by_idx: dict[int, Mapping[str, Any]] = {}
+    for seg in (man.get("segments") or ()):
+        if not isinstance(seg, Mapping):
+            continue
+        bid = (seg.get("timeline") or {}).get("box") if isinstance(seg.get("timeline"), Mapping) else None
+        if isinstance(bid, str) and bid:
+            seg_by_box[bid] = seg
+        if isinstance(seg.get("index"), int):
+            seg_by_idx[int(seg["index"])] = seg
+
+    loaded_samples: dict[int, np.ndarray] = {}
+    sources: list[str] = ["missing"] * total_clips
+    entries_by_idx: dict[int, Mapping[str, Any]] = {}
+    missing_box_ids: list[str] = []
+
+    for idx, box in enumerate(parsed.boxes):
+        entry = seg_by_box.get(box.id) or seg_by_idx.get(idx + 1)
+        if entry is not None:
+            entries_by_idx[idx + 1] = entry
+        if rules.clip_disabled(parsed, idx):
+            sources[idx] = "disabled"
+            continue
+        arr, src_kind = _load_clip_sample_from_disk(folder or "", entry, max_side=max_side)
+        sources[idx] = src_kind
+        if arr is not None:
+            loaded_samples[idx] = arr
+        else:
+            missing_box_ids.append(box.id)
+
+    rendered_indices = sorted(loaded_samples.keys())
+    if not rendered_indices:
+        return {
+            "ok": True,
+            "total_clips": total_clips,
+            "rendered_clips": 0,
+            "missing_box_ids": missing_box_ids,
+            "drifted": False,
+            "drift_onset_index": None,
+            "drift_onset_box_id": None,
+            "flagged_indices": [],
+            "flagged_box_ids": [],
+            "box_ids": box_ids,
+            "scene_matrix": [],
+            "clips": [
+                {
+                    "index": idx,
+                    "box_id": box.id,
+                    "rendered": False,
+                    "source": sources[idx],
+                    "location": None,
+                    "cast": [],
+                    "is_cut": bool(box.cut),
+                    "is_new_scene": bool(box.new_scene),
+                    "root_fidelity": 1.0,
+                    "location_root_fidelity": 1.0,
+                    "adjacent_fidelity": 1.0,
+                    "quality_health": 1.0,
+                    "foreground_seam_similarity": 1.0,
+                    "background_seam_similarity": 1.0,
+                    "drifted": False,
+                    "drift_kind": None,
+                    "drift_kinds": [],
+                }
+                for idx, box in enumerate(parsed.boxes)
+            ],
+            "scene_runs": [],
+            "location_clusters": {},
+            "cast_clusters": {},
+            "alerts": [],
+            "recommendations": [],
+        }
+
+    # Analyze either the full timeline (when all non-disabled clips are rendered) or the rendered subset
+    all_active_rendered = all(
+        (idx in loaded_samples or rules.clip_disabled(parsed, idx))
+        for idx in range(total_clips)
+    )
+    if all_active_rendered:
+        # Provide a lightweight placeholder strictly for disabled indices (which analyze_sequence_consistency skips)
+        first_sample = loaded_samples[rendered_indices[0]]
+        clip_list = [loaded_samples.get(i, first_sample) for i in range(total_clips)]
+        idx_map: list[int] | None = None
+        eval_tl: Any = raw_tl_dict if raw_tl_dict is not None else parsed
+        eval_entries: Mapping[int | str, Mapping[str, Any]] | None = entries_by_idx or None
+    else:
+        sub_boxes = []
+        for orig_i in rendered_indices:
+            if orig_i < len(raw_boxes) and isinstance(raw_boxes[orig_i], dict):
+                sub_b = copy.deepcopy(raw_boxes[orig_i])
+            else:
+                b = parsed.boxes[orig_i]
+                sub_b = {"id": b.id, "frames": b.frames, "prompt": b.prompt, "seed": b.seed, "cut": b.cut, "new_scene": b.new_scene}
+            if not sub_boxes:
+                sub_b["cut"] = True
+            sub_boxes.append(sub_b)
+        sub_doc: dict[str, Any] = {
+            "version": 1,
+            "prompt": parsed.prompt,
+            "boxes": sub_boxes,
+        }
+        if isinstance(raw_tl_dict, dict):
+            for k in ("bible", "refmods", "requires", "story"):
+                if k in raw_tl_dict:
+                    sub_doc[k] = copy.deepcopy(raw_tl_dict[k])
+        if sub_doc.get("requires"):
+            sub_doc["requires"] = [r for r in sub_doc["requires"] if r != "timeline-tracks-1"]
+        for sb in sub_boxes:
+            sb.pop("track", None)
+            sb.pop("start", None)
+        eval_tl = sub_doc
+        clip_list = [loaded_samples[orig_i] for orig_i in rendered_indices]
+        idx_map = rendered_indices
+        eval_entries = {
+            sub_i + 1: entries_by_idx[orig_i + 1]
+            for sub_i, orig_i in enumerate(rendered_indices)
+            if (orig_i + 1) in entries_by_idx
+        } or None
+
+    report = analyze_sequence_consistency(
+        eval_tl,
+        clip_list,
+        context_frames=context_frames,
+        cusum_allowance=cusum_allowance,
+        cusum_threshold=cusum_threshold,
+    )
+    recs: list[ClipAnchorRecommendation] = []
+    if include_recommendations:
+        recs = recommend_memory_anchors(
+            eval_tl,
+            report,
+            context_frames=context_frames,
+            entries=eval_entries,
+        )
+
+    def _map_idx(i: int | None) -> int | None:
+        if i is None:
+            return None
+        return int(idx_map[i]) if idx_map is not None else int(i)
+
+    # Assemble full-timeline clip status list
+    status_by_orig: dict[int, ClipConsistencyStatus] = {}
+    for st in report.clips:
+        orig_i = _map_idx(st.index)
+        if orig_i is not None:
+            status_by_orig[orig_i] = st
+
+    clips_out: list[dict[str, Any]] = []
+    for idx, box in enumerate(parsed.boxes):
+        st = status_by_orig.get(idx)
+        if st is not None and idx in loaded_samples:
+            clips_out.append({
+                "index": idx,
+                "box_id": box.id,
+                "rendered": True,
+                "source": sources[idx],
+                "location": st.location,
+                "cast": list(st.cast),
+                "is_cut": bool(st.is_cut),
+                "is_new_scene": bool(st.is_new_scene),
+                "root_fidelity": round(float(st.root_fidelity), 4),
+                "location_root_fidelity": round(float(st.location_root_fidelity), 4),
+                "adjacent_fidelity": round(float(st.adjacent_fidelity), 4),
+                "quality_health": round(float(st.quality_health), 4),
+                "foreground_seam_similarity": round(float(st.foreground_seam_similarity), 4),
+                "background_seam_similarity": round(float(st.background_seam_similarity), 4),
+                "drifted": bool(st.drifted),
+                "drift_kind": st.drift_kind,
+                "drift_kinds": list(st.drift_kinds),
+            })
+        else:
+            clips_out.append({
+                "index": idx,
+                "box_id": box.id,
+                "rendered": False,
+                "source": sources[idx],
+                "location": None,
+                "cast": [],
+                "is_cut": bool(box.cut),
+                "is_new_scene": bool(box.new_scene),
+                "root_fidelity": 1.0,
+                "location_root_fidelity": 1.0,
+                "adjacent_fidelity": 1.0,
+                "quality_health": 1.0,
+                "foreground_seam_similarity": 1.0,
+                "background_seam_similarity": 1.0,
+                "drifted": False,
+                "drift_kind": None,
+                "drift_kinds": [],
+            })
+
+    alerts_out = []
+    for al in report.alerts:
+        onset_orig = _map_idx(al.drift_onset_index)
+        alarm_orig = _map_idx(al.alarm_index)
+        aff_orig = [m for m in (_map_idx(i) for i in al.affected_indices) if m is not None]
+        alerts_out.append({
+            "cluster_kind": al.cluster_kind,
+            "cluster_id": al.cluster_id,
+            "drift_kind": al.drift_kind,
+            "drift_onset_index": onset_orig,
+            "drift_onset_box_id": box_ids[onset_orig] if onset_orig is not None else None,
+            "alarm_index": alarm_orig,
+            "affected_indices": aff_orig,
+            "affected_box_ids": [box_ids[i] for i in aff_orig],
+            "message": al.message,
+        })
+
+    recs_out = []
+    mapped_recs_by_id: dict[str, ClipAnchorRecommendation] = {}
+    for rec in recs:
+        orig_i = _map_idx(rec.box_index)
+        if orig_i is None:
+            continue
+        framepack_eligible = bool(rec.drifted and orig_i >= 3 and not parsed.boxes[orig_i].new_scene)
+        rec_memory = (
+            "selected"
+            if rec.anchors
+            else ("framepack" if framepack_eligible else "off")
+        )
+        mapped_anchors = []
+        for anc in rec.anchors:
+            anc_orig = _map_idx(anc.box_index)
+            mapped_anchors.append({
+                "box": anc.box_id,
+                "box_index": anc_orig if anc_orig is not None else anc.box_index,
+                "frame": int(anc.frame),
+                "generated_frame": int(anc.generated_frame),
+                "score": round(float(anc.score), 4),
+                "root_fidelity": round(float(anc.root_fidelity), 4),
+                "quality_health": round(float(anc.quality_health), 4),
+                "cast_overlap": round(float(anc.cast_overlap), 4),
+                "diversity": round(float(anc.diversity), 4),
+                "label": anc.label,
+            })
+        recs_out.append({
+            "box_id": rec.box_id,
+            "box_index": orig_i,
+            "drifted": bool(rec.drifted),
+            "drift_kinds": list(rec.drift_kinds),
+            "recommended_memory": rec_memory,
+            "framepack_eligible": framepack_eligible,
+            "replays_previous": bool(rec.replays_previous),
+            "reserved_replay_slots": int(rec.reserved_replay_slots),
+            "explicit_slot_budget": int(rec.explicit_slot_budget),
+            "anchors": mapped_anchors,
+            "memories": list(rec.memories),
+        })
+        mapped_recs_by_id[rec.box_id] = ClipAnchorRecommendation(
+            box_id=rec.box_id,
+            box_index=orig_i,
+            drifted=rec.drifted,
+            drift_kinds=rec.drift_kinds,
+            replays_previous=rec.replays_previous,
+            reserved_replay_slots=rec.reserved_replay_slots,
+            explicit_slot_budget=rec.explicit_slot_budget,
+            anchors=rec.anchors,
+        )
+
+    flagged_orig = [m for m in (_map_idx(i) for i in report.flagged_indices) if m is not None]
+    onset_orig = _map_idx(report.drift_onset_index)
+
+    out: dict[str, Any] = {
+        "ok": True,
+        "total_clips": total_clips,
+        "rendered_clips": len(rendered_indices),
+        "missing_box_ids": missing_box_ids,
+        "drifted": bool(report.drifted),
+        "drift_onset_index": onset_orig,
+        "drift_onset_box_id": box_ids[onset_orig] if onset_orig is not None else None,
+        "flagged_indices": flagged_orig,
+        "flagged_box_ids": [box_ids[i] for i in flagged_orig],
+        "box_ids": [box_ids[i] for i in (idx_map if idx_map is not None else range(total_clips))],
+        "scene_matrix": _round_matrix(report._scene_matrix),
+        "clips": clips_out,
+        "scene_runs": [_serialize_cluster(c, idx_map=idx_map) for c in report.scene_runs],
+        "location_clusters": {
+            k: _serialize_cluster(v, idx_map=idx_map) for k, v in report.location_clusters.items()
+        },
+        "cast_clusters": {
+            k: _serialize_cluster(v, idx_map=idx_map) for k, v in report.cast_clusters.items()
+        },
+        "alerts": alerts_out,
+        "recommendations": recs_out,
+    }
+    if apply_anchors and raw_tl_dict is not None and mapped_recs_by_id:
+        out["patched_timeline"] = apply_recommended_anchors(
+            raw_tl_dict,
+            mapped_recs_by_id,
+            only_drifted=only_drifted,
+        )
+    return out

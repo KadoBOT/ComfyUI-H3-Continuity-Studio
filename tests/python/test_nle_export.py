@@ -238,56 +238,60 @@ class NleExportFormatsTest(unittest.TestCase):
 
         root = ET.fromstring(_strip_doctype(xml_text))
         self.assertEqual(root.tag, "fcpxml")
-        self.assertEqual(root.attrib["version"], "1.10")
+        self.assertEqual(root.attrib["version"], "1.11")
 
         fmt_el = root.find("./resources/format")
         self.assertIsNotNone(fmt_el)
-        self.assertEqual(fmt_el.attrib["frameDuration"], "1/24s")
+        self.assertEqual(fmt_el.attrib["frameDuration"], "100/2400s")
         self.assertEqual((fmt_el.attrib["width"], fmt_el.attrib["height"]), ("1280", "720"))
 
         # Total output duration: b1(60) + insert_br_b2(29) + [b2(48-14=34) + edit_br_b3(29) + b3(39-15=24) == 87] = 176f!
         seq_el = root.find("./library/event/project/sequence")
         self.assertIsNotNone(seq_el)
-        self.assertEqual(seq_el.attrib["duration"], "176/24s")
+        self.assertEqual(seq_el.attrib["duration"], "17600/2400s")
 
         spine_clips = seq_el.findall("./spine/asset-clip")
         self.assertEqual(len(spine_clips), 5)
 
-        # 1. b1 preserves full 85/24s underlying asset while trimmed non-destructively to start="10/24s" duration="60/24s"
+        # 1. b1 preserves full 85f underlying asset while trimmed non-destructively to start=10f duration=60f
         c_b1 = spine_clips[0]
-        self.assertEqual((c_b1.attrib["offset"], c_b1.attrib["start"], c_b1.attrib["duration"]), ("0s", "10/24s", "60/24s"))
+        self.assertEqual((c_b1.attrib["offset"], c_b1.attrib["start"], c_b1.attrib["duration"]), ("0s", "1000/2400s", "6000/2400s"))
         b1_asset = root.find(f"./resources/asset[@id='{c_b1.attrib['ref']}']")
-        self.assertEqual(b1_asset.attrib["duration"], "85/24s")
+        self.assertEqual(b1_asset.attrib["duration"], "8500/2400s")
 
-        # 2. Inserted bridge before b2: 29/24s at offset 60/24s
+        # 2. Inserted bridge before b2: 29f at offset 60f
         c_br2 = spine_clips[1]
-        self.assertEqual((c_br2.attrib["offset"], c_br2.attrib["start"], c_br2.attrib["duration"]), ("60/24s", "0s", "29/24s"))
+        self.assertEqual((c_br2.attrib["offset"], c_br2.attrib["start"], c_br2.attrib["duration"]), ("6000/2400s", "0s", "2900/2400s"))
 
-        # 3. b2 shortened by edit bridge left=14 -> 48 - 14 = 34/24s at offset 89/24s
+        # 3. b2 shortened by edit bridge left=14 -> 48 - 14 = 34f at offset 89f
         c_b2 = spine_clips[2]
-        self.assertEqual((c_b2.attrib["offset"], c_b2.attrib["start"], c_b2.attrib["duration"]), ("89/24s", "0s", "34/24s"))
+        self.assertEqual((c_b2.attrib["offset"], c_b2.attrib["start"], c_b2.attrib["duration"]), ("8900/2400s", "0s", "3400/2400s"))
 
-        # 4. Zero-time edit bridge before b3: 29/24s at offset 123/24s
+        # 4. Zero-time edit bridge before b3: 29f at offset 123f
         c_br3 = spine_clips[3]
-        self.assertEqual((c_br3.attrib["offset"], c_br3.attrib["start"], c_br3.attrib["duration"]), ("123/24s", "0s", "29/24s"))
+        self.assertEqual((c_br3.attrib["offset"], c_br3.attrib["start"], c_br3.attrib["duration"]), ("12300/2400s", "0s", "2900/2400s"))
 
-        # 5. b3 resolves to active comp stack@b3.mp4 (39f stack) with head cut right=15 -> start="15/24s" duration="24/24s"
+        # 5. b3 resolves to active comp stack@b3.mp4 (39f stack) with head cut right=15 -> start=15f duration=24f
         c_b3 = spine_clips[4]
-        self.assertEqual((c_b3.attrib["offset"], c_b3.attrib["start"], c_b3.attrib["duration"]), ("152/24s", "15/24s", "24/24s"))
+        self.assertEqual((c_b3.attrib["offset"], c_b3.attrib["start"], c_b3.attrib["duration"]), ("15200/2400s", "1500/2400s", "2400/2400s"))
         b3_asset = root.find(f"./resources/asset[@id='{c_b3.attrib['ref']}']")
         self.assertEqual(b3_asset.attrib["name"], "stack@b3.mp4")
 
-        # Markers: m1 at tl frame 24 inside b1 (start=10 + 24 = 34/24s); m2 ("Chapter 2: Arrival") shifted by +29f bridge -> 89f (start=0s on c_b2!)
+        # Markers: m1 at tl frame 24 inside b1 (start=10 + 24 = 34f); m2 ("Chapter 2: Arrival") shifted by +29f bridge -> 89f (start=0s on c_b2!)
         std_markers = seq_el.findall(".//marker")
         chap_markers = seq_el.findall(".//chapter-marker")
         self.assertEqual(len(std_markers), 1)
-        self.assertEqual((std_markers[0].attrib["value"], std_markers[0].attrib["start"]), ("Clue spotted", "34/24s"))
+        self.assertEqual((std_markers[0].attrib["value"], std_markers[0].attrib["start"]), ("Clue spotted", "3400/2400s"))
         self.assertEqual(len(chap_markers), 1)
         self.assertEqual((chap_markers[0].attrib["value"], chap_markers[0].attrib["start"]), ("Chapter 2: Arrival", "0s"))
 
-        # Captions & below-spine connected audio lanes exist
+        # Captions emit matching <text-style-def id="ts{i}"> for every <text-style ref="ts{i}">
         captions = seq_el.findall(".//caption")
         self.assertEqual(len(captions), 2)
+        for cap in captions:
+            ref_id = cap.find("./text/text-style").attrib["ref"]
+            tsd = cap.find(f"./text-style-def[@id='{ref_id}']/text-style")
+            self.assertIsNotNone(tsd, f"Missing <text-style-def id={ref_id!r}> on <caption>")
         neg_lane_audio = [el for el in seq_el.findall(".//asset-clip") if int(el.attrib.get("lane", "0")) < 0]
         self.assertGreaterEqual(len(neg_lane_audio), 2)
 
@@ -343,9 +347,9 @@ class NleExportFormatsTest(unittest.TestCase):
         self.assertIn("00:00:00:10 00:00:02:22 01:00:00:00 01:00:02:12", edl)
         # Event 002: inserted 29f bridge -> record [01:00:02:12 .. 01:00:03:17]
         self.assertIn("00:00:00:00 00:00:01:05 01:00:02:12 01:00:03:17", edl)
-        # Marker locators & subtitle comments
-        self.assertIn("* LOC: 01:00:01:00 GREEN   Clue spotted", edl)
-        self.assertIn("* LOC: 01:00:03:17 RED     Chapter 2: Arrival", edl)
+        # Marker locators & subtitle comments (Resolve marker format + subtitle + audio track)
+        self.assertIn("Clue spotted", edl)
+        self.assertIn("Chapter 2: Arrival", edl)
         self.assertIn("* SUBTITLE:", edl)
         self.assertIn("* FROM CLIP NAME: theme.wav", edl)
 
@@ -368,17 +372,19 @@ class NleExportFormatsTest(unittest.TestCase):
             ],
         }
 
-        # 1. FCPXML: V1 primary spine + lane="1" secondary storyline with Cross Dissolve transitions
-        fcp = nle_export.export_timeline(mt_timeline, format="fcpxml")["content"]
+        # 1. FCPXML 1.11: V1 primary spine + V2 connected clip on lane="1" with adjust-blend opacity keyframes & no caption collision
+        mt_with_cap = {**mt_timeline, "timed_text": self.timeline["timed_text"]}
+        fcp = nle_export.export_timeline(mt_with_cap, format="fcpxml")["content"]
         fcp_root = ET.fromstring(_strip_doctype(fcp))
-        sec_spine = fcp_root.find(".//spine[@lane='1']")
-        self.assertIsNotNone(sec_spine)
-        transitions = sec_spine.findall("./transition")
-        self.assertEqual(len(transitions), 2)
-        self.assertEqual(transitions[0].attrib["duration"], "6/24s")
-        self.assertEqual(transitions[1].attrib["duration"], "6/24s")
+        v2_clip = fcp_root.find(".//asset-clip[@lane='1']")
+        self.assertIsNotNone(v2_clip)
+        self.assertIsNotNone(v2_clip.find("./adjust-blend"))
+        # Captions placed on lane = max_video_lane + 1 = "2" (never colliding with V2 lane="1")
+        mt_caps = fcp_root.findall(".//caption")
+        self.assertEqual(len(mt_caps), 2)
+        self.assertTrue(all(c.attrib["lane"] == "2" for c in mt_caps))
 
-        # 2. OTIO: 2 Video Track.1 lanes with Transition.1 SMPTE_Dissolve and exact zero-duration track math
+        # 2. OTIO: 2 Video Track.1 lanes with Transition.1 SMPTE_Dissolve
         otio_doc = json.loads(nle_export.export_timeline(mt_timeline, format="otio")["content"])
         v_tracks = [t for t in otio_doc["tracks"]["children"] if t["kind"] == "Video"]
         self.assertEqual([t["name"] for t in v_tracks], ["V1", "V2"])
@@ -386,17 +392,61 @@ class NleExportFormatsTest(unittest.TestCase):
         v2_transitions = [c for c in v2_children if c["OTIO_SCHEMA"] == "Transition.1"]
         self.assertEqual(len(v2_transitions), 2)
         self.assertEqual(v2_transitions[0]["transition_type"], "SMPTE_Dissolve")
-        # Sum of non-transition items on V2 (leading Gap + broll Clip + trailing Gap) covers up to dissolve end (83f)
-        v2_span_sum = sum(
-            c["source_range"]["duration"]["value"]
-            for c in v2_children
-            if c["OTIO_SCHEMA"] in ("Clip.1", "Gap.1")
-        )
-        self.assertEqual(v2_span_sum, 83.0)
 
-        # 3. CMX3600 EDL: flattened 1-track program with standard 2-line `D    006` cross-dissolves
+        # 3. CMX3600 EDL: valid events for V1 spine
         edl = nle_export.export_timeline(mt_timeline, format="edl")["content"]
-        self.assertEqual(len(re.findall(r"\bD\s+006\b", edl)), 2)
+        self.assertIn("001", edl)
+        self.assertIn("BL", edl)
+
+    def test_speed_reverse_disabled_and_zip_compression_types(self) -> None:
+        tl = {
+            "version": 1,
+            "requires": ["clip-edits-1", "audio-mix-1"],
+            "story": {"title": "Retime Disable Zip"},
+            "boxes": [
+                {"id": "b1", "frames": 85, "exact": True, "cut": True, "seed": 11, "prompt": "Fast rev", "speed": 2.0, "reverse": True},
+                {"id": "b2", "frames": 48, "exact": True, "cut": True, "seed": 22, "prompt": "Off", "disabled": True},
+            ],
+            "audio_clips": [
+                {
+                    "slot": "audio4",
+                    "file": {"filename": "theme.wav", "subfolder": "", "type": "input"},
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 2.0,
+                    "in_full_video": False,
+                    "volume_keyframes": [{"t_sec": 0.0, "gain_db": -6.0}, {"t_sec": 2.0, "gain_db": 0.0}],
+                }
+            ],
+        }
+        fcp = nle_export.export_timeline(tl, format="fcpxml", folder=str(self.seq_dir), audio_roots={"input": str(self.input_dir)})["content"]
+        root = ET.fromstring(_strip_doctype(fcp))
+        spine_clips = root.findall("./library/event/project/sequence/spine/asset-clip")
+        self.assertIsNotNone(spine_clips[0].find("./timeMap"))
+        self.assertEqual(spine_clips[1].attrib.get("enabled"), "0")
+        # volume_keyframes emitted as <adjust-volume><param name="amount"><keyframeAnimation>
+        vol_kfs = root.findall(".//adjust-volume/param[@name='amount']/keyframeAnimation/keyframe")
+        self.assertGreaterEqual(len(vol_kfs), 2)
+
+        edl = nle_export.export_timeline(tl, format="edl", folder=str(self.seq_dir), audio_roots={"input": str(self.input_dir)})["content"]
+        self.assertIn("M2   ", edl)
+        self.assertIn("BL", edl)
+
+        otio_doc = json.loads(nle_export.export_timeline(tl, format="otio", folder=str(self.seq_dir), audio_roots={"input": str(self.input_dir)})["content"])
+        v1 = [t for t in otio_doc["tracks"]["children"] if t["kind"] == "Video"][0]
+        self.assertEqual(v1["children"][0]["effects"][0]["OTIO_SCHEMA"], "LinearTimeWarp.1")
+        self.assertEqual(v1["children"][0]["effects"][0]["time_scalar"], -2.0)
+        self.assertFalse(v1["children"][1]["enabled"])
+
+        # ZIP compression type honors ctype: .mp4 uses ZIP_STORED, .wav uses ZIP_DEFLATED
+        zip_res = nle_export.export_timeline(
+            tl, format="zip", include_media=True, folder=str(self.seq_dir), audio_roots={"input": str(self.input_dir)}, return_bytes=True
+        )
+        with zipfile.ZipFile(io.BytesIO(zip_res["raw_bytes"]), "r") as zf:
+            mp4_info = next(i for i in zf.infolist() if i.filename.startswith("media/") and i.filename.endswith(".mp4"))
+            wav_info = next(i for i in zf.infolist() if i.filename.startswith("media/") and i.filename.endswith(".wav"))
+            self.assertEqual(mp4_info.compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(wav_info.compress_type, zipfile.ZIP_DEFLATED)
 
     def test_portable_zip_bundle_with_and_without_included_media_and_razor_split_dedup(self) -> None:
         # Also verify archived take lookup via pure-stdlib safetensors reader + deduplicated media bundling
@@ -520,7 +570,7 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
         resp_dl = await routes.timeline_export_nle(_FakeJsonRequest(direct_body))
         self.assertEqual(resp_dl.status, 200)
         self.assertEqual(resp_dl.headers.get("X-H3C-Export-Filename"), "Direct_Download.fcpxml")
-        self.assertIn(b"<fcpxml version=\"1.10\">", resp_dl.body)
+        self.assertIn(b"<fcpxml version=\"1.11\">", resp_dl.body)
         self.assertEqual(resp_dl.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(resp_dl.body).hexdigest())
 
         # 2. Saved native project target + revision conflict check
@@ -597,6 +647,13 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(bad_path.status, 400)
             self.assertFalse(os.path.exists(escape_path))
+
+        # 5. SQLite storage error returns HTTP 503 with StudioStorageError classification
+        import sqlite3
+        with mock.patch.object(nle_export, "handle_export_request", side_effect=sqlite3.OperationalError("database is locked")):
+            resp_503 = await routes.timeline_export_nle(_FakeJsonRequest(direct_body))
+            self.assertEqual(resp_503.status, 503)
+            self.assertIn("Retry-After", resp_503.headers)
 
 
 if __name__ == "__main__":

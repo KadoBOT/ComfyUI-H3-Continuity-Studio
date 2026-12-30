@@ -1032,6 +1032,31 @@ class BridgeAndLayerProtectionTest(unittest.TestCase):
         saved_layer = store.load_manifest(self.folder)["layers"][0]
         self.assertEqual(saved_layer["timeline"]["degradation_protection"]["source_box"], "a1")
 
+    def test_disabled_clip_is_not_chosen_as_scene_root(self):
+        bible = {
+            "next": 3,
+            "entities": [
+                {"id": "e1", "kind": "place", "name": "Studio", "pictures": [], "description": "Studio", "looks": []},
+            ],
+        }
+        doc = _parse_timeline(
+            [
+                {"id": "d1", "frames": 90, "prompt": "Disabled first", "seed": 1, "disabled": True, "schedule": {"entities": [], "place": "e1"}},
+                {"id": "a1", "frames": 90, "prompt": "Active root", "seed": 2, "cut": True, "new_scene": True, "schedule": {"entities": [], "place": "e1"}},
+                {"id": "a2", "frames": 90, "prompt": "Active follow-up", "seed": 3, "cut": True, "new_scene": False, "memory": "scene", "schedule": {"entities": [], "place": "e1"}},
+            ],
+            bible=bible,
+        )
+        e1 = _seg_entry(1, "d1")
+        e2 = _seg_entry(2, "a1")
+        for ent, vid in ((e1, self.video_a), (e2, self.video_b)):
+            store.save_segment(self.folder, ent, vid, self.audio_90, None)
+        entries = {1: e1, 2: e2}
+        self.assertEqual(anchor_bank.resolve_box_scene_root(doc, 2, entries=entries), 1)
+        info = protection.source_info(doc, 2, entries, lambda *_: True, False, False, folder=self.folder)
+        self.assertEqual(info["status"], "ready")
+        self.assertEqual(info["source"]["timeline"]["box"], "a1")
+
 
 if __name__ == "__main__":
     unittest.main()

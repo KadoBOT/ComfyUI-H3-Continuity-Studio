@@ -1243,3 +1243,35 @@ def decode_extended_audio_halo(
         append_latent=append_latent,
         normalize=normalize,
     )
+
+
+def spec_fingerprint(spec: dict[str, Any] | None) -> str | None:
+    """Deterministic fingerprint for a pending `box['generative_extend']` spec, or None when inactive."""
+    if not isinstance(spec, dict):
+        return None
+    direction = spec.get("direction")
+    gen_new = spec.get("generated_new_frames")
+    if direction not in DIRECTIONS or not _is_int(gen_new) or gen_new < 1:
+        return None
+    import hashlib
+    import json
+
+    canonical = {
+        "direction": direction,
+        "mode": spec.get("mode") or ("head_precursor" if direction == "head" else "tail_continuation"),
+        "generated_new_frames": int(gen_new),
+        "anchor_context_frames": int(spec.get("anchor_context_frames") or DEFAULT_CONTEXT_FRAMES),
+        "previous_rendered_frames": int(spec.get("previous_rendered_frames") or 0),
+        "head_frame_shift": int(spec.get("head_frame_shift") or 0),
+        "carry_audio": bool(spec.get("carry_audio", True)),
+        "audio_continuation": str(spec.get("audio_continuation") or "freeze"),
+        "audio_feather": int(spec.get("audio_feather") or 0),
+        "prompt": str(spec.get("prompt") or ""),
+        "seed": spec.get("seed"),
+    }
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+build_head_precursor_latent = build_head_pre_extend_latent
+build_tail_extension_latent = build_tail_extend_latent

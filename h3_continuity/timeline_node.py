@@ -1076,6 +1076,14 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if saved != memories:
         source = next(item["index"] for old, item in zip(saved, memories) if old != item)
         return "remembered", f"Box {source}, which it remembers, was rendered again."
+    ge_spec = rules.box_generative_extend(parsed, index)
+    if ge_spec is not None:
+        from . import generative_extend
+        ge_fp = generative_extend.spec_fingerprint(ge_spec)
+        if ge_fp and record.get("generative_extend_done") != ge_fp:
+            direction = ge_spec.get("direction", "tail")
+            added = int(ge_spec.get("generated_new_frames") or 0)
+            return "generative_extend", f"Generative {direction} extend (+{added}f) is pending."
     if rules.is_loop_closing(parsed, index):
         manifest_view = manifest if manifest is not None else {"segments": list(entries.values())}
         loop_info = _resolve_loop_source(folder, os.path.basename(folder), parsed, manifest_view,
@@ -3577,12 +3585,15 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
 
 
 def request_export_interchange(body, *, managed_owner=None, cancelled=None):
-    """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+    """Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OTIO, or ZIP) without re-encoding video."""
     if not isinstance(body, dict):
         return {"ok": False, "error": "H3 Timeline: the interchange export request must be a JSON object"}
     try:
         from . import nle_interchange
         fmt = nle_interchange.normalize_format(body.get("format"))
+        include_media = body.get("include_media", False)
+        if not isinstance(include_media, bool):
+            raise ValueError("H3 Interchange: include_media must be a boolean.")
         media_path_mode = str(body.get("media_path_mode") or "absolute").strip().lower()
         if media_path_mode not in ("absolute", "relative"):
             raise ValueError(f"H3 Interchange: media_path_mode must be 'absolute' or 'relative', got {media_path_mode!r}.")
@@ -3724,7 +3735,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                 soundtrack_clips.append(sc_entry)
         placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
         stems_list = None
-        if body.get("include_stems") and fmt == "fcpxml":
+        if body.get("include_stems") and fmt in ("fcpxml", "otio", "zip"):
             # Validate range/media readiness before writing or pruning any audio stem files on disk
             nle_interchange._collect_interchange_model(
                 folder,
@@ -3765,10 +3776,11 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             media_path_mode=media_path_mode,
             in_frame=in_frame,
             out_frame=out_frame,
+            include_media=include_media,
         )
         if "_invalidate_disk_bytes_cache" in globals():
             _invalidate_disk_bytes_cache(folder)
-        return {
+        out_payload = {
             "ok": True,
             "format": result["format"],
             "version": result["version"],
@@ -3784,6 +3796,11 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             "out_frame": result.get("out_frame"),
             "view": _view(name, result["filename"], str(result["size"])),
         }
+        if "bundled_media_files" in result:
+            out_payload["bundled_media_files"] = result["bundled_media_files"]
+        if "archive_files" in result:
+            out_payload["archive_files"] = result["archive_files"]
+        return out_payload
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -4455,12 +4472,25 @@ class H3C_Timeline(io.ComfyNode):
                 plans[index] = planned
             return plans[index]
 
+        def _has_pending_generative_extend(index, entry):
+            ge_spec = rules.box_generative_extend(parsed, index)
+            if ge_spec is None:
+                return False
+            from . import generative_extend
+            ge_fp = generative_extend.spec_fingerprint(ge_spec)
+            if not ge_fp:
+                return False
+            return (entry.get("timeline") or {}).get("generative_extend_done") != ge_fp
+
         def is_done(index, entry):
             if index in checked:
                 return checked[index]
             if _is_imported_entry(entry):
                 checked[index] = store.has_segment_media(folder, entry)
                 return checked[index]
+            if _has_pending_generative_extend(index, entry):
+                checked[index] = False
+                return False
             try:
                 box = plan(index)
                 memories = visual_memory.records(
@@ -4509,7 +4539,9 @@ class H3C_Timeline(io.ComfyNode):
                                  trigger_words=norm_triggers)
         taken = {
             i for i in range(len(parsed.boxes))
-            if i + 1 in by_index and (
+            if i + 1 in by_index
+            and not _has_pending_generative_extend(i, by_index[i + 1])
+            and (
                 store.has_segment_latents(folder, by_index[i + 1])
                 or (_is_imported_entry(by_index[i + 1]) and store.has_segment_media(folder, by_index[i + 1]))
             )
@@ -4764,23 +4796,156 @@ class H3C_Timeline(io.ComfyNode):
                 raise ValueError("H3 Timeline: pin_target_audio is enabled, but no active audio input or lane covers this clip")
         active_loras = rules.active_lora_overrides(box.box.lora_overrides)
         eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
-        positive, latent = conditioning.encode(box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,
-                                               refs(next_index), effective_audios[next_index],
-                                               skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)
-        internal_guides = [(frame, file) for frame, file in guides
-                           if frame >= box.carried and frame != end and not (box.fresh and frame == 0)]
-        positive = shot_preview.add_guides(positive, latent, raw_vae, internal_guides)
-        latent, positive, negative, segment, _ = continuity.prepare_segment(
-            sequence, latent, context, effective_carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
-            noise_vae=raw_vae if parsed.context_noise else None, audio_feather=parsed.audio_feather,
-            audio_continuation=parsed.audio_continuation)
+        ge_spec = rules.box_generative_extend(parsed, next_index)
+        ge_fp = None
+        ge_stitch_meta = None
+        ge_active = False
+        if ge_spec is not None:
+            from . import generative_extend
+            ge_fp = generative_extend.spec_fingerprint(ge_spec)
+            prior_entry = by_index.get(next_index + 1)
+            can_stitch_prior = (
+                ge_fp is not None
+                and prior_entry is not None
+                and (prior_entry.get("timeline") or {}).get("box") == box.box.id
+                and (prior_entry.get("timeline") or {}).get("generative_extend_done") != ge_fp
+                and store.has_segment_latents(folder, prior_entry)
+                and prior_entry.get("latent_width") == width
+                and prior_entry.get("latent_height") == height
+            )
+            if can_stitch_prior:
+                prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
+                ge_dir = str(ge_spec["direction"])
+                ge_new_frames = int(ge_spec["generated_new_frames"])
+                ge_anchor_ctx = int(ge_spec.get("anchor_context_frames") or context)
+                ge_carry_audio = bool(ge_spec.get("carry_audio", effective_carry_audio))
+                ge_audio_cont = str(ge_spec.get("audio_continuation") or parsed.audio_continuation)
+                ge_audio_feather = int(ge_spec.get("audio_feather", parsed.audio_feather) or 0)
+                ge_halo_ticks = int(ge_spec.get("halo_ticks", generative_extend.DEFAULT_HALO_TICKS) or generative_extend.DEFAULT_HALO_TICKS)
+                prior_total_frames = timing.frames_for_tokens(int(prior_video.shape[2]))
+                if prior_audio is not None and prior_total_frames >= ge_anchor_ctx:
+                    run_total = ge_anchor_ctx + ge_new_frames
+                    ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt
+                    ext_box = copy.copy(box)
+                    ext_box.prompt = ext_prompt
+                    if ge_dir == "head":
+                        ext_box.frames = run_total
+                        ext_box.carried = 0
+                        ext_box.generated = run_total
+                        ext_box.fresh = True
+                    else:
+                        ext_box.frames = ge_new_frames
+                        ext_box.carried = ge_anchor_ctx
+                        ext_box.generated = run_total
+                        ext_box.fresh = False
+                    positive, latent = conditioning.encode(
+                        ext_box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,
+                        refs(next_index), effective_audios[next_index],
+                        skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args,
+                    )
+                    if ge_dir == "head":
+                        ext = generative_extend.build_head_precursor_latent(
+                            prior_video,
+                            prior_audio,
+                            ge_new_frames,
+                            context_frames=ge_anchor_ctx,
+                            max_frames=parsed.max_frames,
+                            carry_audio=ge_carry_audio,
+                            audio_continuation=ge_audio_cont,
+                            positive=positive,
+                            halo_ticks=ge_halo_ticks,
+                            latent=latent,
+                        )
+                        if ext.get("positive") is not None:
+                            positive = ext["positive"]
+                        latent = {"samples": ext["samples"], "noise_mask": ext["noise_mask"]}
+                        segment = continuity.SegmentPlan(
+                            sequence=sequence,
+                            context_frames=0,
+                            carried_ticks=0,
+                            frames=ext["run_total_frames"],
+                            latent_size=tuple(prior_video.shape[3:]),
+                            carried_video=None,
+                            carried_audio=None,
+                            ending_video=ext["ending_video"],
+                            ending_audio=ext["ending_audio"],
+                            audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
+                        )
+                    else:
+                        ext = generative_extend.build_tail_extension_latent(
+                            prior_video,
+                            prior_audio,
+                            ge_new_frames,
+                            context_frames=ge_anchor_ctx,
+                            max_frames=parsed.max_frames,
+                            carry_audio=ge_carry_audio,
+                            audio_continuation=ge_audio_cont,
+                            audio_context_frames=audio_context_frames,
+                            audio_feather=ge_audio_feather,
+                            noise_vae=raw_vae if parsed.context_noise else None,
+                            positive=positive,
+                            halo_ticks=ge_halo_ticks,
+                            latent=latent,
+                        )
+                        if ext.get("positive") is not None:
+                            positive = ext["positive"]
+                        latent = {"samples": ext["samples"], "noise_mask": ext["noise_mask"]}
+                        c_ticks = int(ext.get("carried_ticks") or 0)
+                        segment = continuity.SegmentPlan(
+                            sequence=sequence,
+                            context_frames=ext["anchor_context_frames"],
+                            carried_ticks=c_ticks,
+                            frames=ext["run_total_frames"],
+                            latent_size=tuple(prior_video.shape[3:]),
+                            carried_video=ext["carried_video"],
+                            carried_audio=ext["carried_audio"],
+                            audio_continuation=ge_audio_cont if ge_carry_audio else "freeze",
+                            carried_audio_start=(timing.ticks_for_frames(ext["anchor_context_frames"]) - c_ticks) if c_ticks else 0,
+                        )
+                    ge_stitch_meta = {
+                        "direction": ge_dir,
+                        "anchor_context_frames": int(ext["anchor_context_frames"]),
+                        "generated_new_frames": int(ext["generated_new_frames"]),
+                        "base_stem": prior_entry["stem"],
+                        "base_context_frames": int(prior_entry.get("context_frames") or 0),
+                        "base_frames": int(prior_entry.get("frames") or prior_total_frames),
+                        "base_played": store.played_frames(prior_entry),
+                        "base_carried_audio": bool(prior_entry.get("carried_audio")),
+                        "base_audio_pin": copy.deepcopy(prior_entry.get("audio_pin")),
+                        "base_carried_from": prior_entry.get("carried_from"),
+                        "base_video_file": (prior_entry.get("video") or {}).get("file"),
+                        "head_frame_shift": int(ge_spec.get("head_frame_shift") or 0),
+                        "target_box_frames": int(box.frames),
+                    }
+                    ge_active = True
+                    box.notes.append(
+                        f"Generative {ge_dir} extend: synthesizing {ge_new_frames} new frames "
+                        f"anchored to {ext['anchor_context_frames']}f of saved take '{prior_entry['stem']}'."
+                    )
+            if not ge_active and ge_fp is not None:
+                box.notes.append(
+                    "Generative extend fallback: no compatible prior latent on disk; rendering full clip "
+                    "(shifted clip coordinates preserved)."
+                )
+
+        if not ge_active:
+            positive, latent = conditioning.encode(box, eff_clip, raw_vae, audio_vae, width, height, ref_image_size,
+                                                   refs(next_index), effective_audios[next_index],
+                                                   skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)
+            internal_guides = [(frame, file) for frame, file in guides
+                               if frame >= box.carried and frame != end and not (box.fresh and frame == 0)]
+            positive = shot_preview.add_guides(positive, latent, raw_vae, internal_guides)
+            latent, positive, negative, segment, _ = continuity.prepare_segment(
+                sequence, latent, context, effective_carry_audio, positive, negative, node="H3 Timeline", audio_context_frames=audio_context_frames,
+                noise_vae=raw_vae if parsed.context_noise else None, audio_feather=parsed.audio_feather,
+                audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
         segment.lora_overrides = active_loras
         following_index = rules.following_index(parsed,next_index)
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
-        if following is not None:
+        if following is not None and not ge_active:
             same_box = (following.get("timeline") or {}).get("box") == parsed.boxes[following_index].id
             cut = rules.is_fresh(parsed, following_index)
             saved = by_index.get(next_index+1)
@@ -4854,9 +5019,13 @@ class H3C_Timeline(io.ComfyNode):
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or rules.has_disabled_clips(parsed) or has_edits else None
         segment.description = box.prompt
-        effective_seed = render_seed if render_seed is not None else box.box.seed
+        effective_seed = (
+            render_seed
+            if render_seed is not None
+            else (ge_spec.get("seed") if (ge_active and ge_spec and ge_spec.get("seed") is not None) else box.box.seed)
+        )
         box_layout = box.layout
-        if effective_seed != box.box.seed:
+        if effective_seed != box.box.seed and not ge_active:
             seeded_timeline = copy.deepcopy(parsed)
             seeded_timeline.boxes[next_index].seed = effective_seed
             box_layout = rules.layout_key(seeded_timeline, next_index, context)
@@ -4864,6 +5033,10 @@ class H3C_Timeline(io.ComfyNode):
                             "settings": box.settings, "media": hashes[next_index].of(box.slots),
                             "references": hashes[next_index].of(box.slots, keyframes=False),
                             "guide_chain": rules.guide_chain(parsed, next_index, context), "seed": effective_seed}
+        if ge_fp is not None:
+            segment.timeline["generative_extend_done"] = ge_fp
+        if ge_stitch_meta is not None:
+            segment.timeline["generative_extend_stitch"] = ge_stitch_meta
         if carried_tail_digest is not None:
             segment.timeline["carried_tail"] = carried_tail_digest
         if loop_source_record is not None:
@@ -5806,7 +5979,9 @@ class H3C_Timeline(io.ComfyNode):
             sequence, latent, context, carry_audio, positive, negative, node="H3 Timeline",
             audio_context_frames=audio_context_frames, audio_feather=parsed.audio_feather)
         from . import scene_lora
-        segment.scene_lora_source = scene_lora.source_info(view, index, by_index, is_done, folder=folder)
+        segment.scene_lora_source = scene_lora.layer_source_info(
+            parsed, index, by_index, is_done, folder=folder, manifest=manifest
+        )
         segment.preserve_following = True
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))

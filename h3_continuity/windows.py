@@ -80,16 +80,16 @@ class H3C_ContextWindows(io.ComfyNode):
                 io.Boolean.Input("freenoise", default=True, advanced=True,
                                  tooltip="Shuffle noise per window so neighbors blend better."),
                 io.Boolean.Input("split_conds_to_windows", default=False, advanced=True),
-                io.Combo.Input("riflex_extrapolation", options=list(riflex.RIFLEX_COMBO_OPTIONS),
-                               default="off", optional=True, advanced=True,
-                               tooltip="Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation when window "
-                                       "duration exceeds H3's 362-frame native training horizon."),
                 SegmentType.Input("segment", optional=True,
                                   tooltip="Optional H3 segment plan; when connected, skips context windows for "
                                           "clips that fit inside one window or at most min_frames."),
                 io.Int.Input("min_frames", default=0, min=0, max=10000, step=1, optional=True, advanced=True,
                              tooltip="Skip context windows when segment is connected and segment.frames <= min_frames "
                                      "(0 = skip whenever the clip fits inside one context window)."),
+                io.Combo.Input("riflex_extrapolation", options=list(riflex.RIFLEX_COMBO_OPTIONS),
+                               default="off", optional=True, advanced=True,
+                               tooltip="Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation when window "
+                                       "duration exceeds H3's 362-frame native training horizon."),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
         )
@@ -123,9 +123,9 @@ class H3C_ContextWindows(io.ComfyNode):
         fuse_method,
         freenoise,
         split_conds_to_windows=False,
-        riflex_extrapolation=False,
         segment=None,
         min_frames=0,
+        riflex_extrapolation="off",
     ):
         frames = getattr(segment, "frames", None) if segment is not None else None
         if isinstance(frames, int) and not isinstance(frames, bool) and frames > 0:

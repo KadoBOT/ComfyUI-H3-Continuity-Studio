@@ -212,6 +212,7 @@ BATCH_RESUME_ROUTE = "/h3c/timeline/batches/{id}/resume"
 BATCH_CANCEL_ROUTE = "/h3c/timeline/batches/{id}/cancel"
 FLATTEN_ROUTE = "/h3c/timeline/flatten"
 EXPORT_NLE_ROUTE = "/h3c/timeline/export-nle"
+IDENTITY_MATRIX_ROUTE = "/h3c/timeline/identity-matrix"
 CONTINUOUS_EXPORT_PREFLIGHT_ROUTE = "/h3c/timeline/continuous-export/preflight"
 TAKES_ROUTE = "/h3c/timeline/takes"
 USE_TAKE_ROUTE = "/h3c/timeline/takes/use"
@@ -549,7 +550,10 @@ async def timeline_export_interchange(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
-    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    try:
+        result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_export_interchange")
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -739,6 +743,8 @@ async def timeline_export_nle(request):
     want_download = bool(body.get("download", False)) or str(query.get("download", "")).strip().lower() in ("1", "true", "yes")
     try:
         result = await _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_export_nle")
     except APIError as error:
         return web.json_response(error.response(), status=error.status)
     except (ValueError, TypeError, KeyError, OSError) as error:
@@ -753,6 +759,60 @@ async def timeline_export_nle(request):
         return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
     result.pop("raw_bytes", None)
     return web.json_response(result)
+
+
+async def timeline_identity_matrix(request):
+    from . import identity_consistency
+
+    body = await _object(request)
+    if body is None:
+        return web.json_response({"ok": False, "error": "H3 Timeline: identity-matrix requires a JSON object"}, status=400)
+    try:
+        seq_name = str(body.get("name") or "").strip()
+        tl_obj = body.get("timeline")
+        project_id = body.get("project_id")
+        if project_id is not None:
+            pid = str(project_id).strip()
+            if not pid:
+                return web.json_response({"ok": False, "error": "project_id must be a non-empty string."}, status=400)
+            proj = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
+            if proj is None:
+                return web.json_response({"ok": False, "error": f"Project {pid!r} not found."}, status=404)
+            if tl_obj is None:
+                tl_obj = proj.get("timeline")
+            if not seq_name:
+                seq_name = str(proj.get("sequence") or "").strip()
+        if tl_obj is None:
+            return web.json_response({"ok": False, "error": "Provide 'timeline' or 'project_id'."}, status=400)
+        settings = body.get("settings") if isinstance(body.get("settings"), dict) else {}
+        raw_ctx = body.get("context_frames", settings.get("context_frames", 39))
+        if isinstance(raw_ctx, bool):
+            raise ValueError("context_frames must be an integer.")
+        context_frames = int(raw_ctx)
+        cusum_allowance = float(body.get("cusum_allowance", identity_consistency.DEFAULT_CUSUM_ALLOWANCE))
+        cusum_threshold = float(body.get("cusum_threshold", identity_consistency.DEFAULT_CUSUM_THRESHOLD))
+        include_recommendations = bool(body.get("include_recommendations", True))
+        apply_anchors = bool(body.get("apply_anchors", False))
+        only_drifted = bool(body.get("only_drifted", True))
+        folder = store.sequence_dir(continuity.sequences_root(), seq_name) if seq_name else None
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            identity_consistency.analyze_sequence_folder,
+            tl_obj,
+            folder=folder,
+            context_frames=context_frames,
+            cusum_allowance=cusum_allowance,
+            cusum_threshold=cusum_threshold,
+            include_recommendations=include_recommendations,
+            apply_anchors=apply_anchors,
+            only_drifted=only_drifted,
+        )
+        result["sequence"] = seq_name
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_identity_matrix")
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
 def _parse_preflight_segment(body: dict, key: str, default: int) -> int:
@@ -2003,6 +2063,141 @@ async def project_checkpoint_delete(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+async def project_checkpoint_diff(request):
+    from . import checkpoint_diff
+
+    try:
+        pid = request.match_info["id"]
+        cid = request.match_info["cid"]
+        body = {}
+        if getattr(request, "can_read_body", True):
+            raw_body = await _object(request)
+            if raw_body is not None:
+                body = raw_body
+        project = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
+        if project is None:
+            return web.json_response({"ok": False, "error": f"Project {pid!r} not found."}, status=404)
+        try:
+            cp = await _run(_FAST_EXECUTOR, project_store.get_checkpoint, pid, cid)
+        except KeyError as missing:
+            msg = missing.args[0] if missing.args else f"Checkpoint {cid!r} not found."
+            return web.json_response({"ok": False, "error": msg}, status=404)
+        cur_tl = body.get("current_timeline") if body.get("current_timeline") is not None else (project.get("timeline") or {})
+        snap_tl = cp.get("timeline") or {}
+        cur_takes = body.get("current_active_takes")
+        snap_takes = body.get("snapshot_active_takes") if body.get("snapshot_active_takes") is not None else cp.get("active_takes")
+        diff_res = await _run(
+            _FAST_EXECUTOR,
+            checkpoint_diff.diff_timelines,
+            cur_tl,
+            snap_tl,
+            current_active_takes=cur_takes,
+            snapshot_active_takes=snap_takes,
+        )
+        return web.json_response({
+            "ok": True,
+            "project_id": pid,
+            "checkpoint_id": cid,
+            "checkpoint": {
+                "id": cp["id"],
+                "name": cp.get("name") or "Checkpoint",
+                "created": cp.get("created") or "",
+            },
+            "diff": diff_res,
+        })
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_checkpoint_diff")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def project_checkpoint_cherry_pick(request):
+    from . import checkpoint_diff
+
+    try:
+        pid = request.match_info["id"]
+        cid = request.match_info["cid"]
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Cherry-pick request must be a JSON object."}, status=400)
+        selection = body.get("selection")
+        if not isinstance(selection, dict):
+            return web.json_response({"ok": False, "error": "Cherry-pick requires a 'selection' object."}, status=400)
+        project = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
+        if project is None:
+            return web.json_response({"ok": False, "error": f"Project {pid!r} not found."}, status=404)
+        try:
+            cp = await _run(_FAST_EXECUTOR, project_store.get_checkpoint, pid, cid)
+        except KeyError as missing:
+            msg = missing.args[0] if missing.args else f"Checkpoint {cid!r} not found."
+            return web.json_response({"ok": False, "error": msg}, status=404)
+
+        cur_tl = body.get("current_timeline") if body.get("current_timeline") is not None else (project.get("timeline") or {})
+        snap_tl = cp.get("timeline") or {}
+        raw_ctx = body.get("context_frames", checkpoint_diff.DEFAULT_CONTEXT_FRAMES)
+        if isinstance(raw_ctx, bool):
+            raise ValueError("context_frames must be an integer.")
+        context_frames = int(raw_ctx)
+
+        restored_tl = await _run(
+            _FAST_EXECUTOR,
+            checkpoint_diff.apply_selective_restore,
+            cur_tl,
+            snap_tl,
+            selection,
+            context_frames=context_frames,
+        )
+        want_save = bool(body.get("save", True))
+        if not want_save:
+            return web.json_response({
+                "ok": True,
+                "project_id": pid,
+                "checkpoint_id": cid,
+                "saved": False,
+                "timeline": restored_tl,
+            })
+
+        save_res = await _run(
+            _FAST_EXECUTOR,
+            project_store.save_current,
+            pid,
+            title=project.get("title"),
+            sequence=project.get("sequence") or "timeline",
+            timeline=restored_tl,
+            story_settings=project.get("story_settings"),
+            expected_revision=body.get("expected_revision"),
+            client_id=str(body.get("client_id") or ""),
+            folder=project.get("folder"),
+        )
+        if save_res.get("conflict"):
+            return web.json_response(
+                {
+                    "ok": False,
+                    "conflict": True,
+                    "project_id": pid,
+                    "checkpoint_id": cid,
+                    "saved": False,
+                    **save_res,
+                },
+                status=409,
+            )
+        saved_proj = await _run(_FAST_EXECUTOR, project_store.load_current, pid)
+        return web.json_response({
+            "ok": True,
+            "project_id": pid,
+            "checkpoint_id": cid,
+            "saved": True,
+            "timeline": restored_tl,
+            "project": saved_proj,
+            "revision": save_res.get("revision"),
+            "updated": save_res.get("updated"),
+        })
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_checkpoint_cherry_pick")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 async def project_duplicate(request):
     try:
         pid = request.match_info["id"]
@@ -2834,6 +3029,7 @@ def register():
     routes.post(BATCH_CANCEL_ROUTE)(timeline_batch_cancel)
     routes.post(FLATTEN_ROUTE)(timeline_flatten)
     routes.post(EXPORT_NLE_ROUTE)(timeline_export_nle)
+    routes.post(IDENTITY_MATRIX_ROUTE)(timeline_identity_matrix)
     routes.post(CONTINUOUS_EXPORT_PREFLIGHT_ROUTE)(timeline_continuous_export_preflight)
     routes.post(TAKES_ROUTE)(timeline_takes)
     routes.post(USE_TAKE_ROUTE)(timeline_use_take)
@@ -2907,6 +3103,8 @@ def register():
     routes.post("/h3c/projects/{id}/snapshot")(project_snapshot)
     routes.post("/h3c/projects/{id}/checkpoints")(project_checkpoint_save)
     routes.post("/h3c/projects/{id}/checkpoints/{cid}/restore")(project_checkpoint_restore)
+    routes.post("/h3c/projects/{id}/checkpoints/{cid}/diff")(project_checkpoint_diff)
+    routes.post("/h3c/projects/{id}/checkpoints/{cid}/cherry-pick")(project_checkpoint_cherry_pick)
     routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)

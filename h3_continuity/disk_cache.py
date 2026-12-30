@@ -662,10 +662,11 @@ class GraphHasher:
                         inputs = continuity_resolution.filter_protection_active_inputs(inputs)
         elif class_type == 'H3C_SceneMemoryLoRA':
             from . import scene_lora
+            for dyn_k in ('enabled', 'strength', 'rank', 'steps', 'lr', 'blocks', 'targets', 'spatial_crop', 'lora_path'):
+                if is_link(inputs.get(dyn_k)):
+                    raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
             enabled_flag = inputs.get('enabled', True) is not False
             strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
-            if is_link(inputs.get('enabled')) or is_link(strength_val) or is_link(inputs.get('lora_path')):
-                raise Uncacheable('scene memory LoRA dynamic link inputs cannot be pre-hashed')
             segment = None
             segment_link = inputs.get('segment')
             if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
@@ -770,20 +771,29 @@ class GraphHasher:
                           'enable_seam_lora', 'lora_weights', 'seam_lora_strength', 'seam_scoped'):
                 if is_link(inputs.get(dyn_k)):
                     raise Uncacheable('learned continuity dynamic link inputs cannot be pre-hashed')
+            enable_seam_lora = inputs.get('enable_seam_lora', True) is not False
+            continues = None
+            segment_link = inputs.get('segment')
+            if enable_seam_lora and is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable('learned continuity requires evaluated Timeline segment')
+                continues = getattr(segment, 'carried_video', None) is not None
             try:
                 extra_desc = learned_continuity.learned_continuity_cache_descriptor(
                     enable_vae_calibrator=inputs.get('enable_vae_calibrator', True) is not False,
                     calibrator_weights=str(inputs.get('calibrator_weights', learned_continuity.VAE_CALIBRATOR_FILENAME)),
                     calibrator_blend=float(inputs.get('calibrator_blend', 1.0)),
-                    enable_seam_lora=inputs.get('enable_seam_lora', True) is not False,
+                    enable_seam_lora=enable_seam_lora,
                     lora_weights=str(inputs.get('lora_weights', learned_continuity.SEAM_LORA_FILENAME)),
                     seam_lora_strength=float(inputs.get('seam_lora_strength', 0.65)),
                     seam_scoped=inputs.get('seam_scoped', True) is not False,
+                    continues=continues,
                 )
             except (TypeError, ValueError, OSError) as err:
                 raise Uncacheable(f'learned continuity uncacheable: {err}') from None
             inputs = {key: value for key, value in inputs.items()
-                      if key not in ('segment', 'vae', 'enable_vae_calibrator', 'calibrator_weights',
+                      if key not in ('segment', 'enable_vae_calibrator', 'calibrator_weights',
                                      'calibrator_blend', 'enable_seam_lora', 'lora_weights',
                                      'seam_lora_strength', 'seam_scoped')}
             skip_is_changed = True

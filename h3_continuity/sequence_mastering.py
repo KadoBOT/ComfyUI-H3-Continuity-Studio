@@ -848,7 +848,10 @@ def window_scenes_for_ordered_parts(ordered: list[tuple], timeline: Any = None) 
     if not ordered:
         return []
     box_scenes = assign_box_scenes(timeline) if timeline is not None else {}
-    box_by_id = {b.id: b for b in (getattr(timeline, "boxes", None) or [])}
+    boxes = getattr(timeline, "boxes", None) or []
+    box_index_by_id = {b.id: i for i, b in enumerate(boxes)}
+    box_by_id = {b.id: b for b in boxes}
+    from . import timeline as rules
     out: list[dict[str, Any]] = []
     prev_scene: int | None = None
 
@@ -867,13 +870,43 @@ def window_scenes_for_ordered_parts(ordered: list[tuple], timeline: Any = None) 
         box_id = part_box_ids[idx]
         is_bridge = part_is_bridge[idx]
         if not is_bridge:
+            b_idx = box_index_by_id.get(box_id)
+            if b_idx is not None and timeline is not None and rules.clip_disabled(timeline, b_idx):
+                out.append({
+                    "scene_id": None,
+                    "is_anchor_candidate": False,
+                    "continues_prev": False,
+                    "box_id": box_id,
+                    "disabled": True,
+                })
+                prev_scene = None
+                continue
             sid = box_scenes.get(box_id, 0) if box_scenes else 0
             box_obj = box_by_id.get(box_id)
+            rev = bool(rules.clip_reverse(timeline, b_idx)) if (b_idx is not None and timeline is not None) else False
+            spd = float(rules.clip_speed(timeline, b_idx)) if (b_idx is not None and timeline is not None) else 1.0
             if box_obj is not None:
-                continues = (prev_scene == sid) and (not bool(getattr(box_obj, "cut", True))) and int(first) == 0
+                continues = (
+                    prev_scene == sid
+                    and not bool(getattr(box_obj, "cut", True))
+                    and int(first) == 0
+                    and not rev
+                )
             else:
-                continues = (prev_scene == sid) and int((entry or {}).get("context_frames") or 0) > 0 and int(first) == 0
-            out.append({"scene_id": sid, "is_anchor_candidate": True, "continues_prev": continues, "box_id": box_id})
+                continues = (
+                    prev_scene == sid
+                    and int((entry or {}).get("context_frames") or 0) > 0
+                    and int(first) == 0
+                    and not rev
+                )
+            out.append({
+                "scene_id": sid,
+                "is_anchor_candidate": True,
+                "continues_prev": continues,
+                "box_id": box_id,
+                "speed": spd,
+                "reverse": rev,
+            })
             prev_scene = sid
         else:
             after_sid = box_scenes.get(box_id, prev_scene if prev_scene is not None else 0) if box_scenes else 0
@@ -898,23 +931,40 @@ def window_scenes_for_partial(
     """Map `partial_video` windows to scene descriptors (unrendered source placeholder windows stay pass-through)."""
     box_scenes = assign_box_scenes(timeline) if timeline is not None else {}
     boxes = getattr(timeline, "boxes", None) or []
+    from . import timeline as rules
     out: list[dict[str, Any]] = []
     prev_scene: int | None = None
     for part_idx in window_part_indices:
         entry, first, _ = found[part_idx]
-        if entry is None:
-            out.append({"scene_id": None, "is_anchor_candidate": False, "continues_prev": False, "box_id": None})
+        if entry is None or (timeline is not None and part_idx < len(boxes) and rules.clip_disabled(timeline, part_idx)):
+            out.append({
+                "scene_id": None,
+                "is_anchor_candidate": False,
+                "continues_prev": False,
+                "box_id": None,
+                "disabled": bool(timeline is not None and part_idx < len(boxes) and rules.clip_disabled(timeline, part_idx)),
+            })
             prev_scene = None
             continue
         box_obj = boxes[part_idx] if part_idx < len(boxes) else None
         box_id = box_obj.id if box_obj is not None else ((entry.get("timeline") or {}).get("box"))
         sid = box_scenes.get(box_id, 0) if box_scenes else 0
+        rev = bool(rules.clip_reverse(timeline, part_idx)) if (timeline is not None and part_idx < len(boxes)) else False
+        spd = float(rules.clip_speed(timeline, part_idx)) if (timeline is not None and part_idx < len(boxes)) else 1.0
         continues = (
             prev_scene == sid
             and int(first) == 0
+            and not rev
             and (not bool(getattr(box_obj, "cut", True)) if box_obj is not None else int(entry.get("context_frames") or 0) > 0)
         )
-        out.append({"scene_id": sid, "is_anchor_candidate": True, "continues_prev": continues, "box_id": box_id})
+        out.append({
+            "scene_id": sid,
+            "is_anchor_candidate": True,
+            "continues_prev": continues,
+            "box_id": box_id,
+            "speed": spd,
+            "reverse": rev,
+        })
         prev_scene = sid
     return out
 
@@ -927,19 +977,40 @@ def _sample_window_lab(
     width: int,
     height: int,
     color_mod: Any,
+    *,
+    speed: float = 1.0,
+    reverse: bool = False,
 ) -> tuple[int, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-    """Decode stratified body + boundary head/tail frames of `(video_path, start, frames)` into downsampled CIELAB."""
+    """Decode stratified body + boundary head/tail frames of `(video_path, start, frames)` into downsampled CIELAB.
+
+    Respects non-destructive `speed` and `reverse` retiming so `head_lab` always reflects the
+    playback-order opening frames and `tail_lab` always reflects the playback-order closing frames.
+    """
     from . import media
 
     total = media._source_frames(video_path, start, frames)
     if total <= 0:
         return 0, None, None, None
+    eff_speed = float(speed) if (isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0) else 1.0
     sample_w = min(width, 128)
     sample_h = min(height, 128)
     body_rel = np.unique(np.linspace(0, total - 1, min(8, total)).round().astype(int))
-    edge_n = min(4, total)
-    head_rel = np.arange(0, edge_n, dtype=int)
-    tail_rel = np.arange(total - edge_n, total, dtype=int)
+    edge_span = min(total, max(1, int(round(4.0 * eff_speed))))
+    edge_n = min(4, edge_span)
+    if edge_span <= edge_n:
+        raw_head_rel = np.arange(0, edge_span, dtype=int)
+        raw_tail_rel = np.arange(total - edge_span, total, dtype=int)
+    else:
+        raw_head_rel = np.linspace(0, edge_span - 1, edge_n).round().astype(int)
+        raw_tail_rel = np.linspace(total - edge_span, total - 1, edge_n).round().astype(int)
+    if reverse:
+        # In reversed playback, the opening frames come from the source tail (played backwards)
+        # and the closing frames come from the source head (played backwards).
+        head_rel = raw_tail_rel[::-1].copy()
+        tail_rel = raw_head_rel[::-1].copy()
+    else:
+        head_rel = raw_head_rel
+        tail_rel = raw_tail_rel
     wanted_abs = sorted({int(start + r) for r in np.concatenate((body_rel, head_rel, tail_rel))})
     max_abs = wanted_abs[-1]
     wanted_set = set(wanted_abs)
@@ -965,7 +1036,8 @@ def _sample_window_lab(
     body_lab = np.stack([decoded_lab.get(int(start + r), fallback) for r in body_rel], axis=0)
     head_lab = np.stack([decoded_lab.get(int(start + r), fallback) for r in head_rel], axis=0)
     tail_lab = np.stack([decoded_lab.get(int(start + r), fallback) for r in tail_rel], axis=0)
-    return int(total), body_lab, head_lab, tail_lab
+    eff_out_frames = max(1, int(round(total / eff_speed)))
+    return int(eff_out_frames), body_lab, head_lab, tail_lab
 
 
 def prepare_window_graders(
@@ -989,11 +1061,19 @@ def prepare_window_graders(
             else {"scene_id": 0, "is_anchor_candidate": True, "continues_prev": False}
         )
         sid = meta.get("scene_id")
-        if sid is None:
+        if sid is None or bool(meta.get("disabled")):
             samples.append({"scene_id": None, "frames": 0, "body_lab": None, "head_lab": None, "tail_lab": None})
             continue
         count, body_lab, head_lab, tail_lab = _sample_window_lab(
-            video_path, int(start or 0), frames, sig[5], width, height, color_mod
+            video_path,
+            int(start or 0),
+            frames,
+            sig[5],
+            width,
+            height,
+            color_mod,
+            speed=float(meta.get("speed", 1.0) or 1.0),
+            reverse=bool(meta.get("reverse", False)),
         )
         samples.append(
             {
@@ -1023,13 +1103,15 @@ def prepare_track_row_graders(
 ) -> list[ClipColorGrader]:
     """Build per-row `ClipColorGrader`s for multi-track `track_output.build`."""
     import os
-    from . import media
+    from . import media, timeline as rules
 
     if color_match == "off" or len(rows) <= 1:
         return [ClipColorGrader.identity() for _ in rows]
 
     box_scenes = assign_box_scenes(parsed)
-    box_by_id = {b.id: b for b in (getattr(parsed, "boxes", None) or [])}
+    boxes = getattr(parsed, "boxes", None) or []
+    box_index_by_id = {b.id: i for i, b in enumerate(boxes)}
+    box_by_id = {b.id: b for b in boxes}
     samples: list[dict[str, Any]] = []
     prev_scene: int | None = None
     prev_box_id: str | None = None
@@ -1056,6 +1138,18 @@ def prepare_track_row_graders(
             continue
         is_bridge = src_id.startswith("bridge:")
         target_box_id = src_id.split("bridge:", 1)[1] if is_bridge else src_id
+        b_idx = None if is_bridge else box_index_by_id.get(target_box_id)
+        if b_idx is not None and parsed is not None and rules.clip_disabled(parsed, b_idx):
+            samples.append({"scene_id": None, "frames": out_frames, "body_lab": None, "head_lab": None, "tail_lab": None})
+            prev_scene = None
+            prev_box_id = None
+            continue
+        rev = bool(sources[0].get("reverse")) if "reverse" in sources[0] else (
+            bool(rules.clip_reverse(parsed, b_idx)) if (b_idx is not None and parsed is not None) else False
+        )
+        spd = float(sources[0].get("speed") or 1.0) if "speed" in sources[0] else (
+            float(rules.clip_speed(parsed, b_idx)) if (b_idx is not None and parsed is not None) else 1.0
+        )
         after_sid = box_scenes.get(target_box_id, 0)
         if is_bridge:
             sid = after_sid if (prev_scene is None or prev_scene == after_sid) else None
@@ -1068,6 +1162,7 @@ def prepare_track_row_graders(
             continues = (
                 prev_scene == sid
                 and first == 0
+                and not rev
                 and prev_box_id is not None
                 and not bool(getattr(box_obj, "cut", True))
             )
@@ -1075,17 +1170,18 @@ def prepare_track_row_graders(
             samples.append({"scene_id": None, "frames": out_frames, "body_lab": None, "head_lab": None, "tail_lab": None})
             continue
         vpath = os.path.join(folder, entry["video"]["file"])
-        vstart, vcount = media.window_at_fps(first, out_frames, entry["video"].get("fps"))
+        src_span = int(sources[0].get("source_count") or max(1, round(out_frames * spd)))
+        vstart, vcount = media.window_at_fps(first, src_span, entry["video"].get("fps"))
         space = sig_by_id[src_id][5]
         count, body_lab, head_lab, tail_lab = _sample_window_lab(
-            vpath, vstart, vcount, space, width, height, color_mod
+            vpath, vstart, vcount, space, width, height, color_mod, speed=spd, reverse=rev
         )
         samples.append(
             {
                 "scene_id": sid,
                 "is_anchor_candidate": is_anchor,
                 "continues_prev": continues,
-                "frames": count,
+                "frames": out_frames,
                 "body_lab": body_lab,
                 "head_lab": head_lab,
                 "tail_lab": tail_lab,

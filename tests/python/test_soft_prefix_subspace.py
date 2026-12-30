@@ -805,6 +805,166 @@ class SubspaceDriftDamperTests(unittest.TestCase):
         )
         self.assertIsNot(res_grad["img"], h_grad)
 
+    def test_soft_prefix_with_continuity_protection_wavelet_ot_subspace_damper_and_save_segment(self):
+        """End-to-end: H3C_Continue(soft_prefix_sigma=0.05) -> H3C_ContinuityProtection(mode='wavelet_ot') -> H3C_SaveSegment."""
+        from h3_continuity import protection
+
+        patcher = make_tiny_patcher(num_layers=4, hidden_size=256)
+        src = make_h3_av_latent(tokens=12, h=4, w=6, seed=41)
+        tgt = make_h3_av_latent(tokens=17, h=4, w=6, seed=42)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        src_frames = timing.frames_for_tokens(int(src_v.shape[2]))
+        src_w, src_h = latents.pixel_size(src_v)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "soft_prot_seq")
+            os.makedirs(folder, exist_ok=True)
+            entry1 = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": src_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": src_w,
+                "latent_height": src_h,
+                "video": None,
+                "audio_sample_rate": None,
+                "description": "root clip",
+                "created": "2026-12-30T00:00:00",
+            }
+            store.save_segment(folder, entry1, src_v, src_a, None)
+            store.write_manifest(folder, {"version": 1, "name": "soft_prot_seq", "segments": [entry1], "takes": []})
+
+            seq = nodes.SequenceRef("soft_prot_seq", folder, 2, entry1, src_v, src_a)
+            soft_lat, _, _, soft_plan, _ = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3
+            ).args
+            self.assertIsNotNone(soft_plan.soft_prefix)
+
+            # Negative check: non-zero mask inside clean leading prefix must still be rejected by prepare_latent
+            bad_lat = dict(soft_lat)
+            bad_vm = soft_lat["noise_mask"].tensors[0].clone()
+            bad_vm[:, :, 0] = 0.01
+            bad_lat["noise_mask"] = NestedTensor((bad_vm, soft_lat["noise_mask"].tensors[1].clone()))
+            with self.assertRaisesRegex(ValueError, "mask"):
+                protection.prepare_latent(bad_lat, soft_plan)
+
+            prot_model, prot_lat, prot_seg, prot_info = protection.H3C_ContinuityProtection.execute(
+                patcher, soft_lat, soft_plan, enabled=True, strength=0.70, mode="wavelet_ot"
+            ).args
+            self.assertIn("mode wavelet_ot", prot_info)
+            self.assertIn("Subspace drift damper active", prot_info)
+            dit_patches = ((prot_model.model_options.get("transformer_options") or {}).get("patches_replace") or {}).get("dit") or {}
+            self.assertTrue(any(getattr(p, "_h3c_subspace_damper", False) for p in dit_patches.values()))
+
+            # Sample through real SamplerCustomAdvanced + model_function_wrapper + DIFFUSION_MODEL wrapper + post_cfg
+            class _ProtectedTinyGuider(RealTinyGuider):
+                def outer_sample(
+                    self, noise, latent_image, sampler, sigmas, denoise_mask=None,
+                    callback=None, disable_pbar=False, seed=None, latent_shapes=None,
+                ):
+                    import comfy.patcher_extension as pe
+
+                    core = self.model_patcher.model
+                    core.latent_shapes = latent_shapes
+                    mask_conds = core._denoise_mask_values(denoise_mask, latent_shapes) if denoise_mask is not None else {}
+                    v_mask = mask_conds.get("denoise_mask")
+                    a_mask = mask_conds.get("audio_denoise_mask")
+
+                    x_packed = core.process_latent_in(latent_image)
+                    n_packed = core.process_latent_in(noise)
+                    x = x_packed * (1.0 - denoise_mask) + n_packed * denoise_mask if denoise_mask is not None else n_packed.clone()
+
+                    topts_base = self.model_options.get("transformer_options", {})
+                    payload = dict(self.extra_payload, audio_scale=core.audio_scale())
+                    unet_wrap = self.model_options.get("model_function_wrapper")
+                    post_cfg_fns = list(self.model_options.get("sampler_post_cfg_function") or ())
+
+                    def _raw_apply(inp, ts, **c):
+                        v_cur, a_cur = comfy.utils.unpack_latents(inp, latent_shapes)
+                        c_topts = c.get("transformer_options", {})
+                        dm_wrappers = pe.get_all_wrappers(pe.WrappersMP.DIFFUSION_MODEL, self.model_options, is_model_options=True)
+                        exec_dm = pe.WrapperExecutor.new_executor(
+                            core.diffusion_model.forward, dm_wrappers
+                        )
+                        vel_v, vel_a = exec_dm.execute(
+                            [v_cur, a_cur],
+                            ts * 1000.0,
+                            self.text_embeds,
+                            c_topts,
+                            minimax_payload=payload,
+                            denoise_mask=v_mask,
+                            audio_denoise_mask=a_mask,
+                        )
+                        vel_packed = comfy.utils.pack_latents((vel_v, vel_a))[0]
+                        return inp - ts * vel_packed
+
+                    for step_i in range(len(sigmas) - 1):
+                        s_cur = float(sigmas[step_i].item())
+                        s_next = float(sigmas[step_i + 1].item())
+                        self.step_sigmas.append(s_cur)
+                        ts_tensor = torch.tensor([s_cur], dtype=x.dtype)
+                        topts = dict(topts_base, sample_sigmas=sigmas)
+                        with torch.no_grad():
+                            if unet_wrap is not None:
+                                x0_est = unet_wrap(_raw_apply, {"input": x, "timestep": ts_tensor, "c": {"transformer_options": topts}})
+                            else:
+                                x0_est = _raw_apply(x, ts_tensor, transformer_options=topts)
+                            for pfn in post_cfg_fns:
+                                x0_est = pfn({"denoised": x0_est, "sigma": ts_tensor, "input": x, "model_options": self.model_options})
+                        if denoise_mask is not None:
+                            x0_est = x0_est * denoise_mask + x_packed * (1.0 - denoise_mask)
+                        if callback is not None:
+                            callback(step_i, x0_est, x, len(sigmas) - 1)
+                        vel_packed = (x - x0_est) / max(s_cur, 1e-6)
+                        dt = s_next - s_cur
+                        x = x + dt * vel_packed
+                        if denoise_mask is not None:
+                            x = x * denoise_mask + x_packed * (1.0 - denoise_mask)
+                    return core.process_latent_out(x)
+
+            guider = _ProtectedTinyGuider(prot_model, torch.randn(1, 5, 64))
+            sampler = comfy.samplers.ksampler("euler")
+            sigmas = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
+
+            class _Noise:
+                def __init__(self, seed: int):
+                    self.seed = seed
+
+                def generate_noise(self, input_latent):
+                    s = input_latent["samples"]
+                    gen = torch.Generator("cpu").manual_seed(self.seed)
+                    return NestedTensor(tuple(torch.randn(t.shape, generator=gen, dtype=t.dtype) for t in s.tensors))
+
+            sampled_out = SamplerCustomAdvanced.execute(
+                _Noise(77), guider, sampler, sigmas, prot_lat
+            ).args[0]
+            sampled_out[protection.RECEIPT_KEY] = prot_seg.protection_receipt
+
+            # Verify exact carry preservation (carryErr == 0.0) and SubspaceDriftDamper execution
+            out_v, out_a = latents.split_h3_latent(sampled_out, "test")
+            c_tok = int(prot_seg.carried_video.shape[2])
+            self.assertEqual(float((out_v[:, :, :c_tok] - prot_seg.carried_video).abs().max().item()), 0.0)
+            self.assertTrue(prot_seg.protection_receipt.complete)
+            desc = prot_seg.protection_receipt.descriptor
+            self.assertAlmostEqual(desc.get("soft_prefix_sigma", 0.0), 0.05, places=6)
+            self.assertGreater(desc.get("subspace_damper_calls", 0), 0)
+
+            # Save through H3C_SaveSegment and confirm carryErr == 0.0 on disk and zero drift warnings
+            with mock.patch.object(nodes, "sequences_root", return_value=tmpdir):
+                save_info = nodes.H3C_SaveSegment.execute(
+                    prot_seg, sampled_out, 24.0, False, 16
+                ).args[0]
+            self.assertNotIn("Warning: the carried frames changed", save_info)
+            manifest = store.load_manifest(folder)
+            entry2 = next(e for e in manifest["segments"] if e["index"] == 2)
+            saved_v, saved_a = store.load_segment_latents(folder, entry2)
+            self.assertEqual(float((saved_v[:, :, :c_tok] - prot_seg.carried_video).abs().max().item()), 0.0)
+            c_start = prot_seg.carried_audio_start
+            c_ticks = int(prot_seg.carried_audio.shape[-1])
+            self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
+            self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

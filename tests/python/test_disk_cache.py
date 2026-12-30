@@ -1156,7 +1156,15 @@ class ClipLoraRouterTest(unittest.TestCase):
             "cont": {"class_type": "LoraLoaderModelOnly",
                      "inputs": {"model": ["base", 0], "lora_name": "cont.safetensors", "strength_model": cont_strength}},
             "clip_loader": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name}},
-            "stack_loader": {"class_type": "LoraStacker", "inputs": {"tag": stack_tag}},
+            "stack_loader": {
+                "class_type": "LoraStacker",
+                "inputs": {
+                    "lora_name_1": f"stack_{stack_tag}.safetensors",
+                    "strength_model_1": 0.5,
+                    "strength_clip_1": 0.5,
+                    "switch_1": "On",
+                },
+            },
             "tl": {"class_type": "TestTimeline", "inputs": {}},
             "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
             "s1": {"class_type": "Sampler", "inputs": {"model": ["router", 0], "latent": ["tl", 1]}},
@@ -1170,6 +1178,8 @@ class ClipLoraRouterTest(unittest.TestCase):
     def test_hashes_active_branch_preserved_links_and_normalized_lora_overrides(self):
         self._write_lora("clip_style.safetensors", b"style-v1" * 16)
         self._write_lora("disabled.safetensors", b"off-v1" * 16)
+        self._write_lora("stack_s1.safetensors", b"stack-s1" * 16)
+        self._write_lora("stack_s2.safetensors", b"stack-s2" * 16)
 
         fresh_empty = types.SimpleNamespace(carried_video=None, lora_overrides=[])
         fresh_ignored = types.SimpleNamespace(
@@ -1207,6 +1217,13 @@ class ClipLoraRouterTest(unittest.TestCase):
 
             self._write_lora("clip_style.safetensors", b"style-v2" * 16, bump_ns=2_000_000)
             self.assertNotEqual(k_active, key_for(fresh_active))
+
+            # An opaque dynamic LoraStacker without static LoRA inputs/keys safely refuses caching
+            opaque_graph = self._graph()
+            opaque_graph.get_node("stack_loader")["inputs"] = {"tag": "opaque"}
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(opaque_graph, "cache", "ns", {"key0": latent_for(1)},
+                                        self._exec_list(fresh_empty))
 
     def test_missing_or_invalid_segment_raises_uncacheable(self):
         with mock.patch.object(disk_cache, "node_class", lambda name: None):

@@ -267,6 +267,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
                 "frames": frames,
                 "exact": bool(raw.get("exact", False)),
                 "imported": bool(raw.get("imported", False)),
+                "disabled": bool(raw.get("disabled", False)),
                 "cut": bool(raw.get("cut", False)),
                 "new_scene": bool(raw.get("new_scene", False)),
                 "memory": str(raw.get("memory") or "off"),
@@ -304,6 +305,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
     story_list = getattr(timeline, "story", None) or []
     exact_list = getattr(timeline, "exact", None) or []
     imported_list = getattr(timeline, "imported", None) or []
+    disabled_list = getattr(timeline, "disabled", None) or []
     trim_in_list = getattr(timeline, "trim_in", None) or []
     trim_out_list = getattr(timeline, "trim_out", None) or []
     freeze_list = getattr(timeline, "freeze", None) or []
@@ -343,6 +345,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
             "frames": int(box.frames),
             "exact": bool(exact_list[idx]) if idx < len(exact_list) else False,
             "imported": bool(imported_list[idx]) if idx < len(imported_list) else False,
+            "disabled": bool(disabled_list[idx]) if idx < len(disabled_list) else False,
             "cut": bool(box.cut),
             "new_scene": bool(box.new_scene),
             "memory": str(box.memory or "off"),
@@ -389,7 +392,7 @@ def _frame_limits(fresh: bool, context: int, max_frames: int) -> tuple[int, int]
 
 
 def _is_excluded(box: dict) -> bool:
-    return bool(box["imported"] or box["source_take"] is not None or box["freeze"] is not None)
+    return bool(box["imported"] or box.get("disabled") or box["source_take"] is not None or box["freeze"] is not None)
 
 
 def _build_layout(norm: dict) -> dict:
@@ -1003,6 +1006,8 @@ def run_continuity_preflight(
 
         for pos, idx in enumerate(group):
             box = boxes[idx]
+            if box.get("disabled"):
+                continue
             prev_any = layout["prev_any"][idx]
             prev_adj = layout["prev_adj"][idx]
             next_adj = layout["next_adj"][idx]

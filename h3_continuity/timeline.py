@@ -203,6 +203,7 @@ class Timeline:
     reverse: list = field(default_factory=list)
     audio_pitch_preserve: list = field(default_factory=list)
     disabled: list = field(default_factory=list)
+    generative_extend: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
@@ -378,6 +379,7 @@ def parse(text):
     parsed.reverse = [_reverse(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.disabled = [_disabled(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.generative_extend = [_generative_extend(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
     parsed.patches = []
@@ -2089,6 +2091,29 @@ def clip_disabled(timeline, index):
     """Whether box `index` is non-destructively disabled (False when unset)."""
     flags = getattr(timeline, "disabled", ())
     return bool(flags[index]) if 0 <= index < len(flags) else False
+
+
+def _generative_extend(raw, n):
+    spec = raw.get("generative_extend") if isinstance(raw, dict) else None
+    if spec is None:
+        return None
+    if not isinstance(spec, dict):
+        raise _error(f"box {n} generative_extend must be an object")
+    direction = spec.get("direction")
+    if direction not in ("head", "tail"):
+        raise _error(f"box {n} generative_extend.direction must be 'head' or 'tail'")
+    gen_new = spec.get("generated_new_frames")
+    if type(gen_new) is not int or gen_new < 1:
+        raise _error(f"box {n} generative_extend.generated_new_frames must be a positive integer")
+    return deepcopy(spec)
+
+
+def box_generative_extend(timeline, index):
+    """Return pending `generative_extend` spec dict for box `index`, or None."""
+    specs = getattr(timeline, "generative_extend", ())
+    if 0 <= index < len(specs) and isinstance(specs[index], dict):
+        return specs[index]
+    return None
 
 
 def has_disabled_clips(timeline):

@@ -750,6 +750,204 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
         self.assertLess(abs(tail_y - body_y), 0.25)
         self.assertLess(abs(head_b_y - tail_y), 0.25)
 
+    def test_sample_window_lab_respects_reverse_speed_and_skips_disabled(self):
+        from h3_continuity import color, media, timeline as rules
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Create a 16-frame video whose opening 4 frames are dark (0.15) and closing 4 frames are bright (0.85).
+            frames = np.full((16, 32, 32, 3), 0.50, dtype=np.float32)
+            frames[:4] = 0.15
+            frames[-4:] = 0.85
+            seg = os.path.join(tmp, "ramp_clip.mp4")
+            media.write_segment_video(seg, torch.from_numpy(frames), 24, 14, color_space="sRGB", codec="H.264")
+
+            _, _, head_fwd, tail_fwd = sm._sample_window_lab(seg, 0, 16, "sRGB", 32, 32, color, speed=1.0, reverse=False)
+            _, _, head_rev, tail_rev = sm._sample_window_lab(seg, 0, 16, "sRGB", 32, 32, color, speed=1.0, reverse=True)
+            # Forward: head is dark, tail is bright
+            self.assertLess(float(head_fwd[..., 0].mean()), float(tail_fwd[..., 0].mean()) - 30.0)
+            # Reversed: playback head comes from raw tail (bright), playback tail comes from raw head (dark)
+            self.assertGreater(float(head_rev[..., 0].mean()), float(tail_rev[..., 0].mean()) + 30.0)
+            self.assertLess(abs(float(head_rev[..., 0].mean()) - float(tail_fwd[..., 0].mean())), 1.0)
+            self.assertLess(abs(float(tail_rev[..., 0].mean()) - float(head_fwd[..., 0].mean())), 1.0)
+
+            # Speed 2.0 halves effective output frame count
+            cnt_2x, _, _, _ = sm._sample_window_lab(seg, 0, 16, "sRGB", 32, 32, color, speed=2.0, reverse=False)
+            self.assertEqual(cnt_2x, 8)
+
+            # Disabled clips are skipped in window_scenes_for_ordered_parts and receive identity graders
+            tl = rules.parse(json.dumps({
+                "version": 1,
+                "prompt": "",
+                "boxes": [
+                    {"id": "b1", "frames": 22, "prompt": "a", "seed": 1, "cut": True},
+                    {"id": "b2", "frames": 22, "prompt": "b", "seed": 2, "cut": True, "disabled": True},
+                    {"id": "b3", "frames": 22, "prompt": "c", "seed": 3, "cut": True, "reverse": True, "speed": 2.0},
+                ],
+            }))
+            ordered = [
+                ({"timeline": {"box": "b1"}}, 0, 16, False),
+                ({"timeline": {"box": "b2"}}, 0, 16, False),
+                ({"timeline": {"box": "b3"}}, 0, 16, False),
+            ]
+            ws = sm.window_scenes_for_ordered_parts(ordered, tl)
+            self.assertIsNone(ws[1]["scene_id"])
+            self.assertTrue(ws[1].get("disabled"))
+            self.assertTrue(ws[2].get("reverse"))
+            self.assertEqual(ws[2].get("speed"), 2.0)
+
+            sig = media._signature(seg)
+            graders = sm.prepare_window_graders(
+                [(seg, 0, 16), (seg, 0, 16), (seg, 0, 16)],
+                [sig, sig, sig],
+                32, 32, color,
+                color_match="scene_lock",
+                window_scenes=ws,
+            )
+            self.assertTrue(graders[1].is_identity)
+
+    def test_managed_export_project_forwards_mastering_flags_and_fingerprints(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from h3_continuity import nodes, store, timeline_node
+        from h3_continuity.timeline_api import service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "managed_mastering_seq"
+            seq_dir = os.path.join(tmp, seq_name)
+            os.makedirs(seq_dir, exist_ok=True)
+            store.write_manifest(seq_dir, {"version": 1, "name": seq_name, "segments": [], "takes": []})
+
+            captured_reqs = []
+            captured_expected = []
+
+            def _fake_request_video_build(req):
+                captured_reqs.append(dict(req))
+                return {"ok": True}
+
+            orig_expected = timeline_node.expected_video_export
+
+            def _spy_expected(req, manifest, spec):
+                captured_expected.append(dict(req))
+                return orig_expected(req, manifest, spec)
+
+            project = {
+                "id": "proj_m",
+                "revision": 1,
+                "name": "Mastered",
+                "sequence": seq_name,
+                "profile": "p1",
+                "profile_sha256": "0" * 64,
+                "profile_snapshot": {"output_fps": 24},
+                "prepared": {
+                    "settings": {"width": 64, "height": 64, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                    "timeline": {
+                        "version": 1,
+                        "prompt": "",
+                        "boxes": [{"id": "b1", "frames": 22, "prompt": "a", "seed": 1, "cut": True}],
+                    },
+                },
+            }
+            fake_records = SimpleNamespace(get_project=lambda pid: project)
+            fake_artifacts = SimpleNamespace(snapshot=lambda *a, **k: {"id": "art_1"})
+            api = service.TimelineAPI(fake_records, None, None, artifacts=fake_artifacts)
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(nodes, "wait_full_video", return_value=None),
+                mock.patch.object(timeline_node, "request_video_build", side_effect=_fake_request_video_build),
+                mock.patch.object(timeline_node, "expected_video_export", side_effect=_spy_expected),
+            ):
+                # Calling export_project with mastering flags forwards all 3 flags into request_video_build
+                # AND expected_video_export produces a distinct fingerprint vs default mastering!
+                try:
+                    api.export_project(
+                        "proj_m",
+                        {
+                            "kind": "video",
+                            "expected_revision": 1,
+                            "quality": "master",
+                            "color_match": "scene_lock",
+                            "declick_seams": True,
+                            "balance_clips": True,
+                        },
+                    )
+                except Exception:
+                    # No actual video file written by fake_request_video_build; we verify request forwarding & fingerprint below.
+                    pass
+
+            self.assertEqual(len(captured_reqs), 1)
+            self.assertEqual(captured_reqs[0]["color_match"], "scene_lock")
+            self.assertTrue(captured_reqs[0]["declick_seams"])
+            self.assertTrue(captured_reqs[0]["balance_clips"])
+
+            # Verify service.export_project enforces mastering option matching against cached full_video records:
+            # an unmastered manifest record with the same source fingerprint must NOT satisfy a mastered request,
+            # while a matching mastered record MUST succeed and return `mastering` metadata.
+            from h3_continuity import delivery
+            from h3_continuity.timeline_api.contracts import APIError
+            seg_file = os.path.join(seq_dir, "seg_0001.mp4")
+            with open(seg_file, "wb") as f:
+                f.write(b"\x00" * 32)
+            full_file = os.path.join(seq_dir, "full_video.mp4")
+            with open(full_file, "wb") as f:
+                f.write(b"\x00" * 32)
+            seg_entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 22,
+                "context_frames": 0,
+                "video": {"file": "seg_0001.mp4", "frames": 22, "fps": 24, "width": 64, "height": 64},
+                "timeline": {"box": "b1"},
+            }
+            manifest = {"version": 1, "name": seq_name, "segments": [seg_entry], "takes": []}
+            spec = delivery.resolve_delivery_spec(captured_reqs[0], default_crf=16, check_available=False)
+            with mock.patch.object(nodes, "sequences_root", return_value=tmp):
+                _, cands = timeline_node.expected_video_export(captured_reqs[0], manifest, spec)
+            fp = cands[0][1]
+            self.assertIsNotNone(fp)
+            # 1) Unmastered cached full_video -> rejected with export_failed (422)
+            manifest["full_video"] = {"file": "full_video.mp4", "sources": fp, "output_frames": 22}
+            store.write_manifest(seq_dir, manifest)
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(nodes, "wait_full_video", return_value=None),
+                mock.patch.object(timeline_node, "request_video_build", return_value={"ok": True}),
+            ):
+                with self.assertRaises(APIError):
+                    api.export_project(
+                        "proj_m",
+                        {
+                            "kind": "video",
+                            "expected_revision": 1,
+                            "quality": "master",
+                            "color_match": "scene_lock",
+                            "declick_seams": True,
+                            "balance_clips": True,
+                        },
+                    )
+            # 2) Mastered cached full_video matching requested options -> accepted and returns mastering
+            mastering_opts = sm.normalize_options(captured_reqs[0])
+            manifest["full_video"]["mastering"] = mastering_opts
+            store.write_manifest(seq_dir, manifest)
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(nodes, "wait_full_video", return_value=None),
+                mock.patch.object(timeline_node, "request_video_build", return_value={"ok": True}),
+            ):
+                out = api.export_project(
+                    "proj_m",
+                    {
+                        "kind": "video",
+                        "expected_revision": 1,
+                        "quality": "master",
+                        "color_match": "scene_lock",
+                        "declick_seams": True,
+                        "balance_clips": True,
+                    },
+                )
+            self.assertEqual(out["mastering"], mastering_opts)
+            self.assertNotEqual(sm.cache_tag(fp, mastering_opts), sm.cache_tag(fp, None))
+
 
 if __name__ == "__main__":
     unittest.main()

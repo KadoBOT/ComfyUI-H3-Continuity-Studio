@@ -481,6 +481,34 @@ class ContinuityPreflightTest(unittest.TestCase):
         self.assertLess(big_rep["elapsed_ms"], 25.0)
         self.assertGreater(big_rep["summary"]["total"], 0)
 
+    def test_disabled_clips_are_skipped_by_preflight(self):
+        doc = {
+            "version": 1,
+            "bible": _make_bible(),
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "prompt": "Alice at booth.",
+                    "seed": 1,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "b2_disabled",
+                    "frames": 56,
+                    "prompt": "Cut to Alice close-up.",
+                    "seed": 2,
+                    "cut": True,
+                    "new_scene": False,
+                    "memory": "off",
+                    "disabled": True,
+                    "schedule": {"entities": ["e1"], "place": None},
+                },
+            ],
+        }
+        rep = continuity_preflight.run_continuity_preflight(doc)
+        self.assertEqual(rep["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

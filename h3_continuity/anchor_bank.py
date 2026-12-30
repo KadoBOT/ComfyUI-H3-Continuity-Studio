@@ -476,6 +476,11 @@ class LocationAnchorBank:
         track_order = {idx: pos for pos, idx in enumerate(indices)}
 
         for pos, idx in enumerate(indices):
+            if timeline.clip_disabled(parsed, idx):
+                self.resolved_roots[idx] = None
+                self.canonical_roots[idx] = idx
+                self.place_identities[idx] = None
+                continue
             box = parsed.boxes[idx]
             place_info = _place_identity(parsed, idx, ids, position, bible_info)
             self.place_identities[idx] = place_info
@@ -521,10 +526,13 @@ class LocationAnchorBank:
                         start_pos = max(
                             p
                             for p, i in enumerate(indices[: pos + 1])
-                            if p == 0
-                            or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
-                            or is_in_chain_appearance_reset(parsed, i)
-                            or _selected_memory_target(parsed, i) is not None
+                            if not timeline.clip_disabled(parsed, i)
+                            and (
+                                p == 0
+                                or (parsed.boxes[i].cut and parsed.boxes[i].new_scene)
+                                or is_in_chain_appearance_reset(parsed, i)
+                                or _selected_memory_target(parsed, i) is not None
+                            )
                         )
                         start = indices[start_pos]
                         if start == idx:
@@ -541,8 +549,8 @@ class LocationAnchorBank:
             canon = idx if prior_root is None else prior_root
             self.canonical_roots[idx] = canon
 
-            # Register canonical non-imported scene establishment roots into the bank (`setdefault` keeps the first!).
-            if not _box_is_imported(parsed, canon, self.entries):
+            # Register canonical non-imported, non-disabled scene establishment roots into the bank (`setdefault` keeps the first!).
+            if not timeline.clip_disabled(parsed, canon) and not _box_is_imported(parsed, canon, self.entries):
                 place_pair = (place_info[0], place_info[1]) if place_info is not None else None
                 if place_pair is not None:
                     self.place_roots.setdefault(place_pair, canon)
@@ -894,7 +902,65 @@ def resolve_segment_protection_source(segment) -> dict | None:
         return info
 
     if not (is_bridge or is_layer):
-        return None
+        # Support direct H3C_Sequence -> H3C_Continue -> H3C_ContinuityProtection chains when a saved
+        # manifest + native root segment latent exists on disk.
+        if getattr(segment, "carried_video", None) is None:
+            return None
+        seq = getattr(segment, "sequence", None)
+        folder = getattr(seq, "folder", None) if seq is not None else None
+        base = getattr(seq, "base", None) if seq is not None else None
+        if not folder or not isinstance(folder, str) or not isinstance(base, dict):
+            return None
+        manifest_path = os.path.join(folder, "manifest.json")
+        if not os.path.isfile(manifest_path):
+            return None
+        manifest = store.load_manifest(folder)
+        by_index = {
+            int(e["index"]): e
+            for e in (manifest.get("segments") or ())
+            if isinstance(e, dict) and isinstance(e.get("index"), int)
+        }
+        cur = by_index.get(int(base.get("index", -1)), base)
+        root_entry = cur
+        visited: set[int] = set()
+        while isinstance(cur, dict):
+            idx_val = cur.get("index")
+            if isinstance(idx_val, int):
+                if idx_val in visited:
+                    break
+                visited.add(idx_val)
+            ctx_val = int(cur.get("context_frames") or 0)
+            if ctx_val <= 0:
+                root_entry = cur
+                break
+            prev_entry = by_index.get(int(idx_val) - 1) if isinstance(idx_val, int) else None
+            if prev_entry is None:
+                root_entry = cur
+                break
+            cur = prev_entry
+            root_entry = cur
+        if not isinstance(root_entry, dict) or not store.has_segment_latents(folder, root_entry):
+            if store.has_segment_latents(folder, base):
+                root_entry = base
+            else:
+                return None
+        latent_size = getattr(segment, "latent_size", None)
+        want_hw = (
+            tuple(int(d) * 16 for d in latent_size)
+            if (isinstance(latent_size, tuple) and len(latent_size) == 2)
+            else None
+        )
+        if want_hw is not None and (root_entry.get("latent_height"), root_entry.get("latent_width")) != want_hw:
+            return None
+        return dict(
+            status="ready",
+            mode="continuation",
+            source=root_entry,
+            source_dir=folder,
+            context_noise=False,
+            capstone_suppressed="",
+            same_shot=True,
+        )
 
     seq = getattr(segment, "sequence", None)
     folder = getattr(seq, "folder", None) if seq is not None else None

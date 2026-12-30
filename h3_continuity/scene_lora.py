@@ -1433,6 +1433,73 @@ def source_info(parsed, index: int, entries: Mapping[int, dict], is_done=None, *
     }
 
 
+def layer_source_info(
+    parsed,
+    index: int,
+    entries: Mapping[int, dict],
+    is_done=None,
+    *,
+    folder: str | None = None,
+    manifest: dict | None = None,
+) -> dict:
+    """Build `scene_lora_source` for a Video Layer on host clip `index` (matching `anchor_bank.layer_source_info`).
+
+    Unlike `source_info`, a layer on box 0 (or any scene-root box) anchors directly to its host clip's
+    own rendered base take rather than skipping as `"Establishing new scene root"`.
+    """
+    if not getattr(parsed, "boxes", None) or not (0 <= index < len(parsed.boxes)):
+        return {"status": "skip", "reason": "Host clip out of range."}
+    root = resolve_scene_root(parsed, index)
+    if root is None:
+        root = index
+    source = entries.get(root + 1)
+    src_dir = folder
+    if source is None and folder is not None:
+        from . import stacks
+
+        pinned = stacks._box_source_take(parsed, root)
+        if pinned is not None:
+            man = manifest if manifest is not None else store.load_manifest(folder)
+            resolved = stacks._find_take_by_created(folder, man, pinned)
+            if resolved is not None:
+                src_dir, source = resolved
+    is_imported = bool(
+        timeline.is_imported(parsed, root)
+        or (
+            source
+            and (
+                source.get("imported")
+                or (source.get("timeline") or {}).get("imported")
+                or source.get("has_latents") is False
+            )
+        )
+    )
+    if is_imported:
+        return {"status": "skip", "reason": "Imported scene root has no native H3 latents."}
+    if not source or store.box_of(source) != parsed.boxes[root].id:
+        return {"status": "skip", "reason": f"Scene root box {root + 1} is not rendered yet."}
+    check_dir = src_dir if src_dir is not None else folder
+    if check_dir is not None and not store.has_segment_latents(check_dir, source):
+        return {"status": "skip", "reason": f"Scene root box {root + 1} has no native H3 latents yet."}
+    sched = _saved_schedule(parsed, index)
+    place_id = sched.get("place") if isinstance(sched, dict) else None
+    info: dict = {
+        "status": "ready",
+        "mode": "layer",
+        "root_index": root,
+        "root_box": parsed.boxes[root].id,
+        "place": place_id,
+        "source": copy.deepcopy(source),
+    }
+    if (
+        src_dir is not None
+        and folder is not None
+        and os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
+    ):
+        info["source_dir"] = src_dir
+    return info
+
+
 def patch_source_info(
     parsed,
     index: int,
@@ -1652,6 +1719,21 @@ def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
             pass
 
 
+def _resolve_explicit_lora_path(raw_path: str) -> str:
+    """Resolve an explicit ``lora_path`` via ComfyUI ``folder_paths`` when relative, matching ``execute()``."""
+    resolved = (raw_path or "").strip()
+    if resolved and not os.path.isabs(resolved):
+        try:
+            import folder_paths  # type: ignore[import-not-found]
+
+            cand = folder_paths.get_full_path("loras", resolved)
+            if cand and os.path.isfile(cand):
+                resolved = cand
+        except Exception:
+            pass
+    return resolved
+
+
 def cache_descriptor(
     segment,
     *,
@@ -1667,7 +1749,7 @@ def cache_descriptor(
     """Return a deterministic JSON-serializable descriptor for `H3C_DiskCache`, or `None` on passthrough."""
     if float(strength) == 0.0:
         return None
-    clean_override = (lora_path or "").strip()
+    clean_override = _resolve_explicit_lora_path(lora_path)
     if clean_override:
         st = os.stat(clean_override) if os.path.isfile(clean_override) else None
         return {
@@ -1964,15 +2046,7 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
 
         explicit_path = (lora_path or "").strip()
         if explicit_path:
-            resolved_path = explicit_path
-            if not os.path.isabs(resolved_path):
-                try:
-                    import folder_paths  # type: ignore[import-not-found]
-                    cand = folder_paths.get_full_path("loras", resolved_path)
-                    if cand and os.path.isfile(cand):
-                        resolved_path = cand
-                except Exception:
-                    pass
+            resolved_path = _resolve_explicit_lora_path(explicit_path)
             adapter = load_scene_lora(resolved_path)
             patched = patch_model_with_scene_lora(model, adapter, strength=strength)
             msg = (

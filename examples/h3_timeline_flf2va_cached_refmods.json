@@ -1216,22 +1216,22 @@
         40,
         256,
         "full_clip",
+        0.0,
         "auto",
         73,
         17,
-        17,
-        0.0
+        17
       ],
       "widgets_values_named": {
         "audio_normalize": "raw",
         "halo_ticks": 40,
         "core_ticks": 256,
         "video_output": "full_clip",
+        "vae_calibrator_strength": 0.0,
         "vae_streaming": "auto",
         "vae_chunk_frames": 73,
         "vae_halo_frames": 17,
-        "vae_overlap_frames": 17,
-        "vae_calibrator_strength": 0.0
+        "vae_overlap_frames": 17
       }
     },
     {

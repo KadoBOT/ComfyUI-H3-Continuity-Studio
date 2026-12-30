@@ -20,6 +20,8 @@ Reproducible Google Colab GPU training and quantitative evaluation suite for H3 
 # 1. Extract compact read-only dataset bundle from rendered H3 sequences (CPU-only):
 CUDA_VISIBLE_DEVICES="" python tools/colab_continuity_training/extract_real_dataset.py \
   --sequences-root /path/to/ComfyUI/output/h3_sequences \
+  --sequences seq_a:10 seq_b:8 \
+  --held-out seq_b \
   --output /tmp/h3_real_dataset_compact.pt
 
 # 2. Allocate a Colab H100 or G4 GPU runtime (tight zero-wait retry loop):
@@ -32,7 +34,7 @@ done
 colab install -s h3train safetensors huggingface_hub hf_transfer
 colab upload -s h3train /tmp/h3_real_dataset_compact.pt /content/h3_real_dataset_compact.pt
 colab upload -s h3train h3_continuity/learned_continuity.py /content/h3_continuity/learned_continuity.py
-colab upload -s h3train tools/colab_continuity_training/h3_standalone_models.py /content/tools/colab_continuity_training/h3_standalone_models.py
+colab upload -s h3train tools/training/h3_standalone_models.py /content/tools/training/h3_standalone_models.py
 colab upload -s h3train tools/colab_continuity_training/train_and_eval_colab.py /content/tools/colab_continuity_training/train_and_eval_colab.py
 
 # 4. Run full GPU training & multi-hop evaluation:

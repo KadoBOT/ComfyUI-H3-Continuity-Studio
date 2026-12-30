@@ -35,7 +35,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from safetensors.torch import load_file, save_file
 
-from . import continuity_resolution
+from . import continuity_resolution, weights_manifest
 
 WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 MANIFEST_FILENAME = "manifest.json"
@@ -45,22 +45,13 @@ SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
 
 
 def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
-    """Load the versioned weight manifest from ``h3_continuity/weights/manifest.json``."""
+    """Load the versioned weight manifest via ``weights_manifest.load_manifest``."""
     src = Path(path) if path is not None else (WEIGHTS_DIR / MANIFEST_FILENAME)
-    if not src.is_file():
-        raise FileNotFoundError(f"H3 weights manifest not found at {src}")
-    return json.loads(src.read_text(encoding="utf-8"))
+    return weights_manifest.load_manifest(src)
 
 
 def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        while True:
-            chunk = fh.read(1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+    return weights_manifest._file_sha256(path)
 
 
 def _resolve_manifest_weight_entry(
@@ -85,8 +76,48 @@ def _resolve_manifest_weight_entry(
     return WEIGHTS_DIR / fallback_filename, None
 
 
+def _is_bundled_weight_path(src: Path) -> bool:
+    try:
+        return src.resolve().parent == WEIGHTS_DIR.resolve()
+    except OSError:
+        return False
+
+
+def _should_verify_weight_hash(
+    src: Path,
+    path_arg: str | Path | None,
+    verify_hash: bool | None,
+    entry: dict[str, Any] | None = None,
+) -> bool:
+    if verify_hash is not None:
+        return bool(verify_hash)
+    if entry is not None:
+        return (
+            entry.get("storage", "bundled") == "bundled"
+            and isinstance(entry.get("sha256"), str)
+            and bool(entry["sha256"].strip())
+        )
+    if not _is_bundled_weight_path(src):
+        return False
+    manifest_path = WEIGHTS_DIR / MANIFEST_FILENAME
+    if not manifest_path.is_file():
+        return False
+    try:
+        manifest = load_weights_manifest(manifest_path)
+        artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+        candidate = artifacts.get(src.name) if isinstance(artifacts, dict) else None
+        return (
+            isinstance(candidate, dict)
+            and candidate.get("storage") == "bundled"
+            and isinstance(candidate.get("sha256"), str)
+            and bool(candidate["sha256"].strip())
+        )
+    except OSError:
+        return False
+
+
 def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> None:
-    """Verify ``src`` matches the SHA-256 digest recorded in ``manifest.json``."""
+    """Verify ``src`` matches the SHA-256 digest recorded in ``manifest.json`` (stat-cached)."""
     meta = entry
     if meta is None:
         manifest = load_weights_manifest()
@@ -96,13 +127,7 @@ def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> Non
             if isinstance(candidate, dict):
                 meta = candidate
     expected_sha = meta.get("sha256") if isinstance(meta, dict) else None
-    if not isinstance(expected_sha, str) or not expected_sha.strip():
-        raise ValueError(f"No SHA-256 digest recorded in weights manifest for {src.name!r}")
-    actual_sha = _sha256_file(src)
-    if actual_sha.lower() != expected_sha.strip().lower():
-        raise ValueError(
-            f"SHA-256 mismatch for {src.name!r}: expected {expected_sha}, got {actual_sha}"
-        )
+    weights_manifest.verify_file_sha256(src, expected_sha or "")
 
 NUM_PHASES = 5
 LATENT_CHANNELS = 24
@@ -1061,7 +1086,7 @@ def load_vae_roundtrip_calibrator(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator]:
     """Load bundled ``(PhasePhotometricProjector, H3LatentRoundtripCalibrator)`` on CPU in eval mode."""
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
@@ -1073,7 +1098,7 @@ def load_vae_roundtrip_calibrator(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 VAE calibrator weights not found at {src}")
-    if verify_hash:
+    if _should_verify_weight_hash(src, path, verify_hash, entry):
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
@@ -1175,7 +1200,7 @@ def load_seam_transition_adapter(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> H3SeamTransitionAdapter:
     """Load bundled ``H3SeamTransitionAdapter`` on CPU in eval mode."""
     global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
@@ -1187,7 +1212,7 @@ def load_seam_transition_adapter(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam transition adapter weights not found at {src}")
-    if verify_hash:
+    if _should_verify_weight_hash(src, path, verify_hash, entry):
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
@@ -1239,7 +1264,7 @@ def load_seam_continuity_lora_tensors(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
-    verify_hash: bool = False,
+    verify_hash: bool | None = None,
 ) -> dict[str, torch.Tensor]:
     """Load ComfyUI-format Rank-4 MiniMax H3 DiT seam-continuity LoRA state dict."""
     global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
@@ -1251,7 +1276,7 @@ def load_seam_continuity_lora_tensors(
 
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam continuity LoRA not found at {src}")
-    if verify_hash:
+    if _should_verify_weight_hash(src, path, verify_hash, entry):
         _verify_weight_sha256(src, entry)
 
     cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
@@ -1529,11 +1554,12 @@ def learned_continuity_cache_descriptor(
     lora_weights: str = SEAM_LORA_FILENAME,
     seam_lora_strength: float = 0.65,
     seam_scoped: bool = True,
+    continues: bool | None = None,
 ) -> dict[str, Any]:
-    """Deterministic descriptor for `H3C_DiskCache` graph hashing (independent of runtime `segment` object)."""
+    """Deterministic descriptor for `H3C_DiskCache` graph hashing."""
     cal_on = bool(enable_vae_calibrator) and float(calibrator_blend) > 0.0
     lora_on = bool(enable_seam_lora) and float(seam_lora_strength) > 0.0
-    return {
+    desc: dict[str, Any] = {
         "cal_on": cal_on,
         "cal_blend": round(float(calibrator_blend), 6) if cal_on else 0.0,
         "cal_stamp": _weight_stamp(calibrator_weights, VAE_CALIBRATOR_FILENAME) if cal_on else None,
@@ -1542,6 +1568,9 @@ def learned_continuity_cache_descriptor(
         "lora_scoped": bool(seam_scoped) if lora_on else False,
         "lora_stamp": _weight_stamp(lora_weights, SEAM_LORA_FILENAME) if lora_on else None,
     }
+    if continues is not None:
+        desc["continues"] = bool(continues)
+    return desc
 
 
 def seam_polish_cache_descriptor(
@@ -2029,6 +2058,20 @@ if _comfy_io is not None:
             audio_out = audio.clone()
             notes: list[str] = []
 
+            # Prepare spatial pixel-lock mask (e.g. visual_boxes lock_to_boxes=True where vm == 0 marks frozen pixels)
+            vm_lock = None
+            if (
+                torch.is_tensor(vm)
+                and vm.ndim == 5
+                and tuple(vm.shape[2:]) == tuple(video.shape[2:])
+                and vm.shape[0] in (1, video.shape[0])
+                and vm.shape[1] in (1, video.shape[1])
+            ):
+                vm_dev = vm.to(device=video.device)
+                if vm_dev.shape != video.shape:
+                    vm_dev = vm_dev.expand_as(video)
+                vm_lock = vm_dev == 0
+
             # Stage A: Colab-trained H3SeamTransitionAdapter on [ctx_tok : ctx_tok + 6]
             free_video_tokens = t_tok - ctx_tok - end_tok
             if not is_audio_only and enable_seam_adapter and sa_str > 0.0:
@@ -2044,6 +2087,8 @@ if _comfy_io is not None:
                     video_out[:, :, :ctx_tok] = video[:, :, :ctx_tok]
                     if end_tok > 0:
                         video_out[:, :, t_tok - end_tok :] = video[:, :, t_tok - end_tok :]
+                    if vm_lock is not None:
+                        video_out = torch.where(vm_lock, video, video_out)
                     notes.append(f"seam_adapter({ad_name}, strength={sa_str:.2f}, ctx_tok={ctx_tok})")
                 else:
                     notes.append(f"seam_adapter(skipped: ctx_tok={ctx_tok})")
@@ -2063,7 +2108,13 @@ if _comfy_io is not None:
                     video_out[:, :, :ctx_tok] = video[:, :, :ctx_tok]
                 if end_tok > 0:
                     video_out[:, :, t_tok - end_tok :] = video[:, :, t_tok - end_tok :]
+                if vm_lock is not None:
+                    video_out = torch.where(vm_lock, video, video_out)
                 notes.append(f"phase_deflicker(strength={df_str:.2f}, frozen_prefix={ctx_tok})")
+
+            # Final spatial lock restoration guard (strict max_abs_diff == 0.0 on all vm == 0 pixels before receipt update)
+            if vm_lock is not None:
+                video_out = torch.where(vm_lock, video, video_out)
 
             # Stage C: 40 Hz BigVGAN audio latent multi-hop drift & HF hiss stabilizer (#227)
             free_audio_ticks = total_ticks - ctx_ticks - end_ticks

@@ -1611,6 +1611,14 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                              tooltip="Overlap-discard halo ticks per side (40 = 1.0 s; >= 32 covers BigVGAN's ~30.5-tick half-RF)."),
                 io.Boolean.Input("loop_trim", default=False, optional=True, advanced=True,
                                  tooltip="Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade."),
+                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Output container format (auto chooses default container for the selected codec)."),
+                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
+                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default export output unchanged)."),
                 io.Combo.Input("vae_streaming", options=list(vae_streaming_fusion.VAE_STREAMING_MODES), default="auto",
                                optional=True, advanced=True,
                                tooltip="auto: native ViT3D/Sol-H3 streaming or Phase-0 Warm-Halo + Hann Overlap-Add on generic/causal VAEs; "
@@ -1629,14 +1637,6 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                min=0.0, max=1.0, step=0.05, optional=True, advanced=True,
                                tooltip="0.0 = raw stitched latents; 0.05-1.0 = phase-matched seam micro-feather and low-frequency "
                                        "luma/chroma DC step equalizer across continuing clip boundaries."),
-                io.Combo.Input("container", options=["auto", *media.CONTAINERS.keys()], default="auto", optional=True, advanced=True,
-                               tooltip="Output container format (auto chooses default container for the selected codec)."),
-                io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
-                               tooltip="Audio stream codec (auto chooses default audio format for the container)."),
-                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
-                               optional=True, advanced=True,
-                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
-                                       "(0 = off, default export output unchanged)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -2148,6 +2148,10 @@ class H3C_ContextAVDecode(io.ComfyNode):
                                optional=True, advanced=True,
                                tooltip="full_clip: full segment length for H3 Save Segment / RIFE / upscalers; "
                                        "new_frames_only: lightweight 1-chunk-warmed decode of only new frames for fast preview."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default render output unchanged)."),
                 io.Combo.Input("vae_streaming", options=list(vae_streaming_fusion.VAE_STREAMING_MODES), default="auto",
                                optional=True, advanced=True,
                                tooltip="auto: native ViT3D/Sol-H3 streaming or Phase-0 Warm-Halo + Hann Overlap-Add on generic/causal VAEs; "
@@ -2162,10 +2166,6 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 io.Int.Input("vae_overlap_frames", default=vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
                              min=0, max=102, step=17, optional=True, advanced=True,
                              tooltip="Raised-Cosine (Hann) pixel cross-fade overlap frames between Video VAE windows (17 = 5 tokens)."),
-                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
-                               optional=True, advanced=True,
-                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
-                                       "(0 = off, default render output unchanged)."),
             ],
             outputs=[
                 io.Image.Output(display_name="images"),

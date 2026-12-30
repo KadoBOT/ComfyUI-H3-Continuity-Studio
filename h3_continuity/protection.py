@@ -469,7 +469,11 @@ def _current_source(segment, descriptor=None):
                 src_dir, current = hinted_dir, hinted_entry
     if current is None:
         manifest = store.load_manifest(folder)
-        candidate = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
+        exp_box = store.box_of(expected)
+        if exp_box is not None:
+            candidate = next((e for e in manifest['segments'] if store.box_of(e) == exp_box), None)
+        else:
+            candidate = next((e for e in manifest['segments'] if e.get('index') == expected.get('index')), None)
         if candidate is not None and _identity(candidate) == expected_id:
             src_dir, current = folder, candidate
         elif expected.get('created'):
@@ -737,7 +741,18 @@ def prepare_latent(latent, segment, front=None):
         if not matches:
             raise ValueError(f'{WHO}: {label} does not match the native segment.')
 
-    same(video[:, :, :count], segment.carried_video, 'carried video')
+    soft_cfg = getattr(segment, 'soft_prefix', None)
+    soft_sigma = float(getattr(soft_cfg, 'sigma', 0.0) or 0.0) if soft_cfg is not None else 0.0
+    soft_eff_tail = int(getattr(soft_cfg, 'effective_tail_tokens', 0) or 0) if soft_cfg is not None else 0
+    soft_micro_reg = float(getattr(soft_cfg, 'micro_reg_noise', 0.0) or 0.0) if soft_cfg is not None else 0.0
+    soft_active = soft_cfg is not None and (soft_sigma > 0.0 or soft_micro_reg > 0.0) and 0 < soft_eff_tail <= count
+    clean_prefix_end = count - soft_eff_tail if soft_active else count
+
+    if soft_active and soft_micro_reg > 0.0:
+        if clean_prefix_end > 0:
+            same(video[:, :, :clean_prefix_end], segment.carried_video[:, :, :clean_prefix_end], 'carried video')
+    else:
+        same(video[:, :, :count], segment.carried_video, 'carried video')
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
         same(audio[..., start:start + segment.carried_audio.shape[-1]], segment.carried_audio, 'carried audio')
@@ -757,11 +772,20 @@ def prepare_latent(latent, segment, front=None):
         edit_mask_ok = bool(((edit_vm == 0) | (edit_vm == 1)).all())
     else:
         edit_mask_ok = bool((edit_vm == 1).all())
+    if soft_active and soft_sigma > 0.0:
+        clean_mask_ok = (clean_prefix_end == 0) or bool((vm[:, :, :clean_prefix_end] == 0).all())
+        tail_vm = vm[:, :, clean_prefix_end:count]
+        prefix_mask_ok = clean_mask_ok and bool(((tail_vm > 0.0) & (tail_vm <= soft_sigma + 1e-6)).all())
+    else:
+        prefix_mask_ok = bool((vm[:, :, :count] == 0).all())
     if (tuple(vm.shape[2:]) != tuple(video.shape[2:]) or vm.shape[0] != video.shape[0] or vm.shape[1] not in (1, 24)
-            or not bool((vm[:, :, :count] == 0).all()) or not edit_mask_ok
+            or not prefix_mask_ok or not edit_mask_ok
             or (end_start < video.shape[2] and not bool((vm[:, :, end_start:] == 0).all()))):
         raise ValueError(f'{WHO}: expected the native Timeline video noise mask.')
-    originals = video[:, :, :count].clone()
+    if soft_active and soft_micro_reg > 0.0:
+        originals = segment.carried_video.to(video).expand_as(video[:, :, :count]).clone()
+    else:
+        originals = video[:, :, :count].clone()
     prepared = dict(latent, samples=NestedTensor((video.clone(), audio.clone())),
                     noise_mask=NestedTensor((vm.clone(), am.clone())))
     return prepared, originals
@@ -1674,7 +1698,17 @@ def cache_descriptor(
     if seam_adapter_strength > 0.0 and getattr(owned, 'carried_video', None) is not None:
         seam_adapter_stamp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_adapter_path())
 
-    return _json_canonical({
+    soft_cfg = getattr(owned, 'soft_prefix', None)
+    soft_desc = None
+    if soft_cfg is not None:
+        soft_desc = {
+            'sigma': round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6),
+            'effective_tail_tokens': int(getattr(soft_cfg, 'effective_tail_tokens', 0) or 0),
+            'clean_anchor_tokens': int(getattr(soft_cfg, 'clean_anchor_tokens', 0) or 0),
+            'micro_reg_noise': round(float(getattr(soft_cfg, 'micro_reg_noise', 0.0) or 0.0), 6),
+        }
+
+    desc_out = {
         'method': METHOD,
         'requested_mode': mode,
         'protection_mode': eff_mode,
@@ -1692,7 +1726,10 @@ def cache_descriptor(
         'anchor': anchor_desc,
         'anchor_offset': int(anchor_offset),
         'anchor_clip_digest': disk_cache.content_digest(anchor_video).hex() if anchor_video is not None else None,
-    })
+    }
+    if soft_desc is not None:
+        desc_out['soft_prefix'] = soft_desc
+    return _json_canonical(desc_out)
 
 
 def serialize_receipt(receipt, samples):
@@ -2141,6 +2178,25 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 patch = _FeatureGuardBlockPatch(b_idx, originals.shape[2], feature_guard, receipt, previous=prev)
                 m.set_model_patch_replace(patch, 'dit', 'double_block', b_idx)
 
+    soft_cfg = getattr(segment, 'soft_prefix', None)
+    subspace_receipt = None
+    subspace_blocks = ()
+    if soft_cfg is not None and originals is not None:
+        from . import soft_prefix_subspace
+        dm_blocks = getattr(core.diffusion_model, 'blocks', None)
+        block_count = len(dm_blocks) if hasattr(dm_blocks, '__len__') else None
+        subspace_blocks = soft_prefix_subspace.parse_subspace_blocks(None, max_blocks=block_count)
+        if subspace_blocks:
+            clean_tok = int(getattr(soft_cfg, 'clean_anchor_tokens', originals.shape[2]))
+            end_tok_sp = int(segment.ending_video.shape[2]) if segment.ending_video is not None else 0
+            m, subspace_receipt = soft_prefix_subspace.apply_subspace_drift_damper(
+                m,
+                blocks=subspace_blocks,
+                prefix_tokens=int(originals.shape[2]),
+                clean_prefix_tokens=clean_tok,
+                ending_tokens=end_tok_sp,
+            )
+
     expected_samples, expected_shapes = comfy.utils.pack_latents(prepared['samples'].tensors)
     expected_input = _sample_digest(expected_samples, expected_shapes)
     if masks is not None:
@@ -2151,7 +2207,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         expected_mask = None
 
     configured_balancing = balance != 1 and bool(blocks) and bool(held)
-    receipt.prepared = _json_canonical({
+    prepared_meta = {
         'method': METHOD,
         'base_descriptor': descriptor,
         'anchor_offset': int(anchor_offset),
@@ -2170,7 +2226,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         'cw_policy': str(cw_policy),
         'input_digest': expected_input.hex(),
         'mask_digest': expected_mask.hex() if expected_mask is not None else None,
-    })
+    }
+    if soft_cfg is not None:
+        prepared_meta['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
+        if subspace_blocks:
+            prepared_meta['subspace_damper_blocks'] = list(subspace_blocks)
+    receipt.prepared = _json_canonical(prepared_meta)
 
     anc_tensor = anchor_video if anchor_video is not None else capstone
     anc_stats = None
@@ -2565,6 +2626,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     final_descriptor['spatial_mask_empty'] = True
                 elif not is_windowed and spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
+            if soft_cfg is not None:
+                final_descriptor['soft_prefix_sigma'] = round(float(getattr(soft_cfg, 'sigma', 0.0) or 0.0), 6)
+                if subspace_receipt is not None:
+                    final_descriptor['subspace_damper_calls'] = int(subspace_receipt.block_calls)
+                    final_descriptor['subspace_damper_blocks'] = sorted(subspace_receipt.damped_blocks) if subspace_receipt.damped_blocks else list(subspace_blocks)
             receipt.descriptor = final_descriptor
             receipt.complete = True
             return result
@@ -2975,6 +3041,9 @@ class H3C_ContinuityProtection(io.ComfyNode):
         fg_count = sum(1 for p in dit_patches.values() if getattr(p, '_h3c_feature_guard', False))
         if fg_count > 0:
             message += f' Feature guard {float(feature_guard):.2f} on {fg_count} blocks.'
+        sp_count = sum(1 for p in dit_patches.values() if getattr(p, '_h3c_subspace_damper', False))
+        if sp_count > 0:
+            message += f' Subspace drift damper active on {sp_count} blocks.'
         if (t_opts.get('wrappers') or {}).get('diffusion_model', {}).get(METHOD):
             message += f' Tail noise aug {float(tail_noise_aug):.2f}.'
         if float(seam_adapter_strength) > 0.0 and originals is not None:

@@ -11,30 +11,44 @@ import argparse
 import json
 import os
 from pathlib import Path
+from typing import Sequence
 
 import torch
 from safetensors import safe_open
 
-DEFAULT_SEQUENCES: tuple[tuple[str, int], ...] = (
-    ("generation_2701108ee2f34004be88fe6fbf18f6e9", 14),
-    ("generation_64933481474b4b2abef0f94d0afaff08", 10),
-    ("ps-pf11-bf16base", 6),
-    ("ps-s1-base", 6),
-    ("ps-s1-noguide", 6),
-    ("orixas_ep01_the_11_pm_street", 5),
-    ("paper_moon_tutorial", 8),
-    ("one_more_bowl", 6),
-    ("lantern_pier_19b12075", 3),
-    ("viral_01_kira_busy", 6),
-)
+DEFAULT_CLIPS_PER_SEQUENCE = 10
 
-HELD_OUT_TEST_SEQUENCES = frozenset(
-    {
-        "generation_64933481474b4b2abef0f94d0afaff08",
-        "orixas_ep01_the_11_pm_street",
-        "lantern_pier_19b12075",
-    }
-)
+
+def parse_sequence_specs(
+    raw_specs: Sequence[str] | None,
+    *,
+    sequences_root: Path,
+    default_limit: int = DEFAULT_CLIPS_PER_SEQUENCE,
+) -> list[tuple[str, int]]:
+    """Parse ``--sequences`` specs (``name`` or ``name:limit``), or discover all manifests under ``sequences_root``."""
+    specs: list[tuple[str, int]] = []
+    if raw_specs:
+        for item in raw_specs:
+            for token in str(item).split(","):
+                part = token.strip()
+                if not part:
+                    continue
+                if ":" in part:
+                    name, raw_lim = part.rsplit(":", 1)
+                    name = name.strip()
+                    limit = max(1, int(raw_lim.strip()))
+                else:
+                    name = part
+                    limit = max(1, int(default_limit))
+                if name:
+                    specs.append((name, limit))
+        return specs
+    if not sequences_root.is_dir():
+        return []
+    for child in sorted(sequences_root.iterdir()):
+        if child.is_dir() and (child / "manifest.json").is_file():
+            specs.append((child.name, max(1, int(default_limit))))
+    return specs
 
 
 def tokens_for_frames(frames: int) -> int:
@@ -50,15 +64,32 @@ def extract_bundle(
     sequences_root: str | Path,
     output_path: str | Path,
     *,
+    sequences: Sequence[str] | Sequence[tuple[str, int]] | None = None,
+    held_out: Sequence[str] | None = None,
+    default_limit: int = DEFAULT_CLIPS_PER_SEQUENCE,
     crop_h: int = 16,
     crop_w: int = 24,
     max_tokens: int = 22,
 ) -> dict:
     root = Path(sequences_root)
+    if sequences and isinstance(sequences[0], tuple):
+        seq_specs = [(str(n), max(1, int(lim))) for n, lim in sequences]  # type: ignore[misc]
+    else:
+        seq_specs = parse_sequence_specs(
+            sequences,  # type: ignore[arg-type]
+            sequences_root=root,
+            default_limit=default_limit,
+        )
+    held_out_set: set[str] = set()
+    for item in held_out or ():
+        for token in str(item).split(","):
+            tok = token.strip()
+            if tok:
+                held_out_set.add(tok)
     clips: list[dict] = []
     continuation_pairs: list[dict] = []
 
-    for seq_name, limit in DEFAULT_SEQUENCES:
+    for seq_name, limit in seq_specs:
         seq_dir = root / seq_name
         mpath = seq_dir / "manifest.json"
         if not mpath.is_file():
@@ -66,7 +97,7 @@ def extract_bundle(
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
         segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
         loaded_by_idx: dict[int, tuple[dict, torch.Tensor, torch.Tensor | None]] = {}
-        is_test = seq_name in HELD_OUT_TEST_SEQUENCES
+        is_test = seq_name in held_out_set
 
         for s in segs:
             stem = s.get("stem")
@@ -137,7 +168,8 @@ def extract_bundle(
             "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
             "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
             "num_continuation_pairs": len(continuation_pairs),
-            "held_out_test_sequences": sorted(HELD_OUT_TEST_SEQUENCES),
+            "sequences": [name for name, _ in seq_specs],
+            "held_out_test_sequences": sorted(held_out_set),
         },
     }
     out = Path(output_path)
@@ -150,6 +182,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Extract compact H3 latent dataset bundle for Colab training.")
     parser.add_argument("--sequences-root", required=True, help="Read-only path to ComfyUI output/h3_sequences")
     parser.add_argument("--output", required=True, help="Destination .pt bundle path")
+    parser.add_argument(
+        "--sequences",
+        nargs="+",
+        default=None,
+        help="Sequence names (optionally name:max_clips, space or comma separated). "
+             "When omitted, discovers all sequence folders containing manifest.json under --sequences-root.",
+    )
+    parser.add_argument(
+        "--held-out",
+        nargs="*",
+        default=None,
+        help="Sequence names assigned to the held-out test split (space or comma separated).",
+    )
+    parser.add_argument(
+        "--default-limit",
+        type=int,
+        default=DEFAULT_CLIPS_PER_SEQUENCE,
+        help="Default max clips per sequence when no :limit suffix is provided.",
+    )
     parser.add_argument("--crop-h", type=int, default=16)
     parser.add_argument("--crop-w", type=int, default=24)
     parser.add_argument("--max-tokens", type=int, default=22)
@@ -158,6 +209,9 @@ def main() -> None:
     meta = extract_bundle(
         args.sequences_root,
         args.output,
+        sequences=args.sequences,
+        held_out=args.held_out,
+        default_limit=args.default_limit,
         crop_h=args.crop_h,
         crop_w=args.crop_w,
         max_tokens=args.max_tokens,

@@ -472,6 +472,254 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                 )
             self.assertEqual(stale_err.exception.status, 409)
 
+    def test_http_route_clip_extend_mounted_and_wired_to_service(self):
+        import asyncio
+        import json as _json
+        from h3_continuity.timeline_api import routes as api_routes
+
+        registered = {}
+
+        class _FakeRouteTable:
+            def _reg(self, method, path):
+                def _dec(fn):
+                    registered[(method, path)] = fn
+                    return fn
+                return _dec
+
+            def get(self, path):
+                return self._reg("GET", path)
+
+            def post(self, path):
+                return self._reg("POST", path)
+
+            def put(self, path):
+                return self._reg("PUT", path)
+
+        calls = []
+
+        class _FakeAPI:
+            def extend_clip(self, project_id, body):
+                calls.append((project_id, body))
+                return {"id": project_id, "revision": 2, "extend_plan": {"mode": "tail_continuation", "direction": "tail"}}
+
+        inst = SimpleNamespace(routes=_FakeRouteTable())
+        api_routes.register(inst, _FakeAPI())
+        key = ("POST", "/h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend")
+        self.assertIn(key, registered)
+        handler = registered[key]
+
+        class _Req:
+            def __init__(self, match_info, payload):
+                self.match_info = match_info
+                self._payload = payload
+
+            async def json(self):
+                return self._payload
+
+        resp = asyncio.run(
+            handler(_Req({"project_id": "proj_1", "clip_id": "b2"}, {"expected_revision": 1, "direction": "tail", "delta_frames": 17}))
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(calls[0][0], "proj_1")
+        self.assertEqual(calls[0][1]["box_id"], "b2")
+        self.assertEqual(calls[0][1]["direction"], "tail")
+
+        # Mismatched body box_id vs path clip_id returns 400
+        bad_resp = asyncio.run(
+            handler(_Req({"project_id": "proj_1", "clip_id": "b2"}, {"expected_revision": 1, "box_id": "other", "direction": "tail", "delta_frames": 17}))
+        )
+        self.assertEqual(bad_resp.status, 400)
+
+    def test_timeline_batch_plan_and_save_segment_head_and_tail_stitch_and_fallback(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from tests.continuity_support import enable_comfy_cpu
+        enable_comfy_cpu()
+        import torch
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import batch_plan, conditioning, nodes, store, timeline as rules, timeline_node, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "gen_ext_e2e"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 64, 64
+            lw, lh = w // 16, h // 16
+
+            # Build base 73-frame (22-token) saved take for clip b1
+            torch.manual_seed(777)
+            base_frames = 73
+            base_tok = timing.tokens_for_frames(base_frames)
+            base_ticks = timing.ticks_for_frames(base_frames)
+            base_v = torch.randn(1, 24, base_tok, lh, lw, dtype=torch.float32)
+            base_a = torch.randn(1, 32, 2, base_ticks, dtype=torch.float32)
+
+            doc_base = {
+                "name": seq_name,
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "prompt": "",
+                    "boxes": [
+                        {
+                            "id": "b1",
+                            "frames": base_frames,
+                            "prompt": "Hero stands on rooftop",
+                            "seed": 42,
+                            "cut": True,
+                            "patches": [{"id": "p1", "kind": "ai_chunk", "in_frame": 10, "out_frame": 27}],
+                        }
+                    ],
+                },
+            }
+            parsed_base = rules.parse(_json.dumps(doc_base["timeline"]))
+            base_layout = rules.layout_key(parsed_base, 0, 39)
+            base_settings = rules.box_settings(True, "t2va", w, h, 39, True, "match")
+            entry1 = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": base_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": w,
+                "latent_height": h,
+                "video": None,
+                "audio_sample_rate": None,
+                "description": "Hero stands on rooftop",
+                "created": "2026-12-30T00:00:00",
+                "timeline": {"box": "b1", "layout": base_layout, "mode": "t2va", "settings": base_settings},
+            }
+            store.save_segment(folder, entry1, base_v, base_a, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            # 1. Head precursor extend (+17f) with prior latent on disk -> stitches bit-exact (carryErr == 0.0)
+            doc_head = copy.deepcopy(doc_base)
+            plan_h = ge.apply_extend_clip(
+                doc_head,
+                box_id="b1",
+                direction="head",
+                delta_frames=17,
+                snap_mode="grid",
+                extend_prompt="Wind whips coat before hero turns",
+                seed=555,
+            )
+            self.assertTrue(plan_h.needs_generation)
+            self.assertEqual(doc_head["timeline"]["boxes"][0]["frames"], 90)
+            self.assertEqual(doc_head["timeline"]["boxes"][0]["patches"][0]["in_frame"], 27)  # shifted +17
+            tl_head_json = _json.dumps(doc_head["timeline"])
+            parsed_head = rules.parse(tl_head_json)
+
+            bp_head = batch_plan.inspect(folder, parsed_head, doc_head["settings"])
+            self.assertEqual(bp_head["box_meta"]["b1"]["status"], "outdated")
+            self.assertEqual(bp_head["box_meta"]["b1"]["generative_extend"]["direction"], "head")
+            self.assertTrue(bp_head["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_head_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_head, seg_head, seed_head = out_tl[2], out_tl[3], out_tl[4]
+                self.assertEqual(seed_head, 555)
+                self.assertEqual(seg_head.frames, 39 + 17)
+                self.assertIsNotNone(seg_head.ending_video)
+                self.assertEqual(seg_head.timeline["generative_extend_stitch"]["direction"], "head")
+
+                # Simulate sampling: keep suffix anchor exact, fill precursor with fresh tokens
+                sv, sa = lat_head["samples"].tensors
+                sampled_v = sv.clone()
+                sampled_v[:, :, :5] = 0.25
+                sampled_lat = {"samples": NestedTensor((sampled_v, sa.clone()))}
+                nodes.H3C_SaveSegment.execute(seg_head, sampled_lat, 24.0, False, 16)
+
+            man_after_head = store.load_manifest(folder)
+            e1_head = next(e for e in man_after_head["segments"] if e["index"] == 1)
+            self.assertEqual(e1_head["frames"], 90)
+            stitched_v, _ = store.load_segment_latents(folder, e1_head)
+            self.assertEqual(int(stitched_v.shape[2]), timing.tokens_for_frames(90))
+            # Original 22 base tokens preserved bit-for-bit after 5 prepended precursor tokens!
+            self.assertEqual(float((stitched_v[:, :, 5:] - base_v).abs().max().item()), 0.0)
+            self.assertEqual(e1_head["timeline"]["generative_extend_applied"]["direction"], "head")
+            bp_after_head = batch_plan.inspect(folder, parsed_head, doc_head["settings"])
+            self.assertEqual(bp_after_head["box_meta"]["b1"]["status"], "done")
+
+            # 2. Tail extend (+17f) on top of the 90f stitched clip -> stitches bit-exact to 107f!
+            doc_tail = copy.deepcopy(doc_head)
+            doc_tail["timeline"]["boxes"][0].pop("generative_extend", None)
+            plan_t = ge.apply_extend_clip(
+                doc_tail,
+                box_id="b1",
+                direction="tail",
+                delta_frames=17,
+                snap_mode="grid",
+                extend_prompt="Hero leaps across rooftops",
+            )
+            self.assertTrue(plan_t.needs_generation)
+            self.assertEqual(doc_tail["timeline"]["boxes"][0]["frames"], 107)
+            tl_tail_json = _json.dumps(doc_tail["timeline"])
+            parsed_tail = rules.parse(tl_tail_json)
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_t = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_tail_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_tail, seg_tail = out_t[2], out_t[3]
+                self.assertEqual(seg_tail.frames, 39 + 17)
+                self.assertIsNotNone(seg_tail.carried_video)
+                sv_t, sa_t = lat_tail["samples"].tensors
+                sampled_vt = sv_t.clone()
+                sampled_vt[:, :, 12:] = -0.35
+                nodes.H3C_SaveSegment.execute(seg_tail, {"samples": NestedTensor((sampled_vt, sa_t.clone()))}, 24.0, False, 16)
+
+            man_after_tail = store.load_manifest(folder)
+            e1_tail = next(e for e in man_after_tail["segments"] if e["index"] == 1)
+            self.assertEqual(e1_tail["frames"], 107)
+            stitched_vt, _ = store.load_segment_latents(folder, e1_tail)
+            self.assertEqual(float((stitched_vt[:, :, : int(stitched_v.shape[2])] - stitched_v).abs().max().item()), 0.0)
+            self.assertEqual(batch_plan.inspect(folder, parsed_tail, doc_tail["settings"])["box_meta"]["b1"]["status"], "done")
+
+            # 3. Safe fallback when NO prior latent exists on disk: full 90f render preserving shifted coordinates!
+            fallback_name = "gen_ext_fallback"
+            fallback_dir = os.path.join(tmp, fallback_name)
+            os.makedirs(fallback_dir, exist_ok=True)
+            bp_fb = batch_plan.inspect(fallback_dir, parsed_head, doc_head["settings"])
+            self.assertFalse(bp_fb["box_meta"]["b1"]["generative_extend"]["has_prior_latent"])
+            self.assertTrue(bp_fb["box_meta"]["b1"]["generative_extend"]["fallback_full_render"])
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_fb = timeline_node.H3C_Timeline.execute(
+                    name=fallback_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_head_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                seg_fb = out_fb[3]
+                self.assertEqual(seg_fb.frames, 90)
+                self.assertNotIn("generative_extend_stitch", seg_fb.timeline)
+                self.assertIn("generative_extend_done", seg_fb.timeline)
+                # Shifted patch coordinates remain intact at [27, 44]
+                self.assertEqual(parsed_head.patches[0][0]["in_frame"], 27)
+                self.assertEqual(parsed_head.patches[0][0]["out_frame"], 44)
+
 
 if __name__ == "__main__":
     unittest.main()

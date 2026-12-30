@@ -43,7 +43,7 @@ for p in (str(THIS_DIR), str(REPO_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from h3_standalone_models import StandaloneMiniMaxH3DiT, StandaloneMiniMaxH3VideoVAE  # noqa: E402
+from tools.training.h3_standalone_models import StandaloneMiniMaxH3DiT, StandaloneMiniMaxH3VideoVAE  # noqa: E402
 from h3_continuity.learned_continuity import (  # noqa: E402
     LATENT_CHANNELS,
     NUM_PHASES,

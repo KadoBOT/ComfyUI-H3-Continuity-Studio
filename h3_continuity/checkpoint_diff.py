@@ -1159,10 +1159,12 @@ def _normalize_selection(selection: dict | None) -> dict:
                 bid = item.strip()
                 mode = str(raw_modes.get(bid) or "full")
                 clip_modes[bid] = mode if mode in ("full", "prompt_only", "settings_only") else "full"
-            elif _is_record(item) and isinstance(item.get("box_id"), str) and item["box_id"].strip():
-                bid = item["box_id"].strip()
-                mode = str(item.get("mode") or raw_modes.get(bid) or "full")
-                clip_modes[bid] = mode if mode in ("full", "prompt_only", "settings_only") else "full"
+            elif _is_record(item):
+                raw_bid = item.get("box_id") if isinstance(item.get("box_id"), str) else item.get("id")
+                if isinstance(raw_bid, str) and raw_bid.strip():
+                    bid = raw_bid.strip()
+                    mode = str(item.get("mode") or raw_modes.get(bid) or "full")
+                    clip_modes[bid] = mode if mode in ("full", "prompt_only", "settings_only") else "full"
     elif _is_record(raw_clips):
         for bid, val in raw_clips.items():
             if not val:

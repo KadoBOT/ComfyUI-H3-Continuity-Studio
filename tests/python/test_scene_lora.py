@@ -1038,6 +1038,41 @@ class SceneMemoryLoRATests(unittest.TestCase):
                     for k, v in snap.items():
                         self.assertTrue(torch.equal(v, dm.state_dict()[k]), f"Base tensor {k} mutated!")
 
+    def test_layer_source_info_anchors_box_zero_layers_to_host_clip(self):
+        """scene_lora.layer_source_info() must anchor box-0 layers to box 0's rendered base take."""
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "layer_box0_seq")
+            os.makedirs(seq_dir, exist_ok=True)
+            v0 = torch.randn(1, 24, 7, 4, 4, dtype=torch.float32)
+            a0 = torch.randn(1, 32, 2, 16, dtype=torch.float32)
+            entry_1 = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": 22,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 64,
+                "created": "2026-12-30T00:00:00",
+                "timeline": {"box": "b1"},
+            }
+            store.save_segment(seq_dir, entry_1, v0, a0, None)
+            manifest = {"version": 1, "name": "layer_box0_seq", "segments": [entry_1], "takes": []}
+            store.write_manifest(seq_dir, manifest)
+
+            tl = timeline.parse(json.dumps({
+                "version": 1,
+                "prompt": "",
+                "boxes": [{"id": "b1", "frames": 22, "prompt": "hero", "seed": 1, "cut": True}],
+            }))
+            # source_info skips box 0 ("Establishing new scene root"), whereas layer_source_info anchors to box 0!
+            self.assertEqual(scene_lora.source_info(tl, 0, {1: entry_1}, folder=seq_dir)["status"], "skip")
+            layer_info = scene_lora.layer_source_info(tl, 0, {1: entry_1}, folder=seq_dir, manifest=manifest)
+            self.assertEqual(layer_info["status"], "ready")
+            self.assertEqual(layer_info["mode"], "layer")
+            self.assertEqual(layer_info["root_index"], 0)
+            self.assertEqual(layer_info["root_box"], "b1")
+
 
 if __name__ == "__main__":
     unittest.main()
