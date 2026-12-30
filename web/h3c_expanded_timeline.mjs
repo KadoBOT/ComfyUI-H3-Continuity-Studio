@@ -11,7 +11,8 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6bd198303556';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=379d72093dc6';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=d97ae1fda4a4';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=4ab9b8ff513a';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=016a60880f70';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -96,9 +97,6 @@ const AUDIO_EXT_RE = /\.(wav|mp3|flac|ogg|m4a|aac|opus|aiff)$/i;
 const isAudioFile = (file) => Boolean(file) && (
   (typeof file.type === 'string' && file.type.startsWith('audio/'))
   || AUDIO_EXT_RE.test(String(file.name ?? ''))
-);
-const isJsonFile = (file) => Boolean(file) && (
-  file.type === 'application/json' || /\.json$/i.test(String(file.name ?? ''))
 );
 
 // 1. Valid H3 frame-grid lengths (17k+5 fresh, 17k continue) from model.limits stepping by model.GRID.
@@ -2268,7 +2266,7 @@ export class ExpandedTimeline {
     const specs = [
       { type: 'video', rail: 'V+', label: '+ Video lane', hint: 'or drop video files' },
       { type: 'audio', rail: 'A+', label: '+ Audio lane', hint: 'or drop audio file' },
-      { type: 'text', rail: 'T+', label: '+ Text lane', hint: 'or drop Whisper JSON' },
+      { type: 'text', rail: 'T+', label: '+ Text lane', hint: 'or drop SRT, WebVTT, or JSON' },
     ];
     for (const spec of specs) {
       const row = el('div', 'h3cet-empty-lane');
@@ -2342,7 +2340,7 @@ export class ExpandedTimeline {
             if (this.active) this._syncFooterAndEmptyLanes(this.editor.state, this._spans);
           });
         } else if (spec.type === 'text') {
-          const txt = files.find(isJsonFile);
+          const txt = files.find(isSubtitleFile);
           if (!txt) return;
           event.preventDefault();
           event.stopPropagation();

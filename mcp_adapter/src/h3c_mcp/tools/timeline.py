@@ -3554,6 +3554,95 @@ class TimelineTools(ToolGroup):
         return self.post('/h3c/timeline/export/subtitles', body, timeout=self.client.long_timeout)
 
     @studio_tool(
+        'h3_import_subtitles',
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+        routes=('POST /h3c/timeline/import/subtitles', 'POST /h3c/api/v1/assets'),
+    )
+    def h3_import_subtitles(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        content: str | None = None,
+        path: str | None = None,
+        filename: str | None = None,
+        format: Literal['auto', 'srt', 'vtt', 'json'] = 'auto',
+        target_type: Literal['timed_text', 'dialogue'] = 'timed_text',
+        audio_slot: str = 'audio1',
+        recording_file: dict[str, Any] | None = None,
+        existing_ids: list[str] | None = None,
+        upload_asset: bool = False,
+    ) -> dict[str, Any]:
+        """Parse and validate UTF-8 SRT, WebVTT, or Whisper JSON subtitles into timed_text or dialogue cues, optionally storing the file as a managed whisper asset."""
+        max_subtitle_bytes = 10 * 1024 * 1024
+        if (content is None and path is None) or (content is not None and path is not None):
+            raise StudioError("Provide either 'content' or 'path' (not both) for h3_import_subtitles.", code='invalid_arguments')
+        if upload_asset and target.kind != 'managed':
+            raise StudioError("upload_asset=True is only supported for managed targets.", code='invalid_arguments')
+        if target.kind == 'managed':
+            managed_revision(expected_revision)
+
+        resolved_content = content
+        resolved_filename = filename
+        local: Any = None
+        if path is not None:
+            local = self.client.local_path(path)
+            if not local.is_file():
+                raise StudioError(f'Subtitle path is not a readable file: {path}', code='invalid_arguments')
+            try:
+                file_size = local.stat().st_size
+                if file_size > max_subtitle_bytes:
+                    raise StudioError(
+                        f'Subtitle file exceeds maximum size of {max_subtitle_bytes // (1024 * 1024)} MiB.',
+                        code='invalid_arguments',
+                    )
+                raw = local.read_bytes()
+                if len(raw) > max_subtitle_bytes:
+                    raise StudioError(
+                        f'Subtitle file exceeds maximum size of {max_subtitle_bytes // (1024 * 1024)} MiB.',
+                        code='invalid_arguments',
+                    )
+                # Decode with plain 'utf-8' (not 'utf-8-sig' or read_text) so BOM and CRLF bytes
+                # are preserved verbatim and source_sha256 matches the raw uploaded asset bytes.
+                resolved_content = raw.decode('utf-8')
+            except (OSError, UnicodeDecodeError) as error:
+                raise StudioError(f'Subtitle file could not be read as UTF-8: {error}', code='invalid_arguments') from error
+            if not resolved_filename:
+                resolved_filename = local.name
+        else:
+            if target.kind == 'managed' and upload_asset:
+                raise StudioError("upload_asset=True requires a local 'path' to upload original subtitle bytes.", code='invalid_arguments')
+            if resolved_content is not None and len(resolved_content.encode('utf-8')) > max_subtitle_bytes:
+                raise StudioError(
+                    f'Subtitle content exceeds maximum size of {max_subtitle_bytes // (1024 * 1024)} MiB.',
+                    code='invalid_arguments',
+                )
+
+        extra: dict[str, Any] = {
+            'content': resolved_content,
+            'format': format,
+            'target_type': target_type,
+            'audio_slot': audio_slot,
+        }
+        if resolved_filename:
+            extra['filename'] = resolved_filename
+        if recording_file is not None:
+            extra['recording_file'] = recording_file
+        if existing_ids is not None:
+            extra['existing_ids'] = list(existing_ids)
+
+        if target.kind == 'managed':
+            result = self.post('/h3c/timeline/import/subtitles', extra, timeout=self.client.long_timeout)
+            if upload_asset and local is not None:
+                uploaded_asset = self.client.upload(str(local), 'whisper')
+                result = {**result, 'asset': uploaded_asset}
+            return result
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/import/subtitles', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
         'h3_export_stems',
         read_only=False,
         destructive=False,

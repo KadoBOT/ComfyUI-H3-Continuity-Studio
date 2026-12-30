@@ -294,7 +294,8 @@
     "POST /h3c/api/v1/assets": {
       "status": "mcp_covered",
       "tools": [
-        "h3_upload_media"
+        "h3_upload_media",
+        "h3_import_subtitles"
       ]
     },
     "POST /h3c/api/v1/jobs/{job_id}/abandon": {
@@ -772,6 +773,12 @@
         "h3_export_subtitles"
       ]
     },
+    "POST /h3c/timeline/import/subtitles": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_import_subtitles"
+      ]
+    },
     "POST /h3c/timeline/takes/delete": {
       "status": "mcp_covered",
       "tools": [
@@ -1167,7 +1174,8 @@
         "h3_save_project",
         "h3_timeline_edit",
         "h3_upload_media",
-        "h3_inspect_audio"
+        "h3_inspect_audio",
+        "h3_import_subtitles"
       ],
       "source": "docs/MCP.md"
     },
