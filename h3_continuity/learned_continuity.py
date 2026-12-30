@@ -830,20 +830,39 @@ class CalibratedVAEWrapper:
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
 
-    def _calibrate_encoded(self, encoded: Any) -> Any:
-        if not torch.is_tensor(encoded):
-            return encoded
-        z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
+    def calibrate(
+        self,
+        latent: Any,
+        *,
+        abs_offset: int | None = None,
+        preserve_prefix_tokens: int = 0,
+        preserve_suffix_tokens: int = 0,
+    ) -> Any:
+        """Apply ``H3LatentRoundtripCalibrator`` once to an already-encoded video latent."""
+        if self.strength == 0.0 or not torch.is_tensor(latent):
+            return latent
+        squeeze_4d = latent.ndim == 4
+        z5 = latent.unsqueeze(0) if squeeze_4d else latent
         # Skip single-frame encodes (T < 2): continuation guide keyframes (MiniMaxH3AddGuide),
         # first/last stills, @image references, and face crops are not multi-hop video rollouts and
         # must stay matched to the host VAE's native single-frame latent manifold.
         if z5.ndim != 5 or int(z5.shape[1]) != LATENT_CHANNELS or int(z5.shape[2]) < 2:
-            return encoded
+            return latent
+        off = self.abs_offset if abs_offset is None else int(abs_offset)
         with _pause_malloc_graph():
             cal = _module_for_device(self._calibrator, z5.device)
             with torch.no_grad():
-                corrected = cal(z5, abs_offset=self.abs_offset, strength=self.strength)
-        return corrected.squeeze(0) if encoded.ndim == 4 else corrected
+                corrected = cal(
+                    z5,
+                    abs_offset=off,
+                    strength=self.strength,
+                    preserve_prefix_tokens=preserve_prefix_tokens,
+                    preserve_suffix_tokens=preserve_suffix_tokens,
+                )
+        return corrected.squeeze(0) if squeeze_4d else corrected
+
+    def _calibrate_encoded(self, encoded: Any) -> Any:
+        return self.calibrate(encoded)
 
     def encode(self, pixels: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
         encoded = self._vae.encode(pixels, *args, **kwargs)

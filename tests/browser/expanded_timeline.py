@@ -2277,6 +2277,115 @@ def run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=None):
     page.close()
 
 
+def run_camera_picker_modal_regression(browser):
+    """Verify Visual Camera Picker opened from Expanded Timeline stays open with Floating Composer across
+    Movement & Shots tab switches, movement cards, variant/speed/amplitude chips, _renderControlBar, and raw clips."""
+    settle_fn = '() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))'
+    page = browser.new_page(viewport={'width': 1440, 'height': 900}, device_scale_factor=1)
+    page.set_default_timeout(10000)
+    page_errors, console_errors = [], []
+    page.on('pageerror', lambda err: page_errors.append(str(err)))
+    page.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio()')
+    page.evaluate(settle_fn)
+    page.locator('button.h3cx-expand-track').click()
+    page.evaluate(settle_fn)
+
+    # 1. Open Floating Composer on Clip 1, click Camera chip -> Visual Picker…
+    page.locator('.h3cet-prompt-cell[data-prompt-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-composer[data-composer-clip="c1"]').is_visible()
+
+    page.locator('.h3cet-composer [data-cam-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-popover button', has_text='Visual Picker').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal should be visible'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer should remain visible'
+
+    # 2. Click "Movement & Shots" tab -> BOTH .h3cam and .h3cet-composer remain open
+    page.locator('.h3cam .h3cam-mode-btn', has_text='Movement & Shots').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must stay open after clicking Movement & Shots'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must stay open after clicking Movement & Shots'
+
+    # 3. Click a movement card (move-pan) -> BOTH remain open
+    page.locator('.h3cam .h3cam-card[data-id="move-pan"]').first.click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must stay open after clicking movement card'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must stay open after clicking movement card'
+
+    # 4. Click variant, speed, and amplitude chips -> BOTH remain open
+    var_btn = page.locator('.h3cam .h3cam-vchip[data-slot="1"]').nth(1)
+    if var_btn.count() > 0:
+        var_btn.click()
+        page.evaluate(settle_fn)
+        assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    page.locator('.h3cam .h3cam-vchip[aria-label="Camera speed Slow"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    page.locator('.h3cam .h3cam-vchip[aria-label="Camera amplitude Large"]').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+
+    # 5. Control bar / timeline re-render while modal is open must NOT close .h3cam
+    page.evaluate("""() => {
+      editor.expandedTimeline._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+      editor.expandedTimeline.render();
+    }""")
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), '_renderControlBar/render must not close CameraPickerModal'
+    assert page.locator('.h3cet-composer').is_visible(), '_renderControlBar/render must preserve Floating Composer'
+
+    # 6. Apply closes modal cleanly and updates Clip 1 while keeping Floating Composer open
+    page.locator('.h3cam .h3cam-actions button.h3ct-primary').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').count() == 0, 'Apply should close CameraPickerModal'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer should stay open after Apply'
+    applied_chain = page.evaluate('stored().boxes[0].prompt_spec.shots[0].camera_chain')
+    assert applied_chain['movement_id'] == 'move-pan', applied_chain
+    assert applied_chain['speed'] == 'slow' and applied_chain['amplitude'] == 'large', applied_chain
+
+    # 7. Raw mode clip with unconstructed editor.promptForm opens Visual Camera Picker cleanly
+    page.evaluate("""() => {
+      editor.promptForm?.dispose?.();
+      editor.promptForm = null;
+      const b = editor.state.boxes[0];
+      delete b.prompt_spec;
+      b.prompt = 'Raw neon rain alley clip.';
+      editor.rawPrompt = true;
+      editor.commit();
+      editor.expandedTimeline.openClipComposer(0);
+    }""")
+    page.evaluate(settle_fn)
+    assert page.evaluate('editor.promptForm == null')
+    page.locator('.h3cet-composer [data-cam-clip="c1"]').click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-popover button', has_text='Visual Picker').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible(), 'CameraPickerModal must open on raw clip when promptForm was null'
+    assert page.locator('.h3cet-composer').is_visible(), 'Floating Composer must remain open on raw clip'
+    page.locator('.h3cam .h3cam-mode-btn', has_text='Movement & Shots').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').is_visible() and page.locator('.h3cet-composer').is_visible()
+    page.locator('.h3cam .h3cam-card[data-id="move-pan"]').first.click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cam .h3cam-actions button.h3ct-primary').click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cam').count() == 0
+    assert 'Camera movement:' in page.evaluate('stored().boxes[0].prompt')
+    assert page.locator('.h3cet-composer').is_visible()
+
+    assert not page_errors, f'camera picker page errors: {page_errors}'
+    assert not console_errors, f'camera picker console errors: {console_errors}'
+    page.close()
+
+
 def main():
     screenshot_dir = os.environ.get('H3C_SCREENSHOT_DIR')
     if screenshot_dir:
@@ -2305,6 +2414,8 @@ def main():
             print('pass chrome+sidebar+minimize+text+mobile')
             run_speed_chip_and_retimed_trim_regressions(browser, screenshot_dir=screenshot_dir)
             print('pass speed-chip+retimed-trim')
+            run_camera_picker_modal_regression(browser)
+            print('pass camera-picker-modal')
         finally:
             browser.close()
     print('pass')
