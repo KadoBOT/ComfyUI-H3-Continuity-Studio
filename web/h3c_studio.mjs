@@ -2510,6 +2510,7 @@ export class Studio {
   }
 
   applyLayout() {
+    this._stageMaskLayoutDirty = true;
     const style = this.root.style;
     for (const [name, prop] of [['lib', '--h3cx-lib-w'], ['insp', '--h3cx-insp-w'], ['track', '--h3cx-track-h']]) {
       if (this.layout[name] == null) style.removeProperty(prop);
@@ -2542,6 +2543,9 @@ export class Studio {
     if (!this.track || !this.root) return;
     const wasEffective = this.root.classList.contains('h3cx-timeline-hidden');
     const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
+    if (effective !== wasEffective) {
+      this._stageMaskLayoutDirty = true;
+    }
     if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu({ restoreFocus: false });
     }
@@ -9116,12 +9120,14 @@ export class Studio {
 
   destroy() {
     this.close?.();
+    this._clearStageMaskImageCache?.();
     this._stageMaskResizeObserver?.disconnect?.();
     this._stageMaskResizeObserver = null;
     this._stageMaskObservedRefEl = null;
     if (this._onStageMaskPreviewResize && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('resize', this._onStageMaskPreviewResize);
     }
+    this._onStageMaskPreviewResize = null;
     this.workspaceTabs?.destroy?.();
     this.referencesTablist?.destroy?.();
     this.announcer?.destroy?.();
@@ -12365,7 +12371,8 @@ export class Studio {
       ?? null;
     this._observeStageMaskRefEl(refEl);
     if (
-      !this._stageMaskLayoutDirty
+      this._stageMaskResizeObserver
+      && !this._stageMaskLayoutDirty
       && this._stageMaskLayoutMode === 'sequence'
       && this._stageMaskLayoutRefEl === refEl
     ) {
@@ -12653,7 +12660,7 @@ export class Studio {
       }
       this._drawStageMaskPreview(img, pending.resolved, this._stageMaskPreviewDims(liveVideo), liveVideo, fileKey);
     };
-    img.onerror = () => {
+    const onFail = () => {
       if (this._stageMaskInFlight?.get(fileKey) === img) {
         this._stageMaskInFlight.delete(fileKey);
       }
@@ -12663,7 +12670,13 @@ export class Studio {
       this._stageMaskPendingRequest = null;
       this._hideStageMaskPreview();
     };
-    img.src = url;
+    img.onerror = onFail;
+    img.onabort = onFail;
+    try {
+      img.src = url;
+    } catch {
+      onFail();
+    }
   }
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside

@@ -2786,6 +2786,230 @@ test('Studio Stage mask preview memoizes layout, render key, clip span, hidden c
     studio.destroy();
     assert.ok(disconnectedCount >= 1, 'Studio.destroy disconnects ResizeObserver');
     assert.equal(windowListeners.get('resize')?.has(resizeHandler), false, 'Studio.destroy removes stage mask window resize listener');
+    assert.equal(studio._onStageMaskPreviewResize, null, 'Studio.destroy nulls resize handler reference');
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.MutationObserver = origMutationObserver;
+    globalThis.ResizeObserver = origResizeObserver;
+    globalThis.innerWidth = origInnerWidth;
+    globalThis.innerHeight = origInnerHeight;
+    globalThis.addEventListener = origAddEventListener;
+    globalThis.removeEventListener = origRemoveEventListener;
+  }
+});
+
+test('Studio Stage mask preview handles onerror/onabort retry cleanup, slow-load latest transform, missing ResizeObserver, and hidden destroy()', async () => {
+  setupDomWithCanvas();
+  const origMatchMedia = globalThis.matchMedia;
+  const origMutationObserver = globalThis.MutationObserver;
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origInnerWidth = globalThis.innerWidth;
+  const origInnerHeight = globalThis.innerHeight;
+  const origAddEventListener = globalThis.addEventListener;
+  const origRemoveEventListener = globalThis.removeEventListener;
+  const origImage = globalThis.Image;
+
+  const windowListeners = new Map();
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = undefined;
+  globalThis.addEventListener = (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(fn);
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    windowListeners.get(type)?.delete(fn);
+  };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  let imageMode = 'defer'; // 'defer' | 'throw'
+  let imageInstantiations = 0;
+  const pendingImages = [];
+  globalThis.Image = class ControlledImage {
+    constructor() { imageInstantiations += 1; }
+    set src(v) {
+      this._src = v;
+      if (imageMode === 'throw') throw new Error('blocked image url');
+      pendingImages.push(this);
+    }
+    get src() { return this._src; }
+  };
+
+  try {
+    const patch = {
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 0,
+      out_frame: 60,
+      prompt: 'Edge-case preview test',
+      audio_mode: 'keep_original',
+      bypass: false,
+      spatial_mask: {
+        file: { filename: 'edge_mask.png', subfolder: 'h3_previews', type: 'output' },
+        feather_px: 4,
+        invert: false,
+        keyframes: [
+          { frame: 0, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+          { frame: 24, tx: 48, ty: -24, sx: 1.5, sy: 1.5, rot_deg: 24 },
+        ],
+      },
+    };
+    const clip = { id: 'b1', frames: 60, patches: [patch] };
+    const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+    let playheadFrame = 0;
+    const editor = {
+      state,
+      editRevision: 1,
+      status: {},
+      statusOf: () => ({}),
+      readOnly: [],
+      selected: 0,
+      get playheadFrame() { return playheadFrame; },
+      setPlayhead(f) { playheadFrame = f; },
+      box: () => clip,
+      setLaneView: () => {},
+      renderTrack: () => {},
+      renderHint: () => {},
+      renderPanelInfo: () => {},
+      flushHiddenViews: () => {},
+      regions: () => ({}),
+      host: {
+        viewUrl: (f) => `/view?filename=${f.filename}`,
+        timelineSize: () => [640, 360],
+        connected: () => true,
+        context: () => 39,
+        runningBox: () => null,
+      },
+      commit: () => {},
+      sync: () => {},
+    };
+
+    const studio = new Studio();
+    assert.equal(studio._stageMaskResizeObserver ?? null, null, 'no ResizeObserver when unavailable');
+    studio.root.hidden = false;
+    studio.host = {
+      editor,
+      title: () => 'Test Project',
+      viewUrl: editor.host.viewUrl,
+      timelineSize: editor.host.timelineSize,
+      watch: () => ({ running: false, preview: null }),
+    };
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
+
+    const seqRoot = document.createElement('div');
+    seqRoot.className = 'h3csp-root';
+    const seqStage = document.createElement('div');
+    seqStage.className = 'h3csp-stage';
+    const slot0 = document.createElement('video');
+    slot0.className = 'h3csp-video h3csp-active';
+    slot0.videoWidth = 640;
+    slot0.videoHeight = 360;
+    seqStage.append(slot0);
+    seqRoot.append(seqStage);
+
+    let stageRect = { left: 10, top: 20, width: 800, height: 500 };
+    let seqStageRect = { left: 10, top: 20, width: 800, height: 460 };
+    studio.stage.getBoundingClientRect = () => stageRect;
+    seqStage.getBoundingClientRect = () => seqStageRect;
+    studio.sequencePlayer = { root: seqRoot, _stage: seqStage, _activeSlot: () => slot0 };
+    studio.screen.replaceChildren(seqRoot);
+    studio.view = 'full';
+
+    // 1. onerror, onabort, and synchronous img.src throw all clear _stageMaskInFlight and allow retry
+    studio.syncStageMaskPreview();
+    assert.equal(imageInstantiations, 1);
+    assert.equal(studio._stageMaskInFlight.size, 1);
+    const errImg = pendingImages.pop();
+    errImg.onerror?.();
+    assert.equal(studio._stageMaskInFlight.size, 0, 'onerror removes entry from _stageMaskInFlight');
+    assert.equal(studio._stageMaskPendingRequest, null, 'onerror clears pending request');
+    assert.equal(studio.stageMaskPreview.hidden, true, 'onerror keeps preview hidden');
+
+    studio.syncStageMaskPreview();
+    assert.equal(imageInstantiations, 2, 'retry after onerror creates a fresh Image');
+    assert.equal(studio._stageMaskInFlight.size, 1);
+    const abortImg = pendingImages.pop();
+    abortImg.onabort?.();
+    assert.equal(studio._stageMaskInFlight.size, 0, 'onabort removes entry from _stageMaskInFlight');
+    assert.equal(studio._stageMaskPendingRequest, null, 'onabort clears pending request');
+
+    imageMode = 'throw';
+    studio.syncStageMaskPreview();
+    assert.equal(imageInstantiations, 3, 'retry after onabort attempts load');
+    assert.equal(studio._stageMaskInFlight.size, 0, 'synchronous img.src throw cleans up _stageMaskInFlight');
+    assert.equal(studio._stageMaskPendingRequest, null, 'synchronous img.src throw clears pending request');
+
+    // 2. Slow-load onload draws the latest tick's interpolated transform (not the initial frame 0)
+    imageMode = 'defer';
+    playheadFrame = 0;
+    studio.syncStageMaskPreview();
+    assert.equal(imageInstantiations, 4);
+    assert.equal(pendingImages.length, 1);
+    // Advance to frame 12 (midpoint: tx=24, ty=-12, sx=1.25, sy=1.25, rot_deg=12) while image is still loading
+    playheadFrame = 12;
+    studio.syncStageMaskPreview();
+    assert.equal(imageInstantiations, 4, 'deduplicates in-flight load while updating pending request');
+    studio.stageMaskPreview._ops.length = 0;
+    const loadedImg = pendingImages.pop();
+    loadedImg.onload?.();
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    const translates = studio.stageMaskPreview._ops.filter(([op]) => op === 'translate');
+    const rotates = studio.stageMaskPreview._ops.filter(([op]) => op === 'rotate');
+    assert.ok(
+      translates.some(([, x, y]) => Math.abs(x - (320 + 24)) < 1e-6 && Math.abs(y - (180 - 12)) < 1e-6),
+      'onload draws using latest tick tx=24, ty=-12',
+    );
+    assert.ok(
+      rotates.some(([, rad]) => Math.abs(rad - (12 * Math.PI) / 180) < 1e-6),
+      'onload draws using latest tick rot_deg=12',
+    );
+
+    // 3. Without ResizeObserver, rect changes re-measure on next sync without needing a window resize event
+    assert.equal(studio.stageMaskPreview.style.width, '800px');
+    assert.equal(studio.stageMaskPreview.style.height, '460px');
+    seqStageRect = { left: 10, top: 20, width: 640, height: 360 };
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.style.width, '640px', 're-measures width when ResizeObserver is unavailable');
+    assert.equal(studio.stageMaskPreview.style.height, '360px', 're-measures height when ResizeObserver is unavailable');
+
+    // applyLayout() and applyTimelineMinimized() dirty layout state
+    studio._stageMaskLayoutDirty = false;
+    studio.applyLayout();
+    assert.equal(studio._stageMaskLayoutDirty, true, 'applyLayout marks stage mask layout dirty');
+    studio._stageMaskLayoutDirty = false;
+    studio.layout.minimized = true;
+    studio.applyTimelineMinimized();
+    assert.equal(studio._stageMaskLayoutDirty, true, 'applyTimelineMinimized marks layout dirty on effective transition');
+    studio._stageMaskLayoutDirty = false;
+    studio.applyTimelineMinimized();
+    assert.equal(studio._stageMaskLayoutDirty, false, 'applyTimelineMinimized leaves dirty flag unchanged when effective state is unchanged');
+
+    // 4. destroy() clears all stage mask caches/state even when root.hidden === true and blocks stale onload repopulation
+    // Populate both cache and an in-flight load for a second mask file
+    patch.spatial_mask.file = { filename: 'second_mask.png', subfolder: 'h3_previews', type: 'output' };
+    studio.syncStageMaskPreview();
+    assert.equal(studio._stageMaskImageCache.size, 1);
+    assert.equal(studio._stageMaskInFlight.size, 1);
+    assert.ok(studio._stageMaskPendingRequest);
+    assert.ok(studio._stageMaskClipSpanCache);
+    assert.ok(studio._stageMaskLayoutRefEl);
+    const inFlightBeforeDestroy = pendingImages.pop();
+
+    studio.root.hidden = true;
+    studio.destroy();
+    assert.equal(studio._stageMaskImageCache.size, 0, 'destroy() clears _stageMaskImageCache when root.hidden is true');
+    assert.equal(studio._stageMaskInFlight.size, 0, 'destroy() clears _stageMaskInFlight when root.hidden is true');
+    assert.equal(studio._stageMaskPendingRequest, null, 'destroy() clears _stageMaskPendingRequest when root.hidden is true');
+    assert.equal(studio._stageMaskClipSpanCache, null, 'destroy() clears _stageMaskClipSpanCache when root.hidden is true');
+    assert.equal(studio._stageMaskLayoutRefEl, null, 'destroy() clears _stageMaskLayoutRefEl when root.hidden is true');
+    assert.equal(studio._onStageMaskPreviewResize, null, 'destroy() nulls _onStageMaskPreviewResize');
+
+    inFlightBeforeDestroy.onload?.();
+    assert.equal(studio._stageMaskImageCache.size, 0, 'in-flight onload after destroy() does not repopulate cache');
   } finally {
     globalThis.Image = origImage;
     globalThis.matchMedia = origMatchMedia;
