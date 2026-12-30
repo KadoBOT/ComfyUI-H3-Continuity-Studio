@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
+import * as model from './h3c_timeline_model.mjs?v=8bea59ec975e';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=635584e05fc9';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=63a367caf033';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0edda13da18d';
+} from './h3c_partial_video.mjs?v=0e24f80b3a28';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=8bea59ec975e';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=be4654aa816c';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=d593d8f19f95';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=d0c0d04d44ad';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e97796a8f3a5';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=26cc77759fbf';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,21 +23,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=1d483d4aafed';
+} from './h3c_audio_mix_overlay.mjs?v=abc66119ac8a';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=f8d9ae275166';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=c580b2b95cee';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c7d76f48b833';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a5046d89e4a9';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=f7babb28cf96';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=63a367caf033';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=8bea59ec975e';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=76f4c8ae83d3';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=7d4363e70859';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -55,8 +55,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
-import { placeClip } from './h3c_track_editor.mjs?v=2211b840dfc6';
+} from './h3c_timeline_interactions.mjs?v=30e1ff25c1fa';
+import { placeClip } from './h3c_track_editor.mjs?v=e38d1321f15c';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
