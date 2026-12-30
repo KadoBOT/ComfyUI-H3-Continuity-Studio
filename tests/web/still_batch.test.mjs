@@ -1075,7 +1075,7 @@ test('StillBatchControl hides running Cancel now when host omits cancelStillBatc
     warnings: [],
   };
 
-  // Host without cancelStillBatch hides Cancel now while running, keeps Cancel when paused.
+  // Host without cancelStillBatch hides cancel buttons in both running and paused states.
   const hostWithoutCancel = {
     context: () => 17,
     connected: () => ({images: []}),
@@ -1095,21 +1095,19 @@ test('StillBatchControl hides running Cancel now when host omits cancelStillBatc
 
   activeBatch = {...activeBatch, state: 'paused', failedItem: activeBatch.current, error: 'Failed'};
   controlNoCancel.render();
-  assert.equal(controlNoCancel.cancelButton.hidden, false);
-  assert.equal(controlNoCancel.cancelButton.textContent, 'Cancel');
-  assert.equal(controlNoCancel.dialogCancelButton.hidden, false);
-  assert.equal(controlNoCancel.dialogCancelButton.textContent, 'Cancel');
+  assert.equal(controlNoCancel.cancelButton.hidden, true);
+  assert.equal(controlNoCancel.dialogCancelButton.hidden, true);
   controlNoCancel.destroy();
 
   // Host with cancelStillBatch allows escalating from Stop after current to Cancel now.
-  activeBatch = {...activeBatch, state: 'running', failedItem: null, error: '', stop: false};
+  activeBatch = {...activeBatch, state: 'running', failedItem: null, error: '', stop: false, cancelling: false};
   let stopped = 0;
   let cancelled = 0;
   const hostWithCancel = {
     ...hostWithoutCancel,
     referenceContext: () => 'g-with-cancel',
     stopStillBatch: () => { stopped++; activeBatch = {...activeBatch, stop: true}; },
-    cancelStillBatch: () => { cancelled++; activeBatch = null; return {state: 'cancelled', completed: 0, total: 1, accepted: 0, skipped: 0, warnings: []}; },
+    cancelStillBatch: () => { cancelled++; activeBatch = {...activeBatch, stop: true, cancelling: true}; return null; },
   };
   const control = new StillBatchControl({host: hostWithCancel, state, selected: 0, readOnly: [], status: null});
   control.open();
@@ -1124,9 +1122,255 @@ test('StillBatchControl hides running Cancel now when host omits cancelStillBatc
 
   control.dialogCancelButton.dispatchEvent({type: 'click'});
   assert.equal(cancelled, 1);
+  assert.equal(control.cancelButton.hidden, false);
+  assert.equal(control.cancelButton.disabled, true);
+  assert.equal(control.cancelButton.textContent, 'Cancelling…');
+  assert.equal(control.dialogCancelButton.hidden, false);
+  assert.equal(control.dialogCancelButton.disabled, true);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancelling…');
+  assert.match(control.progressTextEl.textContent, /cancelling…/);
+  assert.match(control.statusEl.textContent, /cancelling…/);
+
+  activeBatch = null;
+  control.render();
   assert.equal(control.cancelButton.hidden, true);
   assert.equal(control.dialogCancelButton.hidden, true);
   control.destroy();
+});
+
+test('StillBatchClient + StillBatchControl show Cancelling…, guard double-clicks, and re-enable Cancel now on interrupt error', async () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'Opening'},
+  ]);
+  const interruptCalls = [];
+  let interruptAttempt = 0;
+  let settleFirstInterrupt;
+  let settleSecondInterrupt;
+  let control;
+
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'g-real-cancel',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: async (req) => {
+      const receipt = {
+        prompt_id: 'p-real-cancel-1',
+        request_id: 'r-real-cancel-1',
+        box: req.box,
+        target: structuredClone(req.target),
+        state: 'queued',
+      };
+      state.still_requests = [receipt];
+      return structuredClone(receipt);
+    },
+    interruptPrompt: (promptId) => {
+      interruptCalls.push(promptId);
+      interruptAttempt += 1;
+      if (interruptAttempt === 1) {
+        return new Promise((_resolve, reject) => {
+          settleFirstInterrupt = () => reject(new Error('HTTP 503'));
+        });
+      }
+      return new Promise((resolve) => {
+        settleSecondInterrupt = resolve;
+      });
+    },
+    recoverStills: async () => 0,
+    onChange: () => control?.render(),
+  });
+
+  const host = {
+    context: () => 17,
+    connected: () => ({images: []}),
+    referenceContext: () => 'g-real-cancel',
+    stillBatch: () => client.batch,
+    stillBatchOutcome: () => client.lastOutcome,
+    watch: () => null,
+    startStillBatch: (items, opts) => client.run(items, opts),
+    stopStillBatch: () => client.stopAfterCurrent(),
+    cancelStillBatch: () => client.cancel(),
+  };
+  control = new StillBatchControl({host, state, selected: 0, readOnly: [], status: null});
+  control.open();
+
+  const runPromise = client.run([{boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(client.batch?.currentPromptId, 'p-real-cancel-1');
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.disabled, false);
+
+  // First click enters Cancelling… state immediately and guards double-clicks while in flight.
+  control.dialogCancelButton.dispatchEvent({type: 'click'});
+  control.cancelButton.dispatchEvent({type: 'click'});
+  client.cancel();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(interruptCalls.length, 1, 'double-click while interrupt is in flight must not re-fire interruptPrompt');
+  assert.equal(client.batch.cancelling, true);
+  assert.equal(control.cancelButton.disabled, true);
+  assert.equal(control.cancelButton.textContent, 'Cancelling…');
+  assert.equal(control.dialogCancelButton.disabled, true);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancelling…');
+  assert.match(control.progressTextEl.textContent, /cancelling…/);
+
+  // Interrupt failure resets batch.cancelling and re-enables Cancel now for retry.
+  settleFirstInterrupt();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(client.batch.cancelling, false);
+  assert.equal(control.cancelButton.disabled, false);
+  assert.equal(control.cancelButton.textContent, 'Cancel now');
+  assert.equal(control.dialogCancelButton.disabled, false);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancel now');
+  assert.match(control.progressTextEl.textContent, /stopping after current…/);
+
+  // Retry Cancel now succeeds; even after HTTP POST resolves before ComfyUI settles, duplicate cancel() is a no-op.
+  control.dialogCancelButton.dispatchEvent({type: 'click'});
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(interruptCalls.length, 2);
+  assert.equal(client.batch.cancelling, true);
+  assert.equal(control.dialogCancelButton.disabled, true);
+  assert.equal(control.dialogCancelButton.textContent, 'Cancelling…');
+
+  settleSecondInterrupt();
+  await new Promise((r) => setTimeout(r, 10));
+  // Batch is still active because receipt hasn't transitioned to cancelled yet.
+  assert.ok(client.batch);
+  assert.equal(client.batch.cancelling, true);
+  client.cancel();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(interruptCalls.length, 2, 'must not re-fire interruptPrompt after prior interrupt already succeeded for this promptId');
+
+  // ComfyUI finally reports cancelled receipt -> batch finishes cleanly.
+  state.still_requests[0].state = 'cancelled';
+  client.notifySettled('p-real-cancel-1');
+  const outcome = await runPromise;
+  assert.equal(outcome.state, 'stopped');
+  assert.equal(client.batch, null);
+  assert.equal(control.cancelButton.hidden, true);
+  assert.equal(control.dialogCancelButton.hidden, true);
+  control.destroy();
+});
+
+test('StillBatchControl preserves keyboard focus when stop/cancel buttons are disabled or hidden', () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'Opening'},
+  ]);
+  let activeBatch = {
+    state: 'running',
+    items: [{key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}],
+    index: 0,
+    total: 1,
+    completed: 0,
+    accepted: 0,
+    skipped: 0,
+    current: {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    currentPromptId: 'still-focus-1',
+    stop: false,
+    cancelling: false,
+    warnings: [],
+  };
+  const host = {
+    context: () => 17,
+    connected: () => ({images: []}),
+    hasStillImageInput: () => true,
+    referenceContext: () => 'g-focus',
+    stillBatch: () => activeBatch,
+    stillBatchOutcome: () => null,
+    watch: () => null,
+    startStillBatch: async () => null,
+    stopStillBatch: () => { activeBatch = {...activeBatch, stop: true}; },
+    cancelStillBatch: () => { activeBatch = {...activeBatch, stop: true, cancelling: true}; return null; },
+  };
+  const control = new StillBatchControl({host, state, selected: 0, readOnly: [], status: null});
+  const wireFocus = (node) => {
+    node.focus = () => {
+      if (!node.hidden && !node.disabled) {
+        globalThis.document.activeElement = node;
+      }
+    };
+  };
+  for (const node of [
+    control.root,
+    control.button,
+    control.stopButton,
+    control.retryButton,
+    control.skipButton,
+    control.cancelButton,
+    control.closeTopButton,
+    control.dialogStopButton,
+    control.dialogCancelButton,
+    control.dialogRetryButton,
+    control.dialogSkipButton,
+    control.runButton,
+  ]) {
+    wireFocus(node);
+  }
+  const prevActive = globalThis.document.activeElement;
+  try {
+    control.open();
+
+    // Dialog: focusing dialogStopButton and clicking Stop shifts focus to dialogCancelButton.
+    control.dialogStopButton.focus();
+    assert.equal(document.activeElement, control.dialogStopButton);
+    control.stop();
+    assert.equal(document.activeElement, control.dialogCancelButton);
+
+    // Dialog: focusing dialogCancelButton and clicking Cancel now shifts focus to closeTopButton (runButton is disabled).
+    control.dialogCancelButton.focus();
+    assert.equal(document.activeElement, control.dialogCancelButton);
+    control.cancel();
+    assert.equal(document.activeElement, control.closeTopButton);
+
+    // Dialog: when batch finishes to idle while dialogCancelButton had focus (e.g. paused -> idle), shifts focus to runButton.
+    activeBatch = {...activeBatch, state: 'paused', stop: false, cancelling: false, failedItem: activeBatch.current, error: 'Err'};
+    control.render();
+    control.dialogCancelButton.focus();
+    assert.equal(document.activeElement, control.dialogCancelButton);
+    activeBatch = null;
+    control.render();
+    assert.equal(document.activeElement, control.runButton);
+
+    // Toolbar: focusing stopButton and clicking Stop shifts focus to cancelButton.
+    control.close();
+    activeBatch = {
+      state: 'running',
+      items: [{key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}],
+      index: 0,
+      total: 1,
+      completed: 0,
+      accepted: 0,
+      skipped: 0,
+      current: {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+      currentPromptId: 'still-focus-2',
+      stop: false,
+      cancelling: false,
+      warnings: [],
+    };
+    control.render();
+    control.stopButton.focus();
+    assert.equal(document.activeElement, control.stopButton);
+    control.stop();
+    assert.equal(document.activeElement, control.cancelButton);
+
+    // Toolbar: focusing cancelButton and clicking Cancel now shifts focus to button.
+    control.cancelButton.focus();
+    assert.equal(document.activeElement, control.cancelButton);
+    control.cancel();
+    assert.equal(document.activeElement, control.button);
+
+    // Toolbar: focusing cancelButton in paused state then going idle shifts focus to button.
+    activeBatch = {...activeBatch, state: 'paused', stop: false, cancelling: false, failedItem: activeBatch.current, error: 'Err'};
+    control.render();
+    control.cancelButton.focus();
+    assert.equal(document.activeElement, control.cancelButton);
+    activeBatch = null;
+    control.render();
+    assert.equal(document.activeElement, control.button);
+  } finally {
+    globalThis.document.activeElement = prevActive;
+    control.destroy();
+  }
 });
 
 test('Studio._syncStillBatchActivity displays live telemetry, stall/reconnect pill, and inline Retry/Skip/Cancel when paused', async () => {
