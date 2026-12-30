@@ -484,10 +484,19 @@ class ChunkedEncodeTests(unittest.TestCase):
         vae_dyn_partial.device = cuda_dev
         vae_dyn_partial.patcher = _SizedPatcher(model_bytes=2 * gib, loaded_bytes=512 * mib, load_device=cuda_dev, dynamic=True)
 
+        @contextlib.contextmanager
+        def _patch_comfy_memory_management(fake_mem):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(sys.modules, {"comfy.memory_management": fake_mem}))
+                comfy_pkg = sys.modules.get("comfy")
+                if comfy_pkg is not None:
+                    stack.enter_context(mock.patch.object(comfy_pkg, "memory_management", fake_mem, create=True))
+                yield
+
         fake_mem_off = types.ModuleType("comfy.memory_management")
         fake_mem_off.aimdo_enabled = False
         with (
-            mock.patch.dict(sys.modules, {"comfy.memory_management": fake_mem_off}),
+            _patch_comfy_memory_management(fake_mem_off),
             mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
             mock.patch.object(
                 _MM,
@@ -502,7 +511,7 @@ class ChunkedEncodeTests(unittest.TestCase):
         fake_mem_on = types.ModuleType("comfy.memory_management")
         fake_mem_on.aimdo_enabled = True
         with (
-            mock.patch.dict(sys.modules, {"comfy.memory_management": fake_mem_on}),
+            _patch_comfy_memory_management(fake_mem_on),
             mock.patch.object(vram_fit, "effective_free_vram", return_value=(10 * gib, 16 * gib)),
             mock.patch.object(_MM, "current_loaded_models", [], create=True),
         ):
@@ -532,7 +541,8 @@ class ChunkedEncodeTests(unittest.TestCase):
         # 6. End-to-end with real vram_fit.effective_free_vram: DiT (10 GiB) + raw (1 GiB) on cuda:0.
         dit_patcher = _SizedPatcher(model_bytes=10 * gib, loaded_bytes=10 * gib, load_device=cuda_dev, dynamic=False)
         with (
-            mock.patch.dict(sys.modules, {"comfy.memory_management": fake_mem_off}),
+            _patch_comfy_memory_management(fake_mem_off),
+            mock.patch.object(torch.cuda, "current_device", return_value=0),
             mock.patch.object(_MM, "cpu_mode", return_value=False, create=True),
             mock.patch.object(_MM, "mps_mode", return_value=False, create=True),
             mock.patch.object(_MM, "get_torch_device", return_value=cuda_dev, create=True),
