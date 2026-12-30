@@ -82,11 +82,28 @@ def coalesce(windows):
     """Adjacent source-continuous windows are one clock for cues crossing a box edge."""
     result = []
     for window in sorted(windows, key=lambda w: w['start']):
-        if result and result[-1].get('slot') == window.get('slot') and all(abs(result[-1][key] + result[-1]['duration'] - window[key]) < 1e-9 for key in ('start', 'source_start')):
+        if (result and result[-1].get('slot') == window.get('slot')
+                and not result[-1].get('reverse') and not window.get('reverse')
+                and all(abs(result[-1][key] + result[-1]['duration'] - window[key]) < 1e-9 for key in ('start', 'source_start'))):
             result[-1]['duration'] += window['duration']
         else:
             result.append(dict(window))
     return result
+
+
+def _cover_visible_frames(cover, speed):
+    vis_frames = cover.get('visible_frames')
+    if isinstance(vis_frames, (int, float)) and not isinstance(vis_frames, bool) and vis_frames >= 0:
+        return vis_frames
+    src_s = cover.get('source_start')
+    src_e = cover.get('source_end')
+    if (isinstance(src_s, (int, float)) and not isinstance(src_s, bool)
+            and isinstance(src_e, (int, float)) and not isinstance(src_e, bool)):
+        trimmed = max(0, src_e - src_s)
+        if trimmed <= 0:
+            return 0
+        return trimmed if speed == 1.0 else max(1, math.floor(trimmed / speed + 0.5))
+    return cover['first'] + cover['frames']
 
 
 def on_output(clip, windows, parts, *, movie_offset=0):
@@ -115,17 +132,32 @@ def on_output(clip, windows, parts, *, movie_offset=0):
                 began = None
             output += frames
         return result
+    is_locked = ('box_windows' in clip) or ('windows' in clip and clip.get('through_bridges') is not True)
     result, output, empty = [], 0, []
     for part in parts:
         cursor = 0
         for cover in part['coverage']:
+            raw_speed = cover.get('speed', 1.0)
+            speed = float(raw_speed) if isinstance(raw_speed, (int, float)) and not isinstance(raw_speed, bool) and math.isfinite(raw_speed) and raw_speed > 0 else 1.0
+            reverse = cover.get('reverse') is True
             first, last = cover['first']/24, (cover['first']+cover['frames'])/24
-            for window in windows:
-                if window['box'] != cover['box']: continue
-                left, right = max(first,window['offset']),min(last,window['offset']+window['duration'])
-                if right > left:
-                    result.append(dict(box=window['box'],offset=left,start=output+cursor/24+left-first,
-                                       source_start=window['source_start']+left-window['offset'],duration=right-left))
+            if reverse and is_locked:
+                vis_total = _cover_visible_frames(cover, speed) / 24
+                inv_first, inv_last = vis_total - last, vis_total - first
+                for window in windows:
+                    if window['box'] != cover['box']: continue
+                    left, right = max(inv_first, window['offset']), min(inv_last, window['offset'] + window['duration'])
+                    if right > left:
+                        result.append(dict(box=window['box'], offset=left, start=output + cursor/24 + (inv_last - right),
+                                           source_start=window['source_start'] + left - window['offset'],
+                                           duration=right - left, reverse=True))
+            else:
+                for window in windows:
+                    if window['box'] != cover['box']: continue
+                    left, right = max(first,window['offset']),min(last,window['offset']+window['duration'])
+                    if right > left:
+                        result.append(dict(box=window['box'],offset=left,start=output+cursor/24+left-first,
+                                           source_start=window['source_start']+left-window['offset'],duration=right-left))
             cursor += cover['frames']
         if not part['coverage'] and part['frames']:
             empty.append((output, part['frames']/24))

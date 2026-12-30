@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=857d7d9cf351';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=54af1ded95e3';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=857d7d9cf351';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -2694,8 +2694,11 @@ export function audioBoxSpans(state, index = null) {
   const at = new Map(bridges.length ? list.map((p) => [p.id, p.start]) : []);
   return list.map((p, i) => {
     const box = state.boxes[i];
-    const trimIn = isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const duration = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+    const retimed = isClipRetimed(box);
+    const trimIn = !retimed && isTracks && Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const duration = retimed
+      ? Math.max(0, p.end - p.start)
+      : (box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames);
     const inserted = bridges.reduce((frames, bridge) => at.get(bridge.before) <= p.start ? frames + bridge.frames : frames, 0);
     return { id: p.id, start: (p.start - trimIn) / FPS, duration: duration / FPS, ...(inserted ? { inserted: inserted / FPS } : {}) };
   });

@@ -1,6 +1,6 @@
 // Exact transcript import and source/movie clocks; mirrors h3_continuity/timed_text.py.
-import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import {coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
+import { FPS, resolvedAudio } from './h3c_timeline_model.mjs?v=857d7d9cf351';
+import {coalesceWindows} from './h3c_audio_windows.mjs?v=54af1ded95e3';
 
 function error(field, message) {
   return new Error(`timed_text.${field} ${message}`);

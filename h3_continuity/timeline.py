@@ -708,22 +708,19 @@ def box_start(timeline, index):
     return starts[index] / FPS
 
 
-def audio_box_spans(timeline):
-    """Where each box hears the audio lanes: {id, start, duration} in seconds, and after an inserted bridge `inserted`,
-    the seconds of bridge the full video plays before the box."""
-    cache = _cache(timeline)
-    spans = cache.get("audio_box_spans")
-    if spans is not None:
-        return spans
-    if timeline.tracks is not None:
-        spans = [dict(id=box.id, start=base_start(timeline, index), duration=played_frames(timeline, index) / FPS)
-                 for index, box in enumerate(timeline.boxes)]
-    else:
-        start, spans = 0, []
-        for index, box in enumerate(timeline.boxes):
-            duration = played_frames(timeline, index) / FPS
-            spans.append(dict(id=box.id, start=start, duration=duration))
-            start += visible_frames(timeline, index) / FPS
+def _rendered_frames(timeline, index):
+    """Un-retimed base frame count for box `index`: freeze hold frames for freeze clips, else played_frames."""
+    freeze = timeline.freeze[index] if index < len(getattr(timeline, "freeze", ())) else None
+    if isinstance(freeze, dict) and type(freeze.get("frames")) is int:
+        return freeze["frames"]
+    return played_frames(timeline, index)
+
+
+def _is_clip_retimed(timeline, index):
+    return clip_speed(timeline, index) != DEFAULT_CLIP_SPEED or clip_reverse(timeline, index)
+
+
+def _attach_inserted_bridges(timeline, spans):
     if timeline.bridges:
         at = {box.id: round(box_start(timeline, index) * FPS) for index, box in enumerate(timeline.boxes)}
         bridges = [
@@ -737,6 +734,54 @@ def audio_box_spans(timeline):
             frames = sum(count for start, count in bridges if start <= at[span["id"]])
             if frames:
                 span["inserted"] = frames / FPS
+    return spans
+
+
+def base_audio_box_spans(timeline):
+    """Un-retimed base-take spans `{id, start, duration[, inserted]}` in seconds for H3 generation callers."""
+    cache = _cache(timeline)
+    spans = cache.get("base_audio_box_spans")
+    if spans is not None:
+        return spans
+    if timeline.tracks is not None:
+        spans = [dict(id=box.id, start=base_start(timeline, index), duration=_rendered_frames(timeline, index) / FPS)
+                 for index, box in enumerate(timeline.boxes)]
+    else:
+        start, spans = 0, []
+        for index, box in enumerate(timeline.boxes):
+            duration = _rendered_frames(timeline, index) / FPS
+            spans.append(dict(id=box.id, start=start, duration=duration))
+            start += visible_frames(timeline, index) / FPS
+    _attach_inserted_bridges(timeline, spans)
+    cache["base_audio_box_spans"] = spans
+    return spans
+
+
+def audio_box_spans(timeline):
+    """Where each box hears the audio lanes: {id, start, duration} in seconds, and after an inserted bridge `inserted`,
+    the seconds of bridge the full video plays before the box."""
+    cache = _cache(timeline)
+    spans = cache.get("audio_box_spans")
+    if spans is not None:
+        return spans
+    if timeline.tracks is not None:
+        spans = []
+        for index, box in enumerate(timeline.boxes):
+            if _is_clip_retimed(timeline, index):
+                span_start = box_start(timeline, index)
+                duration = visible_frames(timeline, index) / FPS
+            else:
+                span_start = base_start(timeline, index)
+                duration = _rendered_frames(timeline, index) / FPS
+            spans.append(dict(id=box.id, start=span_start, duration=duration))
+    else:
+        start, spans = 0, []
+        for index, box in enumerate(timeline.boxes):
+            vis = visible_frames(timeline, index) / FPS
+            duration = vis if _is_clip_retimed(timeline, index) else _rendered_frames(timeline, index) / FPS
+            spans.append(dict(id=box.id, start=start, duration=duration))
+            start += vis
+    _attach_inserted_bridges(timeline, spans)
     cache["audio_box_spans"] = spans
     return spans
 
@@ -746,6 +791,18 @@ def video_window(timeline, index, context):
     box's own start, as timed audio clips do, and covers every frame H3 generates for it."""
     frames, carried = box_length(timeline, index, context)
     return round(base_start(timeline, index) * FPS) - carried, frames + carried + dropped_frames(timeline, index)
+
+
+def _base_resolved_audio(timeline):
+    cache = _cache(timeline)
+    found = cache.get("base_resolved_audio")
+    if found is not None:
+        return found
+    boxes = base_audio_box_spans(timeline)
+    found = [dict(window, slot=clip['slot']) for clip in timeline.audio_clips
+             if clip['slot'] not in timeline.disabled_refs for window in audio_windows.resolve(clip, boxes)]
+    cache["base_resolved_audio"] = found
+    return found
 
 
 def resolved_audio(timeline):
@@ -771,7 +828,7 @@ def active_audio_clips(timeline, index, context=0):
     start = base_start(timeline, index)
     end = start + played_frames(timeline, index) / FPS
     replay = box_length(timeline, index, context)[1] / FPS if context else 0
-    windows = resolved_audio(timeline)
+    windows = _base_resolved_audio(timeline)
     found = [clip for clip in timeline.audio_clips if clip['slot'] not in timeline.disabled_refs
              and any(window['slot'] == clip['slot'] and window['start'] < end
                      and window['start'] + window['duration'] > start - (replay if 'box_windows' in clip else 0)

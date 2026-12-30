@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
-import { timelineAudioParts } from '../../web/h3c_audio_windows.mjs';
+import { captureWindows, resolveWindows, outputWindows, coalesceWindows, timelineAudioParts } from '../../web/h3c_audio_windows.mjs';
 import { buildSequencePlaylist } from '../../web/h3c_sequence_player.mjs';
 import { bridgeBadges } from '../../web/h3c_bridges.mjs';
 
@@ -396,6 +396,79 @@ test('setClipRetime and reversed splitClipAt reconcile markers accurately', () =
   assert.deepEqual(
     state.markers.map((m) => [m.id, m.frame]),
     [['m1', 23], ['m2', 60]],
+  );
+});
+
+test('retimed audioBoxSpans, timelineAudioParts, and outputWindows align locked and through_bridges soundtracks', () => {
+  const file = { type: 'input', subfolder: '', filename: 'score.wav' };
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'audio-through-bridges-1'],
+    boxes: [
+      { id: 'b_slow', frames: 48, exact: true, speed: 0.5, prompt: 'Slow 4s' },
+      { id: 'b_fast', frames: 96, exact: true, cut: true, speed: 2.0, prompt: 'Fast 2s' },
+    ],
+    bridges: [{ before: 'b_fast', frames: 24, mode: 'insert', seed: 1, prompt: '' }],
+    audio_clips: [
+      { slot: 'audio1', file, start: 0, source_start: 0, duration: 7, through_bridges: true },
+    ],
+  }));
+
+  const spans = model.audioBoxSpans(state);
+  assert.deepEqual(spans, [
+    { id: 'b_slow', start: 0, duration: 4 },
+    { id: 'b_fast', start: 4, duration: 2, inserted: 1 },
+  ]);
+
+  const parts = timelineAudioParts(state);
+  assert.equal(parts.length, 3);
+  assert.equal(parts[0].coverage[0].speed, 0.5);
+  assert.equal(parts[0].coverage[0].visible_frames, 96);
+  assert.equal(parts[2].coverage[0].speed, 2.0);
+  assert.equal(parts[2].coverage[0].visible_frames, 48);
+
+  // through_bridges spans full 7s output without truncation or overlap
+  const clip = state.audio_clips[0];
+  const resolved = resolveWindows(clip, spans);
+  const out = coalesceWindows(outputWindows(clip, resolved, parts));
+  assert.equal(out.length, 1);
+  assert.equal(out[0].start, 0);
+  assert.equal(out[0].source_start, 0);
+  assert.equal(out[0].duration, 7);
+
+  // Locked clip on trimmed + slowed clip + reversed clip preserves exact visible windows and inverts reversed offsets
+  const revState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'box-audio-windows-1'],
+    boxes: [
+      { id: 'b_slow_trim', frames: 96, exact: true, trim_in: 24, trim_out: 72, speed: 0.5, prompt: 'Trimmed slow 4s' },
+      { id: 'b_rev', frames: 96, exact: true, cut: true, reverse: true, prompt: 'Reversed 4s' },
+    ],
+    bridges: [{ before: 'b_rev', frames: 24, mode: 'insert', seed: 1, prompt: '' }],
+    audio_clips: [
+      { slot: 'audio1', file, start: 0, source_start: 0, duration: 8 },
+    ],
+  }));
+  const revSpans = model.audioBoxSpans(revState);
+  assert.deepEqual(revSpans, [
+    { id: 'b_slow_trim', start: 0, duration: 4 },
+    { id: 'b_rev', start: 4, duration: 4, inserted: 1 },
+  ]);
+  const lockedClip = {
+    ...revState.audio_clips[0],
+    box_windows: captureWindows(revState.audio_clips[0], revSpans, { file }),
+  };
+  const revResolved = resolveWindows(lockedClip, revSpans);
+  const revParts = timelineAudioParts(revState);
+  const revOut = outputWindows(lockedClip, revResolved, revParts);
+  assert.equal(revOut.length, 2);
+  assert.deepEqual(
+    { box: revOut[0].box, start: revOut[0].start, source_start: revOut[0].source_start, duration: revOut[0].duration },
+    { box: 'b_slow_trim', start: 0, source_start: 0, duration: 4 },
+  );
+  assert.deepEqual(
+    { box: revOut[1].box, start: revOut[1].start, source_start: revOut[1].source_start, duration: revOut[1].duration, reverse: revOut[1].reverse },
+    { box: 'b_rev', start: 5, source_start: 4, duration: 4, reverse: true },
   );
 });
 

@@ -107,7 +107,7 @@ def for_box(timeline, index, context, sources):
         rate, wave = source["sample_rate"], source["waveform"]
         # Absolute endpoints keep adjacent boxes on the same sample clock, including non-24-divisible rates.
         first, last = round(start * rate), round(end * rate)
-        windows = audio_windows.resolve(clip, rules.audio_box_spans(timeline))
+        windows = audio_windows.resolve(clip, rules.base_audio_box_spans(timeline))
         chunk = samples(source, windows, first, last, audio_windows.clock(clip, windows))
         result[clip["slot"]] = {"waveform": chunk, "sample_rate": rate}
     return result

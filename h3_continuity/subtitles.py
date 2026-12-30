@@ -249,7 +249,72 @@ def _box_trim_out_frames(timeline: Any, idx: int | None, box: Any) -> int | None
     return None
 
 
+def _box_freeze(timeline: Any, idx: int | None, box: Any) -> dict[str, Any] | None:
+    freeze_list = getattr(timeline, "freeze", None)
+    if idx is not None and isinstance(freeze_list, (list, tuple)) and idx < len(freeze_list):
+        val = freeze_list[idx]
+        if isinstance(val, dict):
+            return val
+    if isinstance(box, dict):
+        val = box.get("freeze")
+        return val if isinstance(val, dict) else None
+    if box is not None:
+        val = getattr(box, "freeze", None)
+        return val if isinstance(val, dict) else None
+    return None
+
+
+def _box_speed(timeline: Any, idx: int | None, box: Any, rules: Any) -> float:
+    if _box_freeze(timeline, idx, box) is not None:
+        return 1.0
+    if rules is not None and idx is not None and box is not None and not isinstance(box, dict):
+        try:
+            return float(rules.clip_speed(timeline, idx))
+        except Exception:
+            pass
+    speed_list = getattr(timeline, "speed", None)
+    raw = None
+    if idx is not None and isinstance(speed_list, (list, tuple)) and idx < len(speed_list):
+        raw = speed_list[idx]
+    elif isinstance(box, dict):
+        raw = box.get("speed")
+    elif box is not None:
+        raw = getattr(box, "speed", None)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and 0.25 <= raw <= 4.0:
+        return float(raw)
+    return 1.0
+
+
+def _box_reverse(timeline: Any, idx: int | None, box: Any, rules: Any) -> bool:
+    if _box_freeze(timeline, idx, box) is not None:
+        return False
+    if rules is not None and idx is not None and box is not None and not isinstance(box, dict):
+        try:
+            return bool(rules.clip_reverse(timeline, idx))
+        except Exception:
+            pass
+    rev_list = getattr(timeline, "reverse", None)
+    if idx is not None and isinstance(rev_list, (list, tuple)) and idx < len(rev_list):
+        return bool(rev_list[idx])
+    if isinstance(box, dict):
+        return box.get("reverse") is True
+    if box is not None:
+        return getattr(box, "reverse", False) is True
+    return False
+
+
+def _retimed_frames(trimmed_frames: int, speed: float) -> int:
+    if trimmed_frames <= 0:
+        return 0
+    if speed == 1.0:
+        return int(trimmed_frames)
+    return max(1, math.floor(trimmed_frames / speed + 0.5))
+
+
 def _box_played_frames(timeline: Any, idx: int | None, box: Any, rules: Any, *, default: int = 0) -> int:
+    freeze = _box_freeze(timeline, idx, box)
+    if isinstance(freeze, dict) and type(freeze.get("frames")) is int and freeze["frames"] > 0:
+        return int(freeze["frames"])
     if rules is not None and idx is not None and box is not None and not isinstance(box, dict):
         try:
             return max(0, int(rules.played_frames(timeline, idx)))
@@ -265,7 +330,7 @@ def _box_played_frames(timeline: Any, idx: int | None, box: Any, rules: Any, *, 
 
 
 def _box_placements(timeline: Any) -> list[dict[str, Any]]:
-    """Return Timeline-frame box placements with track, trim_in, base_start, and played frames."""
+    """Return Timeline-frame box placements with track, trim_in, trim_out, base_start, played, visible, speed, and reverse."""
     rules = None
     try:
         from . import timeline as _rules
@@ -285,15 +350,25 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
             end = int(p["end"])
             idx, box = box_by_id.get(bid, (None, None))
             trim_in = _box_trim_in_frames(timeline, idx, box)
+            trim_out = _box_trim_out_frames(timeline, idx, box)
             played = _box_played_frames(timeline, idx, box, rules, default=trim_in + max(0, end - start))
+            source_end = played if trim_out is None else min(played, trim_out)
+            speed = _box_speed(timeline, idx, box, rules)
+            reverse = _box_reverse(timeline, idx, box, rules)
+            is_retimed = speed != 1.0 or reverse
+            vis = max(0, end - start)
             result.append({
                 "id": bid,
                 "track": p.get("track"),
                 "start": start,
                 "end": end,
                 "trim_in": trim_in,
-                "base_start": start - trim_in,
+                "trim_out": source_end,
+                "base_start": start if is_retimed else start - trim_in,
                 "played": played,
+                "visible": vis,
+                "speed": speed,
+                "reverse": reverse,
             })
         return result
     if not boxes:
@@ -303,7 +378,12 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
     for idx, box in enumerate(boxes):
         bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{idx}")
         trim_in = _box_trim_in_frames(timeline, idx, box)
+        trim_out = _box_trim_out_frames(timeline, idx, box)
+        freeze = _box_freeze(timeline, idx, box)
         played = _box_played_frames(timeline, idx, box, rules)
+        source_end = played if trim_out is None else min(played, trim_out)
+        speed = _box_speed(timeline, idx, box, rules)
+        reverse = _box_reverse(timeline, idx, box, rules)
         vis = None
         if rules is not None and not isinstance(box, dict):
             try:
@@ -311,17 +391,20 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
             except Exception:
                 vis = None
         if vis is None:
-            trim_out = _box_trim_out_frames(timeline, idx, box)
-            end_frame = played if trim_out is None else min(played, trim_out)
-            vis = max(0, end_frame - trim_in)
+            trimmed = max(0, source_end - trim_in)
+            vis = trimmed if freeze is not None else _retimed_frames(trimmed, speed)
         result.append({
             "id": bid,
             "track": None,
             "start": cursor,
             "end": cursor + vis,
             "trim_in": trim_in,
+            "trim_out": source_end,
             "base_start": cursor,
             "played": played,
+            "visible": vis,
+            "speed": speed,
+            "reverse": reverse,
         })
         cursor += vis
     return result
@@ -468,11 +551,25 @@ def _output_parts(
                 if sw_a is not None and sw_b is not None:
                     winner = sw_b if a >= int(sw["at"]) else sw_a
                     break
-            cov = [{
-                "box": winner["id"],
-                "first": winner.get("trim_in", 0) + (a - winner["start"]),
-                "frames": b - a,
-            }]
+            speed = float(winner.get("speed", 1.0) or 1.0)
+            reverse = bool(winner.get("reverse", False))
+            if speed != 1.0 or reverse:
+                cov = [{
+                    "box": winner["id"],
+                    "first": a - winner["start"],
+                    "frames": b - a,
+                    "speed": speed,
+                    "reverse": reverse,
+                    "source_start": int(winner.get("trim_in", 0) or 0),
+                    "source_end": int(winner.get("trim_out", winner.get("played", 0)) or 0),
+                    "visible_frames": max(0, winner["end"] - winner["start"]),
+                }]
+            else:
+                cov = [{
+                    "box": winner["id"],
+                    "first": winner.get("trim_in", 0) + (a - winner["start"]),
+                    "frames": b - a,
+                }]
             parts.append({"frames": b - a, "coverage": cov, "inserted": False})
     return parts
 
@@ -490,12 +587,17 @@ def _audio_box_spans_from_spans(
     result: list[dict[str, Any]] = []
     for p in box_placements:
         inserted_frames = sum(frames for at, frames in bridge_events if at <= p["start"])
-        base_start_frames = p.get("base_start", p["start"])
-        played = p.get("played", p["end"] - p["start"])
+        is_retimed = bool(p.get("reverse")) or float(p.get("speed", 1.0) or 1.0) != 1.0
+        if is_retimed:
+            span_start_frames = p["start"]
+            span_dur_frames = p.get("visible", max(0, p["end"] - p["start"]))
+        else:
+            span_start_frames = p.get("base_start", p["start"])
+            span_dur_frames = p.get("played", max(0, p["end"] - p["start"]))
         item: dict[str, Any] = {
             "id": p["id"],
-            "start": base_start_frames / float(FPS),
-            "duration": played / float(FPS),
+            "start": span_start_frames / float(FPS),
+            "duration": span_dur_frames / float(FPS),
         }
         if inserted_frames:
             item["inserted"] = inserted_frames / float(FPS)
@@ -584,14 +686,18 @@ def _collect_timed_text_attachment(
                 "duration": window["duration"],
                 "resolved": True,
             }
-            items.extend(
-                timed_text._ranges(
-                    attachment.get("cues", []),
-                    win_eff,
-                    win_eff["source_start"],
-                    win_eff["source_start"] + win_eff["duration"],
-                )
+            win_items = timed_text._ranges(
+                attachment.get("cues", []),
+                win_eff,
+                win_eff["source_start"],
+                win_eff["source_start"] + win_eff["duration"],
             )
+            if window.get("reverse"):
+                win_high = win_eff["source_start"] + win_eff["duration"]
+                for item in win_items:
+                    item["movie_start"] = win_eff["start"] + (win_high - item["source_end"])
+                    item["movie_end"] = win_eff["start"] + (win_high - item["source_start"])
+            items.extend(win_items)
     else:
         items.extend(
             timed_text._ranges(
@@ -688,7 +794,22 @@ def _projected_dialogue(
                 out_windows = audio_windows.coalesce(audio_windows.on_output(clip, resolved, parts))
             else:
                 out_windows = audio_windows.coalesce(resolved)
-            places = [where for win in out_windows if (where := dialogue.placed(cue, win)) is not None]
+            places = []
+            for win in out_windows:
+                where = dialogue.placed(cue, win)
+                if where is None:
+                    continue
+                if win.get("reverse"):
+                    win_high = win["source_start"] + win["duration"]
+                    src_s, src_e = where["source"]
+                    rev_start = win["start"] + (win_high - src_e)
+                    rev_end = win["start"] + (win_high - src_s)
+                    where = {
+                        **where,
+                        "sequence": (rev_start, rev_end),
+                        "frames": (dialogue.frame_floor(rev_start), dialogue.frame_ceil(rev_end)),
+                    }
+                places.append(where)
             for where in places or [None]:
                 result.append({
                     "id": cue["id"],
