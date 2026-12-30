@@ -1033,7 +1033,7 @@ def run_mobile_and_narrow_regression(browser):
     page.close()
 
     # 4. Compact & boundary desktop widths (1024px, 1200px, 1280px): Expanded .h3cet-bar stays single-row with 0px overflow,
-    # + Clip is unclipped, .h3cti-toggle ("Index") never overflows or overlaps .h3cet-ctx, and More collapses cleanly below 1260px.
+    # + Clip is unclipped, .h3cti-toggle ("Index") never overflows or overlaps .h3cet-ctx, and More collapses cleanly at <= 1320px.
     page = browser.new_page(viewport={'width': 1024, 'height': 768}, device_scale_factor=1)
     page.set_default_timeout(10000)
     errs, console_errs = [], []
@@ -1131,8 +1131,8 @@ def run_mobile_and_narrow_regression(browser):
     page.evaluate(settle_fn)
     assert page.evaluate('editor.state.boxes.length') == before_count, 'Delete from More menu failed'
 
-    # Verify .h3cti-toggle never overflows or overlaps .h3cet-ctx across 1024px, 1200px, and 1280px (single + multi-select)
-    for vw, vh, expect_compact in [(1024, 768, True), (1200, 768, True), (1280, 800, False)]:
+    # Verify .h3cti-toggle never overflows or overlaps .h3cet-ctx across 1024px, 1200px, 1280px (compact), and 1440px (wide)
+    for vw, vh, expect_compact in [(1024, 768, True), (1200, 768, True), (1280, 800, True), (1440, 900, False)]:
         page.set_viewport_size({'width': vw, 'height': vh})
         page.evaluate('() => { editor.select(0); }')
         page.evaluate(settle_fn)
@@ -1149,9 +1149,8 @@ def run_mobile_and_narrow_regression(browser):
             assert m['moreVis'] is expect_compact and m['secondaryInlineVis'] is (not expect_compact), (
                 f'{vw}x{vh} {sel_mode} compact={expect_compact} mismatch: {m}'
             )
-            if expect_compact:
-                assert m['barOvf'] == 0, f'{vw}x{vh} {sel_mode} bar overflowed: {m}'
-                assert m['addClipInViewport'], f'{vw}x{vh} {sel_mode} + Clip clipped: {m}'
+            assert m['barOvf'] == 0, f'{vw}x{vh} {sel_mode} bar overflowed: {m}'
+            assert m['addClipInViewport'], f'{vw}x{vh} {sel_mode} + Clip clipped: {m}'
 
     # With Takes stepper visible on Clip 1, 1280x800 collapses secondary actions into More so + Clip is never clipped,
     # while 1440x900 keeps Takes stepper and all inline actions on one row with 0px overflow.
