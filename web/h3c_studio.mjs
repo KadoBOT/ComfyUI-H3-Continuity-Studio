@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
-import {LibraryManager} from './h3c_library_manager.mjs?v=8ee986e37a1b';
+import {LibraryManager} from './h3c_library_manager.mjs?v=41e40abb78f6';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -38,10 +38,13 @@ import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
+  formatLabelWithShortcut,
+  formatShortcutHint,
   formatShortcutItemKeys,
   isEditableTarget,
   isPlaybackScrubber,
   loadShortcutPrefs,
+  matchesAltShortcut,
   matchesCharacterShortcut,
   normalizeShortcutMode,
   saveShortcutPrefs,
@@ -49,7 +52,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=99a18be98e47';
+} from './h3c_shortcuts.mjs?v=0d882402d846';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1938,7 +1941,7 @@ export class Studio {
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
     stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
-    this.transport = new StageTransport({ fps: FPS });
+    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode() });
     this.transport.registerAction({
       id: 'audio-patch',
       label: 'Audio',
@@ -2285,11 +2288,12 @@ export class Studio {
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
     this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
     this.markerButton.type = 'button';
-    this.markerButton.title = 'Add marker (M)';
+    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutMode());
+    this.markerButton.title = markerLabel;
     bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
     });
-    decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
+    decorateIcon(this.markerButton, 'marker', markerLabel);
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
     this.sizeMatchBanner.setAttribute('role', 'status');
@@ -3526,6 +3530,14 @@ export class Studio {
         },
         canOpen: () => true,
         supportsDeleteMediaOption: () => true,
+        importCastAsset: async (asset) => {
+          const castPage = this.host?.editor?.cast ?? this.editor?.cast ?? null;
+          if (!castPage || typeof castPage.importSelectedAssets !== 'function') {
+            throw new Error('Open a project timeline to import Cast assets.');
+          }
+          const ok = await castPage.importSelectedAssets([asset.id]);
+          if (!ok) throw new Error(castPage.note || 'Could not import Cast asset.');
+        },
         openProject: async (proj) => {
           await this.host?.switchProject?.(proj.id);
           if (this.host && typeof proj?.folder === 'string' && proj.folder.trim()) {
@@ -4258,6 +4270,10 @@ export class Studio {
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
+    if (this.markerButton) {
+      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
+    }
+    this.transport?.setShortcutMode?.(next);
     this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
@@ -9095,7 +9111,7 @@ export class Studio {
       }
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-        if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
+        if (matchesAltShortcut(event, 'x', 'KeyX')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
@@ -9155,8 +9171,7 @@ export class Studio {
           }
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
-        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
+        if (matchesAltShortcut(event, 'm', 'KeyM')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
@@ -9822,11 +9837,7 @@ export class Studio {
   }
 
   _grabFrameShortcutLabel() {
-    const mode = this.shortcutMode?.() ?? 'single';
-    const item = STUDIO_SHORTCUTS.flatMap((group) => group.items).find((entry) => entry.action === 'grabFrame')
-      ?? { keys: ['Shift', 'G'], characterKey: true, action: 'grabFrame' };
-    const formatted = formatShortcutItemKeys(item, mode);
-    return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+    return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
   }
 
   _syncGrabFrameMenuItems() {
@@ -10354,6 +10365,7 @@ export class Studio {
       hasVideo,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
+      shortcutMode: this.shortcutMode(),
     });
     this._syncGrabFrameMenuItems();
     if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
