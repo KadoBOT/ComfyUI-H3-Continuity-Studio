@@ -549,52 +549,72 @@ def has_active_draft_build(sequence_or_folder: str, *, runner: "StudioBatchRunne
     return active.has_active_draft_tasks(sequence_or_folder)
 
 
-def cancel_paused_for_sequence(sequence: str) -> list[str]:
-    """Cancel any `paused` batches for `sequence`, prune payloads, notify clients, and return cancelled batch IDs."""
+def cancel_paused_for_sequence_in_tx(db, sequence: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """Cancel any `paused` batches for `sequence` inside an existing `studio_db` transaction.
+
+    Returns `(cancelled_ids, summaries)` so the caller can emit WebSocket updates after commit.
+    """
     if not isinstance(sequence, str) or not sequence.strip():
-        return []
+        return [], []
     now = time.time()
     error_json = _encode_json(
         {"code": "project_deleted", "message": "Cancelled because the project was deleted."}
     )
-    summaries: list[dict[str, Any]] = []
-    with studio_db.transaction() as db:
-        rows = db.execute(
-            "SELECT id FROM studio_batches WHERE sequence = ? AND state = 'paused'",
-            (sequence,),
-        ).fetchall()
-        if not rows:
-            return []
-        ids = [row["id"] for row in rows]
-        placeholders = ",".join("?" for _ in ids)
-        db.execute(
-            f"""
-            UPDATE studio_batches
-            SET state = 'cancelled',
-                current_prompt_id = NULL,
-                pause_requested = 0,
-                cancel_requested = 0,
-                pause_reason = '',
-                error_json = ?,
-                graph_json = '{{}}',
-                base_timeline_json = '{{}}',
-                updated = ?,
-                finished = ?
-            WHERE id IN ({placeholders})
-            """,
-            [error_json, now, now, *ids],
-        )
-        updated_rows = db.execute(
-            f"SELECT * FROM studio_batches WHERE id IN ({placeholders})",
-            ids,
-        ).fetchall()
-        summaries = [public_summary(dict(row), include_steps=True) for row in updated_rows]
-        _prune_terminal_rows_in_tx(db, sequence)
+    rows = db.execute(
+        "SELECT id FROM studio_batches WHERE sequence = ? AND state = 'paused'",
+        (sequence,),
+    ).fetchall()
+    if not rows:
+        return [], []
+    ids = [row["id"] for row in rows]
+    placeholders = ",".join("?" for _ in ids)
+    db.execute(
+        f"""
+        UPDATE studio_batches
+        SET state = 'cancelled',
+            current_prompt_id = NULL,
+            pause_requested = 0,
+            cancel_requested = 0,
+            pause_reason = '',
+            error_json = ?,
+            graph_json = '{{}}',
+            base_timeline_json = '{{}}',
+            updated = ?,
+            finished = ?
+        WHERE id IN ({placeholders})
+        """,
+        [error_json, now, now, *ids],
+    )
+    updated_rows = db.execute(
+        f"SELECT * FROM studio_batches WHERE id IN ({placeholders})",
+        ids,
+    ).fetchall()
+    summaries = [public_summary(dict(row), include_steps=True) for row in updated_rows]
+    _prune_terminal_rows_in_tx(db, sequence)
+    return ids, summaries
 
+
+def emit_batch_updates(summaries: list[dict[str, Any]], *, step_completed: bool = False) -> None:
+    """Best-effort broadcast of `h3c-batch-updated` WebSocket events via the active runner."""
+    if not summaries:
+        return
     runner = _active_runner()
-    if runner is not None:
-        for summary in summaries:
-            runner._emit_updated(summary, step_completed=False)
+    if runner is None:
+        return
+    for summary in summaries:
+        try:
+            runner._emit_updated(summary, step_completed=step_completed)
+        except Exception:
+            logger.debug("studio_batches: failed to emit batch update", exc_info=True)
+
+
+def cancel_paused_for_sequence(sequence: str) -> list[str]:
+    """Cancel any `paused` batches for `sequence`, prune payloads, notify clients, and return cancelled batch IDs."""
+    if not isinstance(sequence, str) or not sequence.strip():
+        return []
+    with studio_db.transaction() as db:
+        ids, summaries = cancel_paused_for_sequence_in_tx(db, sequence)
+    emit_batch_updates(summaries, step_completed=False)
     return ids
 
 
@@ -2351,7 +2371,10 @@ class StudioBatchRunner:
         try:
             send("h3c-batch-updated", payload, None)
         except TypeError:
-            send("h3c-batch-updated", payload)
+            try:
+                send("h3c-batch-updated", payload)
+            except Exception:
+                logger.debug("studio_batches: failed to broadcast h3c-batch-updated", exc_info=True)
         except Exception:
             logger.debug("studio_batches: failed to broadcast h3c-batch-updated", exc_info=True)
 

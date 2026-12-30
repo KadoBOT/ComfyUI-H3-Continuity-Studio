@@ -83,7 +83,7 @@ def busy(folder):
             if not isinstance(name, str):
                 return True
             try:
-                if os.path.normcase(store.sequence_dir(continuity.sequences_root(), name)) == os.path.normcase(folder):
+                if continuity._same_folder(store.sequence_dir(continuity.sequences_root(), name), folder):
                     return True
             except ValueError:
                 continue

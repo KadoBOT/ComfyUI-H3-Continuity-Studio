@@ -9,6 +9,8 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2413,19 +2415,198 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual(leftovers, [])
 
     def test_deleting_staging_folders_ignored_in_scans_and_cleaned_up(self):
+        from h3_continuity import studio_db
+
         active_folder = self._seq_folder("seq_active_scan")
-        stale_folder = self.sequences_dir / ".deleting_seq_old_deadbeef1234"
-        stale_folder.mkdir(parents=True, exist_ok=True)
-        (stale_folder / "seg_0001.mp4").write_bytes(b"stale")
+        confirmed_folder = self.sequences_dir / ".deleting_seq_old_deadbeef1234"
+        confirmed_folder.mkdir(parents=True, exist_ok=True)
+        (confirmed_folder / "seg_0001.mp4").write_bytes(b"stale")
+
+        # Unconfirmed folder whose project is still alive and whose original folder is missing -> restored.
+        project_store.save_current(
+            "p-unconfirmed-live",
+            title="Live Unconfirmed",
+            sequence="seq_unconfirmed_live",
+            timeline=document([box("a", 22)]),
+        )
+        unconfirmed_live = self.sequences_dir / ".deleting_seq_unconfirmed_live_abcdef123456"
+        unconfirmed_live.mkdir(parents=True, exist_ok=True)
+        (unconfirmed_live / "seg_0001.mp4").write_bytes(b"precious")
+
+        # Unconfirmed folder with no live project reference -> preserved (never blindly deleted).
+        unconfirmed_orphan = self.sequences_dir / ".deleting_seq_unconfirmed_orphan_123456abcdef"
+        unconfirmed_orphan.mkdir(parents=True, exist_ok=True)
+        (unconfirmed_orphan / "seg_0001.mp4").write_bytes(b"keep-me")
+
+        with studio_db.transaction() as db:
+            db.execute(
+                "INSERT INTO pending_media_deletes (staged_name, sequence, created) VALUES (?, ?, ?)",
+                (confirmed_folder.name, "seq_old", time.time()),
+            )
 
         used = project_store._all_used_sequences()
         self.assertIn(os.path.normcase("seq_active_scan"), used)
-        self.assertNotIn(os.path.normcase(stale_folder.name), used)
+        self.assertNotIn(os.path.normcase(confirmed_folder.name), used)
 
         removed = project_store.cleanup_stale_deleting_media()
         self.assertEqual(removed, 1)
-        self.assertFalse(stale_folder.exists())
+        self.assertFalse(confirmed_folder.exists())
         self.assertTrue(os.path.isdir(active_folder))
+
+        # Unconfirmed live folder was restored to its original sequence path.
+        restored_path = self.sequences_dir / "seq_unconfirmed_live"
+        self.assertTrue(restored_path.is_dir())
+        self.assertEqual((restored_path / "seg_0001.mp4").read_bytes(), b"precious")
+        self.assertFalse(unconfirmed_live.exists())
+
+        # Unconfirmed orphan folder was preserved rather than deleted.
+        self.assertTrue(unconfirmed_orphan.is_dir())
+        self.assertEqual((unconfirmed_orphan / "seg_0001.mp4").read_bytes(), b"keep-me")
+
+        # Confirmed row was cleared from pending_media_deletes.
+        with studio_db.connect() as db:
+            row = db.execute(
+                "SELECT staged_name FROM pending_media_deletes WHERE staged_name = ?",
+                (confirmed_folder.name,),
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_delete_project_rollback_retries_and_preserves_on_failed_restore(self):
+        from h3_continuity import studio_db
+
+        # 1) Transient PermissionError during rollback succeeds on retry.
+        folder_retry = self._seq_folder("seq_rollback_retry")
+        (Path(folder_retry) / "seg_0001.mp4").write_bytes(b"retry-video")
+        project_store.save_current(
+            "p-rollback-retry",
+            title="Rollback Retry",
+            sequence="seq_rollback_retry",
+            timeline=document([box("a", 22)]),
+        )
+        real_rename = os.rename
+        restore_calls = {"n": 0}
+
+        def _flaky_rename(src, dst):
+            if os.path.basename(src).startswith(".deleting_"):
+                restore_calls["n"] += 1
+                if restore_calls["n"] == 1:
+                    raise PermissionError("transient lock")
+            return real_rename(src, dst)
+
+        with (
+            mock.patch("os.rename", side_effect=_flaky_rename),
+            mock.patch("time.sleep", return_value=None),
+            mock.patch(
+                "h3_continuity.studio_db.fts_delete_in_tx",
+                side_effect=sqlite3.OperationalError("simulated sqlite failure"),
+            ),
+        ):
+            with self.assertRaises((studio_db.StudioStorageError, sqlite3.Error)):
+                project_store.delete_project("p-rollback-retry", delete_media=True)
+
+        self.assertEqual(restore_calls["n"], 2)
+        self.assertTrue(os.path.isdir(folder_retry))
+        self.assertEqual((Path(folder_retry) / "seg_0001.mp4").read_bytes(), b"retry-video")
+
+        # 2) Persistent PermissionError keeps folder tracked and unconfirmed so cleanup never deletes it.
+        folder_stuck = self._seq_folder("seq_rollback_stuck")
+        (Path(folder_stuck) / "seg_0001.mp4").write_bytes(b"stuck-video")
+        project_store.save_current(
+            "p-rollback-stuck",
+            title="Rollback Stuck",
+            sequence="seq_rollback_stuck",
+            timeline=document([box("a", 22)]),
+        )
+
+        def _fail_restore_rename(src, dst):
+            if os.path.basename(src).startswith(".deleting_"):
+                raise PermissionError("persistent lock")
+            return real_rename(src, dst)
+
+        try:
+            with (
+                mock.patch("os.rename", side_effect=_fail_restore_rename),
+                mock.patch("time.sleep", return_value=None),
+                mock.patch(
+                    "h3_continuity.studio_db.fts_delete_in_tx",
+                    side_effect=sqlite3.OperationalError("simulated sqlite failure"),
+                ),
+            ):
+                with self.assertRaises((studio_db.StudioStorageError, sqlite3.Error)):
+                    project_store.delete_project("p-rollback-stuck", delete_media=True)
+
+            stuck_dirs = [
+                p for p in self.sequences_dir.iterdir() if p.name.startswith(".deleting_seq_rollback_stuck_")
+            ]
+            self.assertEqual(len(stuck_dirs), 1)
+            stuck_norm = project_store._normalize_staged_path(str(stuck_dirs[0]))
+            self.assertIn(stuck_norm, project_store._ACTIVE_STAGED_DELETES)
+            # Cleanup must not delete the unconfirmed, tracked folder.
+            self.assertEqual(project_store.cleanup_stale_deleting_media(), 0)
+            self.assertTrue(stuck_dirs[0].is_dir())
+        finally:
+            with project_store.LOCK:
+                project_store._ACTIVE_STAGED_DELETES.clear()
+
+    def test_cleanup_stale_deleting_media_skips_nested_symlink(self):
+        from h3_continuity import studio_db
+
+        outside_dir = Path(self.temp_dir.name) / "outside_target"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+        outside_file = outside_dir / "keep.txt"
+        outside_file.write_text("safe", encoding="utf-8")
+
+        staged = self.sequences_dir / ".deleting_seq_symlink_aabbccddeeff"
+        staged.mkdir(parents=True, exist_ok=True)
+        nested_link = staged / "escape"
+        try:
+            os.symlink(str(outside_dir), str(nested_link), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable in this environment")
+
+        with studio_db.transaction() as db:
+            db.execute(
+                "INSERT INTO pending_media_deletes (staged_name, sequence, created) VALUES (?, ?, ?)",
+                (staged.name, "seq_symlink", time.time()),
+            )
+
+        removed = project_store.cleanup_stale_deleting_media()
+        self.assertEqual(removed, 0)
+        self.assertTrue(staged.is_dir())
+        self.assertTrue(outside_file.is_file())
+        self.assertEqual(outside_file.read_text(encoding="utf-8"), "safe")
+
+    def test_delete_project_releases_locks_before_rmtree(self):
+        folder = self._seq_folder("seq_unlocked_rmtree")
+        (Path(folder) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current(
+            "p-unlocked-rmtree",
+            title="Unlocked Rmtree",
+            sequence="seq_unlocked_rmtree",
+            timeline=document([box("a", 22)]),
+        )
+
+        real_rmtree = shutil.rmtree
+        lock_acquired_during_rmtree = {"ok": False}
+
+        def _checking_rmtree(path, *args, **kwargs):
+            def _probe():
+                acquired = project_store.LOCK.acquire(timeout=1.0)
+                if acquired:
+                    lock_acquired_during_rmtree["ok"] = True
+                    project_store.LOCK.release()
+
+            t = threading.Thread(target=_probe)
+            t.start()
+            t.join(timeout=2.0)
+            return real_rmtree(path, *args, **kwargs)
+
+        with mock.patch("shutil.rmtree", side_effect=_checking_rmtree):
+            res = project_store.delete_project("p-unlocked-rmtree", delete_media=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["media_deleted"])
+        self.assertTrue(lock_acquired_during_rmtree["ok"])
 
 
 if __name__ == "__main__":

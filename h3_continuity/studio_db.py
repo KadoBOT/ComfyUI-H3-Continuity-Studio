@@ -344,6 +344,12 @@ CREATE INDEX IF NOT EXISTS idx_studio_batches_sequence ON studio_batches(sequenc
 CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_batches_request_key
     ON studio_batches(request_key) WHERE request_key IS NOT NULL AND request_key != '';
 
+CREATE TABLE IF NOT EXISTS pending_media_deletes (
+    staged_name TEXT PRIMARY KEY,
+    sequence TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL
+);
+
 PRAGMA user_version = 1;
 """
 

@@ -2416,7 +2416,7 @@ def register():
             try:
                 await asyncio.to_thread(project_store.cleanup_stale_deleting_media)
             except Exception:
-                pass
+                logger.debug("routes: startup cleanup of stale deleting media failed", exc_info=True)
 
         async def _batches_close(app):
             await runner.close()
