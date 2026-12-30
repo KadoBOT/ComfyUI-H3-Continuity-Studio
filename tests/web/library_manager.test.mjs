@@ -153,6 +153,9 @@ function createHarness(overrides = {}) {
     mount: document.body,
     request,
     currentId: () => currentId,
+    ...('currentFolder' in overrides
+      ? {currentFolder: typeof overrides.currentFolder === 'function' ? overrides.currentFolder : () => overrides.currentFolder}
+      : {}),
     canOpen: overrides.canOpen ?? (() => true),
     openDisabledReason: overrides.openDisabledReason ?? (() => 'Open from a workflow with an H3C_Story node'),
     supportsDeleteMediaOption: overrides.supportsDeleteMediaOption ?? (() => false),
@@ -635,8 +638,8 @@ test('bulk selection bar stays hidden until 1+ rows checked and surfaces partial
     },
   });
   await h.manager.open();
-  folderSummaryByName(h.manager.dialog, 'General').click();
-  await flush();
+  // Sole non-empty folder ('General') auto-expands on open
+  assert.equal(folderGroupByName(h.manager.dialog, 'General').dataset.expanded, 'true');
   assert.equal(h.manager.bulkBar.hidden, true);
 
   const cb1 = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-check') && n.dataset.id === 'p1')[0];
@@ -2691,4 +2694,247 @@ test('LibraryManager row overflow menu exposes Export archive alongside Duplicat
   h.manager.destroy();
 });
 
+test('open() pre-expands adapter.currentFolder in one request while keeping folder filter on All folders and preserving manual collapse', async () => {
+  const h = createHarness({currentFolder: '  Album  '});
+  await h.manager.open();
+
+  // Single round-trip directly requests Album with include_projects=1
+  assert.equal(h.calls.length, 1);
+  assert.equal(
+    h.calls[0].path,
+    '/h3c/library/projects?q=&view=active&folder=Album&sort=updated&dir=desc&include_projects=1',
+  );
+  assert.equal(h.manager.expandedFolder, 'Album');
+  assert.equal(h.manager.folder, '', 'folder filter state stays on All folders');
+  assert.equal(h.manager.folderSelect.value, '', 'folder filter dropdown stays on All folders');
+
+  const albumGroup = folderGroupByName(h.manager.dialog, 'Album');
+  assert.equal(albumGroup.dataset.expanded, 'true');
+  assert.equal(albumGroup.querySelector('.h3cl-folder-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(folderGroupByName(h.manager.dialog, 'General').dataset.expanded, 'false');
+  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').dataset.expanded, 'false');
+  const rows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dataset.id, 'p1');
+
+  // Manual toggleFolder() collapses the auto-expanded folder cleanly
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+  assert.equal(h.manager.expandedFolder, null);
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').dataset.expanded, 'false');
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
+  h.manager.destroy();
+});
+
+test('open() auto-expands a sole non-empty folder (count > 0 or count == null), skips empty sole folder, and preserves manual collapse', async () => {
+  // 1. Sole folder with count > 0 auto-expands via one follow-up refresh
+  const h = createHarness({
+    projects: sampleProjects().filter((p) => p.folder === 'General'),
+    folders: [{name: 'General', count: 2, total: 2}],
+  });
+  await h.manager.open();
+  assert.equal(h.calls.length, 2);
+  assert.equal(
+    h.calls[0].path,
+    '/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc&include_projects=0',
+  );
+  assert.equal(
+    h.calls[1].path,
+    '/h3c/library/projects?q=&view=active&folder=General&sort=updated&dir=desc&include_projects=1',
+  );
+  assert.equal(h.manager.expandedFolder, 'General');
+  assert.equal(h.manager.folder, '');
+  assert.equal(folderGroupByName(h.manager.dialog, 'General').dataset.expanded, 'true');
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 2);
+
+  // Manual collapse stays collapsed and does not re-expand
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  assert.equal(h.manager.expandedFolder, null);
+  assert.equal(folderGroupByName(h.manager.dialog, 'General').dataset.expanded, 'false');
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
+  h.manager.destroy();
+
+  // 2. Sole folder with count == null also auto-expands
+  const hNullCount = createHarness({
+    projects: sampleProjects().filter((p) => p.folder === 'General'),
+    folders: [{name: 'General', count: null}],
+  });
+  await hNullCount.manager.open();
+  assert.equal(hNullCount.calls.length, 2);
+  assert.equal(hNullCount.manager.expandedFolder, 'General');
+  assert.equal(folderGroupByName(hNullCount.manager.dialog, 'General').dataset.expanded, 'true');
+  hNullCount.manager.destroy();
+
+  // 3. Empty sole folder (count === 0) does NOT auto-expand
+  const hEmpty = createHarness({
+    projects: [],
+    folders: [{name: 'General', count: 0, total: 0}],
+  });
+  await hEmpty.manager.open();
+  assert.equal(hEmpty.calls.length, 1, 'no follow-up refresh for empty sole folder');
+  assert.equal(hEmpty.manager.expandedFolder, null);
+  assert.equal(folderGroupByName(hEmpty.manager.dialog, 'General').dataset.expanded, 'false');
+  hEmpty.manager.destroy();
+});
+
+test('open() falls back cleanly when adapter.currentFolder is stale or deleted and guards against stale follow-up on close or search', async () => {
+  // 1. Stale currentFolder with a sole remaining non-empty folder -> clears stale folder and auto-expands sole folder
+  const hSole = createHarness({
+    currentFolder: 'DeletedFolder',
+    projects: sampleProjects().filter((p) => p.folder === 'General'),
+    folders: [{name: 'General', count: 2, total: 2}],
+  });
+  await hSole.manager.open();
+  assert.equal(hSole.calls.length, 2);
+  assert.match(hSole.calls[0].path, /folder=DeletedFolder&.*include_projects=1/);
+  assert.match(hSole.calls[1].path, /folder=General&.*include_projects=1/);
+  assert.equal(hSole.manager.expandedFolder, 'General');
+  assert.equal(folderGroupByName(hSole.manager.dialog, 'General').dataset.expanded, 'true');
+  assert.equal(findAll(hSole.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 2);
+  hSole.manager.destroy();
+
+  // 2. Stale currentFolder with multiple remaining folders -> clears stale folder and stays collapsed
+  const hMulti = createHarness({currentFolder: 'DeletedFolder'});
+  await hMulti.manager.open();
+  assert.equal(hMulti.calls.length, 1);
+  assert.equal(hMulti.manager.expandedFolder, null);
+  assert.equal(findAll(hMulti.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
+  hMulti.manager.destroy();
+
+  // 3. Closing dialog before initial refresh resolves prevents stale sole-folder follow-up
+  let resolveCloseFetch = null;
+  const hClose = createHarness({
+    projects: sampleProjects().filter((p) => p.folder === 'General'),
+    folders: [{name: 'General', count: 2, total: 2}],
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        return new Promise((resolve) => { resolveCloseFetch = resolve; });
+      }
+      return undefined;
+    },
+  });
+  const closeOpenPromise = hClose.manager.open();
+  hClose.manager.close();
+  resolveCloseFetch({
+    ok: true,
+    projects: [],
+    folders: [{name: 'General', count: 2, total: 2}],
+    counts: {active: 2, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 2},
+    default_folder: 'General',
+  });
+  await closeOpenPromise;
+  assert.equal(hClose.calls.length, 1, 'closing dialog before initial fetch resolves skips follow-up refresh');
+  assert.equal(hClose.manager.expandedFolder, null);
+  hClose.manager.destroy();
+
+  // 4. Typing a search query before initial refresh resolves prevents stale sole-folder follow-up
+  let resolveSearchInit = null;
+  const hSearch = createHarness({
+    projects: sampleProjects().filter((p) => p.folder === 'General'),
+    folders: [{name: 'General', count: 2, total: 2}],
+    request: async (path) => {
+      if (path.includes('include_projects=0')) {
+        return new Promise((resolve) => { resolveSearchInit = resolve; });
+      }
+      return undefined;
+    },
+  });
+  const searchOpenPromise = hSearch.manager.open();
+  hSearch.manager.searchInput.value = 'Stellar';
+  hSearch.manager.searchInput.fire('input');
+  await new Promise((r) => setTimeout(r, 15));
+  resolveSearchInit({
+    ok: true,
+    projects: [],
+    folders: [{name: 'General', count: 2, total: 2}],
+    counts: {active: 2, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 2},
+    default_folder: 'General',
+  });
+  await searchOpenPromise;
+  assert.equal(hSearch.manager.expandedFolder, null, 'typing search before initial fetch resolves prevents sole-folder auto-expand');
+  assert.ok(hSearch.calls.every((c) => !c.path.includes('folder=General')), 'no stale sole-folder request sent after search began');
+  hSearch.manager.destroy();
+});
+
+test('Studio.openLibrary wires adapter.currentFolder from host fallback chain and pre-expands active folder', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const origCreate = document.createElement.bind(document);
+  try {
+    document.addEventListener = () => {};
+    document.removeEventListener = () => {};
+    globalThis.window = globalThis;
+    globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+    globalThis.localStorage = {getItem: () => null, setItem() {}};
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    document.createElement = (tag) => {
+      const node = origCreate(tag);
+      node.style.setProperty ??= function (k, v) { this[k] = v; };
+      node.style.removeProperty ??= function (k) { delete this[k]; };
+      return node;
+    };
+
+    const studioInstance = new Studio();
+    const storeCalls = [];
+    const host = {
+      project: null,
+      removed: false,
+      projectId: 'p1',
+      _pendingFolder: '',
+      _currentFolder: '',
+      projectStore: {
+        projectId: 'p1',
+        lastLoaded: {id: 'p1', folder: 'Album'},
+      },
+      editor: {host: {projectAttached: false}},
+      libraryRequest: async (path) => {
+        storeCalls.push(path);
+        const qs = new URLSearchParams(path.split('?')[1] ?? '');
+        const folder = qs.get('folder') || '';
+        const includeProjects = qs.get('include_projects') === '1';
+        return {
+          ok: true,
+          projects: includeProjects ? sampleProjects().filter((p) => !folder || p.folder === folder) : [],
+          folders: [
+            {name: 'General', count: 2, total: 2},
+            {name: 'Album', count: 1, total: 1},
+            {name: 'Shorts', count: 1, total: 1},
+          ],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 4},
+          default_folder: 'General',
+        };
+      },
+    };
+    studioInstance.host = host;
+
+    // 1. Falls back to host.projectStore.lastLoaded.folder
+    await studioInstance.openLibrary();
+    assert.equal(studioInstance.libraryManager.adapter.currentFolder(), 'Album');
+    assert.equal(storeCalls.length, 1);
+    assert.match(storeCalls[0], /folder=Album&.*include_projects=1/);
+    assert.equal(studioInstance.libraryManager.expandedFolder, 'Album');
+
+    // 2. Prefers host._currentFolder over lastLoaded.folder, and host._pendingFolder over both
+    host._currentFolder = 'Shorts';
+    assert.equal(studioInstance.libraryManager.adapter.currentFolder(), 'Shorts');
+    host._pendingFolder = '  General  ';
+    assert.equal(studioInstance.libraryManager.adapter.currentFolder(), 'General');
+
+    studioInstance.libraryManager.destroy();
+  } finally {
+    document.createElement = origCreate;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.MutationObserver = prevMutationObserver;
+  }
+});
 
