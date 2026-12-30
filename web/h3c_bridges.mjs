@@ -4,10 +4,10 @@
 import * as model from './h3c_timeline_model.mjs?v=ffb94c29725d';
 import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=73a46e0f5c9c';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=2ea3cf769469';
 import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=dbc99739eeca';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=5889b857a73c';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const STYLE_ID = 'h3cb-style';

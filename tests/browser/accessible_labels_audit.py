@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from expanded_timeline import TINY_MP4, attach_routes as attach_expanded_routes
 from studio_fixture import FIXTURE as STUDIO_BASE
 
-ROOT = Path.cwd().resolve()
+ROOT = Path(__file__).resolve().parents[2]
 SHOT_DIR = Path(os.environ["H3C_SCREENSHOT_DIR"]) if os.environ.get("H3C_SCREENSHOT_DIR") else None
 
 PNG_1X1 = base64.b64decode(
@@ -151,7 +151,8 @@ def run_label_in_name_axe(axe: Axe, page, selector: str | None = None) -> list[d
 
 
 def audit_wrapped_labeled_controls(page, selector: str = "body") -> list[dict]:
-    """Audit all visible <label>-wrapped input, textarea, and select controls for WCAG 2.2 SC 2.5.3 Label in Name.
+    """Audit all visible <label>-associated (wrapped and explicit <label for="id">) input, textarea, and select
+    controls for WCAG 2.2 SC 2.5.3 Label in Name.
 
     Complements axe-core's `label-content-name-mismatch` rule, which marks wrapped <label> form inputs inapplicable.
     Fails whenever a manual `aria-label` omits or alters the normalized visible label text.
@@ -180,10 +181,19 @@ def audit_wrapped_labeled_controls(page, selector: str = "body") -> list[dict]:
             return [...node.childNodes].map((child) => visibleLabelText(child, skipEl)).join(' ').replace(/\\s+/g, ' ').trim();
           };
           const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          const controlSelector = 'input:not([type="hidden"]), textarea, select';
           const violations = [];
           for (const label of root.querySelectorAll('label')) {
             if (!isVisible(label)) continue;
-            for (const control of label.querySelectorAll('input:not([type="hidden"]), textarea, select')) {
+            const controls = new Set(label.querySelectorAll(controlSelector));
+            const forId = (label.getAttribute('for') || label.htmlFor || '').trim();
+            if (forId) {
+              const target = document.getElementById(forId);
+              if (target && root.contains(target) && target.matches(controlSelector)) {
+                controls.add(target);
+              }
+            }
+            for (const control of controls) {
               if (!isVisible(control)) continue;
               const ariaLabel = control.getAttribute('aria-label');
               if (ariaLabel === null) continue;
@@ -371,29 +381,41 @@ def main() -> None:
         page.wait_for_function("window.ready === true")
         page.evaluate("""() => {
           showStudio();
-          // Seed a keyframe_chunk patch on clip b2 so PatchInspector can mount stillPromptEl.
+          // Seed a keyframe_chunk patch and an audio_patch on clip b2 so PatchInspector can mount Edit, Settings, and Audio views.
           const box = editor.state.boxes[1];
-          box.patches = [{
-            id: 'p_kf',
-            kind: 'keyframe_chunk',
-            start: 12,
-            end: 60,
-            prompt: 'Fix hand motion.',
-            keyframe_guides: [{ frame: 36, image: null, retouch_prompt: '' }],
-          }];
+          box.patches = [
+            {
+              id: 'p_kf',
+              kind: 'keyframe_chunk',
+              start: 12,
+              end: 60,
+              prompt: 'Fix hand motion.',
+              keyframe_guides: [{ frame: 36, image: null, retouch_prompt: '' }],
+            },
+            {
+              id: 'p_aud',
+              kind: 'audio_patch',
+              audio_mode: 'duck',
+              start: 12,
+              end: 48,
+              gain_db: -12,
+            },
+          ];
           editor.commit();
         }""")
 
         # 4a. Timeline retiming checkbox: retimePitchInput -> "Preserve pitch"
         page.evaluate("""() => {
-          editor.setTab('clip');
-          editor.retimeSettings.open = true;
+          editor.setTab('prompt');
           editor.retimeSettings.set(true);
         }""")
         pitch_cb = page.get_by_role("checkbox", name="Preserve pitch", exact=True)
         assert pitch_cb.count() == 1, f"expected 1 'Preserve pitch' checkbox, got {pitch_cb.count()}"
         assert pitch_cb.get_attribute("aria-label") is None
         assert "FFmpeg atempo" in (pitch_cb.get_attribute("aria-description") or "")
+        clip_enabled_cb = page.get_by_role("checkbox", name="Clip enabled", exact=True)
+        assert clip_enabled_cb.count() == 1, f"expected 1 'Clip enabled' checkbox, got {clip_enabled_cb.count()}"
+        assert clip_enabled_cb.get_attribute("aria-label") is None
         clip_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cx-studio")
         assert not clip_wrapped_violations, f"Clip inspector wrapped-label violations: {json.dumps(clip_wrapped_violations, indent=2)}"
 
@@ -413,16 +435,33 @@ def main() -> None:
             page.screenshot(path=str(SHOT_DIR / "a11y_presets_save_form.png"))
         page.evaluate("editor.promptPresetsBar.close()")
 
-        # 4c. Patch Inspector keyframe fix textarea: stillPromptEl -> "Still edit prompt"
+        # 4c. Patch Inspector: Edit tab (stillPromptEl), Settings tab (exitSelect/audioSelect/fade/loosen), and audio_patch
         page.evaluate("studio.inspect({ kind: 'patch', boxId: 'b2', patchId: 'p_kf' })")
         page.wait_for_selector("textarea.h3cp-kf-prompt")
         still_ta = page.get_by_role("textbox", name="Still edit prompt", exact=True)
         assert still_ta.count() == 1, f"expected 1 'Still edit prompt' textbox, got {still_ta.count()}"
         assert still_ta.get_attribute("aria-label") is None
         patch_wrapped_violations = audit_wrapped_labeled_controls(page, ".h3cp-root")
-        assert not patch_wrapped_violations, f"PatchInspector wrapped-label violations: {json.dumps(patch_wrapped_violations, indent=2)}"
+        assert not patch_wrapped_violations, f"PatchInspector Edit wrapped-label violations: {json.dumps(patch_wrapped_violations, indent=2)}"
         if SHOT_DIR:
             page.screenshot(path=str(SHOT_DIR / "a11y_patch_inspector_still_prompt.png"))
+
+        page.evaluate("studio.patchInspector.setTab('settings')")
+        exit_select = page.get_by_role("combobox", name="After this patch", exact=True)
+        assert exit_select.count() == 1, f"expected 1 'After this patch' combobox, got {exit_select.count()}"
+        assert exit_select.get_attribute("aria-label") is None
+        soundtrack_select = page.get_by_role("combobox", name="Soundtrack", exact=True)
+        assert soundtrack_select.count() == 1, f"expected 1 'Soundtrack' combobox, got {soundtrack_select.count()}"
+        assert soundtrack_select.get_attribute("aria-label") is None
+        patch_settings_violations = audit_wrapped_labeled_controls(page, ".h3cp-root")
+        assert not patch_settings_violations, f"PatchInspector Settings wrapped-label violations: {json.dumps(patch_settings_violations, indent=2)}"
+
+        page.evaluate("studio.inspect({ kind: 'patch', boxId: 'b2', patchId: 'p_aud' })")
+        audio_action_select = page.get_by_role("combobox", name="Audio action", exact=True)
+        assert audio_action_select.count() == 1, f"expected 1 'Audio action' combobox, got {audio_action_select.count()}"
+        assert audio_action_select.get_attribute("aria-label") is None
+        patch_audio_violations = audit_wrapped_labeled_controls(page, ".h3cp-root")
+        assert not patch_audio_violations, f"PatchInspector audio_patch wrapped-label violations: {json.dumps(patch_audio_violations, indent=2)}"
 
         # 4d. Story Brief checkbox: autoCastInput -> "Auto-create & update Cast"
         page.evaluate("studio.openFocus('story')")
@@ -435,16 +474,31 @@ def main() -> None:
         if SHOT_DIR:
             page.screenshot(path=str(SHOT_DIR / "a11y_story_brief_form.png"))
 
-        # 4e. Regression self-check: injecting a mismatched aria-label on a wrapped control must be caught
+        # 4e. Regression self-check: injecting a mismatched aria-label on wrapped AND explicit <label for> controls must be caught
         regression_violations = page.evaluate("""() => {
           const cb = document.querySelector('label.h3cx-ai-check input[type="checkbox"]');
           cb.setAttribute('aria-label', 'Auto-create and update Cast');
+          const probeWrap = document.createElement('div');
+          probeWrap.id = 'h3c-a11y-for-probe';
+          const lbl = document.createElement('label');
+          lbl.setAttribute('for', 'h3c-a11y-for-select');
+          lbl.textContent = 'Starter template';
+          const sel = document.createElement('select');
+          sel.id = 'h3c-a11y-for-select';
+          sel.setAttribute('aria-label', 'Starter sequence template');
+          probeWrap.append(lbl, sel);
+          document.querySelector('.h3cx-story-page').append(probeWrap);
           return true;
         }""")
         assert regression_violations is True
         caught = audit_wrapped_labeled_controls(page, ".h3cx-story-page")
-        assert len(caught) == 1 and caught[0]["ariaLabel"] == "Auto-create and update Cast", caught
-        page.evaluate("document.querySelector('label.h3cx-ai-check input[type=\"checkbox\"]').removeAttribute('aria-label')")
+        caught_pairs = {(v["visibleLabel"], v["ariaLabel"]) for v in caught}
+        assert ("Auto-create & update Cast", "Auto-create and update Cast") in caught_pairs, caught
+        assert ("Starter template", "Starter sequence template") in caught_pairs, caught
+        page.evaluate("""() => {
+          document.querySelector('label.h3cx-ai-check input[type="checkbox"]').removeAttribute('aria-label');
+          document.getElementById('h3c-a11y-for-probe')?.remove();
+        }""")
 
         assert not errors, f"Studio wrapped-controls page errors: {errors}"
         page.close()

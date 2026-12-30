@@ -7,7 +7,7 @@ import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { formatTimecode } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import { bindTablist } from './h3c_a11y.mjs?v=6532e8700428';
+import { bindTablist } from './h3c_a11y.mjs?v=07682f0adb7b';
 
 const STYLE_ID = 'h3cti-style';
 const GENERIC_MENTION_RE = /(?<![\w@])@([a-zA-Z][a-zA-Z0-9_-]*)/g;

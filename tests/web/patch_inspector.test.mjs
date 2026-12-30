@@ -368,21 +368,28 @@ test('Studio.inspect({ kind: "patch" }) renders PatchInspector with M1 controls,
   assert.equal('active_take' in JSON.parse(editor.host.text).boxes[0].patches[0], false);
 
   // Built-in Exit Mode, Audio Mode, Loosen ref, Fade In/Out, Takes 1..6, Seed
-  const exitSelect = byAria(root, 'Exit mode');
+  const exitSelect = studio.patchInspector.exitSelect;
+  assert.equal(exitSelect.getAttribute('aria-label'), null);
+  assert.equal(exitSelect.getAttribute('aria-description'), 'Exit mode');
   assert.deepEqual(exitSelect.options.map((o) => [o.value, o.textContent]), [
     ['keep_ending', 'Keep original ending'],
     ['continue_to_end', 'Continue to end of clip'],
   ]);
-  const audioSelect = byAria(root, 'Audio mode');
+  const audioSelect = studio.patchInspector.audioSelect;
+  assert.equal(audioSelect.getAttribute('aria-label'), null);
+  assert.equal(audioSelect.getAttribute('aria-description'), 'Audio mode');
   assert.equal(audioSelect.value, 'keep_original');
   assert.deepEqual(audioSelect.options.map((o) => [o.value, o.textContent]), [
     ['keep_original', 'Keep original audio'],
     ['regenerate', 'Regenerate video + audio'],
   ]);
-  const loosenCheck = byAria(root, 'Loosen / drop @chunk ref');
+  const loosenCheck = studio.patchInspector.loosenInput;
+  assert.equal(loosenCheck.getAttribute('aria-label'), null);
   assert.equal(loosenCheck.checked, false);
-  const fadeIn = byAria(root, 'Fade In');
-  const fadeOut = byAria(root, 'Fade Out');
+  const fadeIn = studio.patchInspector.fadeInInput;
+  const fadeOut = studio.patchInspector.fadeOutInput;
+  assert.equal(fadeIn.getAttribute('aria-label'), null);
+  assert.equal(fadeOut.getAttribute('aria-label'), null);
   assert.equal(fadeIn.value, '0');
   assert.equal(fadeOut.value, '4');
   assert.equal(fadeIn.min, '0');

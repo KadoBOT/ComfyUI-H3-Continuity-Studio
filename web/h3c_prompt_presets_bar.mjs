@@ -3,7 +3,7 @@
 // and structured Sections modes share a single presets control without duplication.
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindLabeledControl, bindTablist} from './h3c_a11y.mjs?v=6532e8700428';
+import {bindLabeledControl, bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';

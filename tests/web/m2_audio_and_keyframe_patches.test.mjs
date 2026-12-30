@@ -566,7 +566,9 @@ test('PatchInspector renders Mode Switcher (hidden on take), M2.1 Mute/Duck (zer
   assert.equal(calls.queued.length, 0);
 
   // 3. Switch audio_mode -> 'duck': gain slider [-60..12] step 0.5, instant commit, zero GPU, never stale
-  const audioSel = byAria(root, 'Audio mode');
+  const audioSel = studio.patchInspector.audioSelect;
+  assert.equal(audioSel.getAttribute('aria-label'), null);
+  assert.equal(audioSel.getAttribute('aria-description'), 'Audio mode');
   const writesBeforeDuck = calls.writes;
   audioSel.value = 'duck';
   audioSel.fire('change');

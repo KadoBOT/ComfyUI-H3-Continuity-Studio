@@ -11,10 +11,10 @@ import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59d
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=5889b857a73c';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {bindLabeledControl} from './h3c_a11y.mjs?v=6532e8700428';
+import {bindLabeledControl} from './h3c_a11y.mjs?v=07682f0adb7b';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -1940,12 +1940,11 @@ export class PatchInspector {
     const rectControls = el('div', 'h3cp-mask-rect-controls');
     rectControls.setAttribute('role', 'group');
     rectControls.setAttribute('aria-label', 'Numeric rectangle mask controls');
-    const makeRectInput = (key, shortLabel, ariaLabel, initialVal) => {
+    const makeRectInput = (key, shortLabel, description, initialVal) => {
       const wrap = el('label', 'h3cp-mask-rect-field');
       const input = el('input', 'h3ct-number h3cp-mask-rect-num');
       Object.assign(input, {type: 'number', min: '0', max: '100', step: '1', value: String(initialVal)});
       input.dataset.maskRectField = key;
-      input.setAttribute('aria-label', ariaLabel);
       input.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
@@ -1958,6 +1957,7 @@ export class PatchInspector {
         }
       });
       wrap.append(el('span', null, shortLabel), input);
+      bindLabeledControl({label: wrap, control: input, description});
       return {wrap, input};
     };
     const xField = makeRectInput('x', 'X%', 'Rectangle X percent', 25);
@@ -3630,7 +3630,6 @@ export class PatchInspector {
     this.settingsBlendTitleEl = el('p', 'h3cp-group-title', 'Blending & continuity');
 
     this.exitSelect = el('select', 'h3ct-select');
-    this.exitSelect.setAttribute('aria-label', 'Exit mode');
     this.exitSelect.append(
       option('keep_ending', 'Keep original ending'),
       option('continue_to_end', 'Continue to end of clip'),
@@ -3648,19 +3647,20 @@ export class PatchInspector {
     this.exitFieldEl = el('div', 'h3cp-field');
     const exitLabelWrap = el('label', 'h3cp-field');
     exitLabelWrap.append(el('span', 'h3cp-label', 'After this patch'), this.exitSelect);
+    bindLabeledControl({label: exitLabelWrap, control: this.exitSelect, description: 'Exit mode'});
     this.exitHintEl = el('p', 'h3cp-note', EXIT_MODE_HINTS.keep_ending);
     this.exitFieldEl.append(exitLabelWrap, this.exitHintEl);
 
     // Shared audio block: mounted in Edit tab for audio_patch ("Audio action") or Settings tab for visual patches ("Soundtrack")
     this.audioBlockEl = el('div', 'h3cp-group');
     this.audioSelect = el('select', 'h3ct-select');
-    this.audioSelect.setAttribute('aria-label', 'Audio mode');
     this.audioSelect.addEventListener('change', () => {
       this._update({audio_mode: this.audioSelect.value});
     });
     this.audioLabelEl = el('span', 'h3cp-label', 'Soundtrack');
     this.audioFieldEl = el('label', 'h3cp-field');
     this.audioFieldEl.append(this.audioLabelEl, this.audioSelect);
+    bindLabeledControl({label: this.audioFieldEl, control: this.audioSelect, description: 'Audio mode'});
     this.audioHintEl = el('p', 'h3cp-note');
     this.audioExtraEl = el('div', 'h3cp-audio-mode-extra');
     this.audioExtraEl.hidden = true;
@@ -3671,7 +3671,6 @@ export class PatchInspector {
 
     this.fadeInInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeInInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeInInput.setAttribute('aria-label', 'Fade In');
     markCommittedNumberInput(this.fadeInInput);
     this.fadeInInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeInInput.value) || 0)));
@@ -3682,7 +3681,6 @@ export class PatchInspector {
 
     this.fadeOutInput = el('input', 'h3ct-number h3cp-num');
     Object.assign(this.fadeOutInput, {type: 'number', min: '0', max: String(model.MAX_PATCH_FADE), step: '1'});
-    this.fadeOutInput.setAttribute('aria-label', 'Fade Out');
     markCommittedNumberInput(this.fadeOutInput);
     this.fadeOutInput.addEventListener('change', () => {
       const val = Math.max(0, Math.min(model.MAX_PATCH_FADE, Math.round(Number(this.fadeOutInput.value) || 0)));
@@ -3695,20 +3693,22 @@ export class PatchInspector {
     const fadeInputsRow = el('div', 'h3cp-fade-row');
     const fadeInField = el('label', 'h3cp-fade-item');
     fadeInField.append(el('span', 'h3cp-label', 'Fade In'), this.fadeInInput, el('span', 'h3cp-label', 'f'));
+    bindLabeledControl({label: fadeInField, control: this.fadeInInput, description: 'Fade in frames'});
     const fadeOutField = el('label', 'h3cp-fade-item');
     fadeOutField.append(el('span', 'h3cp-label', 'Fade Out'), this.fadeOutInput, el('span', 'h3cp-label', 'f'));
+    bindLabeledControl({label: fadeOutField, control: this.fadeOutInput, description: 'Fade out frames'});
     fadeInputsRow.append(fadeInField, fadeOutField);
     this.fadeRowEl.append(el('span', 'h3cp-label', 'Edge blend'), fadeInputsRow);
 
     this.loosenInput = el('input');
     this.loosenInput.type = 'checkbox';
-    this.loosenInput.setAttribute('aria-label', 'Loosen / drop @chunk ref');
     this.loosenInput.addEventListener('change', () => {
       this._update({ref_mode: this.loosenInput.checked ? 'no_video_ref' : 'video_ref'});
     });
     this.loosenFieldEl = el('label', 'h3cp-loosen-field');
     this.loosenFieldEl.title = 'Omit the original @chunk video reference so H3 can change dialogue lip-sync or major blocking freely';
     this.loosenFieldEl.append(this.loosenInput, el('span', null, 'Allow major motion or lip-sync changes (drop @chunk video lock)'));
+    bindLabeledControl({label: this.loosenFieldEl, control: this.loosenInput, description: this.loosenFieldEl.title});
 
     this.settingsEl.append(this.settingsBlendTitleEl, this.exitFieldEl, this.settingsAudioSlotEl, this.fadeRowEl, this.loosenFieldEl);
 

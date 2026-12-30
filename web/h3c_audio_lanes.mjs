@@ -5,11 +5,11 @@ import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=78791c31cb15';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindSelectableGroup} from './h3c_a11y.mjs?v=6532e8700428';
+import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import {freeAudioSlot} from './h3c_voices.mjs?v=44e022c14d87';
 import {BeatEditControls} from './h3c_beat_edit.mjs?v=32b7afb52420';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=5889b857a73c';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f650617a6c12';
 import {
   gainDbToPercent,
