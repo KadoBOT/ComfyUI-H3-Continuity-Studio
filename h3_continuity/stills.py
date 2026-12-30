@@ -274,7 +274,7 @@ def _last_frame_stamp(folder, entry):
 
 
 def _pixel_source_path(folder, entry, pin):
-    if isinstance(pin, dict) and pin.get('closing'):
+    if isinstance(pin, dict) and pin.get('closing') and not pin.get('patch_mode') and not pin.get('patches'):
         last_png = _last_frame_path(folder, entry)
         if last_png is not None:
             return last_png, True
@@ -465,6 +465,88 @@ def resolve_pin(body, pin):
     if len(matched) != 1:
         raise ValueError(label + (' is ambiguous' if matched else ' is missing or changed'))
     directory, entry = matched[0]
+    moment = pin.get('moment')
+    if type(moment) is not int or not 0 <= moment < store.played_frames(entry):
+        raise ValueError(label + ' has an invalid delivered moment')
+
+    patch_mode = pin.get('patch_mode')
+    pin_patches = pin.get('patches')
+    if not is_layer:
+        from . import stacks
+        box_patches = stacks._box_patches(parsed, box_idx)
+        if box_patches or pin_patches or patch_mode:
+            manifest = store.load_manifest(folder)
+            active_patches = stacks._active_patches(folder, parsed, manifest, box_idx, entry)
+            covering = [
+                (p, p_dir, p_entry)
+                for (p, p_dir, p_entry) in active_patches
+                if p.get('kind') in stacks.VISUAL_PATCH_KINDS
+                and p['in_frame'] <= moment < p['out_frame']
+            ]
+            current_patch_records = [
+                stacks.visual_patch_stamp_record(p, p_dir, p_entry)
+                for (p, p_dir, p_entry) in covering
+            ]
+            if current_patch_records != (pin_patches or []):
+                raise ValueError(label + ' changed after selection')
+            if current_patch_records:
+                if pin.get('latent_stamp') is not None or pin.get('pixel_stamp') is None:
+                    raise ValueError(label + ' changed after selection')
+                if patch_mode == 'patch':
+                    if len(covering) != 1:
+                        raise ValueError(label + ' changed after selection')
+                    p, p_dir, p_entry = covering[0]
+                    if (
+                        p_entry is None
+                        or (pin.get('patch_id') is not None and p.get('id') != pin.get('patch_id'))
+                        or not stacks.patch_raw_latent_eligible(
+                            p, moment, moment + 1, allowed_kinds=stacks.VISUAL_PATCH_KINDS
+                        )
+                    ):
+                        raise ValueError(label + ' changed after selection')
+                    try:
+                        actual = _stamp(p_dir, p_entry, True)
+                        if actual != pin.get('pixel_stamp'):
+                            raise ValueError(label + ' changed after selection')
+                    except ValueError as error:
+                        raise ValueError(label + ': ' + str(error)) from None
+                    p_origin = stacks._patch_origin_frame(
+                        p_entry, base_context_frames=int(entry.get('context_frames') or 0)
+                    )
+                    video_frame = max(0, moment - p_origin)
+                    return {
+                        'folder': p_dir,
+                        'entry': p_entry,
+                        'frame': video_frame,
+                        'video_frame': video_frame,
+                        'conditioning': 'pixels',
+                        'patch_mode': 'patch',
+                    }
+                if patch_mode == 'stack':
+                    try:
+                        actual = _stamp(directory, entry, True)
+                        if actual != pin.get('pixel_stamp'):
+                            raise ValueError(label + ' changed after selection')
+                    except ValueError as error:
+                        raise ValueError(label + ': ' + str(error)) from None
+                    trim_in, _, _ = stacks._box_trim(parsed, box_idx)
+                    return {
+                        'folder': directory,
+                        'entry': entry,
+                        'frame': max(0, moment - trim_in),
+                        'video_frame': max(0, moment - trim_in),
+                        'conditioning': 'pixels',
+                        'patch_mode': 'stack',
+                        'sequence_folder': folder,
+                        'box_index': box_idx,
+                        'parsed': parsed,
+                        'manifest': manifest,
+                        'trim_in': trim_in,
+                    }
+                raise ValueError(label + ' changed after selection')
+            elif patch_mode is not None:
+                raise ValueError(label + ' changed after selection')
+
     pixels = pin.get('latent_stamp') is None
     expected = pin.get('pixel_stamp') if pixels else pin.get('latent_stamp')
     try:
@@ -484,9 +566,6 @@ def resolve_pin(body, pin):
             raise ValueError(label + ' changed after selection')
     except ValueError as error:
         raise ValueError(label + ': ' + str(error)) from None
-    moment = pin.get('moment')
-    if type(moment) is not int or not 0 <= moment < store.played_frames(entry):
-        raise ValueError(label + ' has an invalid delivered moment')
     frame = visual_memory.window_frame(entry, moment) if 'frames' in entry else moment
     return {'folder': directory, 'entry': entry, 'frame': frame,
             'conditioning': 'pixels' if pixels else 'original_latent'}
@@ -609,6 +688,22 @@ def load_source(body, pin):
     # Recheck containment and stamps immediately before the actual loading boundary.
     pixels = resolved['conditioning'] == 'pixels'
     if pixels:
+        if resolved.get('patch_mode') == 'stack':
+            from . import stacks
+            if _stamp(directory, entry, True) != pin.get('pixel_stamp'):
+                raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
+            seq_folder = resolved['sequence_folder']
+            stack_entry = stacks.ensure_clip_stack(
+                seq_folder, resolved['parsed'], resolved['manifest'], resolved['box_index']
+            )
+            if stack_entry is None or not stack_entry.get('video'):
+                raise ValueError(f"H3 still source {pin['box']!r} has no composited video")
+            path = _file(seq_folder, stack_entry, True)
+            fps = (stack_entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
+            stack_moment = max(0, pin['moment'] - int(resolved.get('trim_in') or 0))
+            video_frame = media.window_at_fps(stack_moment, 1, fps)[0]
+            arrays = media.read_frames(path, [video_frame])
+            return resolved, torch.from_numpy(arrays[video_frame].copy()).float().unsqueeze(0) / 255
         path, is_last_png = _pixel_source_path(directory, entry, pin)
         if is_last_png:
             try:
@@ -624,7 +719,8 @@ def load_source(body, pin):
         if _stamp(directory, entry, True) != pin.get('pixel_stamp'):
             raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
         fps = (entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
-        video_frame = media.window_at_fps(pin['moment'], 1, fps)[0]
+        moment_in_video = resolved['video_frame'] if 'video_frame' in resolved else pin['moment']
+        video_frame = media.window_at_fps(moment_in_video, 1, fps)[0]
         arrays = media.read_frames(path, [video_frame])
         return resolved, torch.from_numpy(arrays[video_frame].copy()).float().unsqueeze(0) / 255
     _file(directory, entry, False)
