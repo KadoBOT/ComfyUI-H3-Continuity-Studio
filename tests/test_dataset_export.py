@@ -1326,6 +1326,247 @@ class DatasetExportTest(unittest.TestCase):
             [("take", "layer_l1", "duplicate_created")],
         )
 
+    def test_unspliced_active_visual_patch_partial_detection_and_export(self):
+        # Direct helper checks covering explicit bool, patch_window/audio_window, and patch_origin_frame
+        self.assertTrue(dataset_export._entry_latent_is_full_clip({"stem": "seg_0001"}))
+        self.assertTrue(
+            dataset_export._entry_latent_is_full_clip(
+                {
+                    "patch": "p_spliced",
+                    "patch_window": {"is_full_clip": False, "output_start_l": 16},
+                    "patch_origin_frame": 16,
+                    "latent_is_full_clip": True,
+                }
+            )
+        )
+        self.assertFalse(dataset_export._entry_latent_is_full_clip({"latent_is_full_clip": False}))
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_unspliced", "patch_window": {"is_full_clip": False, "output_start_l": 16}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_tl_pw", "timeline": {"patch_window": {"is_full_clip": False}}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_aw", "audio_window": {"is_full_clip": False}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip(
+                {"patch": "p_tl_aw", "timeline": {"audio_window": {"is_full_clip": False}}}
+            )
+        )
+        self.assertFalse(
+            dataset_export._entry_latent_is_full_clip({"patch": "p_origin", "patch_origin_frame": 16})
+        )
+
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "unspliced_visual_patch_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        # Matches nodes.py:1455-1475 for an unspliced active visual patch (omits latent_is_full_clip)
+        unspliced_patch = {
+            "patch": "p_unspliced",
+            "box": "b1",
+            "stem": "patch_p_unspliced",
+            "frames": 33,
+            "context_frames": 0,
+            "played": 33,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16, "context_frames": 0},
+            "patch_origin_frame": 16,
+            "created": "2026-11-06T13:00:00",
+            "timeline": {"box": "b1", "patch": "p_unspliced", "seed": 41},
+        }
+        # Matches nodes.py:1455-1475 for a spliced visual patch (explicit latent_is_full_clip=True)
+        spliced_patch = {
+            "patch": "p_spliced",
+            "box": "b1",
+            "stem": "patch_p_spliced",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16, "context_frames": 0},
+            "patch_origin_frame": 16,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T13:01:00",
+            "timeline": {"box": "b1", "patch": "p_spliced", "seed": 42},
+        }
+        manifest = {
+            "version": 1,
+            "name": "unspliced_visual_patch_seq",
+            "segments": [],
+            "layers": [],
+            "bridges": [],
+            "patches": [unspliced_patch, spliced_patch],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (unspliced_patch, spliced_patch):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        # Default export (include_partial_patches=False, include_kinds=("box", "layer")):
+        # unspliced patch must report partial_patch_latent, spliced patch reports excluded_kind.
+        res_default = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_default"),
+            active_only=True,
+        )
+        self.assertEqual(res_default["sample_count"], 0)
+        self.assertEqual(
+            {s["stem"]: s["reason"] for s in res_default["skipped"]},
+            {
+                "patch_p_unspliced": "partial_patch_latent",
+                "patch_p_spliced": "excluded_kind",
+            },
+        )
+
+        # Exporting patches with include_partial_patches=False skips unspliced and keeps spliced
+        res_full_only = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_full_only"),
+            active_only=True,
+            include_kinds=("patch",),
+            include_partial_patches=False,
+        )
+        self.assertEqual(res_full_only["sample_count"], 1)
+        full_records = self._read_jsonl(res_full_only["manifest_path"])
+        self.assertEqual(full_records[0]["stem"], "patch_p_spliced")
+        self.assertTrue(full_records[0]["latent_is_full_clip"])
+        self.assertEqual(
+            [(s["stem"], s["reason"]) for s in res_full_only["skipped"]],
+            [("patch_p_unspliced", "partial_patch_latent")],
+        )
+
+        # Exporting patches with include_partial_patches=True exports both with accurate flags
+        res_with_partial = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "unspliced_with_partial"),
+            active_only=True,
+            include_kinds=("patch",),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_with_partial["sample_count"], 2)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res_with_partial["manifest_path"])}
+        self.assertFalse(by_stem["patch_p_unspliced"]["latent_is_full_clip"])
+        self.assertTrue(by_stem["patch_p_spliced"]["latent_is_full_clip"])
+
+    def test_active_layer_bridge_patch_prompt_and_trim_resolution_and_malformed_index(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "prompt_trim_resolution_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 81,
+                    "seed": 1,
+                    "prompt": "Parent box prompt.",
+                    "trim_in": 6,
+                    "trim_out": 64,
+                    "layers": [
+                        {"id": "l1", "prompt": "Layer L1 prompt."},
+                    ],
+                },
+            ],
+        }
+        # Active layer without timeline dict and with malformed non-integer index
+        active_layer = {
+            "index": "not_an_int",
+            "box": "b1",
+            "layer": "l1",
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-06T14:00:00",
+        }
+        # Active bridge with only tl["bridge"] (no top-level box, no recorded prompt)
+        active_bridge = {
+            "stem": "bridge@b1",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "created": "2026-11-06T14:01:00",
+            "timeline": {"bridge": "b1", "seed": 5},
+        }
+        # Active unspliced partial patch on trimmed box b1 (must NOT inherit trim_in/trim_out)
+        active_partial_patch = {
+            "patch": "p_partial",
+            "box": "b1",
+            "stem": "patch_p_partial",
+            "frames": 33,
+            "context_frames": 0,
+            "played": 33,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16},
+            "patch_origin_frame": 16,
+            "created": "2026-11-06T14:02:00",
+            "timeline": {"box": "b1", "patch": "p_partial", "seed": 6},
+        }
+        # Active full-clip spliced patch on trimmed box b1 (DOES inherit trim_in/trim_out)
+        active_full_patch = {
+            "patch": "p_full",
+            "box": "b1",
+            "stem": "patch_p_full",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "patch_window": {"is_full_clip": False, "output_start_l": 16},
+            "patch_origin_frame": 16,
+            "latent_is_full_clip": True,
+            "created": "2026-11-06T14:03:00",
+            "timeline": {"box": "b1", "patch": "p_full", "seed": 7},
+        }
+        manifest = {
+            "version": 1,
+            "name": "prompt_trim_resolution_seq",
+            "segments": [],
+            "layers": [active_layer],
+            "bridges": [active_bridge],
+            "patches": [active_partial_patch, active_full_patch],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for entry in (active_layer, active_bridge, active_partial_patch, active_full_patch):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{entry['stem']}.safetensors"), entry)
+
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            os.path.join(self.tmp.name, "exports", "prompt_trim_resolution"),
+            timeline=timeline,
+            active_only=True,
+            include_kinds=("layer", "bridge", "patch"),
+            include_partial_patches=True,
+        )
+        self.assertEqual(res["sample_count"], 4)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res["manifest_path"])}
+
+        # Active layer without timeline dict resolves layer prompt & parent box trims
+        self.assertEqual(by_stem["layer_l1"]["prompt"], "Layer L1 prompt.")
+        self.assertEqual(by_stem["layer_l1"]["trim_in"], 6)
+        self.assertEqual(by_stem["layer_l1"]["trim_out"], 64)
+
+        # Active bridge uses tl["bridge"] fallback for box_id, does NOT inherit before-box prompt or trims
+        self.assertEqual(by_stem["bridge@b1"]["box_id"], "b1")
+        self.assertEqual(by_stem["bridge@b1"]["prompt"], "")
+        self.assertNotIn("trim_in", by_stem["bridge@b1"])
+        self.assertNotIn("trim_out", by_stem["bridge@b1"])
+
+        # Active partial patch does NOT inherit parent box trims
+        self.assertFalse(by_stem["patch_p_partial"]["latent_is_full_clip"])
+        self.assertNotIn("trim_in", by_stem["patch_p_partial"])
+        self.assertNotIn("trim_out", by_stem["patch_p_partial"])
+
+        # Active full-clip patch DOES inherit parent box trims
+        self.assertTrue(by_stem["patch_p_full"]["latent_is_full_clip"])
+        self.assertEqual(by_stem["patch_p_full"]["trim_in"], 6)
+        self.assertEqual(by_stem["patch_p_full"]["trim_out"], 64)
+
     def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
         os.makedirs(seq_dir, exist_ok=True)

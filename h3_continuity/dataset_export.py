@@ -311,13 +311,38 @@ def _classify_take_kind(entry: dict[str, Any], default_kind: str | None = None) 
 def _entry_box_id(entry: dict[str, Any]) -> Any:
     tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
     box_id = tl.get("box")
-    return box_id if box_id is not None else entry.get("box")
+    if box_id is not None:
+        return box_id
+    top_box = entry.get("box")
+    if top_box is not None:
+        return top_box
+    return tl.get("bridge")
 
 
 def _entry_layer_id(entry: dict[str, Any]) -> Any:
     tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
     layer_id = tl.get("layer")
     return layer_id if layer_id is not None else entry.get("layer")
+
+
+def _entry_latent_is_full_clip(entry: dict[str, Any]) -> bool:
+    explicit = entry.get("latent_is_full_clip")
+    if isinstance(explicit, bool):
+        return explicit
+    tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    for container in (entry, tl):
+        for key in ("patch_window", "audio_window"):
+            window = container.get(key)
+            if isinstance(window, dict) and window.get("is_full_clip") is False:
+                return False
+    origin = entry.get("patch_origin_frame")
+    if origin is not None and not isinstance(origin, bool):
+        try:
+            if int(origin) > 0:
+                return False
+        except (TypeError, ValueError):
+            pass
+    return True
 
 
 def _validate_filters(
@@ -514,10 +539,20 @@ def _resolve_prompt(
     entry: dict[str, Any],
     boxes_by_id: dict[str, dict[str, Any]],
     layers_by_key: dict[tuple[str, str], dict[str, Any]],
+    *,
+    kind: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
-    box_id = tl.get("box")
-    layer_id = tl.get("layer")
+    resolved_kind = kind if kind in VALID_TAKE_KINDS else _classify_take_kind(entry)
+    if resolved_kind in ("box", "layer"):
+        box_id = _entry_box_id(entry)
+        layer_id = _entry_layer_id(entry)
+    elif resolved_kind == "patch":
+        box_id = tl.get("box")
+        layer_id = tl.get("layer")
+    else:
+        box_id = None
+        layer_id = None
 
     source_obj: dict[str, Any] | None = None
     if isinstance(box_id, str) and isinstance(layer_id, str):
@@ -568,10 +603,15 @@ def _resolve_trim_fields(
     entry: dict[str, Any],
     source: str,
     boxes_by_id: dict[str, dict[str, Any]],
+    *,
+    kind: str | None = None,
+    is_full_clip: bool = True,
 ) -> dict[str, int]:
     tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
-    box_id = tl.get("box")
-    active_box = boxes_by_id.get(box_id) if source == "active" and isinstance(box_id, str) else None
+    resolved_kind = kind if kind in VALID_TAKE_KINDS else _classify_take_kind(entry)
+    allow_active_box_trims = resolved_kind in ("box", "layer") or (resolved_kind == "patch" and is_full_clip)
+    box_id = _entry_box_id(entry) if source == "active" and allow_active_box_trims else None
+    active_box = boxes_by_id.get(box_id) if isinstance(box_id, str) else None
 
     trims: dict[str, int] = {}
     for key in ("trim_in", "trim_out", "trim_start_frames"):
@@ -599,7 +639,11 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
         entries = manifest.get(manifest_key) if isinstance(manifest.get(manifest_key), list) else []
         active_sorted = sorted(
             (entry for entry in entries if isinstance(entry, dict)),
-            key=lambda e: (int(e.get("index") or 0), str(e.get("created") or ""), str(e.get("stem") or "")),
+            key=lambda e: (
+                e.get("index") if type(e.get("index")) is int else 0,
+                str(e.get("created") or ""),
+                str(e.get("stem") or ""),
+            ),
         )
         for entry in active_sorted:
             stem = _safe_filename(entry.get("stem"))
@@ -784,7 +828,8 @@ def _filter_sequence_candidates(
         if entry.get("imported"):
             _skip("imported_no_latents")
             continue
-        if entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+        latent_is_full_clip = _entry_latent_is_full_clip(entry)
+        if not latent_is_full_clip and not allow_partial_patches:
             _skip("partial_patch_latent")
             continue
         if kind not in allowed_kinds:
@@ -846,8 +891,8 @@ def _filter_sequence_candidates(
             seen.add(created)
         seen_latents.add(norm_latent)
 
-        compiled_prompt, validated_spec = _resolve_prompt(entry, boxes_by_id, layers_by_key)
-        trim_fields = _resolve_trim_fields(entry, source, boxes_by_id)
+        compiled_prompt, validated_spec = _resolve_prompt(entry, boxes_by_id, layers_by_key, kind=kind)
+        trim_fields = _resolve_trim_fields(entry, source, boxes_by_id, kind=kind, is_full_clip=latent_is_full_clip)
         matched.append(
             {
                 "source": source,
@@ -856,7 +901,7 @@ def _filter_sequence_candidates(
                 "entry": entry,
                 "kind": kind,
                 "sample_role": "primary",
-                "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
+                "latent_is_full_clip": latent_is_full_clip,
                 "trim_fields": trim_fields,
                 "latent_path": latent_path,
                 "tensors": tensors,
@@ -897,7 +942,8 @@ def _filter_sequence_candidates(
                     continue
                 if p_entry.get("imported"):
                     continue
-                if p_entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+                p_latent_is_full_clip = _entry_latent_is_full_clip(p_entry)
+                if not p_latent_is_full_clip and not allow_partial_patches:
                     continue
                 p_kind = p_item.get("kind") or _classify_take_kind(p_entry)
                 if p_kind not in allowed_kinds:
@@ -926,8 +972,14 @@ def _filter_sequence_candidates(
                     p_mark = marks_map.get(parent_created)
                 p_rating = int(p_mark.get("rating", 0)) if isinstance(p_mark, dict) else 0
                 p_tag = str(p_mark.get("tag", "")) if isinstance(p_mark, dict) else ""
-                p_prompt, p_spec = _resolve_prompt(p_entry, boxes_by_id, layers_by_key)
-                p_trim_fields = _resolve_trim_fields(p_entry, p_item["source"], boxes_by_id)
+                p_prompt, p_spec = _resolve_prompt(p_entry, boxes_by_id, layers_by_key, kind=p_kind)
+                p_trim_fields = _resolve_trim_fields(
+                    p_entry,
+                    p_item["source"],
+                    boxes_by_id,
+                    kind=p_kind,
+                    is_full_clip=p_latent_is_full_clip,
+                )
                 matched.append(
                     {
                         "source": p_item["source"],
@@ -936,7 +988,7 @@ def _filter_sequence_candidates(
                         "entry": p_entry,
                         "kind": p_kind,
                         "sample_role": "lineage_parent",
-                        "latent_is_full_clip": bool(p_entry.get("latent_is_full_clip", True)),
+                        "latent_is_full_clip": p_latent_is_full_clip,
                         "trim_fields": p_trim_fields,
                         "latent_path": p_latent_path,
                         "tensors": p_tensors,
