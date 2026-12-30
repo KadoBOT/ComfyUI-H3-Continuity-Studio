@@ -3095,6 +3095,7 @@ def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
 _AUDIO_MIX_FEATURE = 'audio-mix-1'
 _AUDIO_GAIN_MIN_DB = -60.0
 _AUDIO_GAIN_MAX_DB = 24.0
+_AUDIO_VOLUME_KEYFRAMES_MAX = 256
 
 
 def _has_audio_clip_mix(clip: Any) -> bool:
@@ -3103,10 +3104,12 @@ def _has_audio_clip_mix(clip: Any) -> bool:
     gain_db = clip.get('gain_db', 0.0)
     fade_in = clip.get('fade_in_sec', 0.0)
     fade_out = clip.get('fade_out_sec', 0.0)
+    kfs = clip.get('volume_keyframes')
     return (
         (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
         or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
         or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or (isinstance(kfs, list) and len(kfs) > 0)
         or clip.get('muted') is True
         or clip.get('solo') is True
     )
@@ -3157,11 +3160,50 @@ def _validate_and_normalize_audio_clip_mix(clip: dict[str, Any]) -> None:
                 clip['fade_out_sec'] = round(fade_out, 4)
 
     dur = clip.get('duration')
-    if isinstance(dur, (int, float)) and type(dur) is not bool and math.isfinite(float(dur)) and float(dur) > 0.0:
+    valid_dur = isinstance(dur, (int, float)) and type(dur) is not bool and math.isfinite(float(dur)) and float(dur) > 0.0
+    if valid_dur:
         cur_in = float(clip.get('fade_in_sec', 0.0) or 0.0)
         cur_out = float(clip.get('fade_out_sec', 0.0) or 0.0)
         if cur_in + cur_out > float(dur) + 1e-6:
             raise StudioError('audio_clip fade_in_sec + fade_out_sec must not exceed duration.', code='invalid_arguments')
+
+    if 'volume_keyframes' in clip:
+        raw_kfs = clip['volume_keyframes']
+        if raw_kfs is None or raw_kfs == []:
+            clip.pop('volume_keyframes', None)
+        else:
+            if not isinstance(raw_kfs, list):
+                raise StudioError('audio_clip.volume_keyframes must be a list of {t_sec, gain_db} objects.', code='invalid_arguments')
+            if len(raw_kfs) > _AUDIO_VOLUME_KEYFRAMES_MAX:
+                raise StudioError(
+                    f'audio_clip.volume_keyframes supports at most {_AUDIO_VOLUME_KEYFRAMES_MAX} keyframes.',
+                    code='invalid_arguments',
+                )
+            normalized_kfs: list[dict[str, float]] = []
+            for idx, kf in enumerate(raw_kfs):
+                if not isinstance(kf, dict):
+                    raise StudioError(f'audio_clip.volume_keyframes[{idx}] must be an object with t_sec and gain_db.', code='invalid_arguments')
+                raw_t = kf.get('t_sec')
+                raw_db = kf.get('gain_db')
+                if type(raw_t) is bool or not isinstance(raw_t, (int, float)) or not math.isfinite(float(raw_t)):
+                    raise StudioError(f'audio_clip.volume_keyframes[{idx}].t_sec must be a finite number.', code='invalid_arguments')
+                t_val = float(raw_t)
+                if t_val < 0.0 or (valid_dur and t_val > float(dur) + 1e-6):
+                    raise StudioError(f'audio_clip.volume_keyframes[{idx}].t_sec must be within [0, duration].', code='invalid_arguments')
+                if type(raw_db) is bool or not isinstance(raw_db, (int, float)) or not math.isfinite(float(raw_db)):
+                    raise StudioError(f'audio_clip.volume_keyframes[{idx}].gain_db must be a finite number between -60 and +24 dB.', code='invalid_arguments')
+                db_val = float(raw_db)
+                if db_val < _AUDIO_GAIN_MIN_DB or db_val > _AUDIO_GAIN_MAX_DB:
+                    raise StudioError(f'audio_clip.volume_keyframes[{idx}].gain_db must be between -60 and +24 dB.', code='invalid_arguments')
+                clamped_t = min(t_val, float(dur)) if valid_dur else t_val
+                rounded_t = round(clamped_t, 4)
+                safe_t = min(float(dur), rounded_t) if valid_dur else rounded_t
+                normalized_kfs.append({
+                    't_sec': max(0.0, safe_t),
+                    'gain_db': round(db_val, 3),
+                })
+            normalized_kfs.sort(key=lambda item: item['t_sec'])
+            clip['volume_keyframes'] = normalized_kfs
 
     for flag in ('muted', 'solo'):
         if flag in clip:

@@ -8,6 +8,16 @@ import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_tr
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=109a7776af95';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
+import {
+  CAST_ASSET_KINDS,
+  castAssetMediaUrl,
+  deleteCastAsset,
+  fetchCastAssets,
+  formatCastAssetMediaSummary,
+  formatTagsInput,
+  parseTagsInput,
+  updateCastAsset,
+} from './h3c_cast_library.mjs?v=8e7f59dee8f4';
 
 let nextLibraryId = 0;
 
@@ -95,6 +105,57 @@ const CSS = `
 .h3cl-views-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
 }
+.h3cl-mode-bar {
+  display: flex; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--h3c-border-subtle, #262b36);
+}
+.h3cl-mode-btn {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 11px;
+  border-radius: var(--h3c-control-radius, 6px); border: 1px solid transparent; background: transparent; color: var(--h3b-muted, #aab1bd);
+  font: 600 12px/1.2 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
+}
+.h3cl-mode-btn:hover { background: var(--h3c-surface-hover, #252a33); color: var(--h3c-text, #dfe3ea); }
+.h3cl-mode-btn[aria-pressed="true"] { background: var(--h3c-surface-hover, #252a33); border-color: var(--h3c-state-active-border, #5b84c9); color: var(--h3c-text-strong, #f0f3f8); }
+.h3cl-mode-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset-inset, -2px); }
+.h3cl-cast-filters { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cl-cast-row {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--h3c-border, #2c313c);
+}
+.h3cl-cast-row:hover { background: var(--h3c-surface, #1d2027); }
+.h3cl-cast-row-top { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.h3cl-cast-thumb, .h3cl-cast-mark {
+  flex: 0 0 44px; width: 44px; height: 44px; border-radius: var(--h3c-control-radius, 6px);
+}
+.h3cl-cast-thumb { object-fit: cover; background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-border-strong, #414754); }
+.h3cl-cast-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--h3c-surface-elevated, #222630); border: 1px solid var(--h3c-border-strong, #414754); color: var(--h3b-muted, #aab1bd); font-size: 16px;
+}
+.h3cl-cast-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.h3cl-cast-title-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cl-cast-name { font-weight: 600; color: var(--h3c-text-strong, #f0f3f8); }
+.h3cl-cast-kind {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--h3c-border-control, #6b768c);
+  color: var(--h3b-muted, #aab1bd); text-transform: capitalize;
+}
+.h3cl-cast-meta { font-size: 12px; color: var(--h3b-muted, #aab1bd); }
+.h3cl-cast-desc { font-size: 12px; color: var(--h3c-text, #dfe3ea); line-height: 1.4; }
+.h3cl-cast-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.h3cl-cast-tag {
+  font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--h3c-surface-hover, #252a33); color: var(--h3c-text, #dfe3ea);
+}
+.h3cl-cast-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3cl-cast-editor {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--h3c-control-radius, 6px);
+  background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-state-active-border, #5b84c9);
+}
+.h3cl-cast-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 8px; }
+.h3cl-cast-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.h3cl-cast-field label { font-size: 11px; color: var(--h3b-muted, #aab1bd); }
+.h3cl-cast-input, .h3cl-cast-textarea {
+  width: 100%; min-width: 0; padding: 5px 8px; border-radius: 5px;
+  border: 1px solid var(--h3c-border-control, #6b768c); background: var(--h3c-surface-low, #181c23); color: var(--h3c-text, #dfe3ea); font: 13px/1.35 system-ui, sans-serif;
+}
+.h3cl-cast-input:focus, .h3cl-cast-textarea:focus { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: 0; }
 .h3cl-views {
   display: flex; align-items: center; gap: 4px; overflow-x: auto; min-width: 0;
   scrollbar-width: thin;
@@ -107,9 +168,11 @@ const CSS = `
 }
 .h3cl-pill:hover { background: #252a33; color: #dfe3ea; }
 .h3cl-pill:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
-.h3cl-pill[aria-selected="true"] { background: #252a33; border-color: #3d6bb8; color: #dfe3ea; }
-.h3cl-pill-count { font-variant-numeric: tabular-nums; color: #aab1bd; }
-.h3cl-pill[aria-selected="true"] .h3cl-pill-count { color: #dfe3ea; }
+.h3cl-pill[aria-selected="true"],
+.h3cl-pill[aria-pressed="true"] { background: var(--h3c-surface-hover, #252a33); border-color: var(--h3c-state-active-border, #5b84c9); color: var(--h3c-text, #dfe3ea); }
+.h3cl-pill-count { font-variant-numeric: tabular-nums; color: var(--h3b-muted, #aab1bd); }
+.h3cl-pill[aria-selected="true"] .h3cl-pill-count,
+.h3cl-pill[aria-pressed="true"] .h3cl-pill-count { color: var(--h3c-text, #dfe3ea); }
 
 .h3cl-controls {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -425,6 +488,11 @@ export class LibraryManager {
     this.mount = adapter.mount ?? document.body ?? null;
     this.searchDebounceMs = adapter.searchDebounceMs ?? 160;
     this.query = '';
+    this.mode = 'projects'; // 'projects' | 'cast'
+    this.castKind = '';
+    this.castAssets = [];
+    this.castCounts = {all: 0, character: 0, place: 0, prop: 0};
+    this.editingCastAssetId = null;
     this.view = 'active';
     this.folder = '';
     this.expandedFolder = null;
@@ -548,9 +616,47 @@ export class LibraryManager {
     });
     head.append(searchWrap, this.newProjectButton, this.closeButton);
 
-    // Filter strip: view pills + folder & sort controls
+    // Filter strip: mode switcher (Projects | Cast Assets) + view pills + folder & sort controls
     const filters = el('div', 'h3cl-filters');
-    const viewsRow = el('div', 'h3cl-views-row');
+    const modeBar = this.modeBarEl = el('div', 'h3cl-mode-bar');
+    modeBar.setAttribute('role', 'group');
+    modeBar.setAttribute('aria-label', 'Library section');
+    this.modeButtons = {};
+    for (const [modeKey, modeLabel] of [['projects', 'Projects'], ['cast', 'Cast Assets']]) {
+      const mBtn = el('button', 'h3cl-mode-btn', modeLabel);
+      mBtn.type = 'button';
+      mBtn.dataset.mode = modeKey;
+      mBtn.setAttribute('aria-pressed', String(this.mode === modeKey));
+      mBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setMode(modeKey);
+      });
+      this.modeButtons[modeKey] = mBtn;
+      modeBar.append(mBtn);
+    }
+
+    const castFilters = this.castFiltersEl = el('div', 'h3cl-cast-filters');
+    castFilters.setAttribute('role', 'group');
+    castFilters.setAttribute('aria-label', 'Filter Cast assets by kind');
+    castFilters.hidden = true;
+    this.castKindButtons = {};
+    for (const [kKey, kLabel] of [['', 'All'], ['character', 'Characters'], ['place', 'Places'], ['prop', 'Props']]) {
+      const kBtn = el('button', 'h3cl-pill');
+      kBtn.type = 'button';
+      kBtn.dataset.castKind = kKey;
+      kBtn.setAttribute('aria-pressed', String(this.castKind === kKey));
+      kBtn.append(el('span', 'h3cl-pill-label', kLabel), el('span', 'h3cl-pill-count', ''));
+      kBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.setCastKind(kKey);
+      });
+      this.castKindButtons[kKey] = kBtn;
+      castFilters.append(kBtn);
+    }
+
+    const viewsRow = this.viewsRowEl = el('div', 'h3cl-views-row');
     const views = this.viewsEl = el('div', 'h3cl-views');
     this.viewButtons = {};
     const viewEntries = [];
@@ -581,7 +687,7 @@ export class LibraryManager {
     this.selectExtrasButton.hidden = true;
     viewsRow.append(views, this.selectExtrasButton);
 
-    const controls = el('div', 'h3cl-controls');
+    const controls = this.controlsEl = el('div', 'h3cl-controls');
     const folderGroup = el('div', 'h3cl-control-group');
     const folderSelect = this.folderSelect = el('select', 'h3cl-select h3cl-folder-select');
     folderSelect.setAttribute('aria-label', 'Filter by folder');
@@ -645,7 +751,7 @@ export class LibraryManager {
     });
     sortGroup.append(sortSelect);
     controls.append(folderGroup, sortGroup);
-    filters.append(viewsRow, controls);
+    filters.append(modeBar, castFilters, viewsRow, controls);
 
     // Inline banners (open disabled hint, folder editor, confirm bar, status/error)
     this.hintBanner = el('div', 'h3cl-banner');
@@ -694,7 +800,7 @@ export class LibraryManager {
   }
 
   hasSubState() {
-    return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
+    return Boolean(this.renamingId || this.editingCastAssetId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
   }
 
   _clearRowPressDeferral() {
@@ -877,6 +983,14 @@ export class LibraryManager {
   }
 
   dismissSubState() {
+    if (this.editingCastAssetId) {
+      if (this.mutationLock.busy) return;
+      const closedAssetId = this.editingCastAssetId;
+      this.editingCastAssetId = null;
+      this.renderList();
+      this._findCastEditButton(closedAssetId)?.focus?.();
+      return;
+    }
     if (this.renamingId) {
       if (this.mutationLock.busy) return;
       this.renamingId = null;
@@ -933,12 +1047,14 @@ export class LibraryManager {
     this.projects = [];
     this.loadError = null;
     this.renamingId = null;
+    this.editingCastAssetId = null;
     this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
     this.selected.clear();
     this.clearStatus();
+    this._syncModeChrome();
     this.renderHintBanner();
     this.renderFolderBar();
     this.renderConfirmBar();
@@ -1002,6 +1118,7 @@ export class LibraryManager {
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
     this.renamingId = null;
+    this.editingCastAssetId = null;
     this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
@@ -1085,8 +1202,8 @@ export class LibraryManager {
       }
     }
     if (this.listEl) {
-      for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap') ?? []) {
-        for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
+      for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap, .h3cl-cast-actions, .h3cl-cast-editor') ?? []) {
+        for (const control of container.querySelectorAll?.('button, select, input, textarea') ?? []) {
           control.disabled = busy;
         }
       }
@@ -1374,6 +1491,52 @@ export class LibraryManager {
       return;
     }
 
+    if (state.kind === 'delete-cast-asset') {
+      const asset = state.asset;
+      this.confirmBar.setAttribute('aria-label', `Confirm delete Cast asset ${asset.name}`);
+      const copy = el('div', null);
+      copy.append(el('div', null, `Delete workspace Cast asset “${asset.name}”? Projects that already imported it will not be affected.`));
+      const actions = el('div', 'h3cl-banner-actions');
+      const cancelBtn = makeButton('Cancel', 'h3cl-btn', () => {
+        if (this.mutationLock.busy) return;
+        this.confirmState = null;
+        this.renderConfirmBar();
+      });
+      const deleteAssetBtn = makeButton('Delete asset', 'h3cl-btn h3cl-btn-danger', () => {
+        const sessionSeq = this._sessionSeq;
+        return runAsyncAction({
+          button: deleteAssetBtn,
+          busyLabel: 'Deleting…',
+          lock: this.mutationLock,
+          onBusyChange: (busy) => {
+            if (!busy && !this._destroyed && sessionSeq === this._sessionSeq && this.confirmState === state) {
+              this.confirmState = null;
+              this.renderConfirmBar();
+            }
+          },
+        }, async () => {
+          this._clearMutationErrorStatus();
+          try {
+            await deleteCastAsset(this._castFetch(), asset.id);
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+            if (this.editingCastAssetId === asset.id) this.editingCastAssetId = null;
+            this.confirmState = null;
+            this.renderConfirmBar();
+            this.showStatus(`Deleted “${asset.name}” from Workspace Cast Library.`, false);
+            await this.refresh();
+          } catch (error) {
+            if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+            this.showStatus(error, true);
+          }
+        });
+      });
+      actions.append(cancelBtn, deleteAssetBtn);
+      this.confirmBar.append(copy, actions);
+      this._syncMutationControls();
+      this.confirmFocus?.activate({initialFocus: cancelBtn});
+      return;
+    }
+
     if (state.kind === 'delete-folder') {
       this.confirmBar.setAttribute('aria-label', `Confirm delete folder ${state.folder}`);
       const destinations = this.folderOptionNames().filter((name) => name !== state.folder);
@@ -1539,8 +1702,331 @@ export class LibraryManager {
     return this.refresh();
   }
 
+  _castFetch() {
+    return this.adapter.castFetch ?? this.adapter.fetch ?? globalThis.fetch;
+  }
+
+  setMode(mode) {
+    const next = mode === 'cast' ? 'cast' : 'projects';
+    if (this.mode === next) return;
+    this._closeMenu({restoreFocus: false});
+    this.clearStatus();
+    this.mode = next;
+    this.editingCastAssetId = null;
+    this.confirmState = null;
+    this.folderEditor = null;
+    this.renderConfirmBar();
+    this.renderFolderBar();
+    this._syncModeChrome();
+    this.refresh();
+  }
+
+  setCastKind(kind) {
+    const next = CAST_ASSET_KINDS.includes(kind) ? kind : '';
+    if (this.castKind === next) return;
+    this.castKind = next;
+    this.editingCastAssetId = null;
+    this.renderCastFilters();
+    this.refresh();
+  }
+
+  _syncModeChrome() {
+    const isCast = this.mode === 'cast';
+    for (const [key, btn] of Object.entries(this.modeButtons ?? {})) {
+      btn.setAttribute('aria-pressed', String(key === this.mode));
+    }
+    if (this.searchInput) {
+      this.searchInput.placeholder = isCast ? 'Search cast assets…' : 'Search projects…';
+      this.searchInput.setAttribute('aria-label', isCast ? 'Search cast assets' : 'Search projects');
+    }
+    if (this.newProjectButton) this.newProjectButton.hidden = isCast;
+    if (this.viewsRowEl) this.viewsRowEl.hidden = isCast;
+    if (this.controlsEl) this.controlsEl.hidden = isCast;
+    if (this.castFiltersEl) this.castFiltersEl.hidden = !isCast;
+    if (isCast && this.bulkBar) this.bulkBar.hidden = true;
+    this.renderCastFilters();
+  }
+
+  renderCastFilters() {
+    for (const [kKey, btn] of Object.entries(this.castKindButtons ?? {})) {
+      btn.setAttribute('aria-pressed', String(this.castKind === kKey));
+      const countEl = btn.querySelector?.('.h3cl-pill-count');
+      if (countEl) {
+        const count = kKey ? (this.castCounts?.[kKey] ?? 0) : (this.castCounts?.all ?? 0);
+        countEl.textContent = String(count);
+      }
+    }
+  }
+
+  _findCastEditButton(assetId) {
+    if (!this.listEl || !assetId) return null;
+    for (const row of this.listEl.querySelectorAll?.('.h3cl-cast-row') ?? []) {
+      if (row?.dataset?.castAssetId === assetId) {
+        return row.querySelector?.('[data-action="edit-cast-asset"]') ?? null;
+      }
+    }
+    return null;
+  }
+
+  async refreshCastAssets() {
+    if (this._destroyed) return null;
+    const seq = ++this.requestSeq;
+    const sessionSeq = this._sessionSeq;
+    this.loading = true;
+    this.loadError = null;
+    this.renderList();
+    try {
+      const data = await fetchCastAssets(this._castFetch(), {
+        q: this.query,
+        kind: this.castKind,
+      });
+      if (this._destroyed || seq !== this.requestSeq || sessionSeq !== this._sessionSeq) return data;
+      this.castAssets = Array.isArray(data?.assets) ? data.assets : [];
+      if (data?.counts && typeof data.counts === 'object') {
+        this.castCounts = {all: 0, character: 0, place: 0, prop: 0, ...data.counts};
+      } else if (!this.castKind) {
+        const nextCounts = {all: this.castAssets.length, character: 0, place: 0, prop: 0};
+        for (const a of this.castAssets) {
+          if (a?.kind && Object.prototype.hasOwnProperty.call(nextCounts, a.kind)) nextCounts[a.kind] += 1;
+        }
+        this.castCounts = nextCounts;
+      }
+      this.loading = false;
+      this.loadError = null;
+      if (this._statusIsLoadError) this.clearStatus();
+      this.renderCastFilters();
+      this.renderList();
+      return data;
+    } catch (error) {
+      if (!this._destroyed && seq === this.requestSeq && sessionSeq === this._sessionSeq) {
+        this.loading = false;
+        const message = formatUserError(error, 'Could not load workspace Cast assets.');
+        this.loadError = message;
+        this.showStatus(error, true, {onRetry: () => this.refresh(), isLoadError: true, fallback: 'Could not load workspace Cast assets.'});
+        this.renderList();
+      }
+      return null;
+    } finally {
+      if (!this._destroyed && seq === this.requestSeq && sessionSeq === this._sessionSeq) {
+        this.loading = false;
+        this.listEl?.removeAttribute?.('aria-busy');
+      }
+    }
+  }
+
+  renderCastAssetsList() {
+    this.listEl.replaceChildren();
+    this.listEl.setAttribute('role', 'list');
+    this.listEl.setAttribute('aria-label', 'Workspace Cast assets');
+    if (this.loading) this.listEl.setAttribute('aria-busy', 'true');
+    else this.listEl.removeAttribute('aria-busy');
+
+    if (!this.castAssets.length) {
+      if (this.loading) {
+        this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading workspace Cast assets…'));
+      } else if (this.loadError) {
+        this.listEl.append(this._renderInlineError(this.loadError));
+        this._syncMutationControls();
+      } else {
+        const msg = this.query.trim() || this.castKind
+          ? 'No saved Cast assets match this filter.'
+          : 'No saved Cast assets yet. Save any character, place, or prop from the Cast panel with “Save to Library”.';
+        this.listEl.append(el('div', 'h3cl-empty', msg));
+      }
+      return;
+    }
+
+    for (const asset of this.castAssets) {
+      const row = el('div', 'h3cl-cast-row');
+      row.setAttribute('role', 'listitem');
+      row.dataset.castAssetId = asset.id;
+
+      const top = el('div', 'h3cl-cast-row-top');
+      const firstPic = Array.isArray(asset.pictures) ? asset.pictures[0] : null;
+      const thumbUrl = firstPic?.media_url || (firstPic?.filename ? castAssetMediaUrl(asset.id, firstPic.filename) : '');
+      let thumb;
+      if (thumbUrl) {
+        thumb = el('img', 'h3cl-cast-thumb');
+        thumb.src = thumbUrl;
+        thumb.alt = '';
+        thumb.loading = 'lazy';
+      } else {
+        thumb = el('span', 'h3cl-cast-mark', '◇');
+      }
+
+      const main = el('div', 'h3cl-cast-main');
+      const titleLine = el('div', 'h3cl-cast-title-line');
+      titleLine.append(
+        el('span', 'h3cl-cast-name', asset.name),
+        el('span', 'h3cl-cast-kind', asset.kind || 'character'),
+        el('span', 'h3cl-cast-meta', formatCastAssetMediaSummary(asset)),
+      );
+      main.append(titleLine);
+      if (asset.description) {
+        main.append(el('div', 'h3cl-cast-desc', asset.description));
+      }
+      if (asset.voice) {
+        main.append(el('div', 'h3cl-cast-meta', `Voice: ${asset.voice}`));
+      }
+      if (Array.isArray(asset.tags) && asset.tags.length) {
+        const tagsWrap = el('div', 'h3cl-cast-tags');
+        for (const tag of asset.tags) tagsWrap.append(el('span', 'h3cl-cast-tag', tag));
+        main.append(tagsWrap);
+      }
+
+      const actions = el('div', 'h3cl-cast-actions');
+      if (typeof this.adapter.importCastAsset === 'function') {
+        const importBtn = makeButton('Import', 'h3cl-btn h3cl-btn-primary', async () => {
+          const sessionSeq = this._sessionSeq;
+          await runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: this.mutationLock}, async () => {
+            this._clearMutationErrorStatus();
+            try {
+              await this.adapter.importCastAsset(asset);
+              if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+              this.showStatus(`Imported “${asset.name}” into the active project.`, false);
+            } catch (error) {
+              if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+              this.showStatus(error, true);
+            }
+          });
+        }, {title: `Import ${asset.name} into the active project`});
+        importBtn.dataset.action = 'import-cast-asset';
+        actions.append(importBtn);
+      }
+
+      const isEditing = this.editingCastAssetId === asset.id;
+      const editBtn = makeButton(isEditing ? 'Close' : 'Edit', 'h3cl-btn', () => {
+        if (this.mutationLock.busy) return;
+        const closing = isEditing;
+        this.editingCastAssetId = closing ? null : asset.id;
+        this.renderList();
+        if (closing) this._findCastEditButton(asset.id)?.focus?.();
+      }, {title: `Edit ${asset.name} metadata`});
+      editBtn.dataset.action = 'edit-cast-asset';
+      editBtn.setAttribute('aria-expanded', String(isEditing));
+
+      const deleteBtn = makeButton('Delete', 'h3cl-btn h3cl-btn-danger-quiet', () => {
+        this.openConfirm({kind: 'delete-cast-asset', asset});
+      }, {title: `Delete ${asset.name} from workspace library`});
+      deleteBtn.dataset.action = 'delete-cast-asset';
+
+      actions.append(editBtn, deleteBtn);
+      top.append(thumb, main, actions);
+      row.append(top);
+
+      if (isEditing) {
+        row.append(this._renderCastAssetEditor(asset));
+      }
+      this.listEl.append(row);
+    }
+    this._syncMutationControls();
+  }
+
+  _renderCastAssetEditor(asset) {
+    const form = el('div', 'h3cl-cast-editor');
+    const closeEditor = ({restoreFocus = true} = {}) => {
+      if (this.mutationLock.busy) return;
+      this.editingCastAssetId = null;
+      this.renderList();
+      if (restoreFocus) this._findCastEditButton(asset.id)?.focus?.();
+    };
+    form.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditor({restoreFocus: true});
+      }
+    });
+    const grid = el('div', 'h3cl-cast-editor-grid');
+
+    const nameField = el('div', 'h3cl-cast-field');
+    const nameInput = el('input', 'h3cl-cast-input');
+    nameInput.type = 'text';
+    nameInput.value = asset.name || '';
+    nameInput.setAttribute('aria-label', 'Cast asset name');
+    nameField.append(el('label', null, 'Name'), nameInput);
+
+    const kindField = el('div', 'h3cl-cast-field');
+    const kindSelect = el('select', 'h3cl-select');
+    kindSelect.setAttribute('aria-label', 'Cast asset kind');
+    for (const k of CAST_ASSET_KINDS) {
+      const opt = el('option', null, k);
+      opt.value = k;
+      kindSelect.append(opt);
+    }
+    kindSelect.value = asset.kind || 'character';
+    kindField.append(el('label', null, 'Kind'), kindSelect);
+    grid.append(nameField, kindField);
+
+    const descField = el('div', 'h3cl-cast-field');
+    const descInput = el('textarea', 'h3cl-cast-textarea');
+    descInput.rows = 2;
+    descInput.value = asset.description || '';
+    descInput.setAttribute('aria-label', 'Cast asset description');
+    descField.append(el('label', null, 'Description'), descInput);
+
+    const voiceField = el('div', 'h3cl-cast-field');
+    const voiceInput = el('input', 'h3cl-cast-input');
+    voiceInput.type = 'text';
+    voiceInput.value = asset.voice || '';
+    voiceInput.setAttribute('aria-label', 'Cast asset voice notes');
+    voiceField.append(el('label', null, 'Voice notes'), voiceInput);
+
+    const tagsField = el('div', 'h3cl-cast-field');
+    const tagsInput = el('input', 'h3cl-cast-input');
+    tagsInput.type = 'text';
+    tagsInput.value = formatTagsInput(asset.tags);
+    tagsInput.placeholder = 'hero, detective, season1';
+    tagsInput.setAttribute('aria-label', 'Cast asset tags');
+    tagsField.append(el('label', null, 'Tags (comma-separated)'), tagsInput);
+
+    const footer = el('div', 'h3cl-banner-actions');
+    const saveBtn = makeButton('Save changes', 'h3cl-btn h3cl-btn-primary', async () => {
+      const cleanName = nameInput.value.trim();
+      if (!cleanName) {
+        this.showStatus('Cast asset name is required.', true);
+        return;
+      }
+      const sessionSeq = this._sessionSeq;
+      await runAsyncAction({button: saveBtn, busyLabel: 'Saving…', lock: this.mutationLock}, async () => {
+        this._clearMutationErrorStatus();
+        try {
+          await updateCastAsset(this._castFetch(), asset.id, {
+            name: cleanName,
+            kind: kindSelect.value,
+            description: descInput.value.trim(),
+            voice: voiceInput.value.trim(),
+            tags: parseTagsInput(tagsInput.value),
+          });
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+          this.editingCastAssetId = null;
+          this.showStatus(`Updated “${cleanName}” in Workspace Cast Library.`, false);
+          await this.refresh();
+        } catch (error) {
+          if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+          this.showStatus(error, true);
+        }
+      });
+    });
+    saveBtn.dataset.action = 'save-cast-asset';
+    const cancelBtn = makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+      closeEditor({restoreFocus: true});
+    });
+    footer.append(saveBtn, cancelBtn);
+    form.append(grid, descField, voiceField, tagsField, footer);
+    queueMicrotask(() => {
+      if (!this._destroyed && this.editingCastAssetId === asset.id) {
+        nameInput.focus?.();
+      }
+    });
+    return form;
+  }
+
   async refresh() {
     if (this._destroyed) return null;
+    if (this.mode === 'cast') {
+      return this.refreshCastAssets();
+    }
     const seq = ++this.requestSeq;
     const sessionSeq = this._sessionSeq;
     this.loading = true;
@@ -1666,6 +2152,10 @@ export class LibraryManager {
   renderList() {
     this._destroyActiveMenu({restoreFocus: false});
     this._renderedRows = [];
+    if (this.mode === 'cast') {
+      this.renderCastAssetsList();
+      return;
+    }
     if (this.isFolderFirstMode()) {
       this.renderFolderGroups();
       return;
@@ -2046,11 +2536,13 @@ export class LibraryManager {
         const menu = el('div', 'h3cl-menu');
         const dupBtn = makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () =>
           this.duplicateProject(project.id));
+        const exportArchiveBtn = makeButton('Export archive', 'h3cl-btn h3cl-btn-quiet', () =>
+          this.exportProjectArchive(project));
         const archiveBtn = makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
           this.setArchived(project.id, !project.archived));
         const trashBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () =>
           this.trashProject(project.id));
-        const items = [dupBtn, archiveBtn, trashBtn];
+        const items = [dupBtn, exportArchiveBtn, archiveBtn, trashBtn];
         menu.append(...items);
         actions.append(menu);
         this._activeMenuContext = {menu, row, trigger: moreBtn, projectId: project.id};
@@ -2317,6 +2809,51 @@ export class LibraryManager {
     return result;
   }
 
+  async exportProjectArchive(project, {includeArchivedTakes = false, button = null} = {}) {
+    if (!project?.id || this.mutationLock.busy) return;
+    const restoreFocus = this._isFocusInActiveMenu();
+    const trigger = this._activeMenuContext?.trigger ?? null;
+    const sessionSeq = this._sessionSeq;
+    if (this.menuOpenId || this._activeMenuContext) {
+      this._closeMenu({restoreFocus});
+    }
+    const result = await runAsyncAction({
+      button: trigger ?? button,
+      lock: this.mutationLock,
+    }, async () => {
+      this._clearMutationErrorStatus();
+      try {
+        if (typeof this.adapter.exportArchive === 'function') {
+          await this.adapter.exportArchive(project, {includeArchivedTakes});
+        } else {
+          const qs = `include_archived_takes=${includeArchivedTakes ? '1' : '0'}`;
+          const url = `/h3c/projects/${encodeURIComponent(project.id)}/export-archive?${qs}`;
+          const link = Object.assign(document.createElement('a'), {
+            href: url,
+            download: `${project.sequence || project.id}.h3c-archive.zip`,
+          });
+          document.body.append(link);
+          link.click();
+          link.remove();
+        }
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(`Exported archive for “${displayTitleOf(project)}”.`, false);
+      } catch (error) {
+        if (this._destroyed || sessionSeq !== this._sessionSeq) return;
+        this.showStatus(error, true);
+      }
+    });
+    if (
+      restoreFocus
+      && this._isActiveSession(sessionSeq)
+      && typeof document !== 'undefined'
+      && (document.activeElement == null || document.activeElement === document.body)
+    ) {
+      (this._findMoreButton(project.id) ?? this.searchInput)?.focus?.();
+    }
+    return result;
+  }
+
   async duplicateProject(id, {button = null} = {}) {
     if (this.mutationLock.busy) return;
     const restoreFocus = this._isFocusInActiveMenu();
@@ -2507,7 +3044,12 @@ export class LibraryManager {
     if (event.key === 'Escape') return;
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
-    if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {
+    if (
+      target?.classList?.contains('h3cl-rename-input')
+      || target?.classList?.contains('h3cl-folder-input')
+      || target?.classList?.contains('h3cl-cast-input')
+      || target?.classList?.contains('h3cl-cast-textarea')
+    ) {
       return;
     }
     const targetTag = String(target?.tagName ?? '').toUpperCase();
@@ -2516,6 +3058,16 @@ export class LibraryManager {
       || targetTag === 'TEXTAREA'
       || (targetTag === 'INPUT' && target.type !== 'search' && target.type !== 'checkbox')
     ) {
+      return;
+    }
+
+    if (this.mode === 'cast') {
+      if (event.key === 'Enter' && target === this.searchInput && this.searchTimer) {
+        event.preventDefault();
+        clearTimeout(this.searchTimer);
+        this.searchTimer = null;
+        this.refresh();
+      }
       return;
     }
 

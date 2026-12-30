@@ -1,17 +1,17 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=c13e9b1f9434';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=b1a5ed44c33b';
+import { freshProject } from './h3c_new_project.mjs?v=351fc75d60c1';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=ef61d0529262';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=c95fe338ea26';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=d77e80fe06fd';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+} from './h3c_project_store.mjs?v=6258fed918fa';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
@@ -35,22 +35,22 @@ import {
 } from './h3c_batch_client.mjs?v=6f3a2a304096';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=d38d6e176390';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=bd4bb2631b4e';
+import { studio } from './h3c_studio.mjs?v=bc2324df7f7c';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=08fd49db0e90';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1b4ccc7536b2';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=909914feb723';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=5cbbad5fd489';
-import { pictureRefs } from './h3c_pictures.mjs?v=13a5bbd0f6ec';
-import { voiceRefs } from './h3c_voices.mjs?v=1d768302fd27';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=010e6df0b635';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6bd198303556';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=11452527d0e9';
+import { pictureRefs } from './h3c_pictures.mjs?v=5e47a9933b68';
+import { voiceRefs } from './h3c_voices.mjs?v=8e15a698f4d4';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=820087d74ede';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=dca89a0fb4a2';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=994b4a0bde19';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=d9454e13ca9e';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=292bfd03e4a1';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9a7cda9a4622';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=8d5b09deb17f';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=828f715e7bdd';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=aa7898c3ffb8';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=947754f746b9';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
@@ -1915,6 +1915,12 @@ export class TimelineHost {
     if (!project || typeof project !== 'object') return;
     const prevSelectedId = preserveSelection ? (this.editor?.box?.()?.id ?? null) : null;
     const prevProjectId = this.projectStore?.projectId ?? null;
+    const switchedProject = Boolean(project.id && project.id !== prevProjectId);
+    if (switchedProject) {
+      resetHostProjectClients(this);
+      abortHostStoryJobs(this);
+      this._resetBatchState?.();
+    }
     if (project.id) {
       if (project.id !== prevProjectId && !(typeof project.folder === 'string' && project.folder.trim())) {
         this._currentFolder = null;
@@ -1962,6 +1968,9 @@ export class TimelineHost {
       this.history.notify();
     }
     this.schedule(0);
+    if (switchedProject) {
+      this.syncServerBatch?.().catch?.(() => {});
+    }
     this.node.setDirtyCanvas?.(true, true);
     const shown = studio();
     if (shown.host === this) {
@@ -2136,6 +2145,7 @@ export class TimelineHost {
       this.editor.load();
       this.history.reset(this.historyState());
       this.editor.markStale();
+      resetHostProjectClients(this);
       this._resetBatchState();
       this.syncServerBatch().catch(() => {});
       this.schedule(0);
@@ -2170,18 +2180,27 @@ export class TimelineHost {
 
   async _runStoryJob(startPromise, onProgress) {
     if (this.storyJob) throw new Error('A story job is already running.');
-    this.storyAbort = new AbortController();
+    const abort = new AbortController();
+    this.storyAbort = abort;
     this.storyJob = { id: null, starting: true };
     this.editor?.renderHead?.();
     try {
       const started = await startPromise;
       const jobId = started?.job ?? started?.job_id ?? null;
+      if (abort.signal.aborted || this.storyAbort !== abort) {
+        if (jobId) this.storyClient?.cancel?.(jobId).catch?.(() => {});
+        throw new Error('Story job cancelled.');
+      }
       if (!jobId) throw new Error(started?.error ?? 'Story request failed to start.');
       this.storyJob = { id: jobId };
       const view = await this.storyClient.pollJob(jobId, (progressView) => {
+        if (this.storyAbort !== abort) return;
         this.storyProgress = progressView?.progress ?? progressView?.message ?? '';
         onProgress?.(progressView);
-      }, { signal: this.storyAbort.signal });
+      }, { signal: abort.signal });
+      if (abort.signal.aborted || this.storyAbort !== abort) {
+        throw new Error('Story job cancelled.');
+      }
       if ((view?.state !== 'done' && view?.state !== 'partial') || !view.result) {
         throw new Error(view?.error || view?.progress || view?.message || 'Story job did not complete.');
       }
@@ -2190,10 +2209,12 @@ export class TimelineHost {
       }
       return view.result;
     } finally {
-      this.storyJob = null;
-      this.storyAbort = null;
-      this.storyProgress = '';
-      this.editor?.renderHead?.();
+      if (this.storyAbort === abort) {
+        this.storyJob = null;
+        this.storyAbort = null;
+        this.storyProgress = '';
+        this.editor?.renderHead?.();
+      }
     }
   }
 
@@ -2558,30 +2579,40 @@ export class TimelineHost {
           client: api.clientId,
           ...(this.projectId ? { project_id: this.projectId } : {}),
         }, { signal: abort.signal });
+        const jobId = started?.ok ? started.job : null;
+        if (abort.signal.aborted || this.checkAbort !== abort) {
+          if (jobId) this.storyClient?.cancel?.(jobId).catch?.(() => {});
+          throw new Error('Continuity check cancelled.');
+        }
         if (!started?.ok || !started.job) throw new Error(started?.error ?? 'Could not start continuity check.');
         this.checkJob = { id: started.job };
         report({ state: 'running', progress: 'Checking clip continuity…' });
         view = await this.storyClient.pollJob(started.job, report, { signal: abort.signal });
       } catch (err) {
         if (abort.signal.aborted) {
-          await this.refresh().catch(() => {});
+          if (this.checkAbort === abort) await this.refresh().catch(() => {});
           throw new Error('Continuity check cancelled.');
         }
         throw err;
+      }
+      if (abort.signal.aborted || this.checkAbort !== abort) {
+        throw new Error('Continuity check cancelled.');
       }
       await this.refresh();
       if (view?.state !== 'done') throw new Error(view?.error || view?.progress || 'Continuity check failed.');
       return view.result;
     } finally {
-      if (typeof onProgress !== 'function') {
-        const shown = studio();
-        if (shown.host === this && !shown.root.hidden) shown.hideActivity();
+      if (this.checkAbort === abort) {
+        if (typeof onProgress !== 'function') {
+          const shown = studio();
+          if (shown.host === this && !shown.root.hidden) shown.hideActivity();
+        }
+        this.checkJob = null;
+        this.checkAbort = null;
+        this._checkReport = null;
+        this.editor?.checks?.render();
+        this.showProgress();
       }
-      this.checkJob = null;
-      this.checkAbort = null;
-      this._checkReport = null;
-      this.editor?.checks?.render();
-      this.showProgress();
     }
   }
 

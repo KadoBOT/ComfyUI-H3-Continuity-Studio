@@ -220,6 +220,67 @@ class TimelineEditTest(unittest.TestCase):
             )
         self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
 
+        # Volume keyframes: sort, normalize, manage audio-mix-1, and reject invalid entries
+        kf_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={
+                'volume_keyframes': [
+                    {'t_sec': 5.0, 'gain_db': -12.0},
+                    {'t_sec': 1.0, 'gain_db': 0.0},
+                    {'t_sec': 6.5, 'gain_db': -12.0},
+                ],
+            })],
+        )
+        saved_kf = json.loads(kf_res['document_json'])['timeline']
+        self.assertIn('audio-mix-1', saved_kf['requires'])
+        kf_clip = next(c for c in saved_kf['audio_clips'] if c['slot'] == clip['slot'])
+        self.assertEqual(kf_clip['volume_keyframes'], [
+            {'t_sec': 1.0, 'gain_db': 0.0},
+            {'t_sec': 5.0, 'gain_db': -12.0},
+            {'t_sec': 6.5, 'gain_db': -12.0},
+        ])
+
+        self.doc['timeline'] = saved_kf
+        for bad_kfs in (
+            [{'t_sec': -0.5, 'gain_db': 0.0}],
+            [{'t_sec': 9.0, 'gain_db': 0.0}],
+            [{'t_sec': 2.0, 'gain_db': -65.0}],
+            [{'t_sec': 2.0, 'gain_db': 25.0}],
+            [{'t_sec': float('nan'), 'gain_db': 0.0}],
+            [{'t_sec': 0.0, 'gain_db': 0.0}] * 257,
+            'not-a-list',
+        ):
+            with self.assertRaises(StudioError) as ctx_kf:
+                self.tools.h3_timeline_edit(
+                    self.target, {'project': 4, 'snapshot': 1},
+                    [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'volume_keyframes': bad_kfs})],
+                )
+            self.assertEqual(ctx_kf.exception.code, 'invalid_arguments')
+
+        # 24fps fractional duration (16/24 = 0.666666...) must not round t_sec above duration
+        dur_16f = 16 / 24.0
+        frac_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={
+                'duration': dur_16f,
+                'volume_keyframes': [{'t_sec': dur_16f, 'gain_db': -6.0}],
+            })],
+        )
+        saved_frac = json.loads(frac_res['document_json'])['timeline']
+        frac_clip = next(c for c in saved_frac['audio_clips'] if c['slot'] == clip['slot'])
+        self.assertLessEqual(frac_clip['volume_keyframes'][0]['t_sec'], dur_16f)
+
+        # Clearing volume_keyframes omits the key and removes audio-mix-1
+        self.doc['timeline'] = saved_frac
+        clear_kf = self.tools.h3_timeline_edit(
+            self.target, {'project': 5, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'volume_keyframes': []})],
+        )
+        saved_clear = json.loads(clear_kf['document_json'])['timeline']
+        self.assertNotIn('audio-mix-1', saved_clear.get('requires', []))
+        cleared_clip = next(c for c in saved_clear['audio_clips'] if c['slot'] == clip['slot'])
+        self.assertNotIn('volume_keyframes', cleared_clip)
+
     def test_upsert_box_disabled_manages_clip_edits_and_validates(self):
         dis_res = self.tools.h3_timeline_edit(
             self.target, {'project': 1, 'snapshot': 1},

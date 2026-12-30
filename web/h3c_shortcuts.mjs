@@ -33,7 +33,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
   toggleDisable: Object.freeze({ key: 'd', code: 'KeyD', allowShiftInSingle: false }),
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
-  prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, singleOnly: true }),
+  prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, modifierKey: 'p', modifierCode: 'KeyP' }),
   grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
   jumpTimecode: Object.freeze({ key: 't', code: 'KeyT', requireShiftInSingle: true }),
 });
@@ -78,7 +78,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['D']), characterKey: true, action: 'toggleDisable', description: 'Enable or disable selected clip, audio clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'M']), characterKey: true, singleOnly: true, action: 'prevMarker', description: 'Jump to previous marker' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'M']), modifierKeys: Object.freeze(['Alt', 'Shift', 'P']), characterKey: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'G']), characterKey: true, action: 'grabFrame', description: 'Grab current frame as PNG' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'C']), description: 'Copy attributes from selected clip' }),
@@ -104,6 +104,14 @@ export const STUDIO_SHORTCUTS = Object.freeze([
     ]),
   }),
 ]);
+
+const STUDIO_SHORTCUT_BY_ACTION = Object.freeze(
+  Object.fromEntries(
+    STUDIO_SHORTCUTS.flatMap((group) => group.items)
+      .filter((item) => item.action)
+      .map((item) => [item.action, item]),
+  ),
+);
 
 const NATIVE_SPACE_ROLES = new Set([
   'button',
@@ -236,11 +244,13 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   if (normalizedMode === 'modifier') {
     if (spec.singleOnly) return false;
     if (!event.altKey || !event.shiftKey) return false;
-    if (lower === spec.key) return true;
-    if (spec.altKeyChar && lower === spec.altKeyChar) return true;
+    const modKey = spec.modifierKey ?? spec.key;
+    const modCode = spec.modifierCode ?? spec.code;
+    if (lower === modKey) return true;
+    if (!spec.modifierKey && spec.altKeyChar && lower === spec.altKeyChar) return true;
     // Restrict event.code fallback to non-ASCII / composed / dead event.key values
     // (e.g. macOS Option+Shift symbols) so non-QWERTY layouts (Dvorak/Colemak/AZERTY/QWERTZ) never misfire.
-    if (spec.code && event.code === spec.code && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
+    if (modCode && event.code === modCode && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
     return false;
   }
 
@@ -254,6 +264,17 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   }
   if (!spec.allowShiftInSingle && event.shiftKey) return false;
   return lower === spec.key;
+}
+
+export function matchesAltShortcut(event, key, code = '') {
+  if (!event || event.repeat) return false;
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  const targetKey = String(key ?? '').toLowerCase();
+  if (!targetKey) return false;
+  const lower = String(event.key ?? '').toLowerCase();
+  if (lower === targetKey) return true;
+  if (code && event.code === code && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
+  return false;
 }
 
 export function formatShortcutItemKeys(item, mode = 'single') {
@@ -273,6 +294,13 @@ export function formatShortcutItemKeys(item, mode = 'single') {
     };
   }
   if (normalizedMode === 'modifier') {
+    if (Array.isArray(item.modifierKeys) && item.modifierKeys.length) {
+      return {
+        keys: item.modifierKeys,
+        altKeys: null,
+        disabled: false,
+      };
+    }
     const baseKeys = item.keys.filter((k) => k !== 'Shift');
     return {
       keys: ['Alt', 'Shift', ...baseKeys],
@@ -285,6 +313,19 @@ export function formatShortcutItemKeys(item, mode = 'single') {
     altKeys: null,
     disabled: false,
   };
+}
+
+export function formatShortcutHint(action, mode = 'single') {
+  const item = typeof action === 'string' ? (STUDIO_SHORTCUT_BY_ACTION[action] ?? null) : action;
+  if (!item) return '';
+  const formatted = formatShortcutItemKeys(item, mode);
+  return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+}
+
+export function formatLabelWithShortcut(baseText, action, mode = 'single') {
+  const base = String(baseText ?? '');
+  const hint = formatShortcutHint(action, mode);
+  return hint ? `${base} (${hint})` : base;
 }
 
 export function shortcutsButtonLabel(mode = 'single') {
