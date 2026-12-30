@@ -27,7 +27,7 @@ import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
+import {StageTransport} from './h3c_transport.mjs?v=283e74b8fb3c';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0a760a53a170';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
@@ -38,10 +38,13 @@ import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
+  formatLabelWithShortcut,
+  formatShortcutHint,
   formatShortcutItemKeys,
   isEditableTarget,
   isPlaybackScrubber,
   loadShortcutPrefs,
+  matchesAltShortcut,
   matchesCharacterShortcut,
   normalizeShortcutMode,
   saveShortcutPrefs,
@@ -49,7 +52,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=7a1df042d699';
+} from './h3c_shortcuts.mjs?v=632a001a3585';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -1928,7 +1931,7 @@ export class Studio {
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
     stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
-    this.transport = new StageTransport({ fps: FPS });
+    this.transport = new StageTransport({ fps: FPS, shortcutMode: this.shortcutMode() });
     this.transport.registerAction({
       id: 'audio-patch',
       label: 'Audio',
@@ -2275,11 +2278,12 @@ export class Studio {
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
     this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
     this.markerButton.type = 'button';
-    this.markerButton.title = 'Add marker (M)';
+    const markerLabel = formatLabelWithShortcut('Add marker', 'marker', this.shortcutMode());
+    this.markerButton.title = markerLabel;
     bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
     });
-    decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
+    decorateIcon(this.markerButton, 'marker', markerLabel);
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
     this.sizeMatchBanner.setAttribute('role', 'status');
@@ -4240,6 +4244,10 @@ export class Studio {
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
+    if (this.markerButton) {
+      setIconLabel(this.markerButton, formatLabelWithShortcut('Add marker', 'marker', next));
+    }
+    this.transport?.setShortcutMode?.(next);
     this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
@@ -8840,7 +8848,7 @@ export class Studio {
       }
       if (!this.focusPage) {
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
-        if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
+        if (matchesAltShortcut(event, 'x', 'KeyX')) {
           event.preventDefault();
           event.stopPropagation();
           this.host?.editor?.clearRange?.();
@@ -8889,8 +8897,7 @@ export class Studio {
           return;
         }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
-        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
+        if (matchesAltShortcut(event, 'm', 'KeyM')) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
@@ -9540,11 +9547,7 @@ export class Studio {
   }
 
   _grabFrameShortcutLabel() {
-    const mode = this.shortcutMode?.() ?? 'single';
-    const item = STUDIO_SHORTCUTS.flatMap((group) => group.items).find((entry) => entry.action === 'grabFrame')
-      ?? { keys: ['Shift', 'G'], characterKey: true, action: 'grabFrame' };
-    const formatted = formatShortcutItemKeys(item, mode);
-    return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+    return formatShortcutHint('grabFrame', this.shortcutMode?.() ?? 'single');
   }
 
   _syncGrabFrameMenuItems() {
@@ -10071,6 +10074,7 @@ export class Studio {
       hasVideo,
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
+      shortcutMode: this.shortcutMode(),
     });
     this._syncGrabFrameMenuItems();
     if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
