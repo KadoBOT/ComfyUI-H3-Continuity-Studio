@@ -32,24 +32,49 @@ def _deps_available() -> bool:
     return True
 
 
-def _install_comfy_stubs() -> list[str]:
+_SAVED_MODULES: dict[str, types.ModuleType | None] = {}
+_SAVED_H3C: dict[str, types.ModuleType] = {}
+_INSTALLED_STUBS: list[str] = []
+_STUB_TMPDIR: tempfile.TemporaryDirectory | None = None
+
+
+def _is_real_module(name: str) -> bool:
+    mod = sys.modules.get(name)
+    return mod is not None and getattr(mod, "__file__", None) is not None
+
+
+def _install_comfy_stubs_if_needed() -> None:
     """Install minimal ComfyUI module stubs if running outside a full ComfyUI checkout."""
-    installed: list[str] = []
+    global _STUB_TMPDIR
+    try:
+        import comfy_api.latest as _cal
+
+        if getattr(_cal, "__file__", None) is not None:
+            return
+    except ImportError:
+        pass
+
+    for name in list(sys.modules):
+        if name == "h3_continuity" or name.startswith("h3_continuity."):
+            _SAVED_H3C[name] = sys.modules.pop(name)
 
     def _register(mod_name: str, mod: types.ModuleType) -> None:
-        sys.modules[mod_name] = mod
-        installed.append(mod_name)
+        if not _is_real_module(mod_name):
+            _SAVED_MODULES[mod_name] = sys.modules.get(mod_name)
+            sys.modules[mod_name] = mod
+            _INSTALLED_STUBS.append(mod_name)
 
-    if "folder_paths" not in sys.modules:
+    if not _is_real_module("folder_paths"):
         fp = types.ModuleType("folder_paths")
-        _out = tempfile.mkdtemp(prefix="h3c_test_out_")
+        _STUB_TMPDIR = tempfile.TemporaryDirectory(prefix="h3c_test_out_")
+        _out = _STUB_TMPDIR.name
         fp.get_output_directory = lambda: _out
         fp.get_input_directory = lambda: _out
         fp.get_temp_directory = lambda: _out
         fp.get_folder_paths = lambda name: [_out]
         _register("folder_paths", fp)
 
-    if "comfy" not in sys.modules:
+    if not _is_real_module("comfy"):
         comfy = types.ModuleType("comfy")
         comfy.__path__ = []
         mm = types.ModuleType("comfy.model_management")
@@ -77,12 +102,12 @@ def _install_comfy_stubs() -> list[str]:
         _register("comfy.utils", utils)
         _register("comfy.nested_tensor", nt)
 
-    if "server" not in sys.modules:
+    if not _is_real_module("server"):
         srv = types.ModuleType("server")
         srv.PromptServer = types.SimpleNamespace(instance=None)
         _register("server", srv)
 
-    if "comfy_extras" not in sys.modules:
+    if not _is_real_module("comfy_extras"):
         ce_ext = types.ModuleType("comfy_extras")
         ce_ext.__path__ = []
         na = types.ModuleType("comfy_extras.nodes_audio")
@@ -91,7 +116,7 @@ def _install_comfy_stubs() -> list[str]:
         _register("comfy_extras", ce_ext)
         _register("comfy_extras.nodes_audio", na)
 
-    if "comfy_api" not in sys.modules:
+    if not _is_real_module("comfy_api"):
         comfy_api = types.ModuleType("comfy_api")
         latest = types.ModuleType("comfy_api.latest")
         io_mod = types.ModuleType("comfy_api.latest.io")
@@ -151,7 +176,7 @@ def _install_comfy_stubs() -> list[str]:
         _register("comfy_api.latest._input_impl", input_impl)
         _register("comfy_api.latest._input_impl.video_types", vtypes)
 
-    if "comfy_execution" not in sys.modules:
+    if not _is_real_module("comfy_execution"):
         ce = types.ModuleType("comfy_execution")
         gu = types.ModuleType("comfy_execution.graph_utils")
 
@@ -165,7 +190,30 @@ def _install_comfy_stubs() -> list[str]:
         _register("comfy_execution", ce)
         _register("comfy_execution.graph_utils", gu)
 
-    return installed
+
+def _restore_comfy_stubs() -> None:
+    global _STUB_TMPDIR
+    if _INSTALLED_STUBS or _SAVED_H3C:
+        for name in list(sys.modules):
+            if name == "h3_continuity" or name.startswith("h3_continuity."):
+                sys.modules.pop(name, None)
+        for name in reversed(_INSTALLED_STUBS):
+            prev = _SAVED_MODULES.pop(name, None)
+            if prev is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = prev
+        _INSTALLED_STUBS.clear()
+        _SAVED_MODULES.clear()
+        sys.modules.update(_SAVED_H3C)
+        _SAVED_H3C.clear()
+    if _STUB_TMPDIR is not None:
+        _STUB_TMPDIR.cleanup()
+        _STUB_TMPDIR = None
+
+
+def tearDownModule() -> None:
+    _restore_comfy_stubs()
 
 
 def _file_sha256(path: str) -> str:
@@ -180,22 +228,25 @@ def _file_sha256(path: str) -> str:
 class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._installed_stubs = _install_comfy_stubs()
-        cls.av = importlib.import_module("av")
-        cls.np = importlib.import_module("numpy")
-        cls.torch = importlib.import_module("torch")
-        cls.continuous_decode = importlib.import_module("h3_continuity.continuous_decode")
-        cls.delivery = importlib.import_module("h3_continuity.delivery")
-        cls.nodes = importlib.import_module("h3_continuity.nodes")
-        cls.routes = importlib.import_module("h3_continuity.routes")
-        cls.store = importlib.import_module("h3_continuity.store")
-        cls.subtitles = importlib.import_module("h3_continuity.subtitles")
-        cls.timing = importlib.import_module("h3_continuity.timing")
+        _install_comfy_stubs_if_needed()
+        try:
+            cls.av = importlib.import_module("av")
+            cls.np = importlib.import_module("numpy")
+            cls.torch = importlib.import_module("torch")
+            cls.continuous_decode = importlib.import_module("h3_continuity.continuous_decode")
+            cls.delivery = importlib.import_module("h3_continuity.delivery")
+            cls.nodes = importlib.import_module("h3_continuity.nodes")
+            cls.routes = importlib.import_module("h3_continuity.routes")
+            cls.store = importlib.import_module("h3_continuity.store")
+            cls.subtitles = importlib.import_module("h3_continuity.subtitles")
+            cls.timing = importlib.import_module("h3_continuity.timing")
+        except Exception:
+            _restore_comfy_stubs()
+            raise
 
     @classmethod
     def tearDownClass(cls):
-        for mod_name in reversed(getattr(cls, "_installed_stubs", ())):
-            sys.modules.pop(mod_name, None)
+        _restore_comfy_stubs()
 
     def _make_mock_video_vae(self, width: int = 128, height: int = 64):
         torch = self.torch
@@ -421,7 +472,16 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
         self.assertIsInstance(err_single_bound, str)
         self.assertIn("together", err_single_bound)
 
-        # fingerprint_inputs includes resolved delivery key
+        # Linked (None) inputs must not trigger false cross-field rejections, while explicit "auto" still validates
+        self.assertIs(H3C_ExportContinuousLatent.validate_inputs(codec="H.264", audio_format="flac"), True)
+        self.assertIs(H3C_ExportContinuousLatent.validate_inputs(loudness_preset="custom"), True)
+        self.assertIs(H3C_ExportContinuousLatent.validate_inputs(in_frame=10), True)
+        err_auto_flac = H3C_ExportContinuousLatent.validate_inputs(
+            codec="H.264", container="auto", audio_format="flac"
+        )
+        self.assertIsInstance(err_auto_flac, str)
+
+        # fingerprint_inputs includes resolved delivery key (including non-default CRF)
         with tempfile.TemporaryDirectory() as tmp:
             seq_root = os.path.join(tmp, "h3_sequences")
             folder = os.path.join(seq_root, "fp_seq")
@@ -430,6 +490,9 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
                 fp_default_1 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq")
                 fp_default_2 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq")
                 self.assertEqual(fp_default_1, fp_default_2)
+
+                fp_crf24 = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", crf=24)
+                self.assertNotEqual(fp_default_1, fp_crf24)
 
                 fp_loud = H3C_ExportContinuousLatent.fingerprint_inputs("fp_seq", loudness_preset="streaming_14")
                 self.assertNotEqual(fp_default_1, fp_loud)
@@ -604,6 +667,24 @@ class ContinuousExportDeliveryAndRetimingTest(unittest.TestCase):
                 abs(audio_dur - video_dur),
                 1.0 / float(timing.FPS) + 0.02,
                 f"A/V drift too large: video={video_dur:.4f}s, audio={audio_dur:.4f}s",
+            )
+
+            # 2b. Tail-sliced Scene 2 audio must be truncated, NOT time-compressed / pitch-shifted.
+            # Scene 1 occupies output [0, 1.125s) (27 frames); Scene 2 occupies [1.125s, 2.0s) (21 of 39 frames).
+            # Left channel is a pure 440 Hz sine wave; time-compressing 39->21 frames would shift it to ~817 Hz.
+            sc2_start = int(1.25 * audio_sr)
+            sc2_end = min(full_audio.shape[1], int(1.90 * audio_sr))
+            sc2_left = full_audio[0, sc2_start:sc2_end]
+            self.assertGreater(sc2_left.size, 4096)
+            window = np.hanning(sc2_left.size)
+            spectrum = np.abs(np.fft.rfft(sc2_left * window))
+            freqs = np.fft.rfftfreq(sc2_left.size, d=1.0 / float(audio_sr))
+            peak_hz = float(freqs[int(np.argmax(spectrum))])
+            self.assertAlmostEqual(
+                peak_hz,
+                440.0,
+                delta=15.0,
+                msg=f"Tail-sliced Scene 2 audio pitch-shifted: peak={peak_hz:.1f} Hz (expected ~440 Hz)",
             )
 
             # 3. Loudness compliance: streaming_14 target is -14.0 LUFS

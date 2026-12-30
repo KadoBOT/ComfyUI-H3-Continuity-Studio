@@ -227,14 +227,14 @@ Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
 
 ## H3 Export Continuous Latent
 
-Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.mp4` without modifying `manifest.json` or saved takes.
+Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLatent`, output node). Partitions saved native segments into contiguous same-scene runs at `cut` / lineage / resolution boundaries, stitches latents per scene, streams Video VAE chunks directly into PyAV in O(1) RAM (standard `ViT3DDecoder`, `Sol-H3-VAE` `NonCausalViT3DDecoder` with automatic VRAM-bounded super-window fallback, or generic `VAE.decode`), decodes scene audio via chunked BigVGAN Halo with bandlimited sinc A/V clock rate-matching, and joins scene cuts with 0-frame video cuts and zero-latency audio de-click. Writes `<name><output_suffix>.<ext>` without modifying `manifest.json` or saved takes.
 
 | Input | Type | Notes |
 | --- | --- | --- |
 | `name` | string | Sequence folder under `output/h3_sequences` (default `"timeline"`). |
 | `vae` | VAE | MiniMax H3 Video VAE. |
 | `audio_vae` | VAE, optional | MiniMax H3 Audio VAE. Unconnected reuses saved segment waveforms (skipping `film_std5` to avoid double normalization). |
-| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`auto`, `H.264`, `HEVC`, `ProRes 422`, `ProRes 422 HQ`, `DNxHR`, or `FFV1`). |
+| `crf`, `codec` | int, combo | Quality (`0`–`51`, default `16`) and codec (`auto` default — follows `profile`, or `H.264` when `profile` is `auto`; or explicit `H.264`, `HEVC`, `ProRes 422`, `ProRes 422 HQ`, `DNxHR`, or `FFV1`). |
 | `audio_normalize` | combo | `raw` (default, matches `H3C_ContextAVDecode`) or `film_std5` (single film-wide `max(1, std * 5)`). |
 | `first_segment`, `last_segment` | int, optional | Inclusive segment range (`last_segment = 0` exports through the last saved segment). |
 | `output_suffix` | string, optional | Sanitized filename suffix inside the sequence folder (default `"_continuous"`). |

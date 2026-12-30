@@ -1016,7 +1016,7 @@ def _build_delivery_params(
 def _node_delivery_params(
     *,
     profile: Any = "auto",
-    codec: Any = "H.264",
+    codec: Any = "auto",
     container: Any = "auto",
     crf: Any = 16,
     video_bitrate: Any = 0,
@@ -1394,7 +1394,7 @@ def export_continuous_latent(
             in_frame=in_frame,
             out_frame=out_frame,
         ),
-        default_crf=int(crf),
+        default_crf=delivery.DEFAULT_CRF,
         check_available=True,
     )
     if audio_normalize not in EXPORT_AUDIO_NORMALIZE_MODES:
@@ -1488,12 +1488,18 @@ def export_continuous_latent(
                 (s_idx, scene, int(scene.leading_skip_frames), sc_end - sc_start, is_last_scene)
             )
 
+    sub_spec = {**spec, "out_frame": effective_out} if has_range else spec
+    if first > 1 and (spec.get("burn_in_captions") or spec.get("export_subtitles")) and parsed_timeline is not None:
+        notes.append(
+            "Note: subtitle/caption timestamps are aligned to the full timeline "
+            "(first_segment > 1 exported a segment subset)."
+        )
     caption_renderer = None
     if spec.get("burn_in_captions"):
         if parsed_timeline is not None:
             caption_renderer = subtitles.make_burn_in_renderer(
                 parsed_timeline,
-                spec,
+                sub_spec,
                 active_bridges=(),
             )
         else:
@@ -1644,25 +1650,29 @@ def export_continuous_latent(
                     assert stream_sr is not None
                     hop = audio_halo._resolve_hop(audio_vae, stream_sr)
                     tol = max(hop, 800)
-                    skip_s = timing.sample_at_frame(drop_head, stream_sr)
-                    if skip_s > 0:
-                        raw_wave = raw_wave[:, skip_s:]
+                    leading_skip_s = timing.sample_at_frame(int(scene.leading_skip_frames), stream_sr)
+                    if leading_skip_s > 0:
+                        raw_wave = raw_wave[:, leading_skip_s:]
+                    full_want_s = timing.sample_at_frame(int(scene.played_frames), stream_sr)
+                    fitted_full = audio_halo.fit_audio_samples(
+                        raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                    )
+                    rel_skip_frames = max(0, int(drop_head) - int(scene.leading_skip_frames))
+                    rel_skip_s = timing.sample_at_frame(rel_skip_frames, stream_sr)
                     want_s = timing.sample_at_frame(keep_frames, stream_sr)
+                    fitted = fitted_full[:, rel_skip_s : rel_skip_s + want_s]
+                    if fitted.shape[1] < want_s:
+                        pad = torch.zeros((fitted.shape[0], want_s - fitted.shape[1]), dtype=fitted.dtype)
+                        fitted = torch.cat([fitted, pad], dim=-1)
                     if effective_loop_trim and is_last_scene and scene.played_frames > keep_frames:
-                        full_want_s = timing.sample_at_frame(scene.played_frames, stream_sr)
-                        fitted_full = audio_halo.fit_audio_samples(
-                            raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                        extra_want = max(
+                            timing.sample_at_frame(1, stream_sr),
+                            round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr),
                         )
-                        fitted = fitted_full[:, :want_s]
-                        extra_want = max(timing.sample_at_frame(1, stream_sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr))
-                        tail_slice = fitted_full[:, want_s : want_s + extra_want]
+                        tail_slice = fitted_full[:, rel_skip_s + want_s : rel_skip_s + want_s + extra_want]
                         if tail_slice.shape[1] >= 2:
                             loop_extra_tail = tail_slice.clone()
-                        del fitted_full
-                    else:
-                        fitted = audio_halo.fit_audio_samples(
-                            raw_wave, want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
-                        )
+                    del fitted_full
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
@@ -1774,16 +1784,16 @@ def export_continuous_latent(
                 mixed_audio = delivery.mix_audio_buses(
                     gen_audio,
                     None,
-                    mode=spec["audio_routing"],
-                    generated_gain_db=spec["generated_gain_db"],
-                    soundtrack_gain_db=spec["soundtrack_gain_db"],
-                    clip_protect=spec["audio_clip_protection"],
-                    loudness_target_lufs=spec["loudness_target_lufs"],
-                    loudness_preset=spec["loudness_preset"],
+                    mode=spec.get("audio_routing", "replace"),
+                    generated_gain_db=spec.get("generated_gain_db", 0.0),
+                    soundtrack_gain_db=spec.get("soundtrack_gain_db", 0.0),
+                    clip_protect=spec.get("audio_clip_protection", True),
+                    loudness_target_lufs=spec.get("loudness_target_lufs"),
+                    loudness_preset=spec.get("loudness_preset", "off"),
                     loudness_report=loudness_report,
                 )
 
-            if spec["export_stems"] and (gen_audio is not None or mixed_audio is not None):
+            if spec.get("export_stems") and (gen_audio is not None or mixed_audio is not None):
                 if check_cancel is not None:
                     check_cancel()
                 stems_out = delivery.export_audio_stems(
@@ -1792,7 +1802,7 @@ def export_continuous_latent(
                     generated=gen_audio,
                     soundtrack_slots=None,
                     mixed=mixed_audio,
-                    stem_format=spec["stem_format"],
+                    stem_format=spec.get("stem_format", "wav"),
                 )
 
             if audio_stream is not None and mixed_audio is not None:
@@ -1817,14 +1827,14 @@ def export_continuous_latent(
             except OSError:
                 pass
 
-    if spec["export_subtitles"] and parsed_timeline is not None:
+    if spec.get("export_subtitles") and parsed_timeline is not None:
         if check_cancel is not None:
             check_cancel()
         subtitles_out = subtitles.export_delivery_subtitles(
             folder,
             f"{name}{safe_suffix}",
             parsed_timeline,
-            spec,
+            sub_spec,
             active_bridges=(),
         )
 
@@ -1919,7 +1929,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 io.Vae.Input("audio_vae", optional=True,
                              tooltip="MiniMax H3 Audio VAE (BigVGAN). Unconnected: reuses saved segment waveforms."),
                 io.Int.Input("crf", default=16, min=0, max=51, tooltip="H.264 / HEVC CRF quality (lower is higher quality)."),
-                io.Combo.Input("codec", options=["auto", *media.CODECS], default="H.264"),
+                io.Combo.Input("codec", options=["auto", *media.CODECS], default="auto",
+                               tooltip="Video codec (auto follows profile, or H.264 when profile is auto)."),
                 io.Combo.Input("audio_normalize", options=list(EXPORT_AUDIO_NORMALIZE_MODES), default="raw",
                                tooltip="raw: native BigVGAN [-1, 1] gain (matches H3 Context AV Decode). "
                                        "film_std5: ComfyUI VAEDecodeAudio max(1, std*5) computed once across the whole movie."),
@@ -1965,7 +1976,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                        "luma/chroma DC step equalizer across continuing clip boundaries."),
                 io.Combo.Input("profile", options=["auto", *delivery.DELIVERY_PROFILES.keys()], default="auto",
                                optional=True, advanced=True,
-                               tooltip="Delivery profile preset (auto uses codec/container/audio_format directly)."),
+                               tooltip="Delivery profile preset (auto uses codec/container/audio_format directly; leave codec on auto to use the profile's video codec)."),
                 io.Int.Input("video_bitrate", default=0, min=0, max=200000000, step=100000,
                              optional=True, advanced=True,
                              tooltip="Target video bitrate in bits/sec (0 = auto / CRF)."),
@@ -2026,7 +2037,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         output_suffix="_continuous",
         vae_calibrator_strength=0.0,
         crf=16,
-        codec="H.264",
+        codec="auto",
         container="auto",
         audio_format="auto",
         profile="auto",
@@ -2089,7 +2100,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                     in_frame=in_frame,
                     out_frame=out_frame,
                 ),
-                default_crf=int(crf) if crf is not None else 16,
+                default_crf=delivery.DEFAULT_CRF,
                 check_available=False,
             )
             dkey = delivery.delivery_fingerprint_key(spec)
@@ -2257,14 +2268,23 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 in_frame=in_frame,
                 out_frame=out_frame,
             )
+            # Preserve linked (None) inputs vs explicit "auto" so linked inputs do not
+            # trigger false cross-field rejections against unresolved peer values.
+            if container is None:
+                delivery_params["audio_format"] = None
             norm_container = delivery_params.get("container")
             if delivery_params.get("codec") is None and delivery_params.get("profile") is None and norm_container is not None:
                 delivery_params["codec"] = media.CONTAINERS[norm_container]["video_codecs"][0]
+            if loudness_target_lufs is None:
+                delivery_params.pop("loudness_preset", None)
+            if in_frame is None or out_frame is None:
+                delivery_params.pop("in_frame", None)
+                delivery_params.pop("out_frame", None)
             checks.append(
                 validation.validate_callable(
                     delivery.resolve_delivery_spec,
                     delivery_params,
-                    default_crf=int(crf) if crf is not None else 16,
+                    default_crf=delivery.DEFAULT_CRF,
                     check_available=False,
                 )
             )
