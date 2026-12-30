@@ -1716,6 +1716,153 @@ class HardeningTest(unittest.TestCase):
             self.assertFalse(os.path.exists(path))
             self.assertFalse(os.path.exists(sidecar))
 
+    def test_steady_state_under_cap_saves_skip_scandir_and_rmdir(self):
+        import hashlib
+
+        sample = latent_for(1)
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "500",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            # Warm the namespace tracker with a single initial save.
+            warm_key = hashlib.sha256(b"warm").hexdigest()
+            disk_cache.save("ns", warm_key, sample, self._record(warm_key, "warm"))
+
+            # Subsequent steady-state under-cap saves must not scan shards or call os.rmdir.
+            with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
+                    mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                for idx in range(210):
+                    key = hashlib.sha256(f"steady-{idx}".encode()).hexdigest()
+                    disk_cache.save("ns", key, sample, self._record(key, f"s{idx}"))
+
+            self.assertEqual(scandir_spy.call_count, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+            # Removing an entry updates in-memory accounting so a replacement save also stays under cap without scanning.
+            disk_cache.remove("ns", warm_key)
+            with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
+                    mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                extra_key = hashlib.sha256(b"steady-extra").hexdigest()
+                disk_cache.save("ns", extra_key, sample, self._record(extra_key, "extra"))
+            self.assertEqual(scandir_spy.call_count, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+    def test_evict_namespace_zero_evictions_skips_rmdir_and_cap_enforcement_evicts_exact_lru(self):
+        keys = [f"{i:02x}" + f"{i:062x}" for i in range(5)]
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            for idx, key in enumerate(keys):
+                disk_cache.save("ns", key, latent_for(idx + 1), self._record(key, f"v{idx}"))
+
+            # Refresh recency of keys[0] so exact LRU order (oldest -> newest) is keys[1], keys[2], keys[3], keys[4], keys[0].
+            disk_cache.load("ns", keys[0])
+
+            # Zero evictions must execute zero os.rmdir calls.
+            with mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
+                evicted = disk_cache.evict_namespace("ns")
+            self.assertEqual(evicted, 0)
+            self.assertEqual(rmdir_spy.call_count, 0)
+
+        # Lowering ENV_MAX_ENTRIES evicts the exact 2 oldest entries and runs os.rmdir only on their dirty shards.
+        rmdir_targets = []
+        real_rmdir = os.rmdir
+
+        def spy_rmdir(path):
+            rmdir_targets.append(os.path.normcase(os.path.abspath(path)))
+            return real_rmdir(path)
+
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "3",
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }), mock.patch.object(disk_cache.os, "rmdir", side_effect=spy_rmdir):
+            evicted = disk_cache.evict_namespace("ns")
+
+        self.assertEqual(evicted, 2)
+        self.assertFalse(disk_cache.has("ns", keys[1]))
+        self.assertFalse(disk_cache.has("ns", keys[2]))
+        self.assertTrue(disk_cache.has("ns", keys[0]))
+        self.assertTrue(disk_cache.has("ns", keys[3]))
+        self.assertTrue(disk_cache.has("ns", keys[4]))
+        expected_dirty = {
+            os.path.normcase(os.path.abspath(os.path.dirname(disk_cache.entry_paths("ns", keys[1])[0]))),
+            os.path.normcase(os.path.abspath(os.path.dirname(disk_cache.entry_paths("ns", keys[2])[0]))),
+        }
+        self.assertEqual(set(rmdir_targets), expected_dirty)
+
+        # Saving one more entry under the lowered entry cap triggers lazy eviction and evicts the next oldest (keys[3]).
+        k5 = "05" + "5" * 62
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "3",
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", k5, latent_for(6), self._record(k5, "v5"))
+        self.assertFalse(disk_cache.has("ns", keys[3]))
+        self.assertTrue(disk_cache.has("ns", keys[4]))
+        self.assertTrue(disk_cache.has("ns", keys[0]))
+        self.assertTrue(disk_cache.has("ns", k5))
+
+    def test_distinct_namespaces_do_not_block_each_other_on_shared_lock(self):
+        import threading
+
+        key_a = "aa" + "1" * 62
+        key_b1 = "bb" + "1" * 62
+        key_b2 = "bb" + "2" * 62
+        disk_cache.save("ns_a", key_a, latent_for(1), self._record(key_a, "a"))
+
+        ns_a_root = os.path.normcase(os.path.abspath(os.path.join(self.root, "ns_a")))
+        entered_a = threading.Event()
+        release_a = threading.Event()
+        b_done = threading.Event()
+        errors = []
+        real_scandir = os.scandir
+
+        def blocking_scandir(path, *args, **kwargs):
+            norm = os.path.normcase(os.path.abspath(path))
+            if norm == ns_a_root and not entered_a.is_set():
+                entered_a.set()
+                release_a.wait(timeout=5.0)
+            return real_scandir(path, *args, **kwargs)
+
+        def worker_a():
+            try:
+                disk_cache.evict_namespace("ns_a")
+            except Exception as exc:
+                errors.append(exc)
+
+        def worker_b():
+            try:
+                disk_cache.save("ns_b", key_b1, latent_for(2), self._record(key_b1, "b1"))
+                disk_cache.save("ns_b", key_b2, latent_for(3), self._record(key_b2, "b2"))
+                disk_cache.evict_namespace("ns_b")
+                b_done.set()
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(disk_cache.os, "scandir", side_effect=blocking_scandir):
+            t_a = threading.Thread(target=worker_a)
+            t_a.start()
+            self.assertTrue(entered_a.wait(timeout=5.0), "ns_a did not enter evict_namespace")
+
+            t_b = threading.Thread(target=worker_b)
+            t_b.start()
+            try:
+                self.assertTrue(
+                    b_done.wait(timeout=5.0),
+                    "writes/eviction to ns_b blocked while ns_a held its eviction lock",
+                )
+            finally:
+                release_a.set()
+                t_a.join(timeout=5.0)
+                t_b.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertTrue(disk_cache.has("ns_b", key_b1))
+        self.assertTrue(disk_cache.has("ns_b", key_b2))
+
 
 if __name__ == "__main__":
     unittest.main()

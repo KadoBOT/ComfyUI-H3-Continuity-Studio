@@ -882,9 +882,21 @@ def stale_tmp_age_seconds():
     return _env_float(ENV_STALE_TMP_SECONDS, DEFAULT_STALE_TMP_SECONDS)
 
 
+class _NamespaceState:
+    __slots__ = ("entries", "total_bytes", "initialized", "last_tmp_sweep")
+
+    def __init__(self):
+        self.entries = {}
+        self.total_bytes = 0
+        self.initialized = False
+        self.last_tmp_sweep = 0.0
+
+
 _ACTIVE_TMP_PATHS = set()
 _ACTIVE_TMP_LOCK = threading.Lock()
-_EVICT_LOCK = threading.Lock()
+_NAMESPACE_REGISTRY_LOCK = threading.Lock()
+_NAMESPACE_LOCKS = {}
+_NAMESPACE_STATES = {}
 _TOUCH_LOCK = threading.Lock()
 _LAST_TOUCH_NS = 0
 _RECENT_KEYS = {}
@@ -898,6 +910,62 @@ def _norm_path(path):
 
 def _namespace_scope(namespace):
     return (_norm_path(cache_root()), namespace)
+
+
+def _namespace_lock_for_scope(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        lock = _NAMESPACE_LOCKS.get(scope)
+        if lock is None:
+            lock = threading.Lock()
+            _NAMESPACE_LOCKS[scope] = lock
+        return lock
+
+
+def _namespace_lock(namespace):
+    return _namespace_lock_for_scope(_namespace_scope(namespace))
+
+
+def _namespace_state(scope):
+    with _NAMESPACE_REGISTRY_LOCK:
+        state = _NAMESPACE_STATES.get(scope)
+        if state is None:
+            state = _NamespaceState()
+            _NAMESPACE_STATES[scope] = state
+        return state
+
+
+def _entry_disk_size(path, sidecar):
+    size = 0
+    for target in (path, sidecar):
+        try:
+            size += os.path.getsize(target)
+        except OSError:
+            pass
+    return size
+
+
+def _record_namespace_entry(namespace, key, path, sidecar):
+    scope = _namespace_scope(namespace)
+    size = _entry_disk_size(path, sidecar)
+    with _namespace_lock_for_scope(scope):
+        state = _namespace_state(scope)
+        prev = state.entries.get(key)
+        if prev is not None:
+            state.total_bytes -= prev
+        state.entries[key] = size
+        state.total_bytes += size
+        return len(state.entries), state.total_bytes, state.initialized, state.last_tmp_sweep
+
+
+def _forget_namespace_entry(namespace, key):
+    scope = _namespace_scope(namespace)
+    with _namespace_lock_for_scope(scope):
+        with _NAMESPACE_REGISTRY_LOCK:
+            state = _NAMESPACE_STATES.get(scope)
+        if state is not None:
+            prev = state.entries.pop(key, None)
+            if prev is not None:
+                state.total_bytes = max(0, state.total_bytes - prev)
 
 
 def _record_recent(namespace, key):
@@ -1040,6 +1108,7 @@ def remove(namespace, key):
             os.remove(target)
         except OSError:
             pass
+    _forget_namespace_entry(namespace, key)
     folder = os.path.dirname(path)
     try:
         os.rmdir(folder)
@@ -1059,14 +1128,22 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
     byte_cap = max_cache_bytes() if max_bytes is None else max_bytes
     entry_cap = max_cache_entries() if max_entries is None else max_entries
     tmp_age = stale_tmp_age_seconds() if stale_tmp_seconds is None else stale_tmp_seconds
-    root = os.path.join(cache_root(), namespace)
-    if not os.path.isdir(root):
-        return 0
-    now = time.time()
+    base_root = cache_root()
+    scope = (_norm_path(base_root), namespace)
+    root = os.path.join(base_root, namespace)
+    norm_root = _norm_path(root)
     evicted = 0
-    with _EVICT_LOCK:
+    with _namespace_lock_for_scope(scope):
+        now = time.time()
+        if not os.path.isdir(root):
+            state = _namespace_state(scope)
+            state.entries = {}
+            state.total_bytes = 0
+            state.initialized = True
+            state.last_tmp_sweep = now
+            return 0
         entries = {}
-        shard_dirs = set()
+        dirty_dirs = set()
         stack = [root]
         while stack:
             folder = stack.pop()
@@ -1079,7 +1156,6 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                     try:
                         if item.is_dir(follow_symlinks=False):
                             stack.append(item.path)
-                            shard_dirs.add(item.path)
                             continue
                         if not item.is_file(follow_symlinks=False):
                             continue
@@ -1093,6 +1169,10 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                                     os.remove(item.path)
                                 except OSError:
                                     pass
+                                else:
+                                    parent = os.path.dirname(item.path)
+                                    if _norm_path(parent) != norm_root:
+                                        dirty_dirs.add(parent)
                             continue
                         if name.endswith(".safetensors"):
                             stem = name[:-len(".safetensors")]
@@ -1131,15 +1211,26 @@ def evict_namespace(namespace, *, keep_key=None, max_bytes=None, max_entries=Non
                         os.remove(p)
                     except OSError:
                         pass
+                    else:
+                        parent = os.path.dirname(p)
+                        if _norm_path(parent) != norm_root:
+                            dirty_dirs.add(parent)
+                entries.pop(stem, None)
                 total_bytes -= rec["size"]
                 total_count -= 1
                 evicted += 1
 
-        for folder in shard_dirs:
+        for folder in dirty_dirs:
             try:
                 os.rmdir(folder)
             except OSError:
                 pass
+
+        state = _namespace_state(scope)
+        state.entries = {stem: rec["size"] for stem, rec in entries.items()}
+        state.total_bytes = max(0, total_bytes)
+        state.initialized = True
+        state.last_tmp_sweep = now
     return evicted
 
 
@@ -1152,16 +1243,25 @@ def save(namespace, key, value, record):
     _write_json_atomic(sidecar, record, prefix=prefix)
     _touch_path(path)
     _record_recent(namespace, key)
-    evict_namespace(namespace, keep_key=key)
+    entry_count, total_bytes, initialized, last_tmp_sweep = _record_namespace_entry(namespace, key, path, sidecar)
+    byte_cap = max_cache_bytes()
+    entry_cap = max_cache_entries()
+    tmp_age = stale_tmp_age_seconds()
+    over_entries = entry_cap > 0 and entry_count > entry_cap
+    over_bytes = byte_cap > 0 and total_bytes > byte_cap
+    sweep_due = (not initialized) or (tmp_age <= 0) or ((time.time() - last_tmp_sweep) >= tmp_age)
+    if over_entries or over_bytes or sweep_due:
+        evict_namespace(namespace, keep_key=key)
 
 
 def load(namespace, key):
-    path, _ = entry_paths(namespace, key)
+    path, sidecar = entry_paths(namespace, key)
     with safe_open(path, framework="pt") as reader:
         spec = _read_spec(reader)
         result = _unpack(spec, reader)
     _touch_path(path)
     _record_recent(namespace, key)
+    _record_namespace_entry(namespace, key, path, sidecar)
     return result
 
 
