@@ -69,6 +69,17 @@
   outline-offset: 2px;
 }
 
+#h3-wizard-root a:not(.h3w-btn),
+#h3-wizard-root a:not(.h3w-btn):visited {
+  color: var(--h3w-signal);
+}
+
+#h3-wizard-root a:not(.h3w-btn):hover,
+#h3-wizard-root a:not(.h3w-btn):focus-visible {
+  color: var(--h3w-signal);
+  text-decoration: underline;
+}
+
 /* Header & Workspace Switcher */
 .h3w-topbar {
   display: flex;

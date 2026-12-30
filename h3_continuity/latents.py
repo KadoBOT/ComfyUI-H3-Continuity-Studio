@@ -8,7 +8,7 @@ import comfy.nested_tensor
 
 from .latent_handover import ZeroVaeCarryWindow, offgrid_window_video, snap_zero_vae_carry_window
 from .timing import (AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP, audio_context_window, audio_tail_start,
-                     frames_for_tokens, sample_at_frame, ticks_for_frames, tokens_for_frames)
+                     frames_for_tokens, ticks_for_frames, tokens_for_frames)
 
 AUDIO_LATENT_CROSSFADE_TICKS = 4
 AUDIO_LATENT_EXACT_TOLERANCE = 1e-5
@@ -204,9 +204,10 @@ def pin_target_audio(latent, audio, audio_vae, node="H3 Timeline"):
     with `audio_mask = 0.0` (seg_t["audio"] = 1.0), preserving any existing `video_mask` and exact L/R stereo channels."""
     if audio_vae is None:
         raise ValueError(f"{node}: connect audio_vae to use pin_target_audio")
+    from . import chunked_encode
+
     video, audio_lat = split_h3_latent(latent, node)
     expected_ticks = int(audio_lat.shape[-1])
-    vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
 
     wave = audio["waveform"].detach().float().cpu()
     if wave.ndim == 3:
@@ -214,19 +215,11 @@ def pin_target_audio(latent, audio, audio_vae, node="H3 Timeline"):
     elif wave.ndim == 1:
         wave = wave.unsqueeze(0)
     sr = int(audio["sample_rate"])
-    if sr != vae_sr:
-        from comfy import audio as comfy_audio
-        wave = comfy_audio.resample(wave, sr, vae_sr)
-    # Preserve exact stereo L/R channel separation (e.g. Stereo-Stem AudioLock L=Vocals, R=Rhythm).
-    wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-    hop = max(1, vae_sr // AUDIO_TICKS_PER_SECOND)
-    want_samples = max(sample_at_frame(frames_for_tokens(video.shape[2]), vae_sr), expected_ticks * hop)
-    if wave.shape[1] < want_samples:
-        wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-    elif wave.shape[1] > want_samples:
-        wave = wave[:, :want_samples]
 
-    pinned_audio = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+    # Preserve exact stereo L/R channel separation (e.g. Stereo-Stem AudioLock L=Vocals, R=Rhythm).
+    pinned_audio = chunked_encode.encode_audio_chunked(
+        audio_vae, wave, sr, frames_for_tokens(video.shape[2])
+    )
     if pinned_audio.shape[-1] < expected_ticks:
         pinned_audio = torch.nn.functional.pad(pinned_audio, (0, expected_ticks - pinned_audio.shape[-1]))
     elif pinned_audio.shape[-1] > expected_ticks:
