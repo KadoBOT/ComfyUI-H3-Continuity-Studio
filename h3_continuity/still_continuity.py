@@ -319,6 +319,21 @@ def _resolve_actual_frame(parsed, source_idx, entry, frame, closing, label):
     return played, actual_frame, effective_closing
 
 
+def stack_playback_frame(parsed, source_idx, actual_frame):
+    """Map a clip-local source frame into composited `stack@<clip_id>.mp4` playback coordinates."""
+    from . import stacks
+    trim_in, trim_end, _ = stacks._box_trim(parsed, source_idx)
+    speed = float(rules.clip_speed(parsed, source_idx) or rules.DEFAULT_CLIP_SPEED)
+    reverse = bool(rules.clip_reverse(parsed, source_idx))
+    span = max(1, trim_end - trim_in)
+    visible = max(1, rules.retimed_frames(span, speed))
+    if abs(speed - 1.0) > 1e-6 or reverse:
+        clamped = max(trim_in, min(trim_end - 1, int(actual_frame)))
+        offset = (trim_end - 1 - clamped) if reverse else (clamped - trim_in)
+        return max(0, min(visible - 1, int(round(offset / speed))))
+    return max(0, int(actual_frame) - trim_in)
+
+
 def _resolve_frame_patches(folder, parsed, manifest, source_idx, base_entry, actual_frame):
     """Return `(covering_patches, patch_records, single_eligible)` for visual patches covering `actual_frame`."""
     from . import stacks
@@ -348,7 +363,12 @@ def _resolve_frame_patches(folder, parsed, manifest, source_idx, base_entry, act
                 p, actual_frame, actual_frame + 1, allowed_kinds=stacks.VISUAL_PATCH_KINDS
             )
         ):
-            single_eligible = (p, p_dir, p_entry)
+            p_origin = stacks._patch_origin_frame(
+                p_entry, base_context_frames=int(base_entry.get("context_frames") or 0)
+            )
+            p_played = store.played_frames(p_entry)
+            if 0 <= actual_frame - p_origin < p_played:
+                single_eligible = (p, p_dir, p_entry)
     return covering, patch_records, single_eligible
 
 
@@ -470,8 +490,9 @@ def _resolve_video_entry(
             if not has_video:
                 return None, missing_item
             patch_mode = "stack"
-            trim_in, _, _ = stacks._box_trim(parsed, source_idx)
-            stack_args = (parsed, manifest, source_idx, trim_in)
+            stack_frame = stack_playback_frame(parsed, source_idx, actual_frame)
+            video_frame_override = stack_frame
+            stack_args = (parsed, manifest, source_idx, stack_frame)
 
     latent_stamp = None
     pixel_stamp = None
@@ -764,29 +785,49 @@ def _resolve_explicit_pin(
     patch_id = pin.get("patch_id")
     video_frame_override = None
     stack_args = None
-    if patch_mode and not video_id and folder:
+    if not video_id and folder:
         from . import stacks
-        covering, _, single_eligible = _resolve_frame_patches(folder, parsed, manifest, src_idx, entry, actual_frame)
-        if patch_mode == "patch" and single_eligible is not None:
-            p, p_dir, p_entry = single_eligible
-            p_video = p_entry.get("video") if isinstance(p_entry.get("video"), dict) else None
-            p_video_name = p_video.get("file") if p_video else None
-            p_video_path = (
-                os.path.join(p_dir, p_video_name)
-                if (p_dir and isinstance(p_video_name, str) and p_video_name and os.path.basename(p_video_name) == p_video_name)
-                else None
+        if stacks._box_patches(parsed, src_idx) or patch_mode or pin.get("patches"):
+            covering, patch_records, single_eligible = _resolve_frame_patches(
+                folder, parsed, manifest, src_idx, entry, actual_frame
             )
-            if p_video_path and os.path.isfile(p_video_path):
-                p_origin = stacks._patch_origin_frame(
-                    p_entry, base_context_frames=int(entry.get("context_frames") or 0)
-                )
-                video_path = p_video_path
-                has_video = True
-                fps = float(p_video.get("fps") or rules.FPS) if p_video else float(rules.FPS)
-                video_frame_override = max(0, actual_frame - p_origin)
-        elif patch_mode == "stack" and covering:
-            trim_in, _, _ = stacks._box_trim(parsed, src_idx)
-            stack_args = (parsed, manifest, src_idx, trim_in)
+            if patch_records != (pin.get("patches") or []):
+                return None
+            if patch_records:
+                if patch_mode == "patch":
+                    if single_eligible is None:
+                        return None
+                    p, p_dir, p_entry = single_eligible
+                    if patch_id is not None and p.get("id") != patch_id:
+                        return None
+                    p_video = p_entry.get("video") if isinstance(p_entry.get("video"), dict) else None
+                    p_video_name = p_video.get("file") if p_video else None
+                    p_video_path = (
+                        os.path.join(p_dir, p_video_name)
+                        if (p_dir and isinstance(p_video_name, str) and p_video_name and os.path.basename(p_video_name) == p_video_name)
+                        else None
+                    )
+                    if not (p_video_path and os.path.isfile(p_video_path)):
+                        return None
+                    p_origin = stacks._patch_origin_frame(
+                        p_entry, base_context_frames=int(entry.get("context_frames") or 0)
+                    )
+                    if not (0 <= actual_frame - p_origin < store.played_frames(p_entry)):
+                        return None
+                    video_path = p_video_path
+                    has_video = True
+                    fps = float(p_video.get("fps") or rules.FPS) if p_video else float(rules.FPS)
+                    video_frame_override = actual_frame - p_origin
+                elif patch_mode == "stack":
+                    if not has_video:
+                        return None
+                    stack_frame = stack_playback_frame(parsed, src_idx, actual_frame)
+                    video_frame_override = stack_frame
+                    stack_args = (parsed, manifest, src_idx, stack_frame)
+                else:
+                    return None
+            elif patch_mode is not None:
+                return None
     source_out = {
         "kind": "video_frame",
         "box": src_idx,
@@ -1039,7 +1080,7 @@ def extract_frame_image(source, folder=None):
                 use_folder = folder or source.get("_folder")
                 if stack_args is not None and use_folder:
                     from . import stacks
-                    parsed_tl, manifest_data, box_idx, trim_in = stack_args
+                    parsed_tl, manifest_data, box_idx, stack_frame = stack_args
                     if manifest_data is None:
                         manifest_data = store.load_manifest(use_folder)
                     stack_entry = stacks.ensure_clip_stack(use_folder, parsed_tl, manifest_data, box_idx)
@@ -1049,7 +1090,7 @@ def extract_frame_image(source, folder=None):
                         return None
                     video_path = os.path.join(use_folder, s_name)
                     fps = float(s_video.get("fps") or rules.FPS)
-                    frame_24 = max(0, int(source.get("frame") or 0) - int(trim_in or 0))
+                    frame_24 = max(0, int(stack_frame))
                 else:
                     video_path = source.get("video_path")
                     fps = float(source.get("fps") or rules.FPS)

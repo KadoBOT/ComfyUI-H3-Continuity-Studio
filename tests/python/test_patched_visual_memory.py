@@ -640,6 +640,202 @@ class PatchedStillContinuityAndPinsTest(unittest.TestCase):
             self.assertGreater(float(rgb_t[..., 1].mean()), 0.7)
             self.assertLess(float(rgb_t[..., 0].mean()), 0.3)
 
+    def test_stills_sources_pixel_source_scene_refs_and_nodes_fingerprint_for_patched_pins(self):
+        """stills.sources, load_pixel_source, _continuity_pixel_ref, still_scene.references, and still_nodes honor patch@ offset and stack@."""
+        from h3_continuity import still_nodes, still_scene
+        with tempfile.TemporaryDirectory() as folder:
+            base = _base_entry(1, "b1", 22)
+            _write_video(os.path.join(folder, base["video"]["file"]), (220, 20, 20), 22)
+            _write_latents(os.path.join(folder, base["stem"] + ".safetensors"), timing.tokens_for_frames(22), 1.0)
+
+            # Windowed patch covering [17, 22) (origin=17, 5 frames): frame 0 BLUE (moment 17), frames 1..4 RED
+            p_win = _patch_entry("p_win", "b1", 5, origin=17, is_full_clip=False, output_start_l=17)
+            win_frames = torch.zeros((5, 32, 32, 3), dtype=torch.float32)
+            win_frames[0, ..., 2] = 0.90  # BLUE at local index 0 (clip frame 17)
+            win_frames[1:, ..., 0] = 0.90  # RED at local indices 1..4 (clip frames 18..21)
+            media.write_segment_video(os.path.join(folder, p_win["video"]["file"]), win_frames, fps=24.0, crf=0)
+
+            # Faded patch (forces patch_mode="stack")
+            p_fade = _patch_entry("p_fade", "b1", 22)
+            _write_video(os.path.join(folder, p_fade["video"]["file"]), (20, 220, 20), 22)
+            stack_entry = {
+                "stem": "stack@b1",
+                "frames": 22,
+                "context_frames": 0,
+                "video": {"file": "stack@b1.mp4", "width": 32, "height": 32, "fps": 24.0, "frames": 22, "color_space": "sRGB"},
+            }
+            _write_video(os.path.join(folder, "stack@b1.mp4"), (20, 220, 20), 22)
+
+            # --- Case A: windowed patch_mode="patch" (origin=17) ---
+            manifest_win = {"name": "seq_win", "segments": [base], "patches": [p_win]}
+            store.write_manifest(folder, manifest_win)
+            b1_win = box("b1", 22, "Clip 1.", cut=True)
+            b1_win["patches"] = [{"id": "p_win", "kind": "ai_chunk", "in_frame": 17, "out_frame": 22, "prompt": "Win.", "seed": 3}]
+            b2 = box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")
+            tl_win_str = json.dumps(document([b1_win, b2]))
+            body_win = {"name": "seq_win", "timeline": tl_win_str, "box": "b1", "target": {"kind": "last"}}
+
+            with mock.patch.object(stills, "_sequence", return_value=(rules.parse(tl_win_str), folder, "seq_win")), \
+                    mock.patch.object(still_continuity, "resolve", return_value={"status": "ready", "sources": [], "missing": [], "anchors": []}), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                src_res = stills.sources(body_win)
+                self.assertTrue(src_res["ok"], src_res)
+                b1_pin = next(c for c in src_res["choices"] if c["box"] == "b1")
+                self.assertEqual(b1_pin["patch_mode"], "patch")
+                self.assertEqual(b1_pin["patch_id"], "p_win")
+                self.assertIsNone(b1_pin["latent_stamp"])
+                self.assertEqual(b1_pin["moment"], 21)
+                resolved_last = stills.resolve_pin(body_win, b1_pin)
+                self.assertEqual(resolved_last["video_frame"], 4)
+
+                # Pinning moment=17 (patch local frame 0 = BLUE, while frames 1..4 are RED) must decode BLUE, NOT clamp to frame 4 RED
+                pin_m17 = {**b1_pin, "moment": 17}
+                resolved_win = stills.resolve_pin(body_win, pin_m17)
+                self.assertEqual(resolved_win["video_frame"], 0)
+                scene_refs = still_scene.references({**body_win, "source": pin_m17}, rules.parse(tl_win_str), 0, 17)
+                action_ref = next(r for r in scene_refs if "current action state" in r["roles"])
+                pix_win = stills.load_pixel_source(action_ref)
+                self.assertGreater(float(pix_win[..., 2].mean()), 0.7)
+                self.assertLess(float(pix_win[..., 0].mean()), 0.3)
+
+                # H3C_StillImageSource fingerprint includes patch metadata & video_frame
+                fp_win = still_nodes.H3C_StillImageSource.fingerprint_inputs(source=json.dumps(action_ref))
+                self.assertIsInstance(fp_win, tuple)
+                self.assertIn("patch", fp_win)
+
+            # --- Case B: faded patch -> patch_mode="stack" (uses stack@b1.mp4 GREEN, not base RED) ---
+            manifest_fade = {"name": "seq_fade", "segments": [base], "patches": [p_fade]}
+            store.write_manifest(folder, manifest_fade)
+            b1_fade = box("b1", 22, "Clip 1.", cut=True)
+            b1_fade["patches"] = [{"id": "p_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_out": 4, "prompt": "Fade.", "seed": 4}]
+            tl_fade_str = json.dumps(document([b1_fade, b2]))
+            body_fade = {"name": "seq_fade", "timeline": tl_fade_str, "box": "b2", "target": {"kind": "first"}}
+
+            with mock.patch.object(stills, "_sequence", return_value=(rules.parse(tl_fade_str), folder, "seq_fade")), \
+                    mock.patch.object(still_continuity, "resolve", return_value={"status": "ready", "sources": [], "missing": [], "anchors": []}), \
+                    mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                src_fade = stills.sources(body_fade)
+                self.assertTrue(src_fade["ok"], src_fade)
+                fade_pin = next(c for c in src_fade["choices"] if c["box"] == "b1")
+                self.assertEqual(fade_pin["patch_mode"], "stack")
+                self.assertIsNone(fade_pin["latent_stamp"])
+                cont_ref = stills._continuity_pixel_ref(
+                    {"kind": "video_frame", "box_id": "b1", "clip": 1, "frame": 21, "closing": True, "label": "closing", "pin": fade_pin},
+                    body_fade, "seq_fade", folder,
+                )
+                pix_fade = stills.load_pixel_source(cont_ref)
+                self.assertGreater(float(pix_fade[..., 1].mean()), 0.7)
+                self.assertLess(float(pix_fade[..., 0].mean()), 0.3)
+
+                fp_fade = still_nodes.H3C_StillImageSource.fingerprint_inputs(source=json.dumps(cont_ref))
+                self.assertIsInstance(fp_fade, tuple)
+                self.assertIn("stack", fp_fade)
+                self.assertTrue(fp_fade[0].endswith("stack@b1.mp4"))
+
+    def test_retimed_reversed_stack_frame_mapping_explicit_pin_invalidation_and_dim_fallback(self):
+        """stack@ still decoding maps speed/reverse accurately, _resolve_explicit_pin rejects stale pins, and load() checks dimensions."""
+        with tempfile.TemporaryDirectory() as folder:
+            base = _base_entry(1, "b1", 22, size=32)
+            _write_video(os.path.join(folder, base["video"]["file"]), (220, 20, 20), 22, size=32)
+            _write_latents(os.path.join(folder, base["stem"] + ".safetensors"), timing.tokens_for_frames(22), 1.0, size=32)
+
+            p_fade = _patch_entry("p_rev_fade", "b1", 22, size=32)
+            _write_video(os.path.join(folder, p_fade["video"]["file"]), (20, 220, 20), 22, size=32)
+            _write_latents(os.path.join(folder, p_fade["stem"] + ".safetensors"), timing.tokens_for_frames(22), 9.0, size=32)
+
+            # Reversed stack@b1.mp4: playback frame 0 (source frame 21) = BLUE, playback frames 1..21 = RED
+            rev_frames = torch.zeros((22, 32, 32, 3), dtype=torch.float32)
+            rev_frames[0, ..., 2] = 0.90   # playback frame 0 (source frame 21) BLUE
+            rev_frames[1:, ..., 0] = 0.90  # playback frames 1..21 (source 20..0) RED
+            media.write_segment_video(os.path.join(folder, "stack@b1.mp4"), rev_frames, fps=24.0, crf=0)
+            stack_entry = {
+                "stem": "stack@b1",
+                "frames": 22,
+                "context_frames": 0,
+                "video": {"file": "stack@b1.mp4", "width": 32, "height": 32, "fps": 24.0, "frames": 22, "color_space": "sRGB"},
+            }
+
+            b1 = box("b1", 22, "Clip 1.", cut=True)
+            b1["reverse"] = True
+            b1["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_out": 4, "prompt": "Fade.", "seed": 5}]
+            b2 = box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")
+            tl_str = json.dumps(document([b1, b2]))
+            parsed = rules.parse(tl_str)
+            manifest = {"name": "seq_rev", "segments": [base], "patches": [p_fade]}
+            store.write_manifest(folder, manifest)
+
+            # 1. stack_playback_frame on reversed clip maps source frame 21 -> stack frame 0, source frame 0 -> stack frame 21
+            self.assertEqual(still_continuity.stack_playback_frame(parsed, 0, 21), 0)
+            self.assertEqual(still_continuity.stack_playback_frame(parsed, 0, 0), 21)
+
+            # Speed 2.0x clip (22f -> 11f visible): source frame 8 -> stack frame 4
+            b1_fast = box("b1", 22, "Clip 1.", cut=True)
+            b1_fast["speed"] = 2.0
+            parsed_fast = rules.parse(json.dumps(document([b1_fast, b2])))
+            self.assertEqual(still_continuity.stack_playback_frame(parsed_fast, 0, 8), 4)
+
+            # Verify extract_frame_image & stills.load_source decode BLUE (stack frame 0) for source frame 21
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder, continuity="auto")
+            src = next(s for s in plan["sources"] if s.get("closing"))
+            self.assertEqual(src["patch_mode"], "stack")
+            self.assertEqual(src["frame"], 21)
+            self.assertEqual(src["video_frame"], 0)
+            with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry):
+                img = still_continuity.extract_frame_image(src, folder=folder)
+            self.assertIsNotNone(img)
+            arr = np.array(img)
+            self.assertGreater(float(arr[..., 2].mean()), 180.0)
+            self.assertLess(float(arr[..., 0].mean()), 60.0)
+
+            seq_name = os.path.basename(folder)
+            body = {"name": seq_name, "timeline": tl_str, "box": "b2", "target": {"kind": "first"}}
+            with mock.patch.object(stills, "_sequence", return_value=(parsed, folder, seq_name)), \
+                    mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+                    mock.patch.object(stills, "_contained", side_effect=lambda root, *parts: os.path.join(root, *parts)):
+                _, loaded_pix = stills.load_source(body, src["pin"])
+            self.assertGreater(float(loaded_pix[..., 2].mean()), 0.7)
+            self.assertLess(float(loaded_pix[..., 0].mean()), 0.3)
+
+            # 2. _resolve_explicit_pin rejects stale patched pin once the covering patch is bypassed
+            b1_byp = box("b1", 22, "Clip 1.", cut=True)
+            b1_byp["reverse"] = True
+            b1_byp["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "fade_out": 4, "bypass": True, "prompt": "Fade.", "seed": 5}]
+            parsed_byp = rules.parse(json.dumps(document([b1_byp, b2])))
+            stale_explicit = still_continuity._resolve_explicit_pin(
+                parsed_byp, src["pin"], {"b1": base}, {}, folder, "seq_rev", False, manifest=manifest,
+            )
+            self.assertIsNone(stale_explicit)
+
+            # And rejects an unpatched explicit pin when a covering visual patch is active
+            unpatched_pin = {k: v for k, v in src["pin"].items() if k not in ("patch_mode", "patches", "patch_id")}
+            stale_unpatched = still_continuity._resolve_explicit_pin(
+                parsed, unpatched_pin, {"b1": base}, {}, folder, "seq_rev", False, manifest=manifest,
+            )
+            self.assertIsNone(stale_unpatched)
+
+            # 3. visual_memory.load falls back to stack@ + VAE when patch@ latent dims (32x32) != requested (64x64)
+            b1_dim = box("b1", 22, "Clip 1.", cut=True)
+            b1_dim["patches"] = [{"id": "p_rev_fade", "kind": "ai_chunk", "in_frame": 0, "out_frame": 22, "prompt": "Unfaded.", "seed": 6}]
+            b2_mem = box("b2", 22, "Clip 2.", cut=True, memory="scene_tail")
+            parsed_dim = rules.parse(json.dumps(document([b1_dim, b2_mem])))
+            recs_dim = visual_memory.records(parsed_dim, 1, folder, {1: base}, lambda *_: True, manifest=manifest)
+            from h3_continuity import imported_videos
+            encode_calls = []
+
+            def _fake_encode(dir_path, entry, start_frame, want_frames, tw, th, vae_obj, carry_audio=False):
+                encode_calls.append((entry["stem"], tw, th))
+                return torch.full((1, 24, 5, 4, 4), 4.25, dtype=torch.float32), None, None
+
+            with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+                    mock.patch.object(imported_videos, "encode_clip_window", side_effect=_fake_encode), \
+                    mock.patch.object(store, "load_video_window", side_effect=AssertionError("must fall back on dim mismatch")):
+                wins = visual_memory.load(
+                    folder, {1: base}, recs_dim, vae=_FakeVAE(), width=64, height=64, manifest=manifest, timeline=parsed_dim,
+                )
+            self.assertEqual(encode_calls, [("stack@b1", 64, 64)])
+            self.assertEqual(tuple(wins[0].shape[-2:]), (4, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

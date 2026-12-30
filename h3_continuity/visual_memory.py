@@ -394,7 +394,11 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
                     found = stacks._resolve_patch_entry(folder, manifest, p, take_index=take_index)
                     if found is not None:
                         p_dir, p_entry = found
-                        if p_entry is not None and store.has_segment_latents(p_dir, p_entry):
+                        dim_ok = (
+                            (not width or not p_entry.get("latent_width") or int(p_entry["latent_width"]) == int(width))
+                            and (not height or not p_entry.get("latent_height") or int(p_entry["latent_height"]) == int(height))
+                        )
+                        if p_entry is not None and dim_ok and store.has_segment_latents(p_dir, p_entry):
                             patch_win = p_entry.get("patch_window") or (p_entry.get("timeline") or {}).get("patch_window") or {}
                             is_full = bool(p_entry.get("latent_is_full_clip") or patch_win.get("is_full_clip", True))
                             out_start_l = 0 if is_full else int(patch_win.get("output_start_l") or 0)
