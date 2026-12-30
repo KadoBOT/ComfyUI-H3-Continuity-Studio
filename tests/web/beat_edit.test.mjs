@@ -5,10 +5,10 @@ import * as model from '../../web/h3c_timeline_model.mjs?v=bc976434eac1';
 import * as tracks from '../../web/h3c_tracks.mjs?v=4ef76b4c7c6f';
 import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {TimelineHistory} from '../../web/h3c_history.mjs?v=2b83b1dc4104';
-import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=b6d7f6978392';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=85ff5b378b8f';
-import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=785473b9a9dd';
+import {TimelineHistory} from '../../web/h3c_history.mjs?v=e2199d9c7b98';
+import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=057efbf060be';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=5e669f441841';
+import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=25d2436d16a6';
 import {
   STYLE_ID,
   BEAT_MARKER_PREFIX,

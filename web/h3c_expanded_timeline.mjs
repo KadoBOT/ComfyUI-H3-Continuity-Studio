@@ -7,12 +7,12 @@ import {
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=42b4fd1fe9ca';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=bc976434eac1';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=629730ce1153';
+} from './h3c_partial_video.mjs?v=ccec2a29b7e3';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=d4fe770f82bd';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=1120d364bebb';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b6d7f6978392';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=abe54b898cdb';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=057efbf060be';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=6668c461ca61';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -26,20 +26,20 @@ import {
 } from './h3c_audio_mix_overlay.mjs?v=443886df980b';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=5b343070c869';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=a3acdf79935d';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=aaa9ddf5976b';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=2ea3cf769469';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=44736582a68b';
-import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=bcc21f4dddf3';
+import { ensureFocusStyle, ensureSrOnlyStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=c6879ba6b04c';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=bc976434eac1';
+import { bindLabeledControl, bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
+import { createContinuityBadge, decorateJoinPillContinuity, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=2b316b19be9a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=d4fe770f82bd';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=79124223f81a';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=2b83b1dc4104';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=e9d02c19f4fc';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=e2199d9c7b98';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   MEMORY_MODES,
@@ -49,9 +49,9 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=f06a822757ac';
-import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=71b2f065e6cd';
-import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=94d0e464d8b0';
+} from './h3c_visual_memory_diagrams.mjs?v=d39923169c56';
+import { renderContinuityPresenceBar } from './h3c_continuity_presence.mjs?v=bbefbcf1210a';
+import { openRoughCutAdvisorModal } from './h3c_rough_cut_advisor.mjs?v=841fa8b0f06e';
 import {
   resolveSnap,
   resolveSnapFrame,
@@ -10530,6 +10530,7 @@ export class ExpandedTimeline {
       presetRow.setAttribute('role', 'group');
       presetRow.setAttribute('aria-label', 'Speed presets');
 
+      ensureSrOnlyStyle();
       const speedWrap = el('label', 'h3cet-speed-input-wrap');
       speedWrap.title = 'Constant clip speed (0.25× to 4×)';
       const speedIn = el('input', 'h3cet-speed-input');
@@ -10539,8 +10540,15 @@ export class ExpandedTimeline {
       speedIn.step = '0.05';
       speedIn.inputMode = 'decimal';
       speedIn.dataset.speedInput = boxId;
-      speedIn.setAttribute('aria-label', 'Speed multiplier');
-      speedWrap.append(speedIn, el('span', 'h3cet-speed-suffix', '×'));
+      const speedSrLabel = el('span', 'h3c-sr-only', 'Speed multiplier');
+      const speedSuffix = el('span', 'h3cet-speed-suffix', '×');
+      speedSuffix.setAttribute('aria-hidden', 'true');
+      speedWrap.append(speedSrLabel, speedIn, speedSuffix);
+      bindLabeledControl({
+        label: speedWrap,
+        control: speedIn,
+        description: speedWrap.title,
+      });
 
       const checksRow = el('div', 'h3cet-speed-checks');
       const revLabel = el('label', 'h3cet-pop-check');
@@ -10556,8 +10564,12 @@ export class ExpandedTimeline {
       const pitchIn = el('input');
       pitchIn.type = 'checkbox';
       pitchIn.dataset.speedPitch = boxId;
-      pitchIn.setAttribute('aria-label', 'Preserve audio pitch');
       pitchLabel.append(pitchIn, el('span', null, 'Preserve pitch'));
+      bindLabeledControl({
+        label: pitchLabel,
+        control: pitchIn,
+        description: pitchLabel.title,
+      });
       checksRow.append(revLabel, pitchLabel);
 
       const foot = el('div', 'h3cet-speed-foot');

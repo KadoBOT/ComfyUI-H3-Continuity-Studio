@@ -529,8 +529,13 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   studio.openFocus('story');
   await tick();
 
+  const byLabel = (root, text) => {
+    const lbl = findAll(root, (n) => n.tagName === 'LABEL' && n.textContent.replace(/\s+/g, ' ').trim().includes(text))[0];
+    return lbl ? findAll(lbl, (n) => ['INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName))[0] : undefined;
+  };
+
   // Visual style two-way sync: loads from bible.style.look and writes back to bible.style.look
-  const styleInput = byAria(studio.storyPage, 'Visual style');
+  const styleInput = byLabel(studio.storyPage, 'Visual style (synced with Cast)');
   assert.equal(styleInput.value, '35mm neon noir');
   styleInput.value = 'Warm 16mm Kodak film grain';
   styleInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -547,7 +552,7 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   pacingSelect.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(editor.state.story.pacing, 'fast');
 
-  const clipCountInput = byAria(studio.storyPage, 'Target clips');
+  const clipCountInput = byLabel(studio.storyPage, 'Target clips (0 = Auto)');
   clipCountInput.value = '6';
   clipCountInput.dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(editor.state.story.clip_count, 6);
@@ -566,7 +571,7 @@ test('Expanded Story workspace persists duration/pacing/format/audio/detail, two
   langInput.dispatchEvent(new Event('input', { bubbles: true }));
   assert.equal(editor.state.story.dialogue_language, 'English');
 
-  const moodInput = byAria(studio.storyPage, 'Audio and music mood');
+  const moodInput = byLabel(studio.storyPage, 'Audio / music mood');
   moodInput.value = 'Tense synth pulse';
   moodInput.dispatchEvent(new Event('input', { bubbles: true }));
   assert.equal(editor.state.story.audio_mood, 'Tense synth pulse');
