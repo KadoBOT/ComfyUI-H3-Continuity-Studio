@@ -1,12 +1,12 @@
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=72ceb25ec37b';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=61412eddd96b';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=d89bc6b31170';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];

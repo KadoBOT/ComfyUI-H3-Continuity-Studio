@@ -8,14 +8,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=208745905ee5';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=19b06b033481';
+} from './h3c_timeline_model.mjs?v=6c7bfefe04f7';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=e396727b2ba9';
 import * as tracks from './h3c_tracks.mjs?v=e394bad93f6b';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=374093ffc6cd';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=b5ad7952ca3d';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;

@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=208745905ee5';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6c7bfefe04f7';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=208745905ee5';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6c7bfefe04f7';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3255,14 +3255,22 @@ export function swapWarnings(state, index, renderIndex = null) {
 export function memorySources(state, index, renderIndex = null, precomputedMentions = null) {
   const box = state.boxes[index];
   if (!box || !box.memory || box.memory === 'off') return [];
-  const ti = renderIndex?.trackIndex ?? null;
+  const ti = renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  const foundMentions = box.memory === 'cast' ? (precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex))) : precomputedMentions;
   const sources = box.memory === 'scene' ? sceneSources(state, index, renderIndex)
     : box.memory === 'scene_tail' ? sceneTailSources(state, index, renderIndex)
-    : box.memory === 'cast' ? castSources(state, index, renderIndex, precomputedMentions) : box.memories ?? [];
-  const beforeIndex=tracks.previousIndex(state,index,false,ti);
-  if (beforeIndex===null || !box.cut || box.new_scene) return sources;
-  const previous=state.boxes[beforeIndex];
-  if (box.memory === 'scene_tail' || speaks(state,index,renderIndex) || speaks(state,beforeIndex,renderIndex)) {
+    : box.memory === 'cast' ? castSources(state, index, renderIndex, foundMentions, ti) : box.memories ?? [];
+  const beforeIndex = tracks.previousIndex(state, index, false, ti);
+  if (beforeIndex === null || !box.cut || box.new_scene) return sources;
+  const previous = state.boxes[beforeIndex];
+  if (box.memory === 'cast') {
+    if (speaks(state, index, renderIndex) || speaks(state, beforeIndex, renderIndex)) return sources;
+    const budget = castWindowBudget(state, index, renderIndex, foundMentions);
+    if (budget <= 0 || !castAllowsPredecessorContinuity(state, index, renderIndex, ti)) return sources;
+    return [{box: previous.id, frame: 0, label: 'the previous shot before this cut', whole: true},
+      ...sources.filter((item) => item.box !== previous.id)].slice(0, budget);
+  }
+  if (box.memory === 'scene_tail' || speaks(state, index, renderIndex) || speaks(state, beforeIndex, renderIndex)) {
     const before = {box: previous.id, frame: Math.max(0, previous.frames - 5), label: 'the moment before this cut'};
     return sources.some((item) => item.box === before.box && item.frame === before.frame) ? sources : [...sources, before];
   }
@@ -3353,14 +3361,56 @@ export function lookAt(entity, boxes, index, positionMap = null, trackIndex = nu
   return chosen;
 }
 
-// Cast memory's windows, as h3_continuity/cast_memory.windows.
-function castSources(state, index, renderIndex = null, precomputedMentions = null) {
+// Remaining Cast memory window budget, as h3_continuity/cast_memory.window_budget.
+function castWindowBudget(state, index, renderIndex = null, precomputedMentions = null) {
+  const found = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
+  const externalVideos = new Set(
+    found
+      .filter((ref) => ref.kind === 'video' || ref.kind === 'video_audio')
+      .map((ref) => (ref.kind === 'video_audio' ? ref.name.replace('video_audio', 'video') : ref.name)),
+  ).size;
+  return Math.max(0, 3 - externalVideos - refmodVideos(state, index, renderIndex, found));
+}
+
+// Whether Cast box `index` allows predecessor cut continuity, as h3_continuity/cast_memory.allows_predecessor_continuity.
+function castAllowsPredecessorContinuity(state, index, renderIndex = null, trackIndex = null) {
   const box = state.boxes[index];
-  const ti = renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
-  const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
-  const budget = Math.max(0, 3 - refmodVideos(state, index, renderIndex, foundMentions));
+  if (!box || box.new_scene) return false;
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  const beforeIndex = tracks.previousIndex(state, index, false, ti);
+  if (beforeIndex === null) return false;
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return box.new_scene ? [] : sceneSources(state, index, renderIndex).slice(0, budget);
+  if (!state.bible || !record(schedule)) return true;
+  const previous = state.boxes[beforeIndex].schedule;
+  if (schedule.place == null) return !record(previous) || previous.place == null;
+  const byId = renderIndex ? getEntityMap(state, renderIndex)
+    : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
+      .map((entity) => [entity.id, entity]));
+  const place = byId.get(schedule.place);
+  return !!place && record(previous) && previous.place === place.id;
+}
+
+// Cast memory's windows, as h3_continuity/cast_memory.windows.
+function castSources(state, index, renderIndex = null, precomputedMentions = null, trackIndex = null) {
+  const box = state.boxes[index];
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
+  const budget = castWindowBudget(state, index, renderIndex, foundMentions);
+  if (budget <= 0) return [];
+  const beforeIndex = tracks.previousIndex(state, index, false, ti);
+  const allowPrev = castAllowsPredecessorContinuity(state, index, renderIndex, ti);
+  const beforeWindow = allowPrev && box.cut
+    ? {box: state.boxes[beforeIndex].id, frame: Math.max(0, state.boxes[beforeIndex].frames - 5), label: 'the moment before this cut'}
+    : null;
+  const schedule = box.schedule;
+  if (!state.bible || !record(schedule)) {
+    if (box.new_scene) return [];
+    const trimmed = sceneSources(state, index, renderIndex).slice(0, budget);
+    if (beforeWindow && !trimmed.some((item) => item.box === beforeWindow.box && item.frame === beforeWindow.frame)) {
+      return [...trimmed.slice(0, budget - 1), beforeWindow];
+    }
+    return trimmed;
+  }
   const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
@@ -3376,20 +3426,19 @@ function castSources(state, index, renderIndex = null, precomputedMentions = nul
   }
   if (!box.new_scene) {
     const place = schedule.place == null ? undefined : byId.get(schedule.place);
-    const beforeIndex = tracks.previousIndex(state, index, false, ti);
-    const previous = beforeIndex !== null ? state.boxes[beforeIndex].schedule : undefined;
-    const atPlace = !!place && record(previous) && previous.place === place.id;
+    const atPlace = !!place && allowPrev;
     if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex, ti));
-    if (atPlace && box.cut) {
-      const before = state.boxes[beforeIndex];
-      found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
-    }
+    if (beforeWindow) found.push(beforeWindow);
   }
   const result = [];
   for (const window of found) {
     if (window && !result.some((item) => item.box === window.box && item.frame === window.frame)) result.push(window);
   }
-  return result.slice(0, budget);
+  const trimmed = result.slice(0, budget);
+  if (beforeWindow && !trimmed.some((item) => item.box === beforeWindow.box && item.frame === beforeWindow.frame)) {
+    return [...trimmed.slice(0, budget - 1), beforeWindow];
+  }
+  return trimmed;
 }
 
 // The box's RefMods videos, as timeline.box_slots counts them.
