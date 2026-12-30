@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=6889e880c07c';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=b5b23cf9f72c';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=2a27baf76f14';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=ddd0e760086f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import * as videoLayers from './h3c_layers.mjs?v=1595411cd3d7';
@@ -1662,7 +1662,7 @@ export class TimelineEditor {
     this.retimePitchInput = el('input');
     this.retimePitchInput.type = 'checkbox';
     this.retimePitchInput.checked = true;
-    this.retimePitchInput.setAttribute('aria-label', 'Preserve audio pitch');
+    this.retimePitchInput.setAttribute('aria-label', 'Preserve pitch');
     const retimePitchLabel = el('label', 'h3ct-retime-check');
     retimePitchLabel.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
     retimePitchLabel.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));

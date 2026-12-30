@@ -28,7 +28,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0a760a53a170';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7aa23189b6c2';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -7830,7 +7830,7 @@ export class Studio {
     promptDetailSelect.value = story.prompt_detail;
 
     const autoCastInput = Object.assign(el('input'), {type: 'checkbox', checked: true});
-    autoCastInput.setAttribute('aria-label', 'Auto-create and update Cast');
+    autoCastInput.setAttribute('aria-label', 'Auto-create & update Cast');
     const autoCastRow = el('label', 'h3cx-ai-check');
     autoCastRow.append(autoCastInput, el('span', null, 'Auto-create & update Cast'));
 

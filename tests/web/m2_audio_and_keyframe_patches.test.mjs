@@ -796,8 +796,8 @@ test('PatchInspector M2.2 Keyframe Fix: Guide Frame + Use Playhead, Download Fra
   assert.match(calls.downloads[0].href, /\/view\?filename=import_frame_65\.png/);
 
   // 4. Fix with AI extracts frame -> calls /h3c/stills/prepare with target.kind='patch_frame' -> /prompt -> /h3c/stills/result -> populates keyframe_image!
-  const stillPromptInput = byAria(root, 'Still fix prompt');
-  assert.ok(stillPromptInput, 'Fix frame section must have a Still fix prompt input');
+  const stillPromptInput = byAria(root, 'Still edit prompt');
+  assert.ok(stillPromptInput, 'Fix frame section must have a Still edit prompt input');
   stillPromptInput.value = 'Fix left hand fingers in <Picture 1>.';
   stillPromptInput.fire('input');
   buttonNamed(root, 'Fix with AI').click();
@@ -1265,7 +1265,7 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
   await tick();
   const guideInputBefore = byAria(root, 'Guide frame');
-  const stillPromptBefore = byAria(root, 'Still fix prompt');
+  const stillPromptBefore = byAria(root, 'Still edit prompt');
   const fileInputBefore = findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0];
   assert.ok(guideInputBefore && stillPromptBefore && fileInputBefore);
 
@@ -1283,7 +1283,7 @@ test('Fix Round 1 regressions: DOM stability during Duck drag & Keyframe typing,
   await tick();
   assert.equal(buttonNamed(root, 'Fix with AI').disabled, false, 'invalidateStillProbe() must refresh Fix with AI availability');
   assert.ok(byAria(root, 'Guide frame') === guideInputBefore, 'Guide frame input DOM node must persist across refresh/probe');
-  assert.ok(byAria(root, 'Still fix prompt') === stillPromptBefore, 'Still fix prompt textarea DOM node must persist across refresh/probe');
+  assert.ok(byAria(root, 'Still edit prompt') === stillPromptBefore, 'Still edit prompt textarea DOM node must persist across refresh/probe');
   assert.ok(findAll(root, (n) => n.tagName === 'INPUT' && n.type === 'file')[0] === fileInputBefore, 'File input DOM node must persist so open OS picker is not detached');
   assert.equal(stillPromptBefore.value, 'Repair left hand');
 
@@ -1664,7 +1664,7 @@ test('Multi-anchor keyframe_guides: model validation, legacy migration, trim/spl
   const root = studio.pages.patch;
 
   // Type retouch prompt for anchor f40 -> persisted directly in timeline state
-  const stillPromptEl = byAria(root, 'Still fix prompt');
+  const stillPromptEl = byAria(root, 'Still edit prompt');
   stillPromptEl.value = 'Fix left wrist at f40';
   stillPromptEl.fire('input');
   assert.equal(editor.state.boxes[0].patches[0].keyframe_guides[0].retouch_prompt, 'Fix left wrist at f40');
@@ -1717,7 +1717,7 @@ test('Multi-anchor keyframe_guides: model validation, legacy migration, trim/spl
   });
   reloaded.studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_kf' });
   await tick();
-  const reloadedPromptEl = byAria(reloaded.studio.pages.patch, 'Still fix prompt');
+  const reloadedPromptEl = byAria(reloaded.studio.pages.patch, 'Still edit prompt');
   assert.equal(reloadedPromptEl.value, 'Fix left wrist at f40', 'Anchor f40 retouch_prompt must survive full reload');
   findAll(reloaded.studio.pages.patch, (n) => n.dataset?.guideFrame === '68')[0].click();
   assert.equal(reloadedPromptEl.value, 'Fix right elbow at f68', 'Anchor f68 retouch_prompt must survive full reload');

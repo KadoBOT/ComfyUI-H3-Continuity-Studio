@@ -4648,7 +4648,7 @@ PatchInspector.registerKindSection('keyframe_chunk', {
       const promptField = el('label', 'h3cp-field');
       const stillPromptEl = el('textarea', 'h3ct-text h3cp-kf-prompt');
       stillPromptEl.rows = 2;
-      stillPromptEl.setAttribute('aria-label', 'Still fix prompt');
+      stillPromptEl.setAttribute('aria-label', 'Still edit prompt');
       stillPromptEl.placeholder = 'Describe the still-frame fix for <Picture 1> (defaults to motion prompt if blank)…';
       promptField.append(el('span', 'h3cp-label', 'Still edit prompt'), stillPromptEl);
 

@@ -255,7 +255,7 @@ export class PromptPresetsBar {
     const descInput = el('input');
     descInput.type = 'text';
     descInput.placeholder = 'Short note about this look';
-    descInput.setAttribute('aria-label', 'Preset description');
+    descInput.setAttribute('aria-label', 'Description (optional)');
     descLabel.append(descInput);
 
     const checksWrap = el('div', 'h3pf-preset-checks');
