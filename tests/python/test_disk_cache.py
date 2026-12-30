@@ -1873,7 +1873,7 @@ class HardeningTest(unittest.TestCase):
 
         sample = latent_for(1)
         with mock.patch.dict(os.environ, {
-            disk_cache.ENV_MAX_ENTRIES: "500",
+            disk_cache.ENV_MAX_ENTRIES: "211",
             disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
             disk_cache.ENV_STALE_TMP_SECONDS: "3600",
         }):
@@ -1881,7 +1881,7 @@ class HardeningTest(unittest.TestCase):
             warm_key = hashlib.sha256(b"warm").hexdigest()
             disk_cache.save("ns", warm_key, sample, self._record(warm_key, "warm"))
 
-            # Subsequent steady-state under-cap saves must not scan shards or call os.rmdir.
+            # Subsequent 210 steady-state saves reach the exact cap (211) without scanning shards or calling os.rmdir.
             with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
                     mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
                 for idx in range(210):
@@ -1891,7 +1891,7 @@ class HardeningTest(unittest.TestCase):
             self.assertEqual(scandir_spy.call_count, 0)
             self.assertEqual(rmdir_spy.call_count, 0)
 
-            # Removing an entry updates in-memory accounting so a replacement save also stays under cap without scanning.
+            # Removing an entry decrements in-memory accounting from 211 -> 210 so a replacement save stays at cap 211 without scanning.
             disk_cache.remove("ns", warm_key)
             with mock.patch.object(disk_cache.os, "scandir", wraps=os.scandir) as scandir_spy, \
                     mock.patch.object(disk_cache.os, "rmdir", wraps=os.rmdir) as rmdir_spy:
@@ -1899,6 +1899,11 @@ class HardeningTest(unittest.TestCase):
                 disk_cache.save("ns", extra_key, sample, self._record(extra_key, "extra"))
             self.assertEqual(scandir_spy.call_count, 0)
             self.assertEqual(rmdir_spy.call_count, 0)
+
+            # Hot load() hit on an already-tracked key avoids redundant os.path.getsize calls.
+            with mock.patch.object(disk_cache.os.path, "getsize", wraps=os.path.getsize) as getsize_spy:
+                disk_cache.load("ns", extra_key)
+            self.assertEqual(getsize_spy.call_count, 0)
 
     def test_evict_namespace_zero_evictions_skips_rmdir_and_cap_enforcement_evicts_exact_lru(self):
         keys = [f"{i:02x}" + f"{i:062x}" for i in range(5)]
@@ -1996,12 +2001,13 @@ class HardeningTest(unittest.TestCase):
 
         with mock.patch.object(disk_cache.os, "scandir", side_effect=blocking_scandir):
             t_a = threading.Thread(target=worker_a)
+            t_b = None
             t_a.start()
-            self.assertTrue(entered_a.wait(timeout=5.0), "ns_a did not enter evict_namespace")
-
-            t_b = threading.Thread(target=worker_b)
-            t_b.start()
             try:
+                self.assertTrue(entered_a.wait(timeout=5.0), "ns_a did not enter evict_namespace")
+
+                t_b = threading.Thread(target=worker_b)
+                t_b.start()
                 self.assertTrue(
                     b_done.wait(timeout=5.0),
                     "writes/eviction to ns_b blocked while ns_a held its eviction lock",
@@ -2009,11 +2015,109 @@ class HardeningTest(unittest.TestCase):
             finally:
                 release_a.set()
                 t_a.join(timeout=5.0)
-                t_b.join(timeout=5.0)
+                if t_b is not None:
+                    t_b.join(timeout=5.0)
 
         self.assertEqual(errors, [])
         self.assertTrue(disk_cache.has("ns_b", key_b1))
         self.assertTrue(disk_cache.has("ns_b", key_b2))
+
+    def test_evict_namespace_permission_error_keeps_locked_entry_accounted(self):
+        keys = [f"{i:02x}" + f"{i:062x}" for i in range(4)]
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            for idx in range(3):
+                disk_cache.save("ns", keys[idx], latent_for(idx + 1), self._record(keys[idx], f"v{idx}"))
+
+        locked_path, locked_sidecar = disk_cache.entry_paths("ns", keys[0])
+        locked_size = os.path.getsize(locked_path)
+        norm_locked = os.path.normcase(os.path.abspath(locked_path))
+        real_remove = os.remove
+
+        def guarded_remove(target):
+            if os.path.normcase(os.path.abspath(target)) == norm_locked:
+                raise PermissionError("simulated WinError 32 file lock")
+            return real_remove(target)
+
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "2",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }), mock.patch.object(disk_cache.os, "remove", side_effect=guarded_remove):
+            evicted = disk_cache.evict_namespace("ns")
+
+        # keys[0]'s .safetensors stayed locked, so only its sidecar was deleted; eviction continued and evicted keys[1].
+        self.assertEqual(evicted, 1)
+        self.assertTrue(os.path.isfile(locked_path))
+        self.assertFalse(os.path.exists(locked_sidecar))
+        self.assertFalse(disk_cache.has("ns", keys[1]))
+        self.assertTrue(disk_cache.has("ns", keys[2]))
+
+        # Accounting must still include keys[0] with its remaining locked bytes, and must not bypass caps on next save.
+        scope = disk_cache._namespace_scope("ns")
+        state = disk_cache._NAMESPACE_STATES[scope]
+        k2_path, k2_sidecar = disk_cache.entry_paths("ns", keys[2])
+        expected_k2_size = os.path.getsize(k2_path) + os.path.getsize(k2_sidecar)
+        self.assertIn(keys[0], state.entries)
+        self.assertEqual(state.entries[keys[0]], locked_size)
+        self.assertNotIn(keys[1], state.entries)
+        self.assertEqual(state.entries[keys[2]], expected_k2_size)
+        self.assertEqual(state.total_bytes, locked_size + expected_k2_size)
+
+        # Saving keys[3] under cap=2 must trigger eviction (now unlocked, keys[0] is evicted first).
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "2",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", keys[3], latent_for(4), self._record(keys[3], "v3"))
+
+        self.assertFalse(os.path.exists(locked_path))
+        self.assertNotIn(keys[0], disk_cache._NAMESPACE_STATES[scope].entries)
+        self.assertTrue(disk_cache.has("ns", keys[2]))
+        self.assertTrue(disk_cache.has("ns", keys[3]))
+
+    def test_missing_entry_not_resurrected_and_failed_remove_preserves_accounting(self):
+        key = "cc" + "1" * 62
+        with mock.patch.dict(os.environ, {
+            disk_cache.ENV_MAX_ENTRIES: "100",
+            disk_cache.ENV_MAX_BYTES: str(1024 * 1024 * 1024),
+            disk_cache.ENV_STALE_TMP_SECONDS: "3600",
+        }):
+            disk_cache.save("ns", key, latent_for(1), self._record(key, "v1"))
+
+        path, sidecar = disk_cache.entry_paths("ns", key)
+        path_size = os.path.getsize(path)
+        norm_path = os.path.normcase(os.path.abspath(path))
+        real_remove = os.remove
+
+        def guarded_remove(target):
+            if os.path.normcase(os.path.abspath(target)) == norm_path:
+                raise PermissionError("simulated WinError 32 file lock")
+            return real_remove(target)
+
+        # Failed remove() on .safetensors keeps key accounted with remaining on-disk size.
+        with mock.patch.object(disk_cache.os, "remove", side_effect=guarded_remove):
+            disk_cache.remove("ns", key)
+
+        scope = disk_cache._namespace_scope("ns")
+        state = disk_cache._NAMESPACE_STATES[scope]
+        self.assertIn(key, state.entries)
+        self.assertEqual(state.entries[key], path_size)
+        self.assertEqual(state.total_bytes, path_size)
+
+        # Real remove() deletes remaining file and pops key from accounting.
+        disk_cache.remove("ns", key)
+        self.assertNotIn(key, state.entries)
+        self.assertEqual(state.total_bytes, 0)
+
+        # Recording an already-deleted entry must not resurrect it as a phantom 0-byte entry.
+        disk_cache._record_namespace_entry("ns", key, path, sidecar)
+        self.assertNotIn(key, state.entries)
+        self.assertEqual(state.total_bytes, 0)
 
 
 if __name__ == "__main__":
