@@ -618,10 +618,10 @@ def _has_resolvable_footage(entry_dir, entry):
     return bool(isinstance(video, dict) and video.get("file") and os.path.isfile(os.path.join(entry_dir, video["file"])))
 
 
-def _resolve_side(folder, timeline, manifest, index):
+def _resolve_side(folder, timeline, manifest, index, *, take_index=None):
     """Resolve `(entry_dir, entry)` for clip `index`'s bridge footage (native, `kept`/outdated, `source_take`, or `freeze`)."""
     from . import stacks
-    resolved = stacks._resolve_base_entry(folder, timeline, manifest, index)
+    resolved = stacks._resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
     if resolved is None:
         return None
     entry_dir, entry = resolved
@@ -630,7 +630,7 @@ def _resolve_side(folder, timeline, manifest, index):
     return entry_dir, entry
 
 
-def _is_edited_side(folder, timeline, manifest, index, base_entry):
+def _is_edited_side(folder, timeline, manifest, index, base_entry, *, take_index=None):
     from . import stacks
     if stacks.has_clip_edits(timeline, index):
         return True
@@ -639,7 +639,11 @@ def _is_edited_side(folder, timeline, manifest, index, base_entry):
     clip_id = timeline.boxes[index].id
     if clip_id in timeline.layers and timeline.layers[clip_id]:
         return True
-    if manifest is not None and base_entry is not None and stacks._active_patches(folder, timeline, manifest, index, base_entry):
+    if (
+        manifest is not None
+        and base_entry is not None
+        and stacks._active_patches(folder, timeline, manifest, index, base_entry, take_index=take_index)
+    ):
         return True
     return False
 
@@ -770,7 +774,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
     return rules._digest(payload)
 
 
-def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio=False):
+def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio=False, take_index=None):
     """What a saved bridge must match: its layout, known node settings, endpoint edge digests, and optional pinned audio."""
     mode = bridge_mode(bridge)
     result = {
@@ -790,17 +794,19 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
             result["pinned_audio_digest"] = pad
     if folder is not None and manifest is not None:
         from . import stacks
+        if take_index is None and folder:
+            take_index = stacks.TakeIndex(folder)
         after_idx = position(timeline, bridge)
         before_idx = rules.previous_index(timeline, after_idx)
         if before_idx is not None:
-            before_pair = _resolve_side(folder, timeline, manifest, before_idx)
-            after_pair = _resolve_side(folder, timeline, manifest, after_idx)
+            before_pair = _resolve_side(folder, timeline, manifest, before_idx, take_index=take_index)
+            after_pair = _resolve_side(folder, timeline, manifest, after_idx, take_index=take_index)
             result["before_box"] = timeline.boxes[before_idx].id
             result["after_index"] = after_idx + 1
             if before_pair is not None:
                 result["before_edge_digest"] = edge_digest(
                     folder, timeline, before_idx, before_pair[1], "before", manifest,
-                    window=edge_window(bridge, "before"),
+                    window=edge_window(bridge, "before"), take_index=take_index,
                 )
                 if (before_pair[0] != folder
                         or stacks._box_source_take(timeline, before_idx) is not None
@@ -809,7 +815,7 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
             if after_pair is not None:
                 result["after_edge_digest"] = edge_digest(
                     folder, timeline, after_idx, after_pair[1], "after", manifest,
-                    window=edge_window(bridge, "after"),
+                    window=edge_window(bridge, "after"), take_index=take_index,
                 )
                 if (after_pair[0] != folder
                         or stacks._box_source_take(timeline, after_idx) is not None
@@ -818,11 +824,14 @@ def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio
     return result
 
 
-def splice(timeline, known, *, folder=None, manifest=None, pin_target_audio=False):
+def splice(timeline, known, *, folder=None, manifest=None, pin_target_audio=False, take_index=None):
     """Every bridge's key by its box id, for H3 Save Segment (bypassed bridges stay in keys so takes are kept)."""
+    if take_index is None and folder and manifest is not None and timeline.bridges:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
     return {
         bridge["before"]: key(timeline, bridge, known, folder=folder, manifest=manifest,
-                              pin_target_audio=pin_target_audio)
+                              pin_target_audio=pin_target_audio, take_index=take_index)
         for bridge in timeline.bridges
     }
 
@@ -831,8 +840,13 @@ def splicer(timeline, known, *, pin_target_audio=False):
     """Post-save `(folder, manifest) -> list[dict]` callback that recomputes bridge splice keys against the updated
     manifest and resolves `spliced(..., timeline=timeline)`."""
     def resolve(folder, manifest):
-        keys = splice(timeline, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
-        return spliced(folder, manifest, keys, timeline=timeline) if keys else []
+        take_index = None
+        if folder and manifest is not None and timeline.bridges:
+            from . import stacks
+            take_index = stacks.TakeIndex(folder)
+        keys = splice(timeline, known, folder=folder, manifest=manifest,
+                      pin_target_audio=pin_target_audio, take_index=take_index)
+        return spliced(folder, manifest, keys, timeline=timeline, take_index=take_index) if keys else []
     return resolve
 
 
@@ -862,8 +876,11 @@ def link(folder, entry, *, box_id=None):
 
 def record(folder, timeline, bridge, plan, before, after, known, manifest=None, *,
            before_index=None, after_index=None, before_dir=None, after_dir=None, used_edited_edge=False,
-           trim_start_frames=0, pinned_audio_digest_value=None, pin_target_audio=False):
+           trim_start_frames=0, pinned_audio_digest_value=None, pin_target_audio=False, take_index=None):
     """The `segment.timeline` metadata stored on a rendered bridge, including mode, trim_start_frames & edge digests."""
+    if take_index is None and folder:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
     after_idx = position(timeline, bridge) if after_index is None else after_index
     before_idx = rules.previous_index(timeline, after_idx) if before_index is None else before_index
     if manifest is None:
@@ -877,7 +894,7 @@ def record(folder, timeline, bridge, plan, before, after, known, manifest=None, 
             or stacks._box_source_take(timeline, before_idx) is not None
             or stacks._box_freeze(timeline, before_idx) is not None
         ):
-            pair = _resolve_side(folder, timeline, manifest, before_idx)
+            pair = _resolve_side(folder, timeline, manifest, before_idx, take_index=take_index)
             if pair is not None:
                 b_dir = pair[0]
                 if before is None:
@@ -887,7 +904,7 @@ def record(folder, timeline, bridge, plan, before, after, known, manifest=None, 
             or stacks._box_source_take(timeline, after_idx) is not None
             or stacks._box_freeze(timeline, after_idx) is not None
         ):
-            pair = _resolve_side(folder, timeline, manifest, after_idx)
+            pair = _resolve_side(folder, timeline, manifest, after_idx, take_index=take_index)
             if pair is not None:
                 a_dir = pair[0]
                 if after is None:
@@ -904,13 +921,16 @@ def record(folder, timeline, bridge, plan, before, after, known, manifest=None, 
         "from": link(b_dir, before, box_id=before_box_id),
         "to": link(a_dir, after, box_id=after_box_id),
         "before_edge_digest": edge_digest(
-            folder, timeline, before_idx, before, "before", manifest, window=edge_window(bridge, "before")
+            folder, timeline, before_idx, before, "before", manifest,
+            window=edge_window(bridge, "before"), take_index=take_index,
         ),
         "after_edge_digest": edge_digest(
-            folder, timeline, after_idx, after, "after", manifest, window=edge_window(bridge, "after")
+            folder, timeline, after_idx, after, "after", manifest,
+            window=edge_window(bridge, "after"), take_index=take_index,
         ),
         "played": played,
-        "splice": splice(timeline, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio),
+        "splice": splice(timeline, known, folder=folder, manifest=manifest,
+                         pin_target_audio=pin_target_audio, take_index=take_index),
         "seed": plan.box.seed,
     }
     if trim_start_frames:
@@ -948,9 +968,12 @@ def keep(folder, manifest, ids, now):
     return len(gone)
 
 
-def spliced(folder, manifest, keys, *, timeline=None):
+def spliced(folder, manifest, keys, *, timeline=None, take_index=None):
     """The saved bridges the full video plays, in segment order: those whose box is in `keys`, not bypassed,
     between the two saved segments they were rendered from, and current."""
+    if take_index is None and folder and timeline is not None:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
     boxes = {(entry.get("timeline") or {}).get("box"): entry for entry in manifest["segments"]}
     by_before = {b["before"]: b for b in timeline.bridges} if timeline is not None else {}
     found = []
@@ -968,8 +991,8 @@ def spliced(folder, manifest, keys, *, timeline=None):
         if timeline is not None:
             after_idx = next((i for i, b in enumerate(timeline.boxes) if b.id == entry["box"]), None)
             before_idx = rules.previous_index(timeline, after_idx) if after_idx is not None else None
-            before_pair = _resolve_side(folder, timeline, manifest, before_idx) if before_idx is not None else None
-            after_pair = _resolve_side(folder, timeline, manifest, after_idx) if after_idx is not None else None
+            before_pair = _resolve_side(folder, timeline, manifest, before_idx, take_index=take_index) if before_idx is not None else None
+            after_pair = _resolve_side(folder, timeline, manifest, after_idx, take_index=take_index) if after_idx is not None else None
             if before_pair is None or after_pair is None:
                 continue
             before_dir, before = before_pair
@@ -990,13 +1013,14 @@ def spliced(folder, manifest, keys, *, timeline=None):
             timeline=timeline, manifest=manifest,
             before_index=before_idx, after_index=after_idx,
             bridge=br_spec,
+            take_index=take_index,
         ):
             found.append((order, entry))
     return [entry for _, entry in sorted(found, key=lambda item: item[0])]
 
 
 def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None, after_dir=None,
-           timeline=None, manifest=None, before_index=None, after_index=None, bridge=None):
+           timeline=None, manifest=None, before_index=None, after_index=None, bridge=None, take_index=None):
     """Why saved bridge `entry` needs a render, against `wanted` and the segments it joins, or "" when it is current.
     Its video and latent are looked for in `files`, or in `folder`."""
     rec = entry.get("timeline") or {}
@@ -1020,6 +1044,10 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
         if wanted.get("pinned_audio_digest") is not None or rec.get("pinned_audio_digest") is not None:
             return "the pinned audio track changed"
 
+    if take_index is None and folder and timeline is not None:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
+
     b_dir = before_dir or folder
     a_dir = after_dir or folder
     if timeline is not None and after_index is None:
@@ -1033,7 +1061,7 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
             or stacks._box_source_take(timeline, before_index) is not None
             or stacks._box_freeze(timeline, before_index) is not None
         ):
-            pair = _resolve_side(folder, timeline, manifest, before_index)
+            pair = _resolve_side(folder, timeline, manifest, before_index, take_index=take_index)
             if pair is not None:
                 b_dir = pair[0]
                 if before is None:
@@ -1043,7 +1071,7 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
             or stacks._box_source_take(timeline, after_index) is not None
             or stacks._box_freeze(timeline, after_index) is not None
         ):
-            pair = _resolve_side(folder, timeline, manifest, after_index)
+            pair = _resolve_side(folder, timeline, manifest, after_index, take_index=take_index)
             if pair is not None:
                 a_dir = pair[0]
                 if after is None:
@@ -1061,10 +1089,14 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
     )
     if timeline is not None and before_index is not None and want_before_digest is None:
         win_b = edge_window(br_for_win, "before") if br_for_win is not None else EDGE_WINDOW
-        want_before_digest = edge_digest(folder, timeline, before_index, before, "before", manifest, window=win_b)
+        want_before_digest = edge_digest(
+            folder, timeline, before_index, before, "before", manifest, window=win_b, take_index=take_index
+        )
     if timeline is not None and after_index is not None and want_after_digest is None:
         win_a = edge_window(br_for_win, "after") if br_for_win is not None else EDGE_WINDOW
-        want_after_digest = edge_digest(folder, timeline, after_index, after, "after", manifest, window=win_a)
+        want_after_digest = edge_digest(
+            folder, timeline, after_index, after, "after", manifest, window=win_a, take_index=take_index
+        )
 
     rec_before_digest = rec.get("before_edge_digest")
     rec_after_digest = rec.get("after_edge_digest")
@@ -1085,14 +1117,18 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
         if rec_before_digest is not None:
             if rec_before_digest != want_before_digest:
                 return f"box {before_num}'s closing edge changed"
-        elif timeline is not None and before_index is not None and _is_edited_side(folder, timeline, manifest, before_index, before):
+        elif timeline is not None and before_index is not None and _is_edited_side(
+            folder, timeline, manifest, before_index, before, take_index=take_index
+        ):
             return f"box {before_num}'s closing edge changed"
 
     if want_after_digest is not None:
         if rec_after_digest is not None:
             if rec_after_digest != want_after_digest:
                 return f"box {after_num}'s opening edge changed"
-        elif timeline is not None and after_index is not None and _is_edited_side(folder, timeline, manifest, after_index, after):
+        elif timeline is not None and after_index is not None and _is_edited_side(
+            folder, timeline, manifest, after_index, after, take_index=take_index
+        ):
             return f"box {after_num}'s opening edge changed"
 
     video, files = entry.get("video"), files or folder
@@ -1101,10 +1137,13 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
     return ""
 
 
-def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
+def states(folder, timeline, manifest, done, known, *, pin_target_audio=False, take_index=None):
     """Each bridge's State, in Timeline order; `done` holds the indices of the boxes that are done. Adjacent clips
     that are `kept` (outdated), split (`source_take`), or `freeze` with resolvable footage are accepted. The first
     non-bypassed pending bridge is next once every box has resolvable footage."""
+    if take_index is None and folder:
+        from . import stacks
+        take_index = stacks.TakeIndex(folder)
     segments = {entry["index"]: entry for entry in manifest["segments"]}
     found = []
     for bridge in timeline.bridges:
@@ -1113,15 +1152,19 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
         entry = saved(manifest, bridge["before"])
         trouble = problem(timeline, bridge)
         warns = dialogue_warnings(timeline, bridge)
-        before_pair = _resolve_side(folder, timeline, manifest, prev_idx) if prev_idx is not None else None
+        before_pair = _resolve_side(folder, timeline, manifest, prev_idx, take_index=take_index) if prev_idx is not None else None
         if before_pair is None and prev_idx is not None and prev_idx in done and (prev_idx + 1) in segments:
             before_pair = (folder, segments[prev_idx + 1])
-        after_pair = _resolve_side(folder, timeline, manifest, index)
+        after_pair = _resolve_side(folder, timeline, manifest, index, take_index=take_index)
         if after_pair is None and index in done and (index + 1) in segments:
             after_pair = (folder, segments[index + 1])
         edited = (
-            (prev_idx is not None and _is_edited_side(folder, timeline, manifest, prev_idx, before_pair[1] if before_pair else None))
-            or _is_edited_side(folder, timeline, manifest, index, after_pair[1] if after_pair else None)
+            (prev_idx is not None and _is_edited_side(
+                folder, timeline, manifest, prev_idx, before_pair[1] if before_pair else None, take_index=take_index
+            ))
+            or _is_edited_side(
+                folder, timeline, manifest, index, after_pair[1] if after_pair else None, take_index=take_index
+            )
             or bool(((entry or {}).get("timeline") or {}).get("edited_edge"))
         )
         waiting = []
@@ -1138,20 +1181,24 @@ def states(folder, timeline, manifest, done, known, *, pin_target_audio=False):
         else:
             before_dir, before_entry = before_pair
             after_dir, after_entry = after_pair
-            wanted = key(timeline, bridge, known, folder=folder, manifest=manifest, pin_target_audio=pin_target_audio)
+            wanted = key(
+                timeline, bridge, known, folder=folder, manifest=manifest,
+                pin_target_audio=pin_target_audio, take_index=take_index,
+            )
             why = reason(
                 folder, entry, wanted, before_entry, after_entry,
                 before_dir=before_dir, after_dir=after_dir,
                 timeline=timeline, manifest=manifest,
                 before_index=prev_idx, after_index=index,
                 bridge=bridge,
+                take_index=take_index,
             ) if entry else ""
             edge_stale = bool(entry and why and "edge changed" in why)
             found.append(State(bridge, index, "done" if entry and not why else "pending", why, entry,
                                edited_edges=edited, edge_stale=edge_stale, dialogue_warnings=warns))
     ready = {
         i for i in range(len(timeline.boxes))
-        if i in done or _resolve_side(folder, timeline, manifest, i) is not None
+        if i in done or _resolve_side(folder, timeline, manifest, i, take_index=take_index) is not None
     }
     if len(ready) == len(timeline.boxes):
         upcoming = next(

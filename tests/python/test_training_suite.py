@@ -263,10 +263,14 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             "ps-pf11-bf16base",
             "ps-s1-base",
             "ps-s1-noguide",
+            "noguide",
         )
         dataset_src = (REPO_ROOT / "tools" / "training" / "dataset.py").read_text(encoding="utf-8")
         for token in forbidden:
             self.assertNotIn(token, dataset_src, f"Hardcoded sequence {token!r} found in tools/training/dataset.py")
+        evaluate_src = (REPO_ROOT / "tools" / "training" / "evaluate.py").read_text(encoding="utf-8")
+        for token in forbidden:
+            self.assertNotIn(token, evaluate_src, f"Hardcoded sequence {token!r} found in tools/training/evaluate.py")
         self.assertFalse(hasattr(train_ds, "DEFAULT_SEQUENCES"))
         self.assertFalse(hasattr(train_ds, "DEFAULT_HELD_OUT_SEQUENCES"))
 
@@ -940,7 +944,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(ds_dedup["continuation_pairs"][0]["prev_sample_id"], "seg_0001_primary")
 
             # 3) Whitespace-padded created/carried_from resolves cleanly, context_frames==0 does not load
-            #    unused lineage_parent, and Pass 2 rejects self-reference by value across distinct records.
+            #    unused lineage_parent, Pass 1 skips duplicate created primaries, and Pass 2 rejects self-reference.
             edge_dir = root / "edge_bundle"
             _write_bundle(
                 edge_dir,
@@ -970,17 +974,17 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                         "carried_from": "2026-12-05T00:02:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/zero_ctx_child.safetensors"},
                     },
-                    # Distinct primary records sharing the same created value -> Pass 2 rejects self-ref by value
+                    # Self-referencing primary + duplicate created primary -> Pass 1 skips duplicate, Pass 2 rejects self-ref
                     {
-                        "sample_id": "self_a", "sequence": "edge_seq", "index": 5, "frames": 56,
-                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
-                        "files": {"latent": "samples/self_a.safetensors"},
-                    },
-                    {
-                        "sample_id": "self_b", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "sample_id": "self_b", "sequence": "edge_seq", "index": 5, "frames": 56,
                         "context_frames": 22, "created": "2026-12-05T00:04:00Z",
                         "carried_from": "2026-12-05T00:04:00Z", "sample_role": "primary",
                         "files": {"latent": "samples/self_b.safetensors"},
+                    },
+                    {
+                        "sample_id": "self_a", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_a.safetensors"},
                     },
                 ],
                 {
@@ -1687,6 +1691,275 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(raw_bundle["meta"]["split_source"], "held_out_sequences")
             self.assertEqual(raw_bundle["meta"]["held_out_test_sequences"], ["raw_seq_0"])
             self.assertEqual(raw_bundle["meta"]["train_sequences"], ["raw_seq_1", "raw_seq_2"])
+
+    def test_capped_archived_primary_parent_promoted_in_pass2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            t_grand = "2026-09-10T09:59:00Z"
+            t_parent = "2026-09-10T10:00:00Z"
+            t_active_1 = "2026-09-10T10:01:00Z"
+            t_active_2 = "2026-09-10T10:02:00Z"
+
+            def _write_case(case_dir: Path, records: list[dict]) -> None:
+                (case_dir / "samples").mkdir(parents=True)
+                for rec in records:
+                    sid = rec["sample_id"]
+                    save_file(
+                        {"video": torch.randn(1, 24, 17, 16, 24)},
+                        str(case_dir / f"samples/{sid}.safetensors"),
+                    )
+                (case_dir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (case_dir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": "p_cap", "title": "Capped", "sequence": "seq_cap", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            # 1) 3-clip bundle: 2 active clips + 1 archived primary take parent sorted past max_per_sequence=2
+            repro_dir = tmp_path / "repro_3clip"
+            _write_case(
+                repro_dir,
+                [
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_parent,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            bundle = train_ds.build_dataset_bundle(repro_dir, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+            # 2) Promoted capped parent with its own carried_from does not become a continuation child
+            #    and does not load transitive grandparents.
+            transitive_dir = tmp_path / "transitive_4clip"
+            _write_case(
+                transitive_dir,
+                [
+                    {
+                        "sample_id": "take_grandparent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_grand,
+                        "carried_from": None,
+                        "files": {"latent": "samples/take_grandparent.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "seq_cap",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_parent,
+                        "carried_from": t_grand,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t_active_1,
+                        "carried_from": None,
+                        "files": {"latent": "samples/active_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "seq_cap",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t_active_2,
+                        "carried_from": t_parent,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+            )
+            t_bundle = train_ds.build_dataset_bundle(transitive_dir, max_per_sequence=2)
+            self.assertEqual(t_bundle["meta"]["num_clips"], 2)
+            self.assertEqual(t_bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(t_bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(t_bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(t_bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(t_bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
+
+    def test_pass1_skips_duplicate_created_timestamps_without_consuming_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            corpus_root = tmp_path / "overlapping_bundles"
+            t0 = "2026-09-11T10:00:00Z"
+            t1 = "2026-09-11T10:01:00Z"
+            t2 = "2026-09-11T10:02:00Z"
+
+            def _write_bundle(bdir: Path, records: list[dict], latents: dict[str, dict]) -> None:
+                (bdir / "samples").mkdir(parents=True)
+                for fname, tensors in latents.items():
+                    save_file(tensors, str(bdir / "samples" / fname))
+                (bdir / "manifest.jsonl").write_text(
+                    "\n".join(json.dumps(r) for r in records) + "\n",
+                    encoding="utf-8",
+                )
+                (bdir / "dataset.json").write_text(
+                    json.dumps(
+                        {
+                            "format": "h3c-dataset-v1",
+                            "version": 1,
+                            "project": {"id": bdir.name, "title": bdir.name, "sequence": "dup_seq", "revision": 1},
+                            "manifest_file": "manifest.jsonl",
+                            "samples_dir": "samples",
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+            v_lat = {"video": torch.randn(1, 24, 17, 16, 24)}
+            # Bundle A has an audio-only broken record for t1 (index 0) and a valid primary for t1 (index 1) + archived parent t0.
+            _write_bundle(
+                corpus_root / "bundle_a",
+                [
+                    {
+                        "sample_id": "active_0000_no_video",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 0,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/no_video.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0001_a",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t1,
+                        "files": {"latent": "samples/active_0001_a.safetensors"},
+                    },
+                    {
+                        "sample_id": "take_0000_parent",
+                        "sequence": "dup_seq",
+                        "source": "take",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": t0,
+                        "files": {"latent": "samples/take_0000_parent.safetensors"},
+                    },
+                ],
+                {
+                    "no_video.safetensors": {"audio": torch.zeros(1, 4)},
+                    "active_0001_a.safetensors": v_lat,
+                    "take_0000_parent.safetensors": v_lat,
+                },
+            )
+            # Bundle B repeats t1 (with surrounding whitespace) and adds active_0002_cont carrying from t0.
+            _write_bundle(
+                corpus_root / "bundle_b",
+                [
+                    {
+                        "sample_id": "active_0001_b_dup",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 1,
+                        "frames": 56,
+                        "context_frames": 0,
+                        "created": f"{t1}  ",
+                        "files": {"latent": "samples/active_0001_b_dup.safetensors"},
+                    },
+                    {
+                        "sample_id": "active_0002_cont",
+                        "sequence": "dup_seq",
+                        "source": "active",
+                        "sample_role": "primary",
+                        "index": 2,
+                        "frames": 56,
+                        "context_frames": 22,
+                        "created": t2,
+                        "carried_from": t0,
+                        "files": {"latent": "samples/active_0002_cont.safetensors"},
+                    },
+                ],
+                {
+                    "active_0001_b_dup.safetensors": v_lat,
+                    "active_0002_cont.safetensors": v_lat,
+                },
+            )
+
+            bundle = train_ds.build_dataset_bundle(corpus_root, max_per_sequence=2)
+            self.assertEqual(bundle["meta"]["num_clips"], 2)
+            self.assertEqual([c["sample_id"] for c in bundle["clips"]], ["active_0001_a", "active_0002_cont"])
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(bundle["meta"]["num_continuation_pairs"], 1)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+            self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
+            self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
 
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
@@ -2649,6 +2922,214 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                 lc.load_seam_transition_adapter(use_cache=False, verify_hash=True)
             with self.assertRaises(ValueError):
                 lc.load_seam_continuity_lora_tensors(use_cache=False, verify_hash=True)
+
+    def test_default_bundled_loaders_verify_hash_cache_and_allow_custom_paths(self) -> None:
+        import hashlib
+        import shutil
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(MANIFEST_PATH, w_dir / "manifest.json")
+            bundled_files = {
+                "vae_calibrator": (lc.VAE_CALIBRATOR_FILENAME, lc.load_vae_roundtrip_calibrator),
+                "seam_adapter": (lc.SEAM_ADAPTER_FILENAME, lc.load_seam_transition_adapter),
+                "dit_lora": (lc.SEAM_LORA_FILENAME, lc.load_seam_continuity_lora_tensors),
+            }
+            for fname, _ in bundled_files.values():
+                shutil.copy2(WEIGHTS_DIR / fname, w_dir / fname)
+
+            manifest_data = json.loads((w_dir / "manifest.json").read_text(encoding="utf-8"))
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # 1. Default bundled loads (path=None, verify_hash omitted) verify and hit 5-tuple SHA-256 cache
+                real_sha256 = hashlib.sha256
+                with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_hash:
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    first_hash_count = spy_hash.call_count
+                    self.assertEqual(first_hash_count, 3)
+
+                    # Repeated loads of unchanged weights must hit the 5-tuple SHA-256 cache (no disk re-hash)
+                    for _, loader in bundled_files.values():
+                        loader(use_cache=True)
+                    self.assertEqual(spy_hash.call_count, first_hash_count)
+
+                # 2. Explicit custom path outside manifest.json loads normally unless verify_hash=True
+                custom_cal = Path(tmp) / "custom_calibrator_checkpoint.safetensors"
+                shutil.copy2(WEIGHTS_DIR / lc.VAE_CALIBRATOR_FILENAME, custom_cal)
+                proj, cal = lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False)
+                self.assertIsNotNone(proj)
+                self.assertIsNotNone(cal)
+                with self.assertRaises(ValueError):
+                    lc.load_vae_roundtrip_calibrator(path=custom_cal, use_cache=False, verify_hash=True)
+
+                # 3. Corrupted bundled weight (same-size atomic replace preserving st_mtime_ns) fails fast by default
+                for fname, loader in bundled_files.values():
+                    fp = w_dir / fname
+                    orig_bytes = fp.read_bytes()
+                    orig_st = os.stat(fp)
+                    corrupted = bytearray(orig_bytes)
+                    corrupted[-1] ^= 0xFF
+                    tmp_fp = w_dir / f"{fname}.tmp"
+                    tmp_fp.write_bytes(bytes(corrupted))
+                    self.assertEqual(os.path.getsize(tmp_fp), orig_st.st_size)
+                    os.utime(tmp_fp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+                    os.replace(tmp_fp, fp)
+
+                    expected_sha = manifest_data["artifacts"][fname]["sha256"]
+                    actual_sha = hashlib.sha256(bytes(corrupted)).hexdigest()
+                    with self.assertRaises(ValueError) as ctx:
+                        loader(use_cache=True)
+                    msg = str(ctx.exception)
+                    self.assertIn(expected_sha, msg)
+                    self.assertIn(actual_sha, msg)
+
+    def test_manifest_version_bump_syncs_loaders_resolution_and_run_record(self) -> None:
+        import shutil
+        from h3_continuity import continuity_resolution, run_record, weights_manifest
+        from h3_continuity import learned_continuity as lc
+
+        lc.clear_weight_caches()
+        weights_manifest.clear_caches()
+        self.addCleanup(lc.clear_weight_caches)
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            manifest_data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            v1_to_v2 = {
+                lc.VAE_CALIBRATOR_FILENAME: "h3_vae_roundtrip_calibrator_v2.safetensors",
+                lc.SEAM_ADAPTER_FILENAME: "h3_seam_transition_adapter_v2.safetensors",
+                lc.SEAM_LORA_FILENAME: "h3_seam_continuity_lora_v2.safetensors",
+            }
+            new_artifacts: dict[str, Any] = {}
+            for old_name, entry in manifest_data["artifacts"].items():
+                if old_name in v1_to_v2:
+                    new_name = v1_to_v2[old_name]
+                    shutil.copy2(WEIGHTS_DIR / old_name, w_dir / new_name)
+                    updated = dict(entry)
+                    updated["filename"] = new_name
+                    updated["version"] = "v2"
+                    new_artifacts[new_name] = updated
+                else:
+                    new_artifacts[old_name] = entry
+            manifest_data["artifacts"] = new_artifacts
+            (w_dir / "manifest.json").write_text(json.dumps(manifest_data), encoding="utf-8")
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # All 3 runtime loaders resolve and verify the v2 files
+                lc.load_vae_roundtrip_calibrator(use_cache=False)
+                lc.load_seam_transition_adapter(use_cache=False)
+                lc.load_seam_continuity_lora_tensors(use_cache=False)
+
+                # continuity_resolution resolves the exact same v2 filenames and paths
+                bw_lora = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuationModel",
+                    {"seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    continues=True,
+                )
+                bw_adapter = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContinuityProtection",
+                    {"enabled": True, "seam_adapter_strength": 0.4},
+                    continues=True,
+                )
+                bw_cal = continuity_resolution.resolve_node_bundled_weights(
+                    "H3C_ContextAVDecode",
+                    {"vae_calibrator_strength": 0.7},
+                    continues=False,
+                )
+                self.assertEqual(bw_lora[0].name, v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_lora[0].path, w_dir / v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(bw_adapter[0].name, v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_adapter[0].path, w_dir / v1_to_v2[lc.SEAM_ADAPTER_FILENAME])
+                self.assertEqual(bw_cal[0].name, v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+                self.assertEqual(bw_cal[0].path, w_dir / v1_to_v2[lc.VAE_CALIBRATOR_FILENAME])
+
+                # run_record.generation records the exact same v2 filenames and fingerprints
+                prompt = {
+                    "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "cont": {
+                        "class_type": "H3C_ContinuationModel",
+                        "inputs": {"model": ["m", 0], "seam_lora_strength": 0.5, "seam_lora_scoped": False},
+                    },
+                    "prot": {
+                        "class_type": "H3C_ContinuityProtection",
+                        "inputs": {"model": ["cont", 0], "enabled": True, "seam_adapter_strength": 0.4},
+                    },
+                    "dec": {
+                        "class_type": "H3C_ContextAVDecode",
+                        "inputs": {"samples": ["prot", 0], "vae_calibrator_strength": 0.7},
+                    },
+                }
+                fingerprinted_paths: list[Path] = []
+
+                def _fake_fp(path: Path) -> str:
+                    fingerprinted_paths.append(Path(path))
+                    return f"fp:{Path(path).name}"
+
+                with mock.patch.object(run_record, "_weight_fingerprint_for_path", side_effect=_fake_fp):
+                    gen = run_record.generation(prompt, "dec", continues=True, protection_active=True)
+                self.assertEqual(gen["loras"][0]["name"], v1_to_v2[lc.SEAM_LORA_FILENAME])
+                self.assertEqual(
+                    [item["name"] for item in gen["bundled_weights"]],
+                    [v1_to_v2[lc.SEAM_ADAPTER_FILENAME], v1_to_v2[lc.VAE_CALIBRATOR_FILENAME]],
+                )
+                for new_name in v1_to_v2.values():
+                    self.assertIn(new_name, gen["fingerprints"])
+                    self.assertIn(w_dir / new_name, fingerprinted_paths)
+
+    def test_should_verify_weight_hash_and_manifest_filename_edge_cases(self) -> None:
+        import hashlib
+        from h3_continuity import learned_continuity as lc
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            weight_path = w_dir / "aliased_weight.safetensors"
+            payload = b"aliased-bundled-bytes"
+            weight_path.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+
+            # 1. Manifest key differs from entry["filename"] and storage is omitted/empty
+            alt_manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "logical_key": {
+                        "filename": "aliased_weight.safetensors",
+                        "kind": "dit_lora",
+                        "storage": "",
+                        "sha256": digest,
+                    }
+                },
+            }
+            (w_dir / "custom_manifest.json").write_text(json.dumps(alt_manifest), encoding="utf-8")
+
+            with (
+                mock.patch.object(lc, "WEIGHTS_DIR", w_dir),
+                mock.patch.object(lc, "MANIFEST_FILENAME", "custom_manifest.json"),
+            ):
+                loaded = lc.load_weights_manifest()
+                self.assertIn("logical_key", loaded["artifacts"])
+                self.assertTrue(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
+                lc._verify_weight_sha256(weight_path, entry=None)
+
+                # 2. Corrupt manifest JSON returns False from _should_verify_weight_hash instead of raising ValueError
+                (w_dir / "custom_manifest.json").write_text("{not-valid-json", encoding="utf-8")
+                weights_manifest.clear_caches()
+                self.assertFalse(lc._should_verify_weight_hash(weight_path, weight_path, None, entry=None))
 
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
@@ -3741,7 +4222,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "seam_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal.assert_called_once_with(path=custom_cal)
+                spy_cal.assert_called_once_with(path=custom_cal, use_cache=False)
 
             # 3) Verify train_dit_lora calls load_vae_roundtrip_calibrator(path=custom_cal)
             class _TinyAttn(torch.nn.Module):
@@ -3814,7 +4295,196 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     Path(tmp) / "dit_out",
                     calibrator_path=custom_cal,
                 )
-                spy_cal_dit.assert_called_once_with(path=custom_cal)
+                spy_cal_dit.assert_called_once_with(path=custom_cal, use_cache=False)
+
+    def test_training_loops_use_isolated_frozen_projector_without_mutating_cpu_cache(self) -> None:
+        from h3_continuity import learned_continuity as lc
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        # Pre-populate the shared CPU calibrator singleton cache.
+        cached_proj, cached_cal = lc.load_vae_roundtrip_calibrator()
+        self.assertIsNotNone(lc._CACHED_CALIBRATOR_PAIR)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[1], cached_cal)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 1) Direct helper check: moving isolated projector to a non-CPU device ('meta')
+        #    must leave _CACHED_CALIBRATOR_PAIR strictly on CPU and freeze all parameters.
+        meta_proj = train_mod._load_frozen_projector(None, torch.device("meta"))
+        self.assertIsNot(meta_proj, cached_proj)
+        self.assertFalse(meta_proj.training)
+        meta_params = list(meta_proj.parameters())
+        self.assertGreater(len(meta_params), 0)
+        for p in meta_params:
+            self.assertEqual(p.device, torch.device("meta"))
+            self.assertFalse(p.requires_grad)
+        self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+        for p in cached_proj.parameters():
+            self.assertEqual(p.device, torch.device("cpu"))
+
+        # 2) Verify train_seam_adapter(calibrator_path=None) uses an isolated frozen projector,
+        #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=2, num_test=2, tokens=17, num_pairs=1)
+            base_seam = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            fast_seam = train_cfg.TrainingRecipe(
+                schema_version=base_seam.schema_version,
+                name=base_seam.name,
+                description=base_seam.description,
+                kind=base_seam.kind,
+                artifact=dict(base_seam.artifact),
+                base_checkpoints=dict(base_seam.base_checkpoints),
+                dataset=dict(base_seam.dataset),
+                runtime=dict(base_seam.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={"steps": 2, "batch_size": 1},
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan_seam = train_cfg.resolve_runtime_plan(fast_seam, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            captured_seam_projectors: list[torch.nn.Module] = []
+            orig_helper = train_mod._load_frozen_projector
+
+            def _capture_seam_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_seam_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_seam_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                train_mod.train_seam_adapter(
+                    fast_seam,
+                    plan_seam,
+                    ds_path,
+                    Path(tmp) / "seam_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_seam_projectors), 1)
+            seam_proj = captured_seam_projectors[0]
+            self.assertIsNot(seam_proj, cached_proj)
+            self.assertFalse(seam_proj.training)
+            seam_proj_params = list(seam_proj.parameters())
+            self.assertGreater(len(seam_proj_params), 0)
+            for p in seam_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 3) Verify train_dit_lora(calibrator_path=None) uses an isolated frozen projector,
+            #    leaves _CACHED_CALIBRATOR_PAIR on CPU, and accumulates no .grad on projector params.
+            class _TinyAttn(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.qkv_proj = torch.nn.Linear(24, 24)
+                    self.out_proj = torch.nn.Linear(24, 24)
+
+            class _TinyBlock(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.attn = _TinyAttn()
+
+            class _TinyDiT(torch.nn.Module):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.blocks = torch.nn.ModuleList([_TinyBlock()])
+                    self.grad_from_block = 0
+                    self.use_checkpointing = False
+
+                def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                    x = z_noisy.permute(0, 2, 3, 4, 1)
+                    x = self.blocks[0].attn.out_proj(self.blocks[0].attn.qkv_proj(x))
+                    return x.permute(0, 4, 1, 2, 3)
+
+            dit_recipe = train_cfg.TrainingRecipe(
+                schema_version=1,
+                name="tiny_lora_proj_freeze",
+                description="tiny test lora for projector freeze",
+                kind="dit_lora",
+                artifact={"filename": "tiny_lora_proj_freeze.safetensors", "storage": "external"},
+                base_checkpoints={"dit": "org/repo:dit.safetensors", "vae": "org/repo:vae.safetensors"},
+                dataset={},
+                runtime={"precision": "fp32"},
+                model={
+                    "lora_rank": 2,
+                    "lora_alpha": 2.0,
+                    "target_blocks": [0],
+                    "target_projections": ["qkv_proj", "out_proj"],
+                },
+                training={"steps": 2, "steps_16gb": 2, "ctx_tokens": [7], "photometric_loss_weight": 0.5},
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 1, "max_eval_windows_16gb": 1},
+            )
+            plan_dit = train_cfg.resolve_runtime_plan(dit_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            ds_dit = Path(tmp) / "ds_dit.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "tr", "split": "train", "video": torch.randn(1, 24, 12, 12, 12)},
+                        {"seq": "te", "split": "test", "video": torch.randn(1, 24, 12, 12, 12)},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_dit),
+            )
+            captured_dit_projectors: list[torch.nn.Module] = []
+
+            def _capture_dit_proj(cal_path: str | Path | None, dev: object) -> torch.nn.Module:
+                proj = orig_helper(cal_path, dev)
+                captured_dit_projectors.append(proj)
+                return proj
+
+            with (
+                mock.patch.object(train_mod, "_load_frozen_projector", side_effect=_capture_dit_proj),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/dit.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    return_value=_TinyDiT(),
+                ),
+            ):
+                train_mod.train_dit_lora(
+                    dit_recipe,
+                    plan_dit,
+                    ds_dit,
+                    Path(tmp) / "dit_out",
+                    calibrator_path=None,
+                )
+
+            self.assertEqual(len(captured_dit_projectors), 1)
+            dit_proj = captured_dit_projectors[0]
+            self.assertIsNot(dit_proj, cached_proj)
+            self.assertFalse(dit_proj.training)
+            dit_proj_params = list(dit_proj.parameters())
+            self.assertGreater(len(dit_proj_params), 0)
+            for p in dit_proj_params:
+                self.assertFalse(p.requires_grad)
+                self.assertIsNone(p.grad)
+            self.assertIs(lc._CACHED_CALIBRATOR_PAIR[0], cached_proj)
+            for p in cached_proj.parameters():
+                self.assertEqual(p.device, torch.device("cpu"))
+                self.assertIsNone(p.grad)
+
+            # 4) Verify autograd still flows through frozen projector.project_srgb01 into upstream inputs
+            #    while projector parameters keep grad=None.
+            z_in = torch.randn(1, 24, 4, 4, 4, requires_grad=True)
+            rgb_out = dit_proj.project_srgb01(z_in, abs_offset=0, linear_only=True)
+            rgb_out.sum().backward()
+            self.assertIsNotNone(z_in.grad)
+            self.assertGreater(float(z_in.grad.abs().sum().item()), 0.0)
+            for p in dit_proj.parameters():
+                self.assertIsNone(p.grad)
 
     def test_evaluate_cli_cpu_default_and_optional_dataset_mode(self) -> None:
         from tools.training import h3_standalone_models
@@ -5543,11 +6213,199 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 },
                 str(fallback_pt),
             )
-            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            fb_latents, fb_pairs, fb_summary = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
             self.assertEqual(len(fb_latents), 1)
             self.assertEqual(len(fb_pairs), 1)
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
+            self.assertIs(fb_summary["used_train_clips_fallback"], False)
+            self.assertIs(fb_summary["used_train_pairs_fallback"], True)
+
+    def test_evaluate_seam_adapter_excludes_noguide_train_pairs_and_tracks_pair_fallback(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        torch.manual_seed(123)
+        test_latents = [torch.randn(1, 24, 15, 4, 4)]
+        test_pair = {
+            "seq": "heldout_seq",
+            "split": "test",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+        noguide_train_pair = {
+            "seq": "seq_noguide_train",
+            "split": "train",
+            "ctx_tok": 7,
+            "curr_window": torch.randn(1, 24, 15, 4, 4),
+        }
+
+        # 1) When held-out test pairs exist, train pairs containing "noguide" must NOT be evaluated.
+        details_heldout: dict = {}
+        vae_heldout = _MockVideoVAE()
+        metrics_heldout = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_heldout,
+            test_latents,
+            [test_pair, noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_heldout,
+        )
+        self.assertEqual(details_heldout["real_pairs_evaluated"], 1)
+        self.assertIs(details_heldout["used_train_pair_fallback"], False)
+        # 1 clip * 3 decodes + 1 real pair * 2 decodes = 5 decode_01 calls
+        self.assertEqual(vae_heldout.decode_calls, 5)
+        self.assertIsNotNone(metrics_heldout["real_pairs_seam_pop_ratio_after"])
+
+        # 2) When only non-test pairs exist, fallback evaluates them and records used_train_pair_fallback=True.
+        details_fallback: dict = {}
+        vae_fallback = _MockVideoVAE()
+        metrics_fallback = train_eval.evaluate_seam_adapter(
+            adapter,
+            vae_fallback,
+            test_latents,
+            [noguide_train_pair],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_fallback,
+        )
+        self.assertEqual(details_fallback["real_pairs_evaluated"], 1)
+        self.assertIs(details_fallback["used_train_pair_fallback"], True)
+        self.assertIsNotNone(metrics_fallback["real_pairs_seam_pop_ratio_after"])
+
+        # 3) When cont_pairs is empty, real-pair metrics stay None and used_train_pair_fallback stays False.
+        details_empty: dict = {}
+        metrics_empty = train_eval.evaluate_seam_adapter(
+            adapter,
+            _MockVideoVAE(),
+            test_latents,
+            [],
+            max_eval_clips=1,
+            max_real_pairs=4,
+            device="cpu",
+            details_out=details_empty,
+        )
+        self.assertEqual(details_empty["real_pairs_evaluated"], 0)
+        self.assertIs(details_empty["used_train_pair_fallback"], False)
+        for real_key in (
+            "real_pairs_seam_pop_ratio_before",
+            "real_pairs_seam_pop_ratio_after",
+            "real_pairs_luma_step_u8_before",
+            "real_pairs_luma_step_u8_after",
+        ):
+            self.assertIsNone(metrics_empty[real_key])
+
+    def test_calibrator_and_seam_dataset_evaluators_report_used_train_split_fallback(self) -> None:
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        cal_artifact = WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        seam_artifact = WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors"
+        cpu_plan_cal = train_cfg.resolve_runtime_plan(cal_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        cpu_plan_seam = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+
+        torch.manual_seed(77)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) Held-out bundle: both test_clips and lineage-verified test_pairs exist -> False for both
+            heldout_pt = tmp_dir / "heldout.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(heldout_pt),
+            )
+            cal_heldout = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, heldout_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_heldout = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, heldout_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_heldout["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_heldout["evaluation_config"]["used_train_split_fallback"], False)
+
+            # 2) Train-only fallback bundle: no test_clips or test_pairs -> True for both
+            train_only_pt = tmp_dir / "train_only.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(train_only_pt),
+            )
+            cal_train_only = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, train_only_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_train_only = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, train_only_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_train_only["evaluation_config"]["used_train_split_fallback"], True)
+            self.assertIs(seam_train_only["evaluation_config"]["used_train_split_fallback"], True)
+
+            # 3) Partial fallback bundle: test_clips exist, but test_pairs has no lineage-verified entries
+            #    while train_pairs does -> False for calibrator (clips only), True for seam adapter.
+            pair_fallback_pt = tmp_dir / "pair_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(pair_fallback_pt),
+            )
+            cal_pair_fb = train_eval.evaluate_vae_calibrator_dataset(
+                cal_recipe, cal_artifact, pair_fallback_pt, plan=cpu_plan_cal, vae=_MockVideoVAE()
+            )
+            seam_pair_fb = train_eval.evaluate_seam_adapter_dataset(
+                seam_recipe, seam_artifact, pair_fallback_pt, plan=cpu_plan_seam, vae=_MockVideoVAE()
+            )
+            self.assertIs(cal_pair_fb["evaluation_config"]["used_train_split_fallback"], False)
+            self.assertIs(seam_pair_fb["evaluation_config"]["used_train_split_fallback"], True)
 
     def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
         from safetensors import safe_open

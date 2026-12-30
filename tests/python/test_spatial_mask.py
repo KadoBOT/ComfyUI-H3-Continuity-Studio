@@ -1077,6 +1077,109 @@ console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: tr
         self.assertIn("spatial_mask", masked_rec)
         self.assertEqual(masked_rec["spatial_mask"], stacks._spatial_mask_stamp(sm))
 
+    def test_spatial_mask_transform_cache_reuses_held_and_clamped_frames_bit_identically(self):
+        w, h = 64, 64
+        mask = Image.new("L", (w, h), 0)
+        for y in range(20, 44):
+            for x in range(20, 44):
+                mask.putpixel((x, y), 255)
+        desc = stills.import_mask(_png_bytes(mask))
+
+        # 1. Pre-sorted ordered_keyframes matches unsorted resolve_spatial_mask_at_frame
+        unsorted_sm = {
+            "file": desc,
+            "feather_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 44, "tx": 12, "ty": -4, "sx": 1.1, "sy": 0.9, "rot_deg": 5},
+                {"frame": 40, "tx": 0, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0},
+            ],
+        }
+        ordered_kfs = sorted(unsorted_sm["keyframes"], key=lambda kf: kf["frame"])
+        for f in (0, 20, 40, 42, 44, 80, 120):
+            self.assertEqual(
+                patches.resolve_spatial_mask_at_frame(unsorted_sm, f, ordered_keyframes=ordered_kfs),
+                patches.resolve_spatial_mask_at_frame(unsorted_sm, f),
+            )
+
+        # 2. 121 held frames (single keyframe clamped across 0..120) filter only once
+        held_sm = {
+            "file": desc,
+            "feather_px": 4,
+            "invert": False,
+            "keyframes": [{"frame": 60, "tx": 6, "ty": -2, "sx": 1.05, "sy": 1.0, "rot_deg": 3}],
+        }
+        held_kfs = sorted(held_sm["keyframes"], key=lambda kf: kf["frame"])
+        orig_filter = Image.Image.filter
+        held_cache: dict = {}
+        with mock.patch.object(Image.Image, "filter", autospec=True, side_effect=orig_filter) as spy_filter:
+            first_held = stacks._load_spatial_mask_yuv420(
+                held_sm, w, h, frame=0, _image_cache=held_cache, _ordered_keyframes=held_kfs
+            )
+            for f in range(1, 121):
+                cur = stacks._load_spatial_mask_yuv420(
+                    held_sm, w, h, frame=f, _image_cache=held_cache, _ordered_keyframes=held_kfs
+                )
+                self.assertIs(cur, first_held)
+            self.assertEqual(spy_filter.call_count, 1)
+
+        # Cached YUV alpha array must be read-only so callers cannot corrupt shared cache entries
+        self.assertFalse(first_held.flags.writeable)
+        with self.assertRaises(ValueError):
+            first_held[0, 0] = 0.5
+        uncached_held = stacks._load_spatial_mask_yuv420(held_sm, w, h, frame=60, _image_cache=None)
+        self.assertTrue(np.array_equal(first_held, uncached_held))
+
+        # 3. 121 frames with clamped keyframes at 40 and 44 -> 5 unique transforms (40, 41, 42, 43, 44)
+        clamped_cache: dict = {}
+        cached_samples = {}
+        with mock.patch.object(Image.Image, "filter", autospec=True, side_effect=orig_filter) as spy_filter:
+            for f in range(121):
+                arr = stacks._load_spatial_mask_yuv420(
+                    unsorted_sm, w, h, frame=f, _image_cache=clamped_cache, _ordered_keyframes=ordered_kfs
+                )
+                if f in (0, 39, 40, 41, 42, 43, 44, 45, 120):
+                    cached_samples[f] = arr
+            self.assertEqual(spy_filter.call_count, 5)
+        for f, arr in cached_samples.items():
+            ref = stacks._load_spatial_mask_yuv420(unsorted_sm, w, h, frame=f, _image_cache=None)
+            self.assertTrue(np.array_equal(arr, ref), f"Mismatch at frame {f}")
+
+        # 4. Direct evaluate_spatial_mask_luma caches by resolved transform and isolates caller mutations
+        luma_cache: dict = {}
+        with mock.patch.object(Image.Image, "filter", autospec=True, side_effect=orig_filter) as spy_filter:
+            img_a = stacks.evaluate_spatial_mask_luma(
+                held_sm, w, h, frame=0, apply_feather=True, _image_cache=luma_cache, _ordered_keyframes=held_kfs
+            )
+            img_a.putpixel((0, 0), 123)
+            img_b = stacks.evaluate_spatial_mask_luma(
+                held_sm, w, h, frame=100, apply_feather=True, _image_cache=luma_cache, _ordered_keyframes=held_kfs
+            )
+            self.assertEqual(spy_filter.call_count, 1)
+        self.assertEqual(img_b.getpixel((0, 0)), 0)
+
+        # 5. 121 continuously animated frames keep bounded LRU caches within EVALUATED_MASK_CACHE_MAX_ENTRIES
+        anim_sm = {
+            "file": desc,
+            "feather_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 0, "tx": 0, "ty": 0, "sx": 1.0, "sy": 1.0, "rot_deg": 0},
+                {"frame": 120, "tx": 24, "ty": 12, "sx": 1.2, "sy": 0.9, "rot_deg": 15},
+            ],
+        }
+        anim_kfs = sorted(anim_sm["keyframes"], key=lambda kf: kf["frame"])
+        anim_cache: dict = {}
+        for f in range(121):
+            arr = stacks._load_spatial_mask_yuv420(
+                anim_sm, w, h, frame=f, _image_cache=anim_cache, _ordered_keyframes=anim_kfs
+            )
+            self.assertLessEqual(len(anim_cache["_yuv420_cache"]), stacks.EVALUATED_MASK_CACHE_MAX_ENTRIES)
+            self.assertLessEqual(len(anim_cache["_luma_cache"]), stacks.EVALUATED_MASK_CACHE_MAX_ENTRIES)
+            if f in (0, 60, 120):
+                ref = stacks._load_spatial_mask_yuv420(anim_sm, w, h, frame=f, _image_cache=None)
+                self.assertTrue(np.array_equal(arr, ref))
+
 
 if __name__ == "__main__":
     unittest.main()
