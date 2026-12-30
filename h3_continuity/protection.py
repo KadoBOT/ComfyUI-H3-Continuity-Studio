@@ -379,9 +379,10 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None,
     else:
         reason = ''
     trim_in, trim_end, base_frames = stacks._box_trim(parsed, root)
+    is_reversed = stacks._box_reverse(parsed, root)
     info = dict(status='ready', mode=mode, same_shot=(not is_cut and root in chain),
                 source=copy.deepcopy(source), context_noise=parsed.context_noise, capstone_suppressed=reason,
-                trim_in=trim_in, trim_end=trim_end, base_frames=base_frames)
+                trim_in=trim_in, trim_end=trim_end, base_frames=base_frames, reverse=is_reversed)
     if src_dir is not None and (
         folder is None or os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
     ):
@@ -535,6 +536,7 @@ def load_anchors(segment):
     src_ctx = int(source.get('context_frames', 0) or 0)
     played = store.played_frames(source)
     has_trim_meta, is_trimmed, trim_in, trim_end, vis_start, vis_end = _visible_trim(segment, source)
+    is_reversed = bool((getattr(segment, 'protection_source', None) or {}).get('reverse', False))
     total_tok = store.video_tokens(folder, source)
     max_k = max(0, (total_tok - 1) // 5)
     reason = segment.protection_source['capstone_suppressed']
@@ -543,28 +545,40 @@ def load_anchors(segment):
         seg_end = src_ctx + vis_end
         k_end = min(max_k, max(0, (seg_end - 1) // 17))
         if 17 * k_end < seg_start:
+            tok_order = range(total_tok - 1, -1, -1) if is_reversed else range(total_tok)
             front_slot = next(
-                (t for t in range(total_tok)
+                (t for t in tok_order
                  if timing.frames_for_tokens(t) >= seg_start and timing.frames_for_tokens(t) < seg_end),
                 None,
             )
             if front_slot is None:
-                front_slot = next(
-                    (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > seg_start),
-                    max(0, total_tok - 1),
-                )
+                if is_reversed:
+                    front_slot = next(
+                        (t for t in range(total_tok - 1, -1, -1)
+                         if timing.frames_for_tokens(t) < seg_end and timing.frames_for_tokens(t + 1) > seg_start),
+                        max(0, total_tok - 1),
+                    )
+                else:
+                    front_slot = next(
+                        (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > seg_start),
+                        max(0, total_tok - 1),
+                    )
             cap_slot = None
             reason = reason or 'Trimmed root span has no aligned capstone frame.'
         else:
             k_start = min(k_end, -(-seg_start // 17))
             front_slot = 5 * k_start
             cap_slot = 5 * k_end
+            if is_reversed:
+                front_slot, cap_slot = cap_slot, front_slot
     else:
         delivered = src_ctx + played
         k_end = min(max_k, max(0, (delivered - 1) // 17))
         k_start = min(k_end, -(-src_ctx // 17)) if src_ctx > 0 else 0
         front_slot = 5 * k_start
         cap_slot = 5 * k_end
+        if is_reversed:
+            front_slot, cap_slot = cap_slot, front_slot
     front = store.load_video_window(folder, source, front_slot, 1)
     back = None if (reason or cap_slot is None) else store.load_video_window(folder, source, cap_slot, 1)
     shape = (1, 24, 1, *segment.latent_size)
@@ -572,6 +586,8 @@ def load_anchors(segment):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
     from .disk_cache import content_digest
     digest_payload = (front, back, (trim_in, trim_end)) if has_trim_meta else (front, back)
+    if is_reversed:
+        digest_payload = (*digest_payload, True)
     descriptor = dict(method=METHOD, mode=(segment.protection_source or {}).get('mode', 'continuation'),
                       source_box=store.box_of(source), source_index=source.get('index'),
                       source_stem=source['stem'], source_created=source.get('created'),
@@ -581,6 +597,8 @@ def load_anchors(segment):
     if has_trim_meta:
         descriptor['trim_in'] = trim_in
         descriptor['trim_end'] = trim_end
+    if is_reversed:
+        descriptor['reverse'] = True
     if _has_spatial_mask(segment):
         descriptor['spatial_mask'] = True
     _current_source(segment, descriptor)
@@ -599,19 +617,20 @@ def _is_spatially_flat_rgb8(rgb8):
     return float(rgb8.std(dim=(-2, -1), unbiased=False).max().item()) < 1e-3
 
 
-def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=None):
+def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=None, prefer_start=False):
     """Return best starting relative offset inside `full_anc` matching `carried_video`'s seam framing."""
     total = int(full_anc.shape[2])
     tail_rel = max(0, total - tail_tokens)
+    default_rel = 0 if prefer_start else tail_rel
     if total <= tail_tokens:
-        return tail_rel
+        return default_rel
     if seam_map is None:
         if (carried_video is None or carried_video.ndim != 5
                 or int(carried_video.shape[1]) != 24 or int(carried_video.shape[2]) <= 0):
-            return tail_rel
+            return default_rel
         seam_map = _framing_signature_rgb8(carried_video[:1, :, -1:])  # [1, 3, 8, 8]
     if seam_map.numel() == 0 or _is_spatially_flat_rgb8(seam_map):
-        return tail_rel
+        return default_rel
     seam_sig = seam_map.reshape(-1)  # [192]
     seam_norm = seam_sig.norm().clamp_min(1e-6)
     root_sigs = _framing_signature_rgb8(full_anc).reshape(total, -1)  # [total, 192]
@@ -623,11 +642,11 @@ def _select_framing_window(full_anc, carried_video, tail_tokens, *, seam_map=Non
     candidates = list(range(0, tail_rel + 1, 5))
     if tail_rel not in candidates:
         candidates.append(tail_rel)
-    best_rel = tail_rel
+    best_rel = default_rel
     best_score = -1e9
     for rel in candidates:
         win_score = max(tok_scores[rel:rel + tail_tokens])
-        if rel == tail_rel:
+        if rel == default_rel:
             win_score += FRAMING_TAIL_TIEBREAK
         if win_score > best_score:
             best_score = win_score
@@ -671,9 +690,10 @@ def load_anchor_clip(segment, descriptor=None):
         delivered = src_ctx + played
         delivered_tok = next((t for t in range(1, total_tok + 1) if timing.frames_for_tokens(t) >= delivered), total_tok)
         end_tok = max(anc_start + 1, min(total_tok, delivered_tok))
+    is_reversed = bool((segment.protection_source or {}).get('reverse', False))
     if (segment.protection_source or {}).get('same_shot'):
         tail_tokens = min(end_tok - anc_start, TAIL_ANCHOR_TOKENS)
-        tail_start = end_tok - tail_tokens
+        tail_start = anc_start if is_reversed else (end_tok - tail_tokens)
         carried = getattr(segment, 'carried_video', None)
         can_match = (end_tok - anc_start > tail_tokens and carried is not None
                      and carried.ndim == 5 and int(carried.shape[1]) == 24 and int(carried.shape[2]) > 0)
@@ -682,9 +702,12 @@ def load_anchor_clip(segment, descriptor=None):
             full_anc = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
             if full_anc.ndim != 5 or full_anc.shape[:2] != (1, 24) or tuple(full_anc.shape[3:]) != segment.latent_size:
                 raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
-            best_rel = _select_framing_window(full_anc, carried, tail_tokens, seam_map=seam_map)
+            best_rel = _select_framing_window(
+                full_anc, carried, tail_tokens, seam_map=seam_map, prefer_start=is_reversed
+            )
             return full_anc[:, :, best_rel:best_rel + tail_tokens], anc_start + best_rel
         anc_start = tail_start
+        end_tok = tail_start + tail_tokens
     anc_video = store.load_video_window(folder, source, anc_start, end_tok - anc_start)
     if anc_video.ndim != 5 or anc_video.shape[:2] != (1, 24) or tuple(anc_video.shape[3:]) != segment.latent_size:
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
