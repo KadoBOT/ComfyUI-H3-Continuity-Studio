@@ -73,7 +73,9 @@ def _try_import_real_modules() -> bool:
         store_mod = importlib.import_module("h3_continuity.store")
         if not hasattr(store_mod, "validate_name"):
             return False
-        importlib.import_module("h3_continuity.reference_assets")
+        ref_mod = importlib.import_module("h3_continuity.reference_assets")
+        if not hasattr(ref_mod, "native_prompt"):
+            return False
         timeline = importlib.import_module("h3_continuity.timeline")
         audio_retime = importlib.import_module("h3_continuity.audio_retime")
         nle_interchange = importlib.import_module("h3_continuity.nle_interchange")
@@ -860,7 +862,7 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
 
         ns = _exec_defs(
             "h3_continuity/track_output.py",
-            ("_entries", "fingerprint"),
+            ("_clip_disabled", "_entries", "fingerprint"),
             {
                 "__package__": "h3_continuity",
                 "__name__": "h3_continuity.track_output",

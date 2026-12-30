@@ -348,6 +348,11 @@ def find_axe_source():
     candidates = []
     if os.environ.get('AXE_CORE_PATH'):
         candidates.append(Path(os.environ['AXE_CORE_PATH']))
+    try:
+        import axe_playwright_python  # type: ignore
+        candidates.append(Path(axe_playwright_python.__file__).parent / 'axe.min.js')
+    except ImportError:
+        pass
     candidates.extend([
         ROOT / 'node_modules' / 'axe-core' / 'axe.min.js',
         Path('/tmp/axe-core-test/node_modules/axe-core/axe.min.js'),
@@ -368,17 +373,23 @@ def launch_browser(p):
     return p.chromium.launch(**kwargs)
 
 
-def run_axe_contrast(page, axe_source, view_name, exclude=None):
+def run_axe_contrast(page, axe_source, view_name, exclude=None, rules=None, include_selector=None):
     if axe_source is None:
         return []
     has_axe = page.evaluate('() => Boolean(window.axe)')
     if not has_axe:
         page.add_script_tag(content=axe_source.read_text(encoding='utf-8'))
-    context = {'include': [['body']], 'exclude': [[sel] for sel in exclude]} if exclude else None
-    result = page.evaluate('''async (ctx) => {
+    if include_selector:
+        context = {'include': [[include_selector]]}
+        if exclude:
+            context['exclude'] = [[sel] for sel in exclude]
+    else:
+        context = {'include': [['body']], 'exclude': [[sel] for sel in exclude]} if exclude else None
+    rule_ids = list(rules) if rules else ['color-contrast']
+    result = page.evaluate('''async ({ ctx, ruleIds }) => {
       const target = ctx ?? document;
       const res = await window.axe.run(target, {
-        runOnly: { type: 'rule', values: ['color-contrast'] }
+        runOnly: { type: 'rule', values: ruleIds }
       });
       return res.violations.map(v => ({
         id: v.id,
@@ -389,7 +400,7 @@ def run_axe_contrast(page, axe_source, view_name, exclude=None):
           summary: n.failureSummary,
         })),
       }));
-    }''', context)
+    }''', {'ctx': context, 'ruleIds': rule_ids})
     return result
 
 
@@ -772,7 +783,7 @@ def main():
         page.wait_for_selector('.h3cl-dialog[open]')
         page.wait_for_timeout(150)
         folder_head = page.locator('.h3cl-folder-summary').first
-        if folder_head.is_visible():
+        if folder_head.is_visible() and not page.locator('.h3cl-row').first.is_visible():
             folder_head.click()
         page.wait_for_selector('.h3cl-row .h3cl-pin[aria-pressed="false"]')
         page.wait_for_timeout(150)
@@ -1014,6 +1025,246 @@ def main():
             4.5,
         )
         page.evaluate('window.__restoreToolsProbe?.(); delete window.__restoreToolsProbe;')
+        page.wait_for_timeout(80)
+
+        # 9c. Consolidated RC.1 Surfaces (Unified Shortcuts/Command Palette, Seam Inspector,
+        # Take Compare, ExportDialog NLE Interchange tab, Frame Capture popover, Continuity Sheet
+        # + Identity Matrix, Rough-Cut Advisor, Checkpoint Diff Inspector)
+        # 9c.1 Unified Shortcuts & Command Palette (? / Ctrl+/)
+        page.evaluate('studio.openShortcutsDialog()')
+        page.wait_for_selector('dialog.h3cx-shortcuts[open]')
+        page.wait_for_timeout(120)
+        sc_meta = page.evaluate('''() => {
+          const dlg = document.querySelector('dialog.h3cx-shortcuts');
+          const search = dlg?.querySelector('.h3c-sc-search');
+          const diag = dlg?.querySelector('.h3cx-diagnostics-btn');
+          const body = dlg?.querySelector('.h3c-sc-body');
+          return {
+            surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
+            searchType: search?.type || '',
+            diagVisible: Boolean(diag && !diag.hidden),
+            bodyRole: body?.getAttribute('role') || '',
+          };
+        }''')
+        assert sc_meta['surface'] is True, sc_meta
+        assert sc_meta['searchType'] == 'text', sc_meta
+        assert sc_meta['diagVisible'] is True, sc_meta
+        assert sc_meta['bodyRole'] != 'listbox', sc_meta
+        v_sc = run_axe_contrast(
+            page,
+            axe_source,
+            'rc1_shortcuts_palette',
+            rules=['color-contrast', 'aria-required-children'],
+            include_selector='dialog.h3cx-shortcuts',
+        )
+        report['axe_violations']['rc1_shortcuts_palette'] = v_sc
+        assert not v_sc, f'axe-core violations in unified Shortcuts/Command Palette: {json.dumps(v_sc, indent=2)}'
+        page.evaluate('studio.closeShortcutsDialog()')
+        page.wait_for_timeout(80)
+
+        # 9c.2 Native <dialog> Seam Inspector
+        page.evaluate('''async () => {
+          const { SeamInspectorModal } = await import('/web/h3c_seam_inspector.mjs');
+          const makeFrame = (r, g, b) => {
+            const w = 16, h = 16;
+            const data = new Uint8ClampedArray(w * h * 4);
+            for (let i = 0; i < data.length; i += 4) {
+              data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = 255;
+            }
+            return { width: w, height: h, data };
+          };
+          window.__seamModal = new SeamInspectorModal(window.editor, {
+            mount: document.body,
+            frameLoader: async (desc) => makeFrame(desc?.side === 'a' ? 110 : 145, 95, 130),
+          });
+          window.__seamModal.open({ index: 1 });
+        }''')
+        page.wait_for_selector('dialog.h3csi-dialog[open]')
+        page.wait_for_timeout(160)
+        seam_meta = page.evaluate('''() => {
+          const dlg = document.querySelector('dialog.h3csi-dialog');
+          const sel = dlg?.querySelector('select');
+          return {
+            tag: dlg?.tagName || '',
+            surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
+            selectColorScheme: sel ? getComputedStyle(sel).colorScheme : '',
+          };
+        }''')
+        assert seam_meta['tag'] == 'DIALOG' and seam_meta['surface'] is True, seam_meta
+        v_seam = run_axe_contrast(page, axe_source, 'rc1_seam_inspector', include_selector='dialog.h3csi-dialog')
+        report['axe_violations']['rc1_seam_inspector'] = v_seam
+        assert not v_seam, f'axe-core contrast violations in SeamInspectorModal: {json.dumps(v_seam, indent=2)}'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(100)
+        assert page.locator('dialog.h3csi-dialog[open]').count() == 0, 'Escape must close SeamInspectorModal'
+
+        # 9c.3 Unified TakeCompareModal (no Tab hijack, >= 4.5:1 stars, zero axe violations)
+        page.evaluate('''async () => {
+          window.editor.setTab('takes');
+          window.editor.takes.render();
+          await new Promise((r) => setTimeout(r, 80));
+          const sec = window.editor.takes.boxSection;
+          const take = sec?.drawnPart?.takes?.[0];
+          window.__tcModal = window.editor.takes.compare(sec, take);
+        }''')
+        page.wait_for_selector('dialog.h3ctcmp-dialog[open]')
+        page.wait_for_timeout(140)
+        tc_check = page.evaluate('''() => {
+          const dlg = document.querySelector('dialog.h3ctcmp-dialog');
+          const star = dlg?.querySelector('.h3ctcmp-star');
+          return {
+            surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
+            starFound: Boolean(star),
+          };
+        }''')
+        assert tc_check['surface'] is True and tc_check['starFound'] is True, tc_check
+        assert_contrast(
+            report,
+            'rc1_take_compare_star',
+            page.evaluate("() => window.__measureContrast('dialog.h3ctcmp-dialog .h3ctcmp-star:not(.is-on)')"),
+            4.5,
+        )
+        # Switch to flip mode and prove Tab moves focus (NEVER flips) while F flips A <-> B
+        page.evaluate('window.__tcModal.setMode("flip")')
+        page.wait_for_timeout(60)
+        side_before = page.evaluate('window.__tcModal.flipSide')
+        page.keyboard.press('Tab')
+        page.wait_for_timeout(40)
+        assert page.evaluate('window.__tcModal.flipSide') == side_before, 'Tab must NEVER hijack focus to flip A/B'
+        page.keyboard.press('f')
+        page.wait_for_timeout(40)
+        assert page.evaluate('window.__tcModal.flipSide') != side_before, 'F must flip A/B in TakeCompareModal'
+        v_tc = run_axe_contrast(page, axe_source, 'rc1_take_compare', include_selector='dialog.h3ctcmp-dialog')
+        report['axe_violations']['rc1_take_compare'] = v_tc
+        assert not v_tc, f'axe-core contrast violations in TakeCompareModal: {json.dumps(v_tc, indent=2)}'
+        page.evaluate('window.__tcModal?.close?.()')
+        page.wait_for_timeout(80)
+
+        # 9c.4 ExportDialog -> NLE Interchange Tab (.otio + .zip bundle folded in)
+        page.evaluate('studio.openExportDialog({ focusSection: "interchange" })')
+        page.wait_for_selector('dialog.h3cx-export-dialog[open]')
+        page.wait_for_timeout(140)
+        nle_meta = page.evaluate('''() => {
+          const dlg = document.querySelector('dialog.h3cx-export-dialog');
+          const opts = [...dlg.querySelectorAll('select option')].map(o => o.value);
+          return {
+            surface: dlg?.hasAttribute('data-h3c-surface') ?? false,
+            hasOtio: opts.includes('otio'),
+            hasBundle: opts.includes('zip'),
+          };
+        }''')
+        assert nle_meta['surface'] and nle_meta['hasOtio'] and nle_meta['hasBundle'], nle_meta
+        v_nle = run_axe_contrast(page, axe_source, 'rc1_export_nle_tab', include_selector='dialog.h3cx-export-dialog')
+        report['axe_violations']['rc1_export_nle_tab'] = v_nle
+        assert not v_nle, f'axe-core contrast violations in ExportDialog NLE tab: {json.dumps(v_nle, indent=2)}'
+        page.evaluate('studio.closeExportDialog()')
+        page.wait_for_timeout(80)
+
+        # 9c.5 Frame Capture Popover
+        page.evaluate('''() => {
+          studio.transport.frameCaptureButton.disabled = false;
+          studio.transport.frameCapture.open(studio.transport.frameCaptureButton);
+        }''')
+        page.wait_for_selector('.h3cfc-popover', state='visible')
+        page.wait_for_timeout(100)
+        assert page.evaluate('document.querySelector(".h3cfc-popover")?.hasAttribute("data-h3c-surface")') is True
+        v_fc = run_axe_contrast(page, axe_source, 'rc1_frame_capture_popover', include_selector='.h3cfc-popover')
+        report['axe_violations']['rc1_frame_capture_popover'] = v_fc
+        assert not v_fc, f'axe-core contrast violations in FrameCapturePopover: {json.dumps(v_fc, indent=2)}'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(80)
+
+        # 9c.6 Continuity Sheet Modal + Identity Consistency Matrix
+        page.evaluate('''async () => {
+          const { ContinuitySheetModal } = await import('/web/h3c_continuity_sheet.mjs');
+          const mockFetch = async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              drifted: true,
+              drift_onset_index: 1,
+              drift_onset_box_id: 'b2',
+              flagged_indices: [1],
+              flagged_box_ids: ['b2'],
+              cast_clusters: {
+                mara: {
+                  cluster_id: 'Mara',
+                  drifted: true,
+                  drift_onset_index: 1,
+                  flagged_clip_indices: [1],
+                  clip_indices: [0, 1],
+                  root_fidelity: [0.96, 0.72],
+                  adjacent_fidelity: [1.0, 0.74],
+                  quality_health: [0.94, 0.88],
+                  cusum_curve: [0.02, 0.24],
+                },
+              },
+              alerts: [{ cluster_id: 'Mara', drift_onset_index: 1, message: 'Character identity drift at Clip 2' }],
+              recommendations: [{
+                box_id: 'b2',
+                box_index: 1,
+                drifted: true,
+                drift_kinds: ['cast_drift'],
+                recommended_memory: 'selected',
+                memories: [{ box: 'a1', frame: 0, label: 'Mara anchor' }],
+              }],
+            }),
+          });
+          window.__sheetModal = new ContinuitySheetModal(window.editor, { fetchImpl: mockFetch });
+          window.__sheetModal.open();
+        }''')
+        page.wait_for_selector('dialog.h3ccs-dialog[open]')
+        page.wait_for_timeout(140)
+        v_cs = run_axe_contrast(page, axe_source, 'rc1_continuity_sheet', include_selector='dialog.h3ccs-dialog')
+        report['axe_violations']['rc1_continuity_sheet'] = v_cs
+        assert not v_cs, f'axe-core contrast violations in ContinuitySheetModal: {json.dumps(v_cs, indent=2)}'
+        # Switch to Identity Consistency Matrix view and audit the live rendered KPIs, cluster table, and Pin Anchors CTA
+        page.evaluate('window.__sheetModal.setViewMode("matrix")')
+        page.wait_for_selector('dialog.h3ccs-dialog .h3ccs-matrix-table', state='visible')
+        page.wait_for_timeout(120)
+        v_cs_id = run_axe_contrast(page, axe_source, 'rc1_continuity_identity_matrix', include_selector='dialog.h3ccs-dialog')
+        report['axe_violations']['rc1_continuity_identity_matrix'] = v_cs_id
+        assert not v_cs_id, f'axe-core contrast violations in Continuity Identity Matrix: {json.dumps(v_cs_id, indent=2)}'
+        page.evaluate('window.__sheetModal?.close?.()')
+        page.wait_for_timeout(80)
+
+        # 9c.7 Rough-Cut Pacing & Trim Advisor + Checkpoint Diff Inspector
+        page.evaluate('''async () => {
+          const { openRoughCutAdvisorModal } = await import('/web/h3c_rough_cut_advisor.mjs');
+          window.__rcModal = openRoughCutAdvisorModal({ editor: window.editor, mount: document.body });
+        }''')
+        page.wait_for_selector('dialog.h3crc-dialog[open]')
+        page.wait_for_timeout(120)
+        rc_title = page.locator('dialog.h3crc-dialog .h3crc-title').inner_text().strip()
+        assert rc_title == 'Rough-Cut Pacing & Trim Advisor', f'Unexpected Rough-Cut title: {rc_title!r}'
+        assert page.evaluate('document.querySelector("dialog.h3crc-dialog")?.hasAttribute("data-h3c-surface")') is True
+        v_rc = run_axe_contrast(page, axe_source, 'rc1_rough_cut_advisor', include_selector='dialog.h3crc-dialog')
+        report['axe_violations']['rc1_rough_cut_advisor'] = v_rc
+        assert not v_rc, f'axe-core contrast violations in RoughCutAdvisorModal: {json.dumps(v_rc, indent=2)}'
+        page.evaluate('window.__rcModal?.close?.()')
+        page.wait_for_timeout(80)
+
+        page.evaluate('''async () => {
+          const { openCheckpointDiffModal } = await import('/web/h3c_checkpoint_diff.mjs');
+          const snap = structuredClone(window.editor.state);
+          snap.boxes[0].prompt = snap.boxes[0].prompt.replace('Warm dusk light', 'Cold dawn mist');
+          snap.boxes[0].frames = 96;
+          window.__cdModal = openCheckpointDiffModal({
+            studio: window.studio,
+            host: window.editor.host,
+            snapshotLabel: 'Pre-grade pass',
+            snapshotTimeline: snap,
+            mount: document.body,
+          });
+        }''')
+        page.wait_for_selector('dialog.h3ccd-dialog[open]')
+        page.wait_for_timeout(120)
+        assert page.evaluate('document.querySelector("dialog.h3ccd-dialog")?.hasAttribute("data-h3c-surface")') is True
+        v_cd = run_axe_contrast(page, axe_source, 'rc1_checkpoint_diff', include_selector='dialog.h3ccd-dialog')
+        report['axe_violations']['rc1_checkpoint_diff'] = v_cd
+        assert not v_cd, f'axe-core contrast violations in CheckpointDiffInspector: {json.dumps(v_cd, indent=2)}'
+        page.evaluate('window.__cdModal?.close?.()')
         page.wait_for_timeout(80)
 
         # 10. Verify forced-colors: active media override maps tokens to system colors on both :root and .h3cx-studio
