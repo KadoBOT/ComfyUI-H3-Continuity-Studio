@@ -318,6 +318,43 @@ def _input_weight_fingerprint(name, value, class_type="", has_lora_list=False):
     return None
 
 
+def _extract_lora_stack_names(value, *, clip_linked=True):
+    """Extract ordered, deduplicated active LoRA filenames from a literal or evaluated LORA_STACK."""
+    names = []
+    seen = set()
+
+    def _walk(item):
+        if not isinstance(item, (list, tuple)):
+            return
+        if len(item) >= 2 and isinstance(item[0], str):
+            name = item[0].strip()
+            if not name or name == "None":
+                return
+            try:
+                sm = float(item[1])
+            except (TypeError, ValueError):
+                sm = None
+            if len(item) >= 3 and item[2] is not None:
+                try:
+                    sc = float(item[2])
+                except (TypeError, ValueError):
+                    sc = None
+            else:
+                sc = 0.0
+            eff_sc = sc if clip_linked else 0.0
+            if sm == 0.0 and eff_sc == 0.0:
+                return
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+            return
+        for sub in item:
+            _walk(sub)
+
+    _walk(value)
+    return tuple(names)
+
+
 def _links(node):
     for name, value in node.get("inputs", {}).items():
         if is_link(value):
@@ -549,6 +586,7 @@ class GraphHasher:
         resolved = None
         extra_desc = None
         skip_is_changed = False
+        lora_stack_names = ()
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
@@ -624,6 +662,7 @@ class GraphHasher:
             continues = segment.carried_video is not None
             resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
             inputs = resolved.inputs
+            skip_is_changed = True
         elif class_type == "H3C_ClipLoraRouter":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
@@ -631,6 +670,20 @@ class GraphHasher:
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )
             inputs = resolved.inputs
+            skip_is_changed = True
+            stack_input = inputs.get("lora_stack")
+            if is_link(stack_input):
+                src_id, src_slot = str(stack_input[0]), int(stack_input[1])
+                if src_id in self.ran:
+                    src_outputs = self.outputs(src_id)
+                    if src_outputs is not None and 0 <= src_slot < len(src_outputs):
+                        lora_stack_names = _extract_lora_stack_names(
+                            src_outputs[src_slot], clip_linked=resolved.clip_linked
+                        )
+            elif stack_input is not None:
+                lora_stack_names = _extract_lora_stack_names(
+                    stack_input, clip_linked=resolved.clip_linked
+                )
         elif class_type == "H3C_Timeline":
             segment_overrides = None
             values = self.outputs(node_id)
@@ -752,6 +805,15 @@ class GraphHasher:
                     for item in resolved.clip_lora_overrides
                 ]
                 h.update(f"\0__clip_lora_overrides__={_literal(clip_overrides_payload)}".encode())
+        if lora_stack_names:
+            stack_weights_payload = [
+                {
+                    "name": lora_name,
+                    "weight": weight_fingerprint(lora_name, ("loras",)),
+                }
+                for lora_name in lora_stack_names
+            ]
+            h.update(f"\0__lora_stack_weights__={_literal(stack_weights_payload)}".encode())
         if extra_desc is not None:
             h.update(b"extra_desc" + _literal(extra_desc).encode())
         self.memo[node_id] = h.hexdigest()
