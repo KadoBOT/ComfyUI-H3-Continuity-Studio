@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=6f73bcbfba25';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=453d29f0a521';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=3430e3de60f1';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import { addPictures } from './h3c_pictures.mjs?v=e6beb02df8b8';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=63a367caf033';
+import { addPictures } from './h3c_pictures.mjs?v=6f0f6ad51bd8';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=857ddfcc9e12';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=257cbb7068ec';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=d4c24422a95b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=b9867b13380f';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=5b4ae3eafe26';
 import {historyShortcut} from './h3c_history.mjs?v=9e493226af5c';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -28,13 +28,13 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=27727eb9018c';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=4dbdbfef744a';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=451c6cf69905';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7b869e51f10f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=76f4c8ae83d3';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=59459205499f';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9f2da2dc70fe';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -1158,7 +1158,7 @@ export class Studio {
     // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
@@ -1215,8 +1215,14 @@ export class Studio {
       this.setView('bridge', {autoplay: event.detail?.autoplay !== false});
     });
     root.addEventListener('h3c-play-take', (event) => {
-      this.chosen = event.detail ?? null;
-      this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
+      const detail = event.detail ?? null;
+      if (detail?.inUse && !detail.patch && !detail.bridge) {
+        this.chosen = null;
+        this.setView('take', {autoplay: detail.autoplay !== false});
+        return;
+      }
+      this.chosen = detail;
+      this.setView('chosen', {autoplay: detail?.autoplay !== false});
     });
     root.addEventListener('h3c-compare-take', (event) => {
       const detail = event.detail ?? null;
@@ -10554,8 +10560,9 @@ export class Studio {
       if (pList?.patch !== chosen.patch || !pList.found || pList.found.ok === false || pList.found.busy) return true;
       const section = pList.found.patch;
       if (pList.found.ok !== true && !Array.isArray(section?.takes)) return true;
-      return (section?.takes ?? []).some(take => take.video?.filename === chosen.video.filename
-        && take.video?.subfolder === chosen.video.subfolder && take.video?.type === chosen.video.type);
+      const matches = (video) => video?.filename === chosen.video.filename
+        && video?.subfolder === chosen.video.subfolder && video?.type === chosen.video.type;
+      return matches(section?.in_use?.video) || (section?.takes ?? []).some(take => matches(take.video));
     }
     const list = editor.takes.list;
     if (list?.box !== chosen.box || !list.found || list.found.ok === false || list.found.busy) return true;
