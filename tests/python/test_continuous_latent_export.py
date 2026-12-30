@@ -1744,13 +1744,25 @@ class ContinuousLatentExportTest(unittest.TestCase):
             self.assertEqual(pf_seg2["warnings"], ["speed", "reverse"])
             self.assertTrue(any("speed" in n and "reverse" in n for n in pf_seg2["notes"]))
 
-            # 6. export_continuous_latent() emits speed and reverse in its transparency notes
+            # 6. export_continuous_latent() fails closed by default and emits speed/reverse notes with allow_ignored_edits=True
+            with self.assertRaises(ValueError) as ctx:
+                continuous_decode.export_continuous_latent(
+                    folder,
+                    "retime_seq",
+                    _MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    timeline=json.dumps(tl_scoped),
+                )
+            self.assertIn("speed", str(ctx.exception))
+            self.assertIn("reverse", str(ctx.exception))
+
             out_path, summary = continuous_decode.export_continuous_latent(
                 folder,
                 "retime_seq",
                 _MockTemporalVAE(),
                 audio_vae=_StubAudioVAE(),
                 timeline=json.dumps(tl_scoped),
+                allow_ignored_edits=True,
             )
             self.assertTrue(os.path.isfile(out_path))
             self.assertIn("speed", summary)
