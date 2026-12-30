@@ -1,16 +1,128 @@
 """Unit and regression tests for the shared stat-keyed asset SHA-256 LRU cache."""
 
 import hashlib
+import importlib.util
 import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from h3_continuity.timeline_api import assets as assets_mod
-from h3_continuity.timeline_api import service as service_mod
-from h3_continuity.timeline_api.contracts import APIError, canonical
-from h3_continuity.timeline_api.records import Records
+if os.environ.get("COMFY_ROOT"):
+    from tests.continuity_support import enable_comfy_cpu
+
+    enable_comfy_cpu()
+else:
+    def _stub_if_missing(name, **attrs):
+        if name not in sys.modules and importlib.util.find_spec(name.split(".")[0]) is None:
+            mod = types.ModuleType(name)
+            mod.__path__ = []
+            for key, value in attrs.items():
+                setattr(mod, key, value)
+            sys.modules[name] = mod
+            return mod
+        return sys.modules.get(name)
+
+    _stub_if_missing(
+        "torch",
+        nn=_stub_if_missing("torch.nn", functional=_stub_if_missing("torch.nn.functional")),
+        Tensor=object,
+        tensor=lambda *a, **k: None,
+        float32=float,
+    )
+    _stub_if_missing(
+        "safetensors",
+        safe_open=None,
+        SafetensorError=Exception,
+        torch=_stub_if_missing("safetensors.torch", load_file=None, save_file=None),
+    )
+    _stub_if_missing(
+        "folder_paths",
+        get_output_directory=lambda: "/tmp",
+        get_input_directory=lambda: "/tmp",
+        get_user_directory=lambda: "/tmp",
+    )
+    _io_ns = types.SimpleNamespace(
+        Custom=lambda name: name,
+        ComfyNode=object,
+        Schema=object,
+        String=object,
+        Int=object,
+        Float=object,
+        Boolean=object,
+        Image=object,
+        Audio=object,
+        Latent=object,
+        Model=object,
+        Conditioning=object,
+        Combo=object,
+        DynamicCombo=object,
+        Autogrow=object,
+        MultiType=object,
+        Hidden=types.SimpleNamespace(unique_id="u", prompt="p", extra_pnginfo="e", dynprompt="d"),
+        NodeOutput=object,
+    )
+    _vt = _stub_if_missing(
+        "comfy_api.latest._input_impl.video_types",
+        set_video_color_properties=None,
+        video_stream_color_space=None,
+    )
+    _ii = _stub_if_missing("comfy_api.latest._input_impl", video_types=_vt)
+    _stub_if_missing(
+        "comfy_api",
+        latest=_stub_if_missing("comfy_api.latest", io=_io_ns, ui=types.SimpleNamespace(), _input_impl=_ii),
+    )
+    _stub_if_missing("comfy_extras", nodes_audio=_stub_if_missing("comfy_extras.nodes_audio", load=lambda *a, **k: None))
+    _stub_if_missing(
+        "comfy_execution",
+        graph_utils=_stub_if_missing(
+            "comfy_execution.graph_utils",
+            ExecutionBlocker=object,
+            is_link=lambda *a, **k: False,
+        ),
+    )
+    _stub_if_missing(
+        "comfy",
+        model_management=_stub_if_missing("comfy.model_management"),
+        utils=_stub_if_missing("comfy.utils"),
+        nested_tensor=_stub_if_missing("comfy.nested_tensor"),
+    )
+    _stub_if_missing("aiohttp", web=_stub_if_missing("aiohttp.web"), ClientError=Exception)
+    _stub_if_missing("server")
+    _stub_if_missing("numpy", array=lambda *a, **k: None, float32=float, ndarray=object)
+    _stub_if_missing(
+        "jsonschema",
+        Draft202012Validator=type("Draft202012Validator", (), {"__init__": lambda self, *a, **k: None}),
+    )
+    _stub_if_missing("yaml", safe_load=lambda *a, **k: {})
+
+from h3_continuity.timeline_api import artifacts as artifacts_mod  # noqa: E402
+from h3_continuity.timeline_api import assets as assets_mod  # noqa: E402
+from h3_continuity.timeline_api import service as service_mod  # noqa: E402
+from h3_continuity.timeline_api.contracts import APIError, canonical  # noqa: E402
+from h3_continuity.timeline_api.records import Records  # noqa: E402
+
+
+def _register_artifact(records, rec_root, payload, *, ext=".mp4", artifact_id=None):
+    checksum = hashlib.sha256(payload).hexdigest()
+    blob = rec_root / "artifacts" / f"{checksum}{ext}"
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(payload)
+
+    identifier = artifact_id or ("artifact_" + checksum[:16])
+    record = {
+        "api_version": 1,
+        "id": identifier,
+        "sha256": checksum,
+        "size": len(payload),
+        "filename": f"clip{ext}",
+        "blob": f"artifacts/{checksum}{ext}",
+        "download_url": f"/h3c/api/v1/artifacts/{identifier}/download",
+    }
+    records.put_immutable_blob_record("artifact", record)
+    return identifier, blob
 
 
 def _register_audio_asset(records, rec_root, inp_root, payload):
@@ -54,6 +166,7 @@ class AssetHashCacheTest(unittest.TestCase):
             self.records,
             {"input": self.inp_root, "output": self.out_root, "user": self.usr_root},
         )
+        self.artifacts = artifacts_mod.Artifacts(self.records, self.out_root)
         with assets_mod._FILE_HASH_LOCK:
             assets_mod._FILE_HASH_CACHE.clear()
 
@@ -236,6 +349,55 @@ class AssetHashCacheTest(unittest.TestCase):
             installed = self.assets._install(source, self.inp_root, Path("h3_api/audio") / f"{checksum}.wav", checksum)
             self.assertEqual(installed, dest.resolve())
             self.assertEqual(spy.call_count, 1)
+
+    def test_repeated_artifact_path_hashes_file_once(self):
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"stable-artifact-payload" * 256
+        )
+
+        with mock.patch.object(assets_mod, "file_hash", wraps=assets_mod.file_hash) as assets_spy, \
+             mock.patch.object(artifacts_mod, "file_hash", wraps=artifacts_mod.file_hash) as artifacts_spy:
+            self.assertEqual(self.artifacts.path(artifact_id), blob.resolve())
+            self.assertEqual(assets_spy.call_count, 1)
+            self.assertEqual(artifacts_spy.call_count, 0)
+
+            # Subsequent Artifacts.path calls hit the shared stat-keyed cache.
+            for _ in range(5):
+                self.assertEqual(self.artifacts.path(artifact_id), blob.resolve())
+            self.assertEqual(assets_spy.call_count, 1)
+            self.assertEqual(artifacts_spy.call_count, 0)
+
+    def test_modified_artifact_bytes_raise_artifact_corrupt(self):
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"original-artifact-bytes-v1"
+        )
+
+        # Prime cache.
+        self.assertEqual(self.artifacts.path(artifact_id), blob.resolve())
+
+        # Tamper with artifact bytes and bump mtime_ns.
+        blob.write_bytes(b"tampered-artifact-bytes-v2")
+        st = os.stat(blob)
+        os.utime(blob, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        with self.assertRaises(APIError) as ctx:
+            self.artifacts.path(artifact_id)
+        self.assertEqual(ctx.exception.code, "artifact_corrupt")
+        self.assertEqual(ctx.exception.status, 500)
+
+    def test_deleted_artifact_file_raises_artifact_corrupt(self):
+        artifact_id, blob = _register_artifact(
+            self.records, self.rec_root, b"deletable-artifact-bytes"
+        )
+
+        # Prime cache.
+        self.assertEqual(self.artifacts.path(artifact_id), blob.resolve())
+
+        # Deleting artifact file must still raise artifact_corrupt (500).
+        blob.unlink()
+        with self.assertRaises(APIError) as ctx:
+            self.artifacts.path(artifact_id)
+        self.assertEqual(ctx.exception.code, "artifact_corrupt")
+        self.assertEqual(ctx.exception.status, 500)
 
 
 if __name__ == "__main__":
