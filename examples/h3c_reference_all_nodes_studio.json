@@ -5942,6 +5942,186 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "profile",
+          "name": "profile",
+          "type": "COMBO",
+          "widget": {
+            "name": "profile"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "video_bitrate",
+          "name": "video_bitrate",
+          "type": "INT",
+          "widget": {
+            "name": "video_bitrate"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_bitrate",
+          "name": "audio_bitrate",
+          "type": "INT",
+          "widget": {
+            "name": "audio_bitrate"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "loudness_preset",
+          "name": "loudness_preset",
+          "type": "COMBO",
+          "widget": {
+            "name": "loudness_preset"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "loudness_target_lufs",
+          "name": "loudness_target_lufs",
+          "type": "FLOAT",
+          "widget": {
+            "name": "loudness_target_lufs"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_routing",
+          "name": "audio_routing",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_routing"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "generated_gain_db",
+          "name": "generated_gain_db",
+          "type": "FLOAT",
+          "widget": {
+            "name": "generated_gain_db"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "soundtrack_gain_db",
+          "name": "soundtrack_gain_db",
+          "type": "FLOAT",
+          "widget": {
+            "name": "soundtrack_gain_db"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_clip_protection",
+          "name": "audio_clip_protection",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "audio_clip_protection"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "export_stems",
+          "name": "export_stems",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "export_stems"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "stem_format",
+          "name": "stem_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "stem_format"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "export_subtitles",
+          "name": "export_subtitles",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "export_subtitles"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "subtitle_format",
+          "name": "subtitle_format",
+          "type": "COMBO",
+          "widget": {
+            "name": "subtitle_format"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "subtitle_source",
+          "name": "subtitle_source",
+          "type": "COMBO",
+          "widget": {
+            "name": "subtitle_source"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "subtitle_include_speakers",
+          "name": "subtitle_include_speakers",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "subtitle_include_speakers"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "burn_in_captions",
+          "name": "burn_in_captions",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "burn_in_captions"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "in_frame",
+          "name": "in_frame",
+          "type": "INT",
+          "widget": {
+            "name": "in_frame"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "out_frame",
+          "name": "out_frame",
+          "type": "INT",
+          "widget": {
+            "name": "out_frame"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5979,7 +6159,25 @@
         73,
         17,
         17,
-        0.0
+        0.0,
+        "auto",
+        0,
+        0,
+        "off",
+        0.0,
+        "replace",
+        0.0,
+        0.0,
+        true,
+        false,
+        "wav",
+        false,
+        "srt",
+        "both",
+        false,
+        false,
+        -1,
+        -1
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5999,7 +6197,25 @@
         "vae_chunk_frames": 73,
         "vae_halo_frames": 17,
         "vae_overlap_frames": 17,
-        "seam_continuity": 0.0
+        "seam_continuity": 0.0,
+        "profile": "auto",
+        "video_bitrate": 0,
+        "audio_bitrate": 0,
+        "loudness_preset": "off",
+        "loudness_target_lufs": 0.0,
+        "audio_routing": "replace",
+        "generated_gain_db": 0.0,
+        "soundtrack_gain_db": 0.0,
+        "audio_clip_protection": true,
+        "export_stems": false,
+        "stem_format": "wav",
+        "export_subtitles": false,
+        "subtitle_format": "srt",
+        "subtitle_source": "both",
+        "subtitle_include_speakers": false,
+        "burn_in_captions": false,
+        "in_frame": -1,
+        "out_frame": -1
       }
     },
     {

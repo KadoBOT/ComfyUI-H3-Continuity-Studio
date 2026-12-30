@@ -855,6 +855,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             incoming_video_intact=True,
             incoming_audio_intact=False,
             carried_from=None,
+            audio_carried_from=None,
             audio_pin=None,
             overlap_source=None,
             overlap_meta=None,
@@ -981,7 +982,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 mock.patch.object(continuous_decode.latents, "stitch_scene_latents",
                                   return_value=(small_scene, None, {"crossfaded_seams": 0, "exact_seams": 0})),
                 mock.patch.object(continuous_decode, "iter_video_vae_chunks", side_effect=fake_iter_chunks),
-                mock.patch.object(continuous_decode.media, "resolve_delivery_spec", return_value={
+                mock.patch.object(continuous_decode.delivery, "resolve_delivery_spec", return_value={
                     "extension": ".mp4", "audio_format": "aac", "crf": 16,
                     "video_codec": "libx264", "video_bitrate": None, "audio_bitrate": None,
                 }),

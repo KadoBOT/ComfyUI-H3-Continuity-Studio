@@ -24,7 +24,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, latents, media, store, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
+from . import audio_halo, continuity_resolution, cut_transitions, delivery, disk_cache, latents, media, store, subtitles, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -931,12 +931,147 @@ def _collect_transparency_notes(
         parsed_timeline=parsed_timeline,
         entries=entries,
     )
+    retimed_constructs = [c for c in non_latent_constructs if c in ("speed", "reverse")]
+    if retimed_constructs:
+        notes.append(
+            f"Warning: timeline retiming edits ({', '.join(retimed_constructs)}) are ignored by raw latent decoding "
+            "and would export raw 1.0x forward frames. Explicitly confirm raw 1.0x latent export "
+            "(allow_ignored_edits=True) or use Studio's standard pixel export to preserve clip speed/reverse."
+        )
     if non_latent_constructs:
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
             "flatten clips first or use Studio's standard export to include pixel layers/bridges/patches/tracks)."
         )
     return notes
+
+
+def _build_delivery_params(
+    *,
+    profile: str | None = None,
+    codec: str | None = None,
+    container: str | None = None,
+    crf: int | None = None,
+    video_bitrate: int | None = None,
+    audio_format: str | None = None,
+    audio_bitrate: int | None = None,
+    audio_routing: str | None = None,
+    generated_gain_db: float | None = None,
+    soundtrack_gain_db: float | None = None,
+    audio_clip_protection: bool | None = None,
+    loudness_preset: str | None = None,
+    loudness_target_lufs: float | None = None,
+    export_stems: bool | None = None,
+    stem_format: str | None = None,
+    export_subtitles: bool | None = None,
+    subtitle_format: str | None = None,
+    subtitle_source: str | None = None,
+    subtitle_include_speakers: bool | None = None,
+    burn_in_captions: bool | None = None,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "profile": _normalize_auto(profile),
+        "codec": _normalize_auto(codec),
+        "container": _normalize_auto(container),
+        "crf": crf,
+        "video_bitrate": video_bitrate,
+        "audio_format": _normalize_auto(audio_format),
+        "audio_bitrate": audio_bitrate,
+    }
+    if audio_routing is not None:
+        params["audio_routing"] = audio_routing
+    if generated_gain_db is not None:
+        params["generated_gain_db"] = generated_gain_db
+    if soundtrack_gain_db is not None:
+        params["soundtrack_gain_db"] = soundtrack_gain_db
+    if audio_clip_protection is not None:
+        params["audio_clip_protection"] = audio_clip_protection
+    if loudness_preset is not None:
+        params["loudness_preset"] = loudness_preset
+    if loudness_target_lufs is not None:
+        params["loudness_target_lufs"] = loudness_target_lufs
+    if export_stems is not None:
+        params["export_stems"] = export_stems
+    if stem_format is not None:
+        params["stem_format"] = stem_format
+    if export_subtitles is not None:
+        params["export_subtitles"] = export_subtitles
+    if subtitle_format is not None:
+        params["subtitle_format"] = subtitle_format
+    if subtitle_source is not None:
+        params["subtitle_source"] = subtitle_source
+    if subtitle_include_speakers is not None:
+        params["subtitle_include_speakers"] = subtitle_include_speakers
+    if burn_in_captions is not None:
+        params["burn_in_captions"] = burn_in_captions
+    if in_frame is not None:
+        params["in_frame"] = in_frame
+    if out_frame is not None:
+        params["out_frame"] = out_frame
+    return params
+
+
+def _node_delivery_params(
+    *,
+    profile: Any = "auto",
+    codec: Any = "auto",
+    container: Any = "auto",
+    crf: Any = 16,
+    video_bitrate: Any = 0,
+    audio_format: Any = "auto",
+    audio_bitrate: Any = 0,
+    audio_routing: Any = "replace",
+    generated_gain_db: Any = 0.0,
+    soundtrack_gain_db: Any = 0.0,
+    audio_clip_protection: Any = True,
+    loudness_preset: Any = "off",
+    loudness_target_lufs: Any = 0.0,
+    export_stems: Any = False,
+    stem_format: Any = "wav",
+    export_subtitles: Any = False,
+    subtitle_format: Any = "srt",
+    subtitle_source: Any = "both",
+    subtitle_include_speakers: Any = False,
+    burn_in_captions: Any = False,
+    in_frame: Any = -1,
+    out_frame: Any = -1,
+) -> dict[str, Any]:
+    """Convert ComfyUI node widget values (with sentinel defaults) into resolve_delivery_spec params."""
+    norm_vbr = None if (video_bitrate is None or (not isinstance(video_bitrate, bool) and video_bitrate == 0)) else video_bitrate
+    norm_abr = None if (audio_bitrate is None or (not isinstance(audio_bitrate, bool) and audio_bitrate == 0)) else audio_bitrate
+    norm_lufs = (
+        None
+        if (loudness_target_lufs is None or (not isinstance(loudness_target_lufs, bool) and float(loudness_target_lufs) == 0.0))
+        else loudness_target_lufs
+    )
+    norm_in = None if (in_frame is None or (not isinstance(in_frame, bool) and in_frame == -1)) else in_frame
+    norm_out = None if (out_frame is None or (not isinstance(out_frame, bool) and out_frame == -1)) else out_frame
+    return _build_delivery_params(
+        profile=profile,
+        codec=codec,
+        container=container,
+        crf=crf,
+        video_bitrate=norm_vbr,
+        audio_format=audio_format,
+        audio_bitrate=norm_abr,
+        audio_routing=audio_routing,
+        generated_gain_db=generated_gain_db,
+        soundtrack_gain_db=soundtrack_gain_db,
+        audio_clip_protection=audio_clip_protection,
+        loudness_preset=loudness_preset,
+        loudness_target_lufs=norm_lufs,
+        export_stems=export_stems,
+        stem_format=stem_format,
+        export_subtitles=export_subtitles,
+        subtitle_format=subtitle_format,
+        subtitle_source=subtitle_source,
+        subtitle_include_speakers=subtitle_include_speakers,
+        burn_in_captions=burn_in_captions,
+        in_frame=norm_in,
+        out_frame=norm_out,
+    )
 
 
 def preflight_continuous_export(
@@ -954,20 +1089,50 @@ def preflight_continuous_export(
     video_bitrate: int | None = None,
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
+    audio_routing: str | None = None,
+    generated_gain_db: float | None = None,
+    soundtrack_gain_db: float | None = None,
+    audio_clip_protection: bool | None = None,
+    loudness_preset: str | None = None,
+    loudness_target_lufs: float | None = None,
+    export_stems: bool | None = None,
+    stem_format: str | None = None,
+    export_subtitles: bool | None = None,
+    subtitle_format: str | None = None,
+    subtitle_source: str | None = None,
+    subtitle_include_speakers: bool | None = None,
+    burn_in_captions: bool | None = None,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
 ) -> dict:
     """Read-only pre-flight validation for Studio Continuous Export without loading VAEs or writing files."""
     safe_suffix = _sanitize_suffix(output_suffix)
     try:
-        spec = media.resolve_delivery_spec(
-            {
-                "profile": _normalize_auto(profile),
-                "codec": _normalize_auto(codec),
-                "container": _normalize_auto(container),
-                "crf": crf,
-                "video_bitrate": video_bitrate,
-                "audio_format": _normalize_auto(audio_format),
-                "audio_bitrate": audio_bitrate,
-            },
+        spec = delivery.resolve_delivery_spec(
+            _build_delivery_params(
+                profile=profile,
+                codec=codec,
+                container=container,
+                crf=crf,
+                video_bitrate=video_bitrate,
+                audio_format=audio_format,
+                audio_bitrate=audio_bitrate,
+                audio_routing=audio_routing,
+                generated_gain_db=generated_gain_db,
+                soundtrack_gain_db=soundtrack_gain_db,
+                audio_clip_protection=audio_clip_protection,
+                loudness_preset=loudness_preset,
+                loudness_target_lufs=loudness_target_lufs,
+                export_stems=export_stems,
+                stem_format=stem_format,
+                export_subtitles=export_subtitles,
+                subtitle_format=subtitle_format,
+                subtitle_source=subtitle_source,
+                subtitle_include_speakers=subtitle_include_speakers,
+                burn_in_captions=burn_in_captions,
+                in_frame=in_frame,
+                out_frame=out_frame,
+            ),
             default_crf=16,
             check_available=True,
         )
@@ -1066,19 +1231,55 @@ def preflight_continuous_export(
         scenes=scenes,
         parsed_timeline=parsed_timeline,
     )
-    total_frames = sum(scene.played_frames for scene in scenes)
-    scene_list = [
-        {
+    full_total_frames = sum(scene.played_frames for scene in scenes)
+    range_in = spec.get("in_frame")
+    range_out = spec.get("out_frame")
+    has_range = range_in is not None and range_out is not None
+    if has_range:
+        if range_in >= full_total_frames:
+            return {
+                "ok": True,
+                "eligible": False,
+                "name": name,
+                "reason": (
+                    f"H3 Export Continuous Latent: requested range [{range_in}, {range_out}) "
+                    f"starts at or beyond sequence length ({full_total_frames} frames)."
+                ),
+                "scenes": [],
+                "warnings": warnings,
+                "notes": notes,
+                "has_warnings": bool(warnings),
+            }
+        effective_out = min(range_out, full_total_frames)
+        total_frames = effective_out - range_in
+    else:
+        effective_out = None
+        total_frames = full_total_frames
+    scene_list = []
+    scene_cursor = 0
+    for scene in scenes:
+        sc_start = scene_cursor
+        sc_end = sc_start + int(scene.played_frames)
+        scene_cursor = sc_end
+        if has_range:
+            ov_start = max(sc_start, range_in)
+            ov_end = min(sc_end, effective_out)
+            if ov_end <= ov_start:
+                continue
+            sc_played = ov_end - ov_start
+            sc_skip = int(scene.leading_skip_frames) + (ov_start - sc_start)
+        else:
+            sc_played = int(scene.played_frames)
+            sc_skip = int(scene.leading_skip_frames)
+        scene_list.append({
             "first": int(scene.entries[0]["index"]),
             "last": int(scene.entries[-1]["index"]),
             "segments": [int(e["index"]) for e in scene.entries],
-            "played_frames": int(scene.played_frames),
-            "leading_skip_frames": int(scene.leading_skip_frames),
+            "played_frames": int(sc_played),
+            "leading_skip_frames": int(sc_skip),
             **({"split_reason": scene.split_reason} if scene.split_reason else {}),
-        }
-        for scene in scenes
-    ]
-    return {
+        })
+    result = {
         "ok": True,
         "eligible": True,
         "name": name,
@@ -1093,7 +1294,12 @@ def preflight_continuous_export(
         "warnings": warnings,
         "notes": notes,
         "has_warnings": bool(warnings),
+        "delivery": spec,
     }
+    if has_range:
+        result["in_frame"] = int(range_in)
+        result["out_frame"] = int(effective_out)
+    return result
 
 
 def export_continuous_latent(
@@ -1121,8 +1327,25 @@ def export_continuous_latent(
     video_bitrate: int | None = None,
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
+    audio_routing: str = "replace",
+    generated_gain_db: float = 0.0,
+    soundtrack_gain_db: float = 0.0,
+    audio_clip_protection: bool = True,
+    loudness_preset: str = "off",
+    loudness_target_lufs: float | None = None,
+    export_stems: bool = False,
+    stem_format: str = "wav",
+    export_subtitles: bool = False,
+    subtitle_format: str = "srt",
+    subtitle_source: str = "both",
+    subtitle_include_speakers: bool = False,
+    burn_in_captions: bool = False,
+    in_frame: int | None = None,
+    out_frame: int | None = None,
     timeline: str | dict | rules.Timeline | None = None,
+    allow_ignored_edits: bool = False,
     vae_calibrator_strength: float = 0.0,
+    artifacts: dict[str, Any] | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM/VRAM."""
@@ -1146,17 +1369,32 @@ def export_continuous_latent(
     norm_codec = _normalize_auto(codec)
     if norm_codec is None and norm_profile is None:
         norm_codec = "H.264"
-    spec = media.resolve_delivery_spec(
-        {
-            "profile": norm_profile,
-            "codec": norm_codec,
-            "container": _normalize_auto(container),
-            "crf": crf,
-            "video_bitrate": video_bitrate,
-            "audio_format": _normalize_auto(audio_format),
-            "audio_bitrate": audio_bitrate,
-        },
-        default_crf=int(crf),
+    spec = delivery.resolve_delivery_spec(
+        _build_delivery_params(
+            profile=norm_profile,
+            codec=norm_codec,
+            container=container,
+            crf=crf,
+            video_bitrate=video_bitrate,
+            audio_format=audio_format,
+            audio_bitrate=audio_bitrate,
+            audio_routing=audio_routing,
+            generated_gain_db=generated_gain_db,
+            soundtrack_gain_db=soundtrack_gain_db,
+            audio_clip_protection=audio_clip_protection,
+            loudness_preset=loudness_preset,
+            loudness_target_lufs=loudness_target_lufs,
+            export_stems=export_stems,
+            stem_format=stem_format,
+            export_subtitles=export_subtitles,
+            subtitle_format=subtitle_format,
+            subtitle_source=subtitle_source,
+            subtitle_include_speakers=subtitle_include_speakers,
+            burn_in_captions=burn_in_captions,
+            in_frame=in_frame,
+            out_frame=out_frame,
+        ),
+        default_crf=delivery.DEFAULT_CRF,
         check_available=True,
     )
     if audio_normalize not in EXPORT_AUDIO_NORMALIZE_MODES:
@@ -1189,6 +1427,17 @@ def export_continuous_latent(
         )
     entries = [by_index[idx] for idx in range(first, last + 1)]
     scenes = partition_scenes(entries, folder=folder)
+    if parsed_timeline is not None and not bool(allow_ignored_edits):
+        retimed = [
+            c for c in _timeline_non_latent_constructs(parsed_timeline, entries)
+            if c in ("speed", "reverse")
+        ]
+        if retimed:
+            raise ValueError(
+                f"H3 Export Continuous Latent: timeline contains retiming edits ({', '.join(retimed)}) "
+                "that cannot be applied by raw latent decoding. Pass allow_ignored_edits=True to explicitly "
+                "export raw 1.0x forward frames, or use Studio's standard pixel export to preserve retiming."
+            )
     notes = _collect_transparency_notes(
         manifest,
         entries,
@@ -1197,8 +1446,70 @@ def export_continuous_latent(
     )
     scene_start_indices = {int(s.entries[0]["index"]) for s in scenes if s.entries}
 
-    # Determine output resolution from first scene's latent geometry (even-padded for yuv420p)
-    first_video, first_audio = store.load_segment_latents(folder, scenes[0].entries[0])
+    # Compute scene movie spans and resolve optional [in_frame, out_frame) range slicing
+    range_in = spec.get("in_frame")
+    range_out = spec.get("out_frame")
+    has_range = range_in is not None and range_out is not None
+    effective_loop_trim = False if has_range else bool(loop_trim)
+
+    scene_windows: list[tuple[int, SceneRun, int, int, bool]] = []
+    full_movie_frames = 0
+    for s_idx, scene in enumerate(scenes):
+        is_last_scene = s_idx == len(scenes) - 1
+        base_keep = int(scene.played_frames)
+        if effective_loop_trim and is_last_scene and base_keep > 1:
+            base_keep -= 1
+        sc_start = full_movie_frames
+        sc_end = sc_start + base_keep
+        full_movie_frames = sc_end
+        scene_windows.append((s_idx, scene, sc_start, sc_end, is_last_scene))
+
+    effective_out: int | None = None
+    active_scene_windows: list[tuple[int, SceneRun, int, int, bool]] = []
+    if has_range:
+        assert range_in is not None and range_out is not None
+        if range_in >= full_movie_frames:
+            raise ValueError(
+                f"H3 Export Continuous Latent: requested range [{range_in}, {range_out}) "
+                f"starts at or beyond sequence length ({full_movie_frames} frames)."
+            )
+        effective_out = min(range_out, full_movie_frames)
+        for s_idx, scene, sc_start, sc_end, is_last_scene in scene_windows:
+            ov_start = max(sc_start, range_in)
+            ov_end = min(sc_end, effective_out)
+            if ov_end <= ov_start:
+                continue
+            drop_head = int(scene.leading_skip_frames) + (ov_start - sc_start)
+            keep_frames = ov_end - ov_start
+            active_scene_windows.append((s_idx, scene, drop_head, keep_frames, is_last_scene))
+    else:
+        for s_idx, scene, sc_start, sc_end, is_last_scene in scene_windows:
+            active_scene_windows.append(
+                (s_idx, scene, int(scene.leading_skip_frames), sc_end - sc_start, is_last_scene)
+            )
+
+    sub_spec = {**spec, "out_frame": effective_out} if has_range else spec
+    if first > 1 and (spec.get("burn_in_captions") or spec.get("export_subtitles")) and parsed_timeline is not None:
+        notes.append(
+            "Note: subtitle/caption timestamps are aligned to the full timeline "
+            "(first_segment > 1 exported a segment subset)."
+        )
+    caption_renderer = None
+    if spec.get("burn_in_captions"):
+        if parsed_timeline is not None:
+            caption_renderer = subtitles.make_burn_in_renderer(
+                parsed_timeline,
+                sub_spec,
+                active_bridges=(),
+            )
+        else:
+            notes.append("Note: burn_in_captions requested without a timeline; no caption cues available.")
+    if spec.get("export_subtitles") and parsed_timeline is None:
+        notes.append("Note: export_subtitles requested without a timeline; no subtitle cues available.")
+
+    # Determine output resolution from first active scene's latent geometry (even-padded for yuv420p)
+    first_active_scene = active_scene_windows[0][1]
+    first_video, first_audio = store.load_segment_latents(folder, first_active_scene.entries[0])
     base_w, base_h = latents.pixel_size(first_video)
     out_width = base_w + (base_w % 2)
     out_height = base_h + (base_h % 2)
@@ -1210,9 +1521,19 @@ def export_continuous_latent(
         fallback_audio = _assemble_fallback_audio(
             folder,
             entries,
-            loop_trim=bool(loop_trim),
+            loop_trim=effective_loop_trim,
             scene_start_indices=scene_start_indices,
         )
+        if fallback_audio is not None and has_range:
+            assert range_in is not None and effective_out is not None
+            fb_wave, fb_sr = fallback_audio
+            start_s = timing.sample_at_frame(range_in, int(fb_sr))
+            want_s = timing.sample_at_frame(effective_out - range_in, int(fb_sr))
+            sliced = fb_wave[:, start_s : start_s + want_s]
+            if sliced.shape[1] < want_s:
+                pad = torch.zeros((sliced.shape[0], want_s - sliced.shape[1]), dtype=sliced.dtype)
+                sliced = torch.cat([sliced, pad], dim=-1)
+            fallback_audio = (sliced, int(fb_sr))
         if fallback_audio is not None:
             if audio_normalize == "film_std5":
                 notes.append(
@@ -1235,6 +1556,9 @@ def export_continuous_latent(
     decoder_modes: list[str] = []
     scene_waves: list[torch.Tensor] = []
     loop_extra_tail: torch.Tensor | None = None
+    loudness_report: dict[str, Any] = {}
+    stems_out: list[dict[str, Any]] = []
+    subtitles_out: list[dict[str, Any]] = []
 
     try:
         with av.open(tmp_path, mode="w") as container_out:
@@ -1274,10 +1598,9 @@ def export_continuous_latent(
                 )
                 high_bit_depth = media._is_high_bit_depth_pix_fmt(video_stream.pix_fmt)
 
-            for s_idx, scene in enumerate(scenes):
+            for s_idx, scene, drop_head, keep_frames, is_last_scene in active_scene_windows:
                 if check_cancel is not None:
                     check_cancel()
-                is_last_scene = s_idx == len(scenes) - 1
                 parts = []
                 for pos, entry in enumerate(scene.entries):
                     if check_cancel is not None:
@@ -1295,10 +1618,6 @@ def export_continuous_latent(
                 total_exact += stats["exact_seams"]
                 total_equalized_seams += int(stats.get("equalized_seams") or 0)
 
-                drop_head = scene.leading_skip_frames
-                keep_frames = scene.played_frames
-                if loop_trim and is_last_scene and keep_frames > 1:
-                    keep_frames -= 1
                 end_frame = drop_head + keep_frames
 
                 if has_latent_audio and scene_audio is not None:
@@ -1331,25 +1650,29 @@ def export_continuous_latent(
                     assert stream_sr is not None
                     hop = audio_halo._resolve_hop(audio_vae, stream_sr)
                     tol = max(hop, 800)
-                    skip_s = timing.sample_at_frame(drop_head, stream_sr)
-                    if skip_s > 0:
-                        raw_wave = raw_wave[:, skip_s:]
+                    leading_skip_s = timing.sample_at_frame(int(scene.leading_skip_frames), stream_sr)
+                    if leading_skip_s > 0:
+                        raw_wave = raw_wave[:, leading_skip_s:]
+                    full_want_s = timing.sample_at_frame(int(scene.played_frames), stream_sr)
+                    fitted_full = audio_halo.fit_audio_samples(
+                        raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                    )
+                    rel_skip_frames = max(0, int(drop_head) - int(scene.leading_skip_frames))
+                    rel_skip_s = timing.sample_at_frame(rel_skip_frames, stream_sr)
                     want_s = timing.sample_at_frame(keep_frames, stream_sr)
-                    if loop_trim and is_last_scene and scene.played_frames > keep_frames:
-                        full_want_s = timing.sample_at_frame(scene.played_frames, stream_sr)
-                        fitted_full = audio_halo.fit_audio_samples(
-                            raw_wave, full_want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
+                    fitted = fitted_full[:, rel_skip_s : rel_skip_s + want_s]
+                    if fitted.shape[1] < want_s:
+                        pad = torch.zeros((fitted.shape[0], want_s - fitted.shape[1]), dtype=fitted.dtype)
+                        fitted = torch.cat([fitted, pad], dim=-1)
+                    if effective_loop_trim and is_last_scene and scene.played_frames > keep_frames:
+                        extra_want = max(
+                            timing.sample_at_frame(1, stream_sr),
+                            round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr),
                         )
-                        fitted = fitted_full[:, :want_s]
-                        extra_want = max(timing.sample_at_frame(1, stream_sr), round(media.LOOP_AUDIO_CROSSFADE_SECONDS * stream_sr))
-                        tail_slice = fitted_full[:, want_s : want_s + extra_want]
+                        tail_slice = fitted_full[:, rel_skip_s + want_s : rel_skip_s + want_s + extra_want]
                         if tail_slice.shape[1] >= 2:
                             loop_extra_tail = tail_slice.clone()
-                        del fitted_full
-                    else:
-                        fitted = audio_halo.fit_audio_samples(
-                            raw_wave, want_s, stream_sr, tolerance_samples=tol, check_cancel=check_cancel
-                        )
+                    del fitted_full
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
@@ -1389,13 +1712,22 @@ def export_continuous_latent(
                         for img_idx, img in enumerate(sub):
                             if check_cancel is not None and (img_idx % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
+                            frame_time_sec = total_written_frames / float(timing.FPS)
                             if high_bit_depth:
-                                arr = (img[..., :3].float().clamp(0.0, 1.0) * 65535.0).round().numpy().astype(np.uint16)
+                                rgb_f = img[..., :3].float().clamp(0.0, 1.0).numpy()
+                                h_img, w_img = rgb_f.shape[0], rgb_f.shape[1]
+                                if (h_img % 2) or (w_img % 2):
+                                    rgb_f = np.pad(rgb_f, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
+                                if caption_renderer is not None and caption_renderer.has_caption_at(frame_time_sec):
+                                    rgb_f = caption_renderer.apply(rgb_f, frame_time_sec, target_space="sRGB")
+                                arr = np.clip(np.rint(rgb_f * 65535.0), 0.0, 65535.0).astype(np.uint16)
                             else:
                                 arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
-                            h_img, w_img = arr.shape[0], arr.shape[1]
-                            if (h_img % 2) or (w_img % 2):
-                                arr = np.pad(arr, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
+                                h_img, w_img = arr.shape[0], arr.shape[1]
+                                if (h_img % 2) or (w_img % 2):
+                                    arr = np.pad(arr, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
+                                if caption_renderer is not None and caption_renderer.has_caption_at(frame_time_sec):
+                                    arr = caption_renderer.apply(arr, frame_time_sec, target_space="sRGB")
                             frame = av.VideoFrame.from_ndarray(arr, format="rgb48le" if high_bit_depth else "rgb24")
                             frame = frame.reformat(
                                 width=out_width,
@@ -1417,41 +1749,70 @@ def export_continuous_latent(
                 check_cancel()
             container_out.mux(video_stream.encode(None))
 
-            if audio_stream is not None:
+            gen_audio: tuple[torch.Tensor, int] | None = None
+            if has_latent_audio and scene_waves:
+                assert stream_sr is not None
+                max_ch = stream_audio_channels
+                norm_waves = [
+                    w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
+                    for w in scene_waves
+                ]
+                cut_positions: list[int] = []
+                pos_s = 0
+                for idx_w, w in enumerate(norm_waves):
+                    if idx_w > 0:
+                        cut_positions.append(pos_s)
+                    pos_s += int(w.shape[1])
+                full_wave = torch.cat(norm_waves, dim=-1)
+                total_s = int(full_wave.shape[1])
+                for idx_c, cut_pos in enumerate(cut_positions):
+                    seg_len = int(norm_waves[idx_c + 1].shape[1])
+                    media._declick_cut(full_wave, cut_pos, seg_len, total_s, stream_sr)
+                if effective_loop_trim:
+                    full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
+                if audio_normalize == "film_std5":
+                    full_wave = audio_halo.apply_std5_normalization(full_wave)
+                gen_audio = (full_wave, stream_sr)
+            elif fallback_audio is not None:
+                fallback_sr = stream_sr or int(fallback_audio[1])
+                gen_audio = (fallback_audio[0], fallback_sr)
+
+            mixed_audio = None
+            if gen_audio is not None:
                 if check_cancel is not None:
                     check_cancel()
-                if has_latent_audio and scene_waves:
-                    assert stream_sr is not None
-                    max_ch = stream_audio_channels
-                    norm_waves = [
-                        w[:max_ch] if w.shape[0] >= max_ch else w.repeat(max_ch, 1)[:max_ch]
-                        for w in scene_waves
-                    ]
-                    cut_positions: list[int] = []
-                    pos_s = 0
-                    for idx_w, w in enumerate(norm_waves):
-                        if idx_w > 0:
-                            cut_positions.append(pos_s)
-                        pos_s += int(w.shape[1])
-                    full_wave = torch.cat(norm_waves, dim=-1)
-                    total_s = int(full_wave.shape[1])
-                    for idx_c, cut_pos in enumerate(cut_positions):
-                        seg_len = int(norm_waves[idx_c + 1].shape[1])
-                        media._declick_cut(full_wave, cut_pos, seg_len, total_s, stream_sr)
-                    if loop_trim:
-                        full_wave = media.apply_loop_audio_crossfade(full_wave, stream_sr, extra_tail=loop_extra_tail)
-                    if audio_normalize == "film_std5":
-                        full_wave = audio_halo.apply_std5_normalization(full_wave)
-                    if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, full_wave, stream_sr, check_cancel=check_cancel)
-                    else:
-                        media._mux_audio(container_out, audio_stream, full_wave, stream_sr, audio_format=target_audio_fmt)
-                elif fallback_audio is not None:
-                    fallback_sr = stream_sr or fallback_audio[1]
-                    if target_audio_fmt == "aac":
-                        _mux_audio_chunked(container_out, audio_stream, fallback_audio[0], fallback_sr, check_cancel=check_cancel)
-                    else:
-                        media._mux_audio(container_out, audio_stream, fallback_audio[0], fallback_sr, audio_format=target_audio_fmt)
+                mixed_audio = delivery.mix_audio_buses(
+                    gen_audio,
+                    None,
+                    mode=spec.get("audio_routing", "replace"),
+                    generated_gain_db=spec.get("generated_gain_db", 0.0),
+                    soundtrack_gain_db=spec.get("soundtrack_gain_db", 0.0),
+                    clip_protect=spec.get("audio_clip_protection", True),
+                    loudness_target_lufs=spec.get("loudness_target_lufs"),
+                    loudness_preset=spec.get("loudness_preset", "off"),
+                    loudness_report=loudness_report,
+                )
+
+            if spec.get("export_stems") and (gen_audio is not None or mixed_audio is not None):
+                if check_cancel is not None:
+                    check_cancel()
+                stems_out = delivery.export_audio_stems(
+                    folder,
+                    f"{name}{safe_suffix}",
+                    generated=gen_audio,
+                    soundtrack_slots=None,
+                    mixed=mixed_audio,
+                    stem_format=spec.get("stem_format", "wav"),
+                )
+
+            if audio_stream is not None and mixed_audio is not None:
+                if check_cancel is not None:
+                    check_cancel()
+                mux_wave, mux_sr = mixed_audio
+                if target_audio_fmt == "aac":
+                    _mux_audio_chunked(container_out, audio_stream, mux_wave, int(mux_sr), check_cancel=check_cancel)
+                else:
+                    media._mux_audio(container_out, audio_stream, mux_wave, int(mux_sr), audio_format=target_audio_fmt)
 
         if check_cancel is not None:
             check_cancel()
@@ -1466,7 +1827,18 @@ def export_continuous_latent(
             except OSError:
                 pass
 
-    if written_path and len(entries) >= 2:
+    if spec.get("export_subtitles") and parsed_timeline is not None:
+        if check_cancel is not None:
+            check_cancel()
+        subtitles_out = subtitles.export_delivery_subtitles(
+            folder,
+            f"{name}{safe_suffix}",
+            parsed_timeline,
+            sub_spec,
+            active_bridges=(),
+        )
+
+    if written_path and len(entries) >= 2 and not has_range:
         from . import export_seams
         boundaries = export_seams.boundaries_from_continuous_entries(
             entries,
@@ -1485,10 +1857,22 @@ def export_continuous_latent(
             out_fps=timing.FPS,
         )
 
-    scene_label = f"{len(scenes)} {'scene' if len(scenes) == 1 else 'scenes'}"
+    if isinstance(artifacts, dict):
+        artifacts.clear()
+        artifacts["delivery"] = spec
+        artifacts["output_frames"] = int(total_written_frames)
+        artifacts["stems"] = stems_out
+        artifacts["subtitles"] = subtitles_out
+        artifacts["loudness"] = loudness_report or None
+        if has_range:
+            artifacts["in_frame"] = int(range_in)
+            artifacts["out_frame"] = int(effective_out)
+
+    active_scenes = [sc for _, sc, _, _, _ in active_scene_windows]
+    scene_label = f"{len(active_scenes)} {'scene' if len(active_scenes) == 1 else 'scenes'}"
     ranges = ", ".join(
         f"{s.entries[0]['index']}" if len(s.entries) == 1 else f"{s.entries[0]['index']}-{s.entries[-1]['index']}"
-        for s in scenes
+        for s in active_scenes
     )
     audio_desc = (
         f"halo {audio_normalize}" if has_latent_audio
@@ -1502,6 +1886,26 @@ def export_continuous_latent(
         f"{total_written_frames} frames ({timing.seconds(total_written_frames):.2f} s), "
         f"video={','.join(decoder_modes)}, audio={audio_desc}, seams=({seam_desc})."
     )
+    delivery_parts: list[str] = []
+    if has_range:
+        delivery_parts.append(f"range=[{range_in}, {effective_out})")
+    if loudness_report:
+        if loudness_report.get("applied") and loudness_report.get("output_lufs") is not None:
+            delivery_parts.append(
+                f"loudness={loudness_report['output_lufs']:.1f} LUFS (gain {loudness_report.get('gain_db', 0.0):+.1f} dB)"
+            )
+        elif loudness_report.get("skipped_reason"):
+            delivery_parts.append(f"loudness=skipped ({loudness_report['skipped_reason']})")
+    if caption_renderer is not None:
+        delivery_parts.append("captions=burned-in")
+    if stems_out:
+        stem_files = ", ".join(s["file"] for s in stems_out)
+        delivery_parts.append(f"stems={len(stems_out)} {spec['stem_format']} ({stem_files})")
+    if subtitles_out:
+        sub_files = ", ".join(s["file"] for s in subtitles_out)
+        delivery_parts.append(f"subtitles={len(subtitles_out)} ({sub_files})")
+    if delivery_parts:
+        info += " Delivery: " + "; ".join(delivery_parts) + "."
     if notes:
         info += " " + " ".join(notes)
     return written_path, info
@@ -1525,7 +1929,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 io.Vae.Input("audio_vae", optional=True,
                              tooltip="MiniMax H3 Audio VAE (BigVGAN). Unconnected: reuses saved segment waveforms."),
                 io.Int.Input("crf", default=16, min=0, max=51, tooltip="H.264 / HEVC CRF quality (lower is higher quality)."),
-                io.Combo.Input("codec", options=list(media.CODECS), default="H.264"),
+                io.Combo.Input("codec", options=["auto", *media.CODECS], default="auto",
+                               tooltip="Video codec (auto follows profile, or H.264 when profile is auto)."),
                 io.Combo.Input("audio_normalize", options=list(EXPORT_AUDIO_NORMALIZE_MODES), default="raw",
                                tooltip="raw: native BigVGAN [-1, 1] gain (matches H3 Context AV Decode). "
                                        "film_std5: ComfyUI VAEDecodeAudio max(1, std*5) computed once across the whole movie."),
@@ -1569,6 +1974,53 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                min=0.0, max=1.0, step=0.05, optional=True, advanced=True,
                                tooltip="0.0 = raw stitched latents; 0.05-1.0 = phase-matched seam micro-feather and low-frequency "
                                        "luma/chroma DC step equalizer across continuing clip boundaries."),
+                io.Combo.Input("profile", options=["auto", *delivery.DELIVERY_PROFILES.keys()], default="auto",
+                               optional=True, advanced=True,
+                               tooltip="Delivery profile preset (auto uses codec/container/audio_format directly; leave codec on auto to use the profile's video codec)."),
+                io.Int.Input("video_bitrate", default=0, min=0, max=200000000, step=100000,
+                             optional=True, advanced=True,
+                             tooltip="Target video bitrate in bits/sec (0 = auto / CRF)."),
+                io.Int.Input("audio_bitrate", default=0, min=0, max=1024000, step=16000,
+                             optional=True, advanced=True,
+                             tooltip="Target audio bitrate in bits/sec (0 = codec default)."),
+                io.Combo.Input("loudness_preset", options=[*delivery.LOUDNESS_PRESETS.keys(), "custom"], default="off",
+                               optional=True, advanced=True,
+                               tooltip="ITU-R BS.1770-4 loudness mastering preset (off, streaming_14, podcast_16, broadcast_24, custom)."),
+                io.Float.Input("loudness_target_lufs", default=0.0, min=-36.0, max=0.0, step=0.5,
+                               optional=True, advanced=True,
+                               tooltip="Custom BS.1770-4 integrated LUFS target (-36 to -5; 0.0 = unused / follow loudness_preset)."),
+                io.Combo.Input("audio_routing", options=list(delivery.AUDIO_ROUTING_MODES), default="replace",
+                               optional=True, advanced=True,
+                               tooltip="Audio bus routing mode (replace, mix, generated_only)."),
+                io.Float.Input("generated_gain_db", default=0.0, min=-60.0, max=24.0, step=0.5,
+                               optional=True, advanced=True,
+                               tooltip="Gain in dB applied to the generated audio bus (-60 to +24 dB)."),
+                io.Float.Input("soundtrack_gain_db", default=0.0, min=-60.0, max=24.0, step=0.5,
+                               optional=True, advanced=True,
+                               tooltip="Gain in dB applied to the soundtrack audio bus (-60 to +24 dB)."),
+                io.Boolean.Input("audio_clip_protection", default=True, optional=True, advanced=True,
+                                 tooltip="Soft-knee peak limiter keeping audio samples within [-1, 1]."),
+                io.Boolean.Input("export_stems", default=False, optional=True, advanced=True,
+                                 tooltip="Export aligned lossless audio stems alongside the video."),
+                io.Combo.Input("stem_format", options=list(delivery.STEM_FORMATS), default="wav",
+                               optional=True, advanced=True,
+                               tooltip="Lossless stem format (wav or flac)."),
+                io.Boolean.Input("export_subtitles", default=False, optional=True, advanced=True,
+                                 tooltip="Export paired .srt / .vtt subtitle sidecar(s) when a timeline is supplied."),
+                io.Combo.Input("subtitle_format", options=list(subtitles.SUBTITLE_SIDECAR_FORMATS), default="srt",
+                               optional=True, advanced=True,
+                               tooltip="Subtitle sidecar format (srt, vtt, or both)."),
+                io.Combo.Input("subtitle_source", options=list(subtitles.SUBTITLE_SOURCES), default="both",
+                               optional=True, advanced=True,
+                               tooltip="Subtitle cue source (dialogue, timed_text, or both)."),
+                io.Boolean.Input("subtitle_include_speakers", default=False, optional=True, advanced=True,
+                                 tooltip="Prefix dialogue captions with speaker names."),
+                io.Boolean.Input("burn_in_captions", default=False, optional=True, advanced=True,
+                                 tooltip="Burn open captions directly into decoded video frames (requires Pillow)."),
+                io.Int.Input("in_frame", default=-1, min=-1, max=10000000, optional=True, advanced=True,
+                             tooltip="Inclusive start frame for range export (-1 = full sequence)."),
+                io.Int.Input("out_frame", default=-1, min=-1, max=10000000, optional=True, advanced=True,
+                             tooltip="Exclusive end frame for range export (-1 = full sequence)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -1584,6 +2036,28 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         last_segment=0,
         output_suffix="_continuous",
         vae_calibrator_strength=0.0,
+        crf=16,
+        codec="auto",
+        container="auto",
+        audio_format="auto",
+        profile="auto",
+        video_bitrate=0,
+        audio_bitrate=0,
+        loudness_preset="off",
+        loudness_target_lufs=0.0,
+        audio_routing="replace",
+        generated_gain_db=0.0,
+        soundtrack_gain_db=0.0,
+        audio_clip_protection=True,
+        export_stems=False,
+        stem_format="wav",
+        export_subtitles=False,
+        subtitle_format="srt",
+        subtitle_source="both",
+        subtitle_include_speakers=False,
+        burn_in_captions=False,
+        in_frame=-1,
+        out_frame=-1,
         **kwargs,
     ):
         if (
@@ -1601,6 +2075,36 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             cal_strength = float(vae_calibrator_strength)
             if not math.isfinite(cal_strength):
                 return float("nan")
+            spec = delivery.resolve_delivery_spec(
+                _node_delivery_params(
+                    profile=profile,
+                    codec=codec,
+                    container=container,
+                    crf=crf,
+                    video_bitrate=video_bitrate,
+                    audio_format=audio_format,
+                    audio_bitrate=audio_bitrate,
+                    audio_routing=audio_routing,
+                    generated_gain_db=generated_gain_db,
+                    soundtrack_gain_db=soundtrack_gain_db,
+                    audio_clip_protection=audio_clip_protection,
+                    loudness_preset=loudness_preset,
+                    loudness_target_lufs=loudness_target_lufs,
+                    export_stems=export_stems,
+                    stem_format=stem_format,
+                    export_subtitles=export_subtitles,
+                    subtitle_format=subtitle_format,
+                    subtitle_source=subtitle_source,
+                    subtitle_include_speakers=subtitle_include_speakers,
+                    burn_in_captions=burn_in_captions,
+                    in_frame=in_frame,
+                    out_frame=out_frame,
+                ),
+                default_crf=delivery.DEFAULT_CRF,
+                check_available=False,
+            )
+            dkey = delivery.delivery_fingerprint_key(spec)
+            dkey_fp = json.dumps(dkey, sort_keys=True, separators=(",", ":")) if dkey is not None else None
             folder = store.sequence_dir(sequences_root(), name)
             safe_suffix = _sanitize_suffix(output_suffix)
             manifest_fp = store.manifest_fingerprint(folder)
@@ -1630,7 +2134,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         )
         if disk_cache._is_nan(cal_fp):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp, dkey_fp)
 
     @classmethod
     def validate_inputs(
@@ -1652,12 +2156,30 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         container=None,
         audio_format=None,
         vae_calibrator_strength=None,
+        profile=None,
+        video_bitrate=None,
+        audio_bitrate=None,
+        loudness_preset=None,
+        loudness_target_lufs=None,
+        audio_routing=None,
+        generated_gain_db=None,
+        soundtrack_gain_db=None,
+        audio_clip_protection=None,
+        export_stems=None,
+        stem_format=None,
+        export_subtitles=None,
+        subtitle_format=None,
+        subtitle_source=None,
+        subtitle_include_speakers=None,
+        burn_in_captions=None,
+        in_frame=None,
+        out_frame=None,
         **kwargs,
     ):
         checks = [
             validation.validate_int_range(crf, label="crf", min_value=0, max_value=51,
                                           node="H3 Export Continuous Latent"),
-            validation.validate_choice(codec, tuple(media.CODECS), label="codec",
+            validation.validate_choice(codec, ("auto", *media.CODECS), label="codec",
                                        node="H3 Export Continuous Latent"),
             validation.validate_choice(audio_normalize, EXPORT_AUDIO_NORMALIZE_MODES, label="audio_normalize",
                                        node="H3 Export Continuous Latent"),
@@ -1684,6 +2206,32 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
                 node="H3 Export Continuous Latent",
             ),
+            validation.validate_choice(profile, ("auto", *delivery.DELIVERY_PROFILES.keys()), label="profile",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_int_range(video_bitrate, label="video_bitrate", min_value=0, max_value=200000000,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_int_range(audio_bitrate, label="audio_bitrate", min_value=0, max_value=1024000,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_choice(loudness_preset, (*delivery.LOUDNESS_PRESETS.keys(), "custom"),
+                                       label="loudness_preset", node="H3 Export Continuous Latent"),
+            validation.validate_float_range(loudness_target_lufs, label="loudness_target_lufs",
+                                            min_value=-36.0, max_value=0.0, node="H3 Export Continuous Latent"),
+            validation.validate_choice(audio_routing, delivery.AUDIO_ROUTING_MODES, label="audio_routing",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_float_range(generated_gain_db, label="generated_gain_db",
+                                            min_value=-60.0, max_value=24.0, node="H3 Export Continuous Latent"),
+            validation.validate_float_range(soundtrack_gain_db, label="soundtrack_gain_db",
+                                            min_value=-60.0, max_value=24.0, node="H3 Export Continuous Latent"),
+            validation.validate_choice(stem_format, delivery.STEM_FORMATS, label="stem_format",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_choice(subtitle_format, subtitles.SUBTITLE_SIDECAR_FORMATS,
+                                       label="subtitle_format", node="H3 Export Continuous Latent"),
+            validation.validate_choice(subtitle_source, subtitles.SUBTITLE_SOURCES,
+                                       label="subtitle_source", node="H3 Export Continuous Latent"),
+            validation.validate_int_range(in_frame, label="in_frame", min_value=-1, max_value=10000000,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_int_range(out_frame, label="out_frame", min_value=-1, max_value=10000000,
+                                          node="H3 Export Continuous Latent"),
         ]
         if name is not None:
             if not isinstance(name, str):
@@ -1696,32 +2244,50 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             else:
                 checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
         if validation.first_error(*checks) is True:
-            norm_container = _normalize_auto(container)
-            norm_audio_format = _normalize_auto(audio_format)
-            if codec is not None and container is not None:
-                checks.append(
-                    validation.validate_callable(
-                        media.resolve_delivery_spec,
-                        {
-                            "codec": codec,
-                            "container": norm_container,
-                            "audio_format": norm_audio_format,
-                        },
-                        check_available=False,
-                    )
+            delivery_params = _node_delivery_params(
+                profile=profile,
+                codec=codec,
+                container=container,
+                crf=crf,
+                video_bitrate=video_bitrate,
+                audio_format=audio_format,
+                audio_bitrate=audio_bitrate,
+                audio_routing=audio_routing,
+                generated_gain_db=generated_gain_db,
+                soundtrack_gain_db=soundtrack_gain_db,
+                audio_clip_protection=audio_clip_protection,
+                loudness_preset=loudness_preset,
+                loudness_target_lufs=loudness_target_lufs,
+                export_stems=export_stems,
+                stem_format=stem_format,
+                export_subtitles=export_subtitles,
+                subtitle_format=subtitle_format,
+                subtitle_source=subtitle_source,
+                subtitle_include_speakers=subtitle_include_speakers,
+                burn_in_captions=burn_in_captions,
+                in_frame=in_frame,
+                out_frame=out_frame,
+            )
+            # Preserve linked (None) inputs vs explicit "auto" so linked inputs do not
+            # trigger false cross-field rejections against unresolved peer values.
+            if container is None:
+                delivery_params["audio_format"] = None
+            norm_container = delivery_params.get("container")
+            if delivery_params.get("codec") is None and delivery_params.get("profile") is None and norm_container is not None:
+                delivery_params["codec"] = media.CONTAINERS[norm_container]["video_codecs"][0]
+            if loudness_target_lufs is None:
+                delivery_params.pop("loudness_preset", None)
+            if in_frame is None or out_frame is None:
+                delivery_params.pop("in_frame", None)
+                delivery_params.pop("out_frame", None)
+            checks.append(
+                validation.validate_callable(
+                    delivery.resolve_delivery_spec,
+                    delivery_params,
+                    default_crf=delivery.DEFAULT_CRF,
+                    check_available=False,
                 )
-            elif codec is None and norm_container is not None and norm_audio_format is not None:
-                checks.append(
-                    validation.validate_callable(
-                        media.resolve_delivery_spec,
-                        {
-                            "codec": media.CONTAINERS[norm_container]["video_codecs"][0],
-                            "container": norm_container,
-                            "audio_format": norm_audio_format,
-                        },
-                        check_available=False,
-                    )
-                )
+            )
         return validation.first_error(*checks)
 
     @classmethod
@@ -1747,22 +2313,82 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         vae_overlap_frames=vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
         seam_continuity=vae_streaming_fusion.DEFAULT_SEAM_CONTINUITY,
         vae_calibrator_strength=0.0,
+        profile="auto",
+        video_bitrate=0,
+        audio_bitrate=0,
+        loudness_preset="off",
+        loudness_target_lufs=0.0,
+        audio_routing="replace",
+        generated_gain_db=0.0,
+        soundtrack_gain_db=0.0,
+        audio_clip_protection=True,
+        export_stems=False,
+        stem_format="wav",
+        export_subtitles=False,
+        subtitle_format="srt",
+        subtitle_source="both",
+        subtitle_include_speakers=False,
+        burn_in_captions=False,
+        in_frame=-1,
+        out_frame=-1,
     ) -> io.NodeOutput:
         folder = store.sequence_dir(sequences_root(), name)
         seq_name = os.path.basename(folder)
+        params = _node_delivery_params(
+            profile=profile,
+            codec=codec,
+            container=container,
+            crf=crf,
+            video_bitrate=video_bitrate,
+            audio_format=audio_format,
+            audio_bitrate=audio_bitrate,
+            audio_routing=audio_routing,
+            generated_gain_db=generated_gain_db,
+            soundtrack_gain_db=soundtrack_gain_db,
+            audio_clip_protection=audio_clip_protection,
+            loudness_preset=loudness_preset,
+            loudness_target_lufs=loudness_target_lufs,
+            export_stems=export_stems,
+            stem_format=stem_format,
+            export_subtitles=export_subtitles,
+            subtitle_format=subtitle_format,
+            subtitle_source=subtitle_source,
+            subtitle_include_speakers=subtitle_include_speakers,
+            burn_in_captions=burn_in_captions,
+            in_frame=in_frame,
+            out_frame=out_frame,
+        )
         video_path, info = export_continuous_latent(
             folder,
             seq_name,
             vae,
             audio_vae=audio_vae,
             crf=crf,
-            codec=codec,
+            codec=params["codec"],
+            profile=params["profile"],
             audio_normalize=audio_normalize,
             first_segment=first_segment,
             last_segment=last_segment,
             output_suffix=output_suffix,
-            container=None if container == "auto" else container,
-            audio_format=None if audio_format == "auto" else audio_format,
+            container=params["container"],
+            video_bitrate=params["video_bitrate"],
+            audio_format=params["audio_format"],
+            audio_bitrate=params["audio_bitrate"],
+            audio_routing=params["audio_routing"],
+            generated_gain_db=params["generated_gain_db"],
+            soundtrack_gain_db=params["soundtrack_gain_db"],
+            audio_clip_protection=params["audio_clip_protection"],
+            loudness_preset=params["loudness_preset"],
+            loudness_target_lufs=params.get("loudness_target_lufs"),
+            export_stems=params["export_stems"],
+            stem_format=params["stem_format"],
+            export_subtitles=params["export_subtitles"],
+            subtitle_format=params["subtitle_format"],
+            subtitle_source=params["subtitle_source"],
+            subtitle_include_speakers=params["subtitle_include_speakers"],
+            burn_in_captions=params["burn_in_captions"],
+            in_frame=params.get("in_frame"),
+            out_frame=params.get("out_frame"),
             audio_core_ticks=audio_core_ticks,
             audio_halo_ticks=audio_halo_ticks,
             loop_trim=loop_trim,
