@@ -1,5 +1,5 @@
 {
-  "version": "3.1.0-rc.1",
+  "version": "3.1.0",
   "reference_workflow": {
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
@@ -11,7 +11,7 @@
   "stages": [
     {
       "id": "all",
-      "label": "All 28 nodes"
+      "label": "All 29 nodes"
     },
     {
       "id": "core",
