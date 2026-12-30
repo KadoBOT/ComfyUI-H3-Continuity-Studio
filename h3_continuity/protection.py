@@ -15,6 +15,7 @@ from . import anchor_bank, continuity_resolution, disk_cache, latents, store, ti
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
 RECEIPT_KEY = '_h3c_protection_receipt'
+PRE_AUG_DENOISE_MASK_KEY = 'h3c_pre_aug_denoise_mask'
 # H3 blocks that Geiru Context Suite reports as carrying brightness; its finding, not our measurement.
 LIGHTING_BLOCKS = '31-33, 36-44, 47'
 FEATURE_GUARD_BLOCKS = (26, 29, 32, 35, 38, 41, 44, 47)
@@ -243,8 +244,16 @@ def _entry_is_imported(parsed, box_index, source, *, pinned=False):
 def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder, take_index=None):
     """Resolve `(source, src_dir, is_imported, is_pinned)` for `box_index`."""
     from . import stacks
-    pinned = stacks._box_source_take(parsed, box_index)
-    if pinned is not None:
+    freeze = stacks._box_freeze(parsed, box_index)
+    if isinstance(freeze, dict):
+        pinned = freeze.get('source_take')
+        is_pinned = True
+    else:
+        pinned = stacks._box_source_take(parsed, box_index)
+        is_pinned = pinned is not None
+    if is_pinned:
+        if not pinned:
+            return None, folder, False, True
         if manifest_holder[0] is None:
             manifest_holder[0] = (
                 store.load_manifest(folder)
@@ -351,9 +360,13 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None,
             return dict(status='skip', reason='Imported clip root has no native H3 latents; protection skipped.')
         root, source, src_dir = fallback
         same_shot = (not is_cut and root in chain)
+    freeze = stacks._box_freeze(parsed, root)
+    freeze_source_frame = int(freeze['source_frame']) if isinstance(freeze, dict) else None
     mode = 'cut_memory' if is_cut else 'continuation'
     if is_cut:
         reason = 'Cut memory clip: anchor statistical protection active.'
+    elif freeze_source_frame is not None:
+        reason = 'Freeze-frame root has a single frozen anchor frame.'
     elif ending:
         reason = 'A following clip holds the ending.'
     elif timeline.is_loop_closing(parsed, index):
@@ -362,11 +375,15 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None,
         reason = 'An authored frame guide owns the target pose.'
     else:
         reason = ''
-    trim_in, trim_end, base_frames = stacks._box_trim(parsed, root)
     is_reversed = stacks._box_reverse(parsed, root)
     info = dict(status='ready', mode=mode, same_shot=same_shot,
                 source=copy.deepcopy(source), context_noise=parsed.context_noise, capstone_suppressed=reason,
-                trim_in=trim_in, trim_end=trim_end, base_frames=base_frames, reverse=is_reversed)
+                reverse=is_reversed)
+    if freeze_source_frame is not None:
+        info['freeze_source_frame'] = freeze_source_frame
+    else:
+        trim_in, trim_end, base_frames = stacks._box_trim(parsed, root)
+        info.update(trim_in=trim_in, trim_end=trim_end, base_frames=base_frames)
     if src_dir is not None and (
         folder is None or os.path.normcase(os.path.abspath(src_dir)) != os.path.normcase(os.path.abspath(folder))
     ):
@@ -541,61 +558,110 @@ def _visible_trim(segment, source):
     return True, is_trimmed, trim_in, trim_end, vis_start, vis_end
 
 
+def _freeze_anchor_slot(segment, source, total_tok):
+    """Return `(freeze_source_frame, token_slot)` for a freeze-frame root, or `(None, None)`."""
+    from . import stacks
+    info = getattr(segment, 'protection_source', None) or {}
+    raw_frame = info.get('freeze_source_frame')
+    if raw_frame is None:
+        return None, None
+    freeze_frame = max(0, int(raw_frame))
+    if source.get('latent_is_full_clip'):
+        patch_origin = 0
+        patch_window = source.get('patch_window') or (source.get('timeline') or {}).get('patch_window')
+        if isinstance(patch_window, dict) and patch_window.get('is_full_clip') is False:
+            src_ctx = max(0, int(patch_window.get('context_frames', 0) or 0))
+            total_l = int(patch_window.get('total_l') or 0) or timing.frames_for_tokens(total_tok)
+            played = max(0, total_l - src_ctx)
+        else:
+            src_ctx = max(0, int(source.get('context_frames', 0) or 0))
+            played = store.played_frames(source)
+    else:
+        src_ctx = max(0, int(source.get('context_frames', 0) or 0))
+        patch_origin = stacks._patch_origin_frame(source)
+        played = store.played_frames(source)
+    local_frame = max(0, freeze_frame - patch_origin)
+    if played > 0:
+        local_frame = min(local_frame, played - 1)
+    abs_frame = max(0, src_ctx + local_frame)
+    max_slot = max(0, total_tok - 1)
+    slot = next(
+        (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > abs_frame),
+        max_slot,
+    )
+    return freeze_frame, max(0, min(slot, max_slot))
+
+
 def load_anchors(segment):
     source, stamp, folder = _current_source(segment)
     src_ctx = int(source.get('context_frames', 0) or 0)
     played = store.played_frames(source)
-    has_trim_meta, is_trimmed, trim_in, trim_end, vis_start, vis_end = _visible_trim(segment, source)
-    is_reversed = bool((getattr(segment, 'protection_source', None) or {}).get('reverse', False))
     total_tok = store.video_tokens(folder, source)
-    max_k = max(0, (total_tok - 1) // 5)
-    reason = segment.protection_source['capstone_suppressed']
-    if is_trimmed:
-        seg_start = src_ctx + vis_start
-        seg_end = src_ctx + vis_end
-        k_end = min(max_k, max(0, (seg_end - 1) // 17))
-        if 17 * k_end < seg_start:
-            tok_order = range(total_tok - 1, -1, -1) if is_reversed else range(total_tok)
-            front_slot = next(
-                (t for t in tok_order
-                 if timing.frames_for_tokens(t) >= seg_start and timing.frames_for_tokens(t) < seg_end),
-                None,
-            )
-            if front_slot is None:
+    reason = (segment.protection_source or {}).get('capstone_suppressed', '')
+    freeze_frame, freeze_slot = _freeze_anchor_slot(segment, source, total_tok)
+    has_trim_meta = False
+    trim_in = 0
+    trim_end = played
+    is_reversed = False
+    if freeze_frame is not None:
+        front_slot = freeze_slot
+        cap_slot = None
+        reason = reason or 'Freeze-frame root has a single frozen anchor frame.'
+    else:
+        has_trim_meta, is_trimmed, trim_in, trim_end, vis_start, vis_end = _visible_trim(segment, source)
+        is_reversed = bool((getattr(segment, 'protection_source', None) or {}).get('reverse', False))
+        max_k = max(0, (total_tok - 1) // 5)
+        if is_trimmed:
+            seg_start = src_ctx + vis_start
+            seg_end = src_ctx + vis_end
+            k_end = min(max_k, max(0, (seg_end - 1) // 17))
+            if 17 * k_end < seg_start:
+                tok_order = range(total_tok - 1, -1, -1) if is_reversed else range(total_tok)
+                front_slot = next(
+                    (t for t in tok_order
+                     if timing.frames_for_tokens(t) >= seg_start and timing.frames_for_tokens(t) < seg_end),
+                    None,
+                )
+                if front_slot is None:
+                    if is_reversed:
+                        front_slot = next(
+                            (t for t in range(total_tok - 1, -1, -1)
+                             if timing.frames_for_tokens(t) < seg_end and timing.frames_for_tokens(t + 1) > seg_start),
+                            max(0, total_tok - 1),
+                        )
+                    else:
+                        front_slot = next(
+                            (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > seg_start),
+                            max(0, total_tok - 1),
+                        )
+                cap_slot = None
+                reason = reason or 'Trimmed root span has no aligned capstone frame.'
+            else:
+                k_start = min(k_end, -(-seg_start // 17))
+                front_slot = 5 * k_start
+                cap_slot = 5 * k_end
                 if is_reversed:
-                    front_slot = next(
-                        (t for t in range(total_tok - 1, -1, -1)
-                         if timing.frames_for_tokens(t) < seg_end and timing.frames_for_tokens(t + 1) > seg_start),
-                        max(0, total_tok - 1),
-                    )
-                else:
-                    front_slot = next(
-                        (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > seg_start),
-                        max(0, total_tok - 1),
-                    )
-            cap_slot = None
-            reason = reason or 'Trimmed root span has no aligned capstone frame.'
+                    front_slot, cap_slot = cap_slot, front_slot
         else:
-            k_start = min(k_end, -(-seg_start // 17))
+            delivered = src_ctx + played
+            k_end = min(max_k, max(0, (delivered - 1) // 17))
+            k_start = min(k_end, -(-src_ctx // 17)) if src_ctx > 0 else 0
             front_slot = 5 * k_start
             cap_slot = 5 * k_end
             if is_reversed:
                 front_slot, cap_slot = cap_slot, front_slot
-    else:
-        delivered = src_ctx + played
-        k_end = min(max_k, max(0, (delivered - 1) // 17))
-        k_start = min(k_end, -(-src_ctx // 17)) if src_ctx > 0 else 0
-        front_slot = 5 * k_start
-        cap_slot = 5 * k_end
-        if is_reversed:
-            front_slot, cap_slot = cap_slot, front_slot
     front = store.load_video_window(folder, source, front_slot, 1)
     back = None if (reason or cap_slot is None) else store.load_video_window(folder, source, cap_slot, 1)
     shape = (1, 24, 1, *segment.latent_size)
     if any(tuple(v.shape) != shape or not v.is_floating_point() for v in (front, back) if v is not None):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
     from .disk_cache import content_digest
-    digest_payload = (front, back, (trim_in, trim_end)) if has_trim_meta else (front, back)
+    if freeze_frame is not None:
+        digest_payload = (front, back, ('freeze', freeze_frame))
+    elif has_trim_meta:
+        digest_payload = (front, back, (trim_in, trim_end))
+    else:
+        digest_payload = (front, back)
     if is_reversed:
         digest_payload = (*digest_payload, True)
     descriptor = dict(method=METHOD, mode=(segment.protection_source or {}).get('mode', 'continuation'),
@@ -604,7 +670,9 @@ def load_anchors(segment):
                       source_layout=(source.get('timeline') or {}).get('layout'), source_stamp=stamp,
                       source_digest=content_digest(digest_payload).hex(), context_frames=segment.context_frames,
                       capstone_suppressed=reason)
-    if has_trim_meta:
+    if freeze_frame is not None:
+        descriptor['freeze_source_frame'] = freeze_frame
+    elif has_trim_meta:
         descriptor['trim_in'] = trim_in
         descriptor['trim_end'] = trim_end
     if _is_prefixless_patch(segment):
@@ -680,10 +748,16 @@ def load_anchor_clip(segment, descriptor=None):
     exit tail); cuts and post-cut continuations use the full played anchor.
     """
     source, _, folder = _current_source(segment, descriptor)
+    total_tok = store.video_tokens(folder, source)
+    freeze_frame, freeze_slot = _freeze_anchor_slot(segment, source, total_tok)
+    if freeze_frame is not None:
+        anc_video = store.load_video_window(folder, source, freeze_slot, 1)
+        if tuple(anc_video.shape) != (1, 24, 1, *segment.latent_size) or not anc_video.is_floating_point():
+            raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
+        return anc_video, freeze_slot
     src_ctx = int(source.get('context_frames', 0) or 0)
     played = store.played_frames(source)
     _, is_trimmed, _, _, vis_start, vis_end = _visible_trim(segment, source)
-    total_tok = store.video_tokens(folder, source)
     if is_trimmed:
         seg_start = src_ctx + vis_start
         seg_end = src_ctx + vis_end
@@ -1872,6 +1946,49 @@ def _window_prefix_pairs(context_window, prefix_steps, window_t):
     return pairs
 
 
+class _PreAugTransformerOptions(dict):
+    """Shallow copy of transformer_options carrying h3c_pre_aug_denoise_mask without mutating caller's dict.
+
+    Temporarily mirrors runtime minimax_h3_layout writes to the parent dict during execution (restored in
+    finally) so outer DIFFUSION_MODEL wrappers (e.g. seam-scoped LoRA wired before protection) still see it.
+    """
+
+    def __init__(self, parent, pre_aug_mask):
+        super().__init__(parent or {})
+        self._parent = parent if isinstance(parent, dict) else None
+        self._had_layout = False
+        self._prev_layout = None
+        self._mirrored_layout = False
+        super().__setitem__(PRE_AUG_DENOISE_MASK_KEY, pre_aug_mask)
+
+    def _mirror_layout(self, value):
+        if self._parent is not None:
+            if not self._mirrored_layout:
+                self._had_layout = 'minimax_h3_layout' in self._parent
+                self._prev_layout = self._parent.get('minimax_h3_layout')
+                self._mirrored_layout = True
+            self._parent['minimax_h3_layout'] = value
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if key == 'minimax_h3_layout':
+            self._mirror_layout(value)
+
+    def update(self, *args, **kwargs):
+        updates = dict(*args, **kwargs)
+        super().update(updates)
+        if 'minimax_h3_layout' in updates:
+            self._mirror_layout(updates['minimax_h3_layout'])
+
+    def restore_parent(self):
+        if self._mirrored_layout and self._parent is not None:
+            if self._had_layout:
+                self._parent['minimax_h3_layout'] = self._prev_layout
+            else:
+                self._parent.pop('minimax_h3_layout', None)
+            self._mirrored_layout = False
+
+
 def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch.float32):
     """Cosine taper from 1.80x oldest prefix step down to 0.20x seam-adjacent step (mean=1.0, capped at 0.45)."""
     n = max(1, int(p_steps))
@@ -2731,6 +2848,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                               minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
             eff_x = x
             eff_mask = denoise_mask
+            eff_t_opts = transformer_options
             if (receipt.schedule is not None and denoise_mask is not None
                     and isinstance(x, (list, tuple)) and len(x) >= 2):
                 sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
@@ -2742,9 +2860,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     receipt.tail_noise_calls += 1
                     eff_x = [v_mod, *x[1:]]
                     eff_mask = m_mod
-            return executor(eff_x, timestep, context, transformer_options,
-                            minimax_payload=minimax_payload, denoise_mask=eff_mask,
-                            audio_denoise_mask=audio_denoise_mask, **kwargs)
+                    eff_t_opts = _PreAugTransformerOptions(transformer_options, denoise_mask)
+            try:
+                return executor(eff_x, timestep, context, eff_t_opts,
+                                minimax_payload=minimax_payload, denoise_mask=eff_mask,
+                                audio_denoise_mask=audio_denoise_mask, **kwargs)
+            finally:
+                if isinstance(eff_t_opts, _PreAugTransformerOptions):
+                    eff_t_opts.restore_parent()
 
         pe.add_wrapper_with_key(pe.WrappersMP.DIFFUSION_MODEL, METHOD, diffusion_wrapper,
                                 m.model_options, is_model_options=True)

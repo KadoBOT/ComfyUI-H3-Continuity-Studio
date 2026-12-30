@@ -761,6 +761,355 @@ class ProtectionSourceTest(unittest.TestCase):
         self.assertEqual(info['status'], 'ready')
         self.assertEqual(info['source']['created'], t1)
 
+    def test_freeze_frame_root_anchors_to_frozen_token_and_ignores_hold_length(self):
+        # 90 frames = 27 tokens (0..26) with distinct per-token values to verify exact token selection.
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_base = dict(index=1, stem='seg_0001', created='take_native', frames=90, context_frames=0, played=90,
+                      latent_width=64, latent_height=64, timeline=dict(box='src', layout='l1'))
+        store.save_segment(self.folder, e_base, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_base}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=[e_base]))
+
+        # Frame 20 falls inside token 6 (frames [18, 22)); hold duration 48 must NOT slice 48 frames.
+        doc = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=20, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue from freeze', seed=2),
+            dict(id='cut', frames=90, prompt='Same-scene cut after freeze', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+
+        for idx, expected_mode, expected_same_shot in ((1, 'continuation', True), (2, 'cut_memory', False)):
+            info = protection.source_info(doc, idx, entries, lambda i, e: False, (), 0, folder=self.folder)
+            self.assertEqual(info['status'], 'ready')
+            self.assertEqual(info['mode'], expected_mode)
+            self.assertEqual(info['same_shot'], expected_same_shot)
+            self.assertEqual(info['freeze_source_frame'], 20)
+            self.assertNotIn('trim_in', info)
+            self.assertNotIn('trim_end', info)
+            self.assertTrue(info['capstone_suppressed'])
+            with mock.patch.object(store, 'load_video_window', wraps=store.load_video_window) as load:
+                front, back, desc = protection.load_anchors(self.segment(info))
+            self.assertEqual(load.call_count, 1)
+            self.assertTrue(torch.equal(front, v_tok[:, :, 6:7]))
+            self.assertIsNone(back)
+            self.assertEqual(desc['freeze_source_frame'], 20)
+            self.assertNotIn('trim_in', desc)
+            self.assertNotIn('trim_end', desc)
+            self.assertTrue(desc['capstone_suppressed'])
+
+            anc, off = protection.load_anchor_clip(self.segment(info), desc)
+            self.assertEqual(off, 6)
+            self.assertEqual(anc.shape[2], 1)
+            self.assertTrue(torch.equal(anc, v_tok[:, :, 6:7]))
+            self.assertTrue(torch.equal(anc, front))
+
+        # Changing freeze["frames"] keeps token and source_digest identical.
+        doc_longer_hold = parsed([
+            dict(id='frz', frames=120, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=20, frames=120)),
+            dict(id='cont', frames=85, prompt='Continue from freeze', seed=2),
+        ], requires=['clip-edits-1'])
+        _, _, desc_a = protection.load_anchors(self.segment(
+            protection.source_info(doc, 1, entries, lambda i, e: False, (), 0, folder=self.folder)
+        ))
+        front_b, back_b, desc_b = protection.load_anchors(self.segment(
+            protection.source_info(doc_longer_hold, 1, entries, lambda i, e: False, (), 0, folder=self.folder)
+        ))
+        self.assertTrue(torch.equal(front_b, v_tok[:, :, 6:7]))
+        self.assertIsNone(back_b)
+        self.assertEqual(desc_b['source_digest'], desc_a['source_digest'])
+
+        # Changing freeze["source_frame"] within the SAME 4-frame token (20 -> 21, both token 6)
+        # MUST still invalidate source_digest, and moving to another token (20 -> 22, token 7) updates both.
+        doc_same_tok_frame = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=21, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue from freeze', seed=2),
+        ], requires=['clip-edits-1'])
+        front_c, _, desc_c = protection.load_anchors(self.segment(
+            protection.source_info(doc_same_tok_frame, 1, entries, lambda i, e: False, (), 0, folder=self.folder)
+        ))
+        self.assertTrue(torch.equal(front_c, v_tok[:, :, 6:7]))
+        self.assertEqual(desc_c['freeze_source_frame'], 21)
+        self.assertNotEqual(desc_c['source_digest'], desc_a['source_digest'])
+
+        doc_next_tok_frame = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=22, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue from freeze', seed=2),
+        ], requires=['clip-edits-1'])
+        front_d, _, desc_d = protection.load_anchors(self.segment(
+            protection.source_info(doc_next_tok_frame, 1, entries, lambda i, e: False, (), 0, folder=self.folder)
+        ))
+        self.assertTrue(torch.equal(front_d, v_tok[:, :, 7:8]))
+        self.assertEqual(desc_d['freeze_source_frame'], 22)
+        self.assertNotEqual(desc_d['source_digest'], desc_a['source_digest'])
+
+    def test_freeze_frame_root_accounts_for_context_frames_patch_origin_and_clamping(self):
+        # Partial-clip patch with context_frames=22, patch_origin_frame=17, played=34, total=56 frames (17 tokens).
+        v_patch = torch.arange(17, dtype=torch.float32).view(1, 1, 17, 1, 1).expand(1, 24, 17, 4, 4).clone()
+        e_patch = dict(index=1, stem='patch@p1', created='take_patch', frames=56, context_frames=22, played=34,
+                       patch_origin_frame=17, latent_width=64, latent_height=64, timeline=dict(box='src', layout='lp'))
+        store.save_segment(self.folder, e_patch, v_patch, torch.zeros(1, 32, 2, 93), None)
+        manifest = dict(version=1, name='test', segments=[], patches=[e_patch])
+        store.write_manifest(self.folder, manifest)
+
+        # source_frame=20 -> local_frame = 20 - 17 = 3 -> abs_frame = 22 + 3 = 25 -> token 7 ([22, 26)).
+        doc = parsed([
+            dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Frozen patch', seed=1,
+                 freeze=dict(source_take='take_patch', source_frame=20, frames=39)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        info = protection.source_info(doc, 1, {}, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+        self.assertEqual(info['status'], 'ready')
+        front, back, _ = protection.load_anchors(self.segment(info))
+        anc, off = protection.load_anchor_clip(self.segment(info))
+        self.assertTrue(torch.equal(front, v_patch[:, :, 7:8]))
+        self.assertIsNone(back)
+        self.assertEqual(off, 7)
+        self.assertTrue(torch.equal(anc, v_patch[:, :, 7:8]))
+
+        # Out-of-range source_frame=999 clamps safely to the last valid token (token 16).
+        doc_high = parsed([
+            dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Frozen patch', seed=1,
+                 freeze=dict(source_take='take_patch', source_frame=999, frames=39)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        info_high = protection.source_info(doc_high, 1, {}, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+        front_h, _, _ = protection.load_anchors(self.segment(info_high))
+        anc_h, off_h = protection.load_anchor_clip(self.segment(info_high))
+        self.assertEqual(off_h, 16)
+        self.assertTrue(torch.equal(front_h, v_patch[:, :, 16:17]))
+        self.assertTrue(torch.equal(anc_h, v_patch[:, :, 16:17]))
+
+    def test_freeze_frame_root_spliced_full_clip_partial_patch_coordinates(self):
+        # Grid-aligned partial AI patch spliced into a full 37-token (124-frame) base latent
+        # (base_ctx=39, base_played=85, output_start_l=51): MP4-space metadata keeps context_frames=0,
+        # patch_origin_frame=12, frames=56, played=56 while latent_is_full_clip=True.
+        v_full = torch.arange(37, dtype=torch.float32).view(1, 1, 37, 1, 1).expand(1, 24, 37, 4, 4).clone()
+        e_spliced = dict(
+            index=1, stem='patch@p_splice', created='take_spliced', frames=56, context_frames=0, played=56,
+            patch_origin_frame=12, latent_is_full_clip=True,
+            patch_window=dict(is_full_clip=False, context_frames=39, output_start_l=51, total_l=124),
+            latent_width=64, latent_height=64, timeline=dict(box='src', layout='ls'),
+        )
+        store.save_segment(self.folder, e_spliced, v_full, torch.zeros(1, 32, 2, 207), None)
+
+        # Also cover legacy manifests storing patch_window only under timeline['patch_window'] without total_l.
+        e_spliced_tl = dict(
+            index=1, stem='patch@p_splice_tl', created='take_spliced_tl', frames=56, context_frames=0, played=56,
+            patch_origin_frame=12, latent_is_full_clip=True,
+            latent_width=64, latent_height=64,
+            timeline=dict(box='src', layout='ls2', patch_window=dict(is_full_clip=False, context_frames=39, output_start_l=51)),
+        )
+        store.save_segment(self.folder, e_spliced_tl, v_full, torch.zeros(1, 32, 2, 207), None)
+
+        manifest = dict(version=1, name='test', segments=[], patches=[e_spliced, e_spliced_tl])
+        store.write_manifest(self.folder, manifest)
+
+        # source_frame=30 -> abs_frame = 39 + 30 = 69 -> token 21 ([69, 73)).
+        # source_frame=70 (past partial MP4 window 56) -> abs_frame = 39 + 70 = 109 -> token 32 ([107, 111)).
+        # source_frame=999 -> clamped to played-1=84 -> abs_frame = 123 -> token 36 ([120, 124)).
+        for take_id in ('take_spliced', 'take_spliced_tl'):
+            for src_frame, expected_slot in ((30, 21), (70, 32), (999, 36)):
+                doc = parsed([
+                    dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Frozen spliced', seed=1,
+                         freeze=dict(source_take=take_id, source_frame=src_frame, frames=39)),
+                    dict(id='cont', frames=85, prompt='Continue', seed=2),
+                ], requires=['clip-edits-1'])
+                info = protection.source_info(doc, 1, {}, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+                self.assertEqual(info['status'], 'ready')
+                front, back, desc = protection.load_anchors(self.segment(info))
+                anc, off = protection.load_anchor_clip(self.segment(info), desc)
+                self.assertIsNone(back)
+                self.assertEqual(off, expected_slot)
+                self.assertTrue(torch.equal(front, v_full[:, :, expected_slot:expected_slot + 1]))
+                self.assertTrue(torch.equal(anc, v_full[:, :, expected_slot:expected_slot + 1]))
+
+    def test_freeze_frame_anchor_phase_stats_validation_and_same_token_receipt_invalidation(self):
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_base = dict(index=1, stem='seg_0001', created='take_native', frames=90, context_frames=0, played=90,
+                      latent_width=64, latent_height=64, timeline=dict(box='src', layout='l1'))
+        store.save_segment(self.folder, e_base, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_base}
+        manifest = dict(version=1, name='test', segments=[e_base])
+        store.write_manifest(self.folder, manifest)
+
+        # 1-token freeze anchor works with compute_phase_stats for both phase-0 (slot 5) and phase-1 (slot 6).
+        for src_frame, expected_slot in ((17, 5), (20, 6)):
+            doc = parsed([
+                dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                     freeze=dict(source_take='take_native', source_frame=src_frame, frames=48)),
+                dict(id='cont', frames=85, prompt='Continue', seed=2),
+            ], requires=['clip-edits-1'])
+            info = protection.source_info(doc, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+            anc, off = protection.load_anchor_clip(self.segment(info))
+            self.assertEqual((off, anc.shape[2]), (expected_slot, 1))
+            stats = protection.compute_phase_stats(anc, abs_offset=off)
+            expected_mean = torch.full((24,), float(expected_slot), dtype=torch.float32)
+            self.assertTrue(torch.allclose(stats[0].mean, expected_mean))
+            self.assertTrue(torch.allclose(stats[1].mean, expected_mean))
+            self.assertTrue(torch.allclose(stats['all'].mean, expected_mean))
+
+        # load_anchor_clip freeze branch rejects non-floating-point or wrong-temporal-length tensors.
+        doc_20 = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=20, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        doc_21 = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=21, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        seg_20 = self.segment(protection.source_info(doc_20, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest))
+        seg_21 = self.segment(protection.source_info(doc_21, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest))
+
+        with mock.patch.object(store, 'load_video_window', return_value=torch.zeros(1, 24, 1, 4, 4, dtype=torch.int64)):
+            with self.assertRaisesRegex(ValueError, 'compatible H3 video anchor'):
+                protection.load_anchor_clip(seg_20)
+        with mock.patch.object(store, 'load_video_window', return_value=torch.zeros(1, 24, 2, 4, 4, dtype=torch.float32)):
+            with self.assertRaisesRegex(ValueError, 'compatible H3 video anchor'):
+                protection.load_anchor_clip(seg_20)
+
+        # Same-token freeze["source_frame"] change (20 -> 21, both slot 6) invalidates cached receipts.
+        _, _, desc_20 = protection.load_anchors(seg_20)
+        _, _, desc_21 = protection.load_anchors(seg_21)
+        fp_20 = protection.cache_descriptor(seg_20)
+        fp_21 = protection.cache_descriptor(seg_21)
+        self.assertEqual((fp_20['anchor_offset'], fp_21['anchor_offset']), (6, 6))
+        self.assertNotEqual(desc_20['source_digest'], desc_21['source_digest'])
+        self.assertNotEqual(fp_20, fp_21)
+
+        samples = torch.zeros(1, 24, 12, 4, 4)
+        sample_digest = protection.disk_cache.content_digest(samples)
+
+        def _make_receipt(desc, offset):
+            r = protection.ProtectionReceipt()
+            r.complete = True
+            r.from_cache = True
+            r.accepted.add(sample_digest)
+            r.descriptor = dict(
+                desc, protection_mode='full', strength=0.7, anchor_offset=offset,
+                attention_balance=None, attention_blocks=None, seam_adapter_strength=0.0,
+            )
+            r.prepared = protection._json_canonical(dict(
+                method=protection.METHOD, base_descriptor=desc, anchor_offset=offset,
+                protection_mode='full', strength=0.7, configured_attention_balance=None,
+                configured_attention_blocks=None, seam_adapter_strength=0.0,
+                has_spatial_mask=False, windowed_at_prepare=False, cw_policy='auto',
+            ))
+            return r
+
+        r_20 = _make_receipt(desc_20, fp_20['anchor_offset'])
+        r_21 = _make_receipt(desc_21, fp_21['anchor_offset'])
+        latent = dict(samples=samples)
+
+        self.assertEqual(protection._validate_cached_receipt(seg_20, r_20, r_20, latent)['source_digest'],
+                         desc_20['source_digest'])
+        self.assertEqual(protection._validate_cached_receipt(seg_21, r_21, r_21, latent)['source_digest'],
+                         desc_21['source_digest'])
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_21, r_21, r_20, latent)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_20, r_20, r_21, latent)
+
+    def test_freeze_frame_root_resolves_archived_take_and_reports_missing_take_error(self):
+        import datetime
+        from h3_continuity import stacks
+        t_arch = '2026-11-30T05:00:00'
+        t_curr = '2026-11-30T05:05:00'
+        v_arch = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        v_curr = torch.full((1, 24, 27, 4, 4), -5.0, dtype=torch.float32)
+
+        e_arch = dict(index=1, stem='seg_0001', created=t_arch, frames=90, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='src', layout='l_arch'))
+        store.save_segment(self.folder, e_arch, v_arch, torch.zeros(1, 32, 2, 150), None)
+        now = datetime.datetime(2026, 11, 30, 5, 5, 0)
+        rel_arch = store.move_take(self.folder, 'seg_0001', now)
+
+        e_curr = dict(index=1, stem='seg_0001', created=t_curr, frames=90, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='src', layout='l_curr'))
+        store.save_segment(self.folder, e_curr, v_curr, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_curr}
+        manifest = dict(
+            version=1, name='test', segments=[e_curr],
+            takes=[dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel_arch)],
+        )
+        store.write_manifest(self.folder, manifest)
+
+        doc = parsed([
+            dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Frozen arch', seed=1,
+                 freeze=dict(source_take=t_arch, source_frame=17, frames=39)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        take_index = stacks.TakeIndex(self.folder)
+        with mock.patch.object(store, 'load_manifest', side_effect=AssertionError('should reuse manifest')):
+            info = protection.source_info(
+                doc, 1, entries, lambda i, e: False, (), 0,
+                folder=self.folder, manifest=manifest, take_index=take_index,
+            )
+        self.assertEqual(info['status'], 'ready')
+        self.assertEqual(info['source']['created'], t_arch)
+        self.assertEqual(info['freeze_source_frame'], 17)
+        self.assertIn('source_dir', info)
+        self.assertTrue(info['source_dir'].endswith(rel_arch))
+        # Frame 17 is token 5 ([17, 18)).
+        front, back, desc = protection.load_anchors(self.segment(info))
+        self.assertTrue(torch.equal(front, v_arch[:, :, 5:6]))
+        self.assertIsNone(back)
+        self.assertEqual(desc['source_created'], t_arch)
+        anc, off = protection.load_anchor_clip(self.segment(info), desc)
+        self.assertEqual(off, 5)
+        self.assertTrue(torch.equal(anc, v_arch[:, :, 5:6]))
+
+        # Missing freeze source_take returns status='error' with clear render-required reason.
+        doc_missing = parsed([
+            dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Missing take', seed=1,
+                 freeze=dict(source_take='2026-11-30T99:99:99', source_frame=17, frames=39)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        err_info = protection.source_info(doc_missing, 1, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual(err_info['status'], 'error')
+        self.assertIn('render', err_info['reason'].lower())
+
+    def test_freeze_frame_root_backed_by_imported_or_latentless_take_falls_back_or_skips(self):
+        imp_take = dict(index=1, stem='seg_0001', created='imp_take', frames=72, context_frames=0,
+                        imported=True, has_latents=False, timeline=dict(box='imp0', imported=True))
+        nat1 = dict(index=2, stem='seg_0002', created='nat1', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat1', layout='l1'))
+        nat2 = dict(index=3, stem='seg_0003', created='nat2', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat2', layout='l2'))
+        for e in (nat1, nat2):
+            store.save_segment(self.folder, e, self.video, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: imp_take, 2: nat1, 3: nat2}
+        manifest = dict(version=1, name='test', segments=list(entries.values()))
+        store.write_manifest(self.folder, manifest)
+
+        doc = parsed([
+            dict(id='frz_imp', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen import', seed=1,
+                 freeze=dict(source_take='imp_take', source_frame=10, frames=48)),
+            dict(id='nat1', frames=51, prompt='Continue 1', seed=2),
+            dict(id='nat2', frames=51, prompt='Continue 2', seed=3),
+            dict(id='cut3', frames=90, prompt='Same-scene cut', seed=4, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+
+        # First native clip after imported freeze root skips cleanly (no ValueError).
+        inf1 = protection.source_info(doc, 1, entries, lambda i, e: True, (), 0, folder=self.folder, manifest=manifest)
+        self.assertEqual(inf1['status'], 'skip')
+
+        # Subsequent continuation and same-scene cut fall back to earliest rendered native clip `nat1`
+        # (and do NOT inherit freeze_source_frame from the skipped imported freeze root).
+        inf2 = protection.source_info(doc, 2, entries, lambda i, e: True, (), 0, folder=self.folder, manifest=manifest)
+        self.assertEqual((inf2['status'], inf2['mode'], inf2['same_shot'], inf2['source']['timeline']['box']),
+                         ('ready', 'continuation', True, 'nat1'))
+        self.assertNotIn('freeze_source_frame', inf2)
+
+        inf3 = protection.source_info(doc, 3, entries, lambda i, e: True, (), 0, folder=self.folder, manifest=manifest)
+        self.assertEqual((inf3['status'], inf3['mode'], inf3['same_shot'], inf3['source']['timeline']['box']),
+                         ('ready', 'cut_memory', False, 'nat1'))
+        self.assertNotIn('freeze_source_frame', inf3)
+
     def test_reversed_full_root_swaps_anchors_and_respects_freeze_precedence(self):
         v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
         e_root = entry(1, 'a')
