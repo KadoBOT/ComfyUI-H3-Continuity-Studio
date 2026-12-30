@@ -126,7 +126,9 @@ def _schemas():
         _object({"kind": {"const": "shot"}, "shot": REVISION}, ("kind", "shot"))]}
     stamp = _array(FRAME, minItems=2, maxItems=2)
     pin = _object({"sequence": ID, "box": ID, "take": ID, "created": {}, "layout": {},
-                   "latent_stamp": {"anyOf": [stamp, {"type": "null"}]}, "moment": FRAME, "pixel_stamp": stamp},
+                   "latent_stamp": {"anyOf": [stamp, {"type": "null"}]}, "moment": FRAME, "pixel_stamp": stamp,
+                   "closing": BOOL, "video_id": ID, "patch_mode": {"enum": ["patch", "stack"]},
+                   "patch_id": ID, "patches": _array({"type": "object"})},
                   ("sequence", "box", "take", "created", "layout", "latent_stamp", "moment"))
     source = {"anyOf": [pin, {"type": "null"}]}
     candidate = _object({"file": FILE, "request_id": ID, "prompt_id": ID, "batch_index": FRAME,

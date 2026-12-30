@@ -274,7 +274,7 @@ def _last_frame_stamp(folder, entry):
 
 
 def _pixel_source_path(folder, entry, pin):
-    if isinstance(pin, dict) and pin.get('closing'):
+    if isinstance(pin, dict) and pin.get('closing') and not pin.get('patch_mode') and not pin.get('patches'):
         last_png = _last_frame_path(folder, entry)
         if last_png is not None:
             return last_png, True
@@ -369,28 +369,57 @@ def sources(body):
             preferred.insert(0 if target.get('kind') == 'first' else 1, parsed.boxes[rules.previous_index(parsed,index)].id)
         manifest = store.load_manifest(folder)
         saved = takes.saved_takes(folder)
-        box_ids = {item.id for item in parsed.boxes}
+        box_index_by_id = {item.id: i for i, item in enumerate(parsed.boxes)}
+        from . import still_continuity, stacks
         choices = []
         for directory, entry in _entries(folder, manifest=manifest, saved=saved):
             box = (entry.get('timeline') or {}).get('box')
-            if box not in box_ids:
+            if box not in box_index_by_id:
                 continue
+            entry_box_idx = box_index_by_id[box]
             moment = frame - int(bool(entry.get('context_frames'))) if box == body['box'] else store.played_frames(entry) - 1
             moment = min(max(0, moment), store.played_frames(entry) - 1)
-            try:
-                stamp, pixel_stamp = _stamp_verified(directory, entry), None
-            except ValueError:
+            covering, patch_records, single_eligible = still_continuity._resolve_frame_patches(
+                folder, parsed, manifest, entry_box_idx, entry, moment
+            )
+            patch_mode = None
+            patch_id = None
+            if covering:
+                stamp = None
+                pixel_stamp = None
+                if single_eligible is not None:
+                    p, p_dir, p_entry = single_eligible
+                    try:
+                        pixel_stamp = _stamp_verified(p_dir, p_entry, True)
+                        patch_mode = 'patch'
+                        patch_id = p.get('id')
+                    except ValueError:
+                        pixel_stamp = None
+                if patch_mode is None:
+                    try:
+                        pixel_stamp = _stamp_verified(directory, entry, True)
+                        patch_mode = 'stack'
+                    except ValueError:
+                        continue
+            else:
                 try:
-                    stamp, pixel_stamp = None, _stamp_verified(directory, entry, True)
+                    stamp, pixel_stamp = _stamp_verified(directory, entry), None
                 except ValueError:
-                    continue
+                    try:
+                        stamp, pixel_stamp = None, _stamp_verified(directory, entry, True)
+                    except ValueError:
+                        continue
             pin = dict(sequence=name, box=box, take=_take(entry), created=entry.get('created'),
                        layout=(entry.get('timeline') or {}).get('layout'), latent_stamp=stamp, moment=moment)
             if pixel_stamp is not None:
                 pin['pixel_stamp'] = pixel_stamp
+            if patch_mode is not None:
+                pin['patch_mode'] = patch_mode
+                pin['patches'] = patch_records
+                if patch_id is not None:
+                    pin['patch_id'] = patch_id
             choices.append(pin)
         suggested = next((pin for box in preferred for pin in choices if pin['box'] == box), None)
-        from . import still_continuity
         plan = still_continuity.resolve(
             parsed, index, target, manifest=manifest, folder=folder,
             continuity=body.get('continuity') or 'auto',
@@ -465,6 +494,90 @@ def resolve_pin(body, pin):
     if len(matched) != 1:
         raise ValueError(label + (' is ambiguous' if matched else ' is missing or changed'))
     directory, entry = matched[0]
+    moment = pin.get('moment')
+    if type(moment) is not int or not 0 <= moment < store.played_frames(entry):
+        raise ValueError(label + ' has an invalid delivered moment')
+
+    patch_mode = pin.get('patch_mode')
+    pin_patches = pin.get('patches')
+    if not is_layer:
+        from . import stacks
+        box_patches = stacks._box_patches(parsed, box_idx)
+        if box_patches or pin_patches or patch_mode:
+            manifest = store.load_manifest(folder)
+            active_patches = stacks._active_patches(folder, parsed, manifest, box_idx, entry)
+            covering = [
+                (p, p_dir, p_entry)
+                for (p, p_dir, p_entry) in active_patches
+                if p.get('kind') in stacks.VISUAL_PATCH_KINDS
+                and p['in_frame'] <= moment < p['out_frame']
+            ]
+            current_patch_records = [
+                stacks.visual_patch_stamp_record(p, p_dir, p_entry)
+                for (p, p_dir, p_entry) in covering
+            ]
+            if current_patch_records != (pin_patches or []):
+                raise ValueError(label + ' changed after selection')
+            if current_patch_records:
+                if pin.get('latent_stamp') is not None or pin.get('pixel_stamp') is None:
+                    raise ValueError(label + ' changed after selection')
+                if patch_mode == 'patch':
+                    if len(covering) != 1:
+                        raise ValueError(label + ' changed after selection')
+                    p, p_dir, p_entry = covering[0]
+                    if (
+                        p_entry is None
+                        or (pin.get('patch_id') is not None and p.get('id') != pin.get('patch_id'))
+                        or not stacks.patch_raw_latent_eligible(
+                            p, moment, moment + 1, allowed_kinds=stacks.VISUAL_PATCH_KINDS
+                        )
+                    ):
+                        raise ValueError(label + ' changed after selection')
+                    try:
+                        actual = _stamp(p_dir, p_entry, True)
+                        if actual != pin.get('pixel_stamp'):
+                            raise ValueError(label + ' changed after selection')
+                    except ValueError as error:
+                        raise ValueError(label + ': ' + str(error)) from None
+                    p_origin = stacks._patch_origin_frame(
+                        p_entry, base_context_frames=int(entry.get('context_frames') or 0)
+                    )
+                    video_frame = moment - p_origin
+                    if not (0 <= video_frame < store.played_frames(p_entry)):
+                        raise ValueError(label + ' changed after selection')
+                    return {
+                        'folder': p_dir,
+                        'entry': p_entry,
+                        'frame': video_frame,
+                        'video_frame': video_frame,
+                        'conditioning': 'pixels',
+                        'patch_mode': 'patch',
+                    }
+                if patch_mode == 'stack':
+                    try:
+                        actual = _stamp(directory, entry, True)
+                        if actual != pin.get('pixel_stamp'):
+                            raise ValueError(label + ' changed after selection')
+                    except ValueError as error:
+                        raise ValueError(label + ': ' + str(error)) from None
+                    from . import still_continuity
+                    stack_frame = still_continuity.stack_playback_frame(parsed, box_idx, moment)
+                    return {
+                        'folder': directory,
+                        'entry': entry,
+                        'frame': stack_frame,
+                        'video_frame': stack_frame,
+                        'conditioning': 'pixels',
+                        'patch_mode': 'stack',
+                        'sequence_folder': folder,
+                        'box_index': box_idx,
+                        'parsed': parsed,
+                        'manifest': manifest,
+                    }
+                raise ValueError(label + ' changed after selection')
+            elif patch_mode is not None:
+                raise ValueError(label + ' changed after selection')
+
     pixels = pin.get('latent_stamp') is None
     expected = pin.get('pixel_stamp') if pixels else pin.get('latent_stamp')
     try:
@@ -484,9 +597,6 @@ def resolve_pin(body, pin):
             raise ValueError(label + ' changed after selection')
     except ValueError as error:
         raise ValueError(label + ': ' + str(error)) from None
-    moment = pin.get('moment')
-    if type(moment) is not int or not 0 <= moment < store.played_frames(entry):
-        raise ValueError(label + ' has an invalid delivered moment')
     frame = visual_memory.window_frame(entry, moment) if 'frames' in entry else moment
     return {'folder': directory, 'entry': entry, 'frame': frame,
             'conditioning': 'pixels' if pixels else 'original_latent'}
@@ -603,13 +713,41 @@ def load_guide_source(body, guide):
     return pixels
 
 
+def resolve_pixel_source(resolved, pin):
+    """Resolve `(path, is_last_png, media_entry, fps, video_frame)` for a pixel still pin (base, `patch@`, or `stack@`)."""
+    directory, entry = resolved['folder'], resolved['entry']
+    if resolved.get('patch_mode') == 'stack':
+        from . import stacks
+        seq_folder = resolved['sequence_folder']
+        stack_entry = stacks.ensure_clip_stack(
+            seq_folder, resolved['parsed'], resolved['manifest'], resolved['box_index']
+        )
+        if stack_entry is None or not stack_entry.get('video'):
+            raise ValueError(f"H3 still source {pin['box']!r} has no composited video")
+        path = _file(seq_folder, stack_entry, True)
+        fps = (stack_entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
+        video_frame = int(resolved['video_frame'])
+        return path, False, stack_entry, fps, video_frame
+    path, is_last_png = _pixel_source_path(directory, entry, pin)
+    fps = (entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
+    video_frame = int(resolved['video_frame']) if 'video_frame' in resolved else int(pin['moment'])
+    return path, is_last_png, entry, fps, video_frame
+
+
 def load_source(body, pin):
     resolved = resolve_pin(body, pin)
     directory, entry = resolved['folder'], resolved['entry']
     # Recheck containment and stamps immediately before the actual loading boundary.
     pixels = resolved['conditioning'] == 'pixels'
     if pixels:
-        path, is_last_png = _pixel_source_path(directory, entry, pin)
+        if resolved.get('patch_mode') == 'stack':
+            if _stamp(directory, entry, True) != pin.get('pixel_stamp'):
+                raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
+            path, _, _, fps, stack_moment = resolve_pixel_source(resolved, pin)
+            video_frame = media.window_at_fps(stack_moment, 1, fps)[0]
+            arrays = media.read_frames(path, [video_frame])
+            return resolved, torch.from_numpy(arrays[video_frame].copy()).float().unsqueeze(0) / 255
+        path, is_last_png, _, fps, moment_in_video = resolve_pixel_source(resolved, pin)
         if is_last_png:
             try:
                 expected_stamp = _stamp(directory, entry, True)
@@ -623,8 +761,7 @@ def load_source(body, pin):
             path = _file(directory, entry, True)
         if _stamp(directory, entry, True) != pin.get('pixel_stamp'):
             raise ValueError(f"H3 still source {pin['box']!r} changed before loading")
-        fps = (entry.get('video') or {}).get('fps') or pin.get('fps') or rules.FPS
-        video_frame = media.window_at_fps(pin['moment'], 1, fps)[0]
+        video_frame = media.window_at_fps(moment_in_video, 1, fps)[0]
         arrays = media.read_frames(path, [video_frame])
         return resolved, torch.from_numpy(arrays[video_frame].copy()).float().unsqueeze(0) / 255
     _file(directory, entry, False)
@@ -1315,10 +1452,11 @@ def load_pixel_source(source):
     """Invocation-only pixels. Never read a video latent or change original image bytes."""
     entry = None
     is_last_png = False
+    fps = rules.FPS
+    moment_in_video = 0
     if 'pin' in source:
         resolved = resolve_pin(source['body'], source['pin'])
-        entry = resolved['entry']
-        path, is_last_png = _pixel_source_path(resolved['folder'], entry, source['pin'])
+        path, is_last_png, entry, fps, moment_in_video = resolve_pixel_source(resolved, source['pin'])
     else:
         path = reference_replacements.file_path(source['file'], 'image')
     def check():
@@ -1326,8 +1464,7 @@ def load_pixel_source(source):
             raise ValueError('Still reference bytes changed after preparation')
     check()
     if 'pin' in source and not is_last_png:
-        fps = (entry.get('video') or {}).get('fps') or source['pin'].get('fps') or rules.FPS
-        video_frame = media.window_at_fps(source['pin']['moment'], 1, fps)[0]
+        video_frame = media.window_at_fps(moment_in_video, 1, fps)[0]
         pixels = torch.from_numpy(media.read_frames(path, [video_frame])[video_frame].copy()).float().unsqueeze(0) / 255
     else:
         import numpy as np
@@ -1699,7 +1836,7 @@ def _continuity_pixel_ref(src, body, name, folder):
             target=body.get('target') or {'kind': 'first'},
         )
         resolved = resolve_pin(request_context, pin)
-        path, _ = _pixel_source_path(resolved['folder'], resolved['entry'], pin)
+        path, _, _, _, _ = resolve_pixel_source(resolved, pin)
         digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
         return {
             'kind': 'image',

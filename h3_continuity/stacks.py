@@ -474,6 +474,9 @@ def patch_raw_latent_eligible(
     return True
 
 
+VISUAL_PATCH_KINDS = ("ai_chunk", "keyframe_chunk", "take")
+
+
 def patch_digest_record(
     patch: dict,
     patch_entry: dict | None = None,
@@ -500,6 +503,19 @@ def patch_digest_record(
     spatial_mask = patch.get("spatial_mask")
     if spatial_mask is not None:
         record["spatial_mask"] = _spatial_mask_stamp(spatial_mask)
+    return record
+
+
+def visual_patch_stamp_record(patch: dict, patch_dir: str | None, patch_entry: dict | None) -> dict:
+    """Build a deterministic patch digest record with on-disk file stamp for visual memory and still pins."""
+    record = patch_digest_record(patch, patch_entry)
+    file_stamp = (
+        _file_stamp(patch_dir, patch_entry, require_latents=False, require_video=False)
+        if (patch_dir and patch_entry is not None)
+        else None
+    )
+    if file_stamp is not None:
+        record["file_stamp"] = file_stamp
     return record
 
 

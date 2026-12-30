@@ -4967,11 +4967,11 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             memory_args["memories"] = visual_memory.load(
                 folder, by_index, memories, layer_entries, vae=_resolve_cal_vae(), width=width, height=height,
-                manifest=manifest, take_index=take_index,
+                manifest=manifest, take_index=take_index, timeline=parsed,
             )
             memory_args["memory_frames"] = [item.get("frames") for item in memories]
             memory_args["memory_pixels"] = visual_memory.load_pixels(
-                folder, by_index, memories, layer_entries, manifest=manifest, take_index=take_index,
+                folder, by_index, memories, layer_entries, manifest=manifest, take_index=take_index, timeline=parsed,
             )
             box.prompt = visual_memory.box_prompt(parsed, next_index, context, box, memories,
                                                   trigger_words=norm_triggers)
@@ -6184,11 +6184,11 @@ class H3C_Timeline(io.ComfyNode):
         if memories:
             memory_args["memories"] = visual_memory.load(
                 folder, by_index, memories, layer_entries, vae=reencode_vae, width=width, height=height,
-                manifest=manifest, take_index=take_index,
+                manifest=manifest, take_index=take_index, timeline=view,
             )
             memory_args["memory_frames"] = [record.get("frames") for record in memories]
             memory_args["memory_pixels"] = visual_memory.load_pixels(
-                folder, by_index, memories, layer_entries, manifest=manifest, take_index=take_index,
+                folder, by_index, memories, layer_entries, manifest=manifest, take_index=take_index, timeline=view,
             )
             plan.prompt = visual_memory.box_prompt(view, index, context, plan, memories,
                                                    trigger_words=trigger_words)

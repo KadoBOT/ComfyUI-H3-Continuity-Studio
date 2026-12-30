@@ -38,7 +38,8 @@ def references(body,parsed,index,frame):
         from pathlib import Path
         import hashlib
         context={key:body.get(key) for key in ('name','timeline','settings','box','target')}
-        resolved=stills.resolve_pin(context,body['source']);path=stills._file(resolved['folder'],resolved['entry'],True)
+        resolved=stills.resolve_pin(context,body['source'])
+        path,_,_,_,_=stills.resolve_pixel_source(resolved,body['source'])
         refs.append({'roles':['current action state'],'pin':copy.deepcopy(body['source']),'body':context,
                      'sha256':hashlib.sha256(Path(path).read_bytes()).hexdigest()})
     else:

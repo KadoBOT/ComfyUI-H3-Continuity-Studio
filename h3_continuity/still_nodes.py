@@ -173,14 +173,20 @@ class H3C_StillConditioning(io.ComfyNode):
                 resolved = stills.resolve_pin(body, pin)
                 directory, entry = resolved['folder'], resolved['entry']
                 if resolved['conditioning'] == 'pixels':
-                    path, is_last_png = stills._pixel_source_path(directory, entry, pin)
+                    path, is_last_png, _, _, video_frame = stills.resolve_pixel_source(resolved, pin)
                     st = os.stat(path)
+                    patch_mode = resolved.get('patch_mode')
                     if is_last_png:
                         try:
                             video_stamp = tuple(stills._stamp(directory, entry, True))
                         except ValueError:
                             video_stamp = None
                         source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size, video_stamp)
+                    elif patch_mode is not None:
+                        source_stamp = (
+                            'pin_pixels', path, st.st_mtime_ns, st.st_size,
+                            patch_mode, video_frame, json.dumps(pin.get('patches') or [], sort_keys=True),
+                        )
                     else:
                         source_stamp = ('pin_pixels', path, st.st_mtime_ns, st.st_size)
                 else:
@@ -302,7 +308,15 @@ class H3C_StillImageSource(io.ComfyNode):
                 return float('nan')
             if 'pin' in payload:
                 resolved = stills.resolve_pin(payload['body'], payload['pin'])
-                path, _ = stills._pixel_source_path(resolved['folder'], resolved['entry'], payload['pin'])
+                path, _, _, _, video_frame = stills.resolve_pixel_source(resolved, payload['pin'])
+                st = os.stat(path)
+                patch_mode = resolved.get('patch_mode')
+                if patch_mode is not None:
+                    return (
+                        path, st.st_mtime_ns, st.st_size,
+                        patch_mode, video_frame, json.dumps(payload['pin'].get('patches') or [], sort_keys=True),
+                    )
+                return (path, st.st_mtime_ns, st.st_size)
             else:
                 path = reference_replacements.file_path(payload['file'], 'image')
             st = os.stat(path)
