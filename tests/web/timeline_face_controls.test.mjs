@@ -7,6 +7,7 @@ installDom();
   const proto = Object.getPrototypeOf(document.createElement('div'));
   proto.setCustomValidity ??= () => {};
   proto.checkValidity ??= () => true;
+  proto.querySelectorAll ??= () => [];
   if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
   proto.click ??= function click() {
     if (!this.disabled) this.dispatchEvent(new Event('click'));
@@ -361,5 +362,141 @@ test('TimelineFace mutating widgets still commit edits normally on standard edit
   assert.equal(editor.state.boxes[1].frames, 80);
   assert.equal(editor.state.boxes[1].memory, 'scene');
   assert.equal(editor.state.boxes[1].seed_mode, 'randomize');
+});
+
+test('computeStudioCapabilities handles TimelineHost-style data-property stillPromptJob without throwing', () => {
+  const emptyState = { version: 1, prompt: '', boxes: [{ id: 'b1', frames: 56, cut: true, prompt: 'Opening.' }] };
+  const timelineHostLike = {
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    story: () => null,
+    hasTextGenerator: () => false,
+    hasTextAi: () => false,
+    hasStillImageInput: () => false,
+    stillBatch: () => null,
+    stillPromptJob: { starting: true },
+  };
+
+  const startingCaps = computeStudioCapabilities(timelineHostLike, emptyState);
+  assert.equal(startingCaps.activeStillJob, true);
+  assert.equal(startingCaps.showStillsControls, true);
+  assert.equal(startingCaps.showStoryTab, false);
+
+  timelineHostLike.stillPromptJob = { id: 'prep-job-42' };
+  const runningCaps = computeStudioCapabilities(timelineHostLike, emptyState);
+  assert.equal(runningCaps.activeStillJob, true);
+  assert.equal(runningCaps.showStillShotsTab, true);
+
+  timelineHostLike.stillPromptJob = null;
+  const idleCaps = computeStudioCapabilities(timelineHostLike, emptyState);
+  assert.equal(idleCaps.activeStillJob, false);
+  assert.equal(idleCaps.showStillsControls, false);
+});
+
+test('TimelineFace commits node-face edits even when editor.activeTab differs and hidden tab DOM disabled flags are stale', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'c1', frames: 73, cut: true, seed: 11, speed: 2.0, prompt: 'Retimed clip 0.' },
+      { id: 'c2', frames: 68, cut: false, seed: 22, prompt: 'Editable clip 1.' },
+    ],
+  };
+  const { editor, face } = makeEditorAndFace(doc);
+
+  // Clip 0 is selected on the 'prompt' tab: joinSelect, framesInput, exactInput are all disabled.
+  editor.activeTab = 'prompt';
+  editor.render();
+  assert.equal(editor.joinSelect.disabled, true);
+  assert.equal(editor.framesInput.disabled, true);
+  assert.equal(editor.exactInput.disabled, true);
+
+  // Simulate stale rollSeedButton.disabled and switch to 'box' tab so prompt tab controls are not re-rendered.
+  editor.rollSeedButton.disabled = true;
+  editor.activeTab = 'box';
+  editor.render();
+
+  // Select clip 1 via the node face while activeTab === 'box': prompt tab DOM stays stale.
+  face.controls.h3c_clip.callback('Clip 2');
+  face.settings();
+  assert.equal(editor.selected, 1);
+  assert.equal(editor.joinSelect.disabled, true, 'Prompt-tab joinSelect remains stale while on box tab');
+  assert.equal(editor.framesInput.disabled, true, 'Prompt-tab framesInput remains stale while on box tab');
+  assert.equal(editor.exactInput.disabled, true, 'Prompt-tab exactInput remains stale while on box tab');
+  assert.equal(face.controls.h3c_clip_join.disabled, false);
+  assert.equal(face.controls.h3c_clip_frames.disabled, false);
+  assert.equal(face.controls.h3c_clip_exact.disabled, false);
+  assert.equal(face.controls.h3c_new_seed.disabled, false);
+
+  face.controls.h3c_clip_join.callback('Cut');
+  face.controls.h3c_clip_exact.callback(true);
+  face.controls.h3c_clip_frames.callback(85);
+  const seedBeforeRoll = editor.state.boxes[1].seed;
+  face.controls.h3c_new_seed.callback();
+
+  assert.equal(editor.state.boxes[1].cut, true, 'h3c_clip_join edit must not be dropped when activeTab is box');
+  assert.equal(editor.state.boxes[1].exact, true, 'h3c_clip_exact edit must not be dropped when activeTab is box');
+  assert.equal(editor.state.boxes[1].frames, 85, 'h3c_clip_frames edit must not be dropped when activeTab is box');
+  assert.notEqual(editor.state.boxes[1].seed, seedBeforeRoll, 'h3c_new_seed must not be dropped when rollSeedButton.disabled is stale');
+
+  // Also test the reverse: activeTab === 'prompt' with stale refmodFramesInput.disabled === true (from box tab).
+  editor.refmodFramesInput.disabled = true;
+  editor.activeTab = 'prompt';
+  editor.render();
+  face.settings();
+  assert.equal(editor.refmodFramesInput.disabled, true, 'Box-tab refmodFramesInput remains stale while on prompt tab');
+  face.controls.h3c_clip_refmods.callback(true);
+  assert.equal(editor.state.boxes[1].flf_refmods, true, 'h3c_clip_refmods edit must not be dropped when activeTab is prompt');
+});
+
+test('TimelineEditor exactInput, framesInput, and lengthSettings listeners guard retimed, freeze, and imported clips', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'c1', frames: 124, cut: true, speed: 2.0, reverse: true, audio_pitch_preserve: false, prompt: 'Retimed.' },
+      { id: 'c2', frames: 24, exact: true, cut: true, freeze: { source_take: 'take_1', source_frame: 4, frames: 24 }, prompt: 'Freeze.' },
+      { id: 'c3', frames: 100, cut: true, imported: true, source_video: 'clip.mp4', trim_in: 10, trim_out: 90, prompt: 'Imported.' },
+    ],
+  };
+  const { editor, writes } = makeEditorAndFace(doc);
+  const writesBefore = writes.length;
+
+  // Retimed clip
+  editor.select(0);
+  editor.exactInput.checked = true;
+  editor.exactInput.dispatchEvent(new Event('change'));
+  editor.framesInput.value = '56';
+  editor.framesInput.dispatchEvent(new Event('change'));
+  editor.lengthSettings.onToggle(true);
+  assert.equal(writes.length, writesBefore, 'Retimed clip listeners must no-op');
+  assert.equal(editor.state.boxes[0].frames, 124);
+  assert.equal(editor.state.boxes[0].speed, 2.0);
+  assert.equal(editor.state.boxes[0].reverse, true);
+  assert.equal(editor.state.boxes[0].audio_pitch_preserve, false);
+  assert.equal(Boolean(editor.state.boxes[0].exact), false);
+
+  // Freeze clip
+  editor.select(1);
+  editor.exactInput.checked = true;
+  editor.exactInput.dispatchEvent(new Event('change'));
+  editor.framesInput.value = '56';
+  editor.framesInput.dispatchEvent(new Event('change'));
+  editor.lengthSettings.onToggle(true);
+  assert.equal(writes.length, writesBefore, 'Freeze clip listeners must no-op');
+  assert.equal(editor.state.boxes[1].frames, 24);
+  assert.deepEqual(editor.state.boxes[1].freeze, { source_take: 'take_1', source_frame: 4, frames: 24 });
+  assert.equal(Boolean(editor.state.boxes[1].exact), true);
+
+  // Imported clip
+  editor.select(2);
+  editor.exactInput.checked = true;
+  editor.exactInput.dispatchEvent(new Event('change'));
+  editor.framesInput.value = '56';
+  editor.framesInput.dispatchEvent(new Event('change'));
+  editor.lengthSettings.onToggle(true);
+  assert.equal(writes.length, writesBefore, 'Imported clip listeners must no-op');
+  assert.equal(editor.state.boxes[2].imported, true);
+  assert.equal(editor.state.boxes[2].trim_in, 10);
+  assert.equal(editor.state.boxes[2].trim_out, 90);
 });
 

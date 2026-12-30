@@ -1,5 +1,5 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {clipControlState} from './h3c_timeline_model.mjs?v=2ff88f6004a7';
+import {clipControlState} from './h3c_timeline_model.mjs?v=60d1b0a1c906';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=6f3a2a304096';
 import {FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -169,11 +169,12 @@ export class TimelineFace {
       return widget;
     };
     const isReadOnly = () => Array.isArray(editor.readOnly) ? editor.readOnly.length > 0 : Boolean(editor.readOnly);
-    const edit = (widgetName, name, value) => {
+    const edit = (widgetName, controlKey, name, value) => {
       if (isReadOnly() || !editor.box()) return;
-      if (this.controls?.[widgetName]?.disabled) return;
+      const controls = this.controlState();
+      if (this.controls?.[widgetName]?.disabled || controls[controlKey]?.disabled) return;
       const original = editor[name];
-      if (!original || original.disabled) return;
+      if (!original) return;
       if (original.type === 'checkbox') original.checked = value;
       else original.value = String(value);
       original.dispatchEvent(new Event('change'));
@@ -182,23 +183,28 @@ export class TimelineFace {
       const idx = this.controls.h3c_clip.options.values.indexOf(value);
       if (idx >= 0) editor.select(idx);
     }, {values:['No clips']});
-    add('text','h3c_clip_seed','Clip seed','', value => edit('h3c_clip_seed','seedInput',value), {tooltip:'Unsigned 64-bit integer. Empty initializes a seed once.'});
+    add('text','h3c_clip_seed','Clip seed','', value => edit('h3c_clip_seed','seed','seedInput',value), {tooltip:'Unsigned 64-bit integer. Empty initializes a seed once.'});
     add('button','h3c_new_seed','New seed',null, () => {
-      if (isReadOnly() || !editor.box() || this.controls.h3c_new_seed?.disabled) return;
+      if (isReadOnly() || !editor.box()) return;
+      const controls = this.controlState();
+      if (this.controls.h3c_new_seed?.disabled || controls.newSeed.disabled) return;
+      if (editor.rollSeedButton) editor.rollSeedButton.disabled = false;
       editor.rollSeedButton.click();
     });
-    add('combo','h3c_clip_seed_mode','Clip seed mode','Fixed', value => edit('h3c_clip_seed_mode','seedMode',value.toLowerCase()), {values:['Fixed','Randomize']});
-    add('number','h3c_clip_frames','Clip frames',1, value => edit('h3c_clip_frames','framesInput',value), {min:1,max:362,step:10,precision:0});
-    add('toggle','h3c_clip_exact','Exact clip length',false, value => edit('h3c_clip_exact','exactInput',value));
+    add('combo','h3c_clip_seed_mode','Clip seed mode','Fixed', value => edit('h3c_clip_seed_mode','seedMode','seedMode',value.toLowerCase()), {values:['Fixed','Randomize']});
+    add('number','h3c_clip_frames','Clip frames',1, value => edit('h3c_clip_frames','frames','framesInput',value), {min:1,max:362,step:10,precision:0});
+    add('toggle','h3c_clip_exact','Exact clip length',false, value => edit('h3c_clip_exact','exact','exactInput',value));
     this.joins = {continue:'Continue',transition:'Transition',cut:'Cut',new_scene:'New scene'};
-    add('combo','h3c_clip_join','Clip join','Continue', value => edit('h3c_clip_join','joinSelect',Object.keys(this.joins).find(key => this.joins[key] === value)), {values:Object.values(this.joins)});
+    add('combo','h3c_clip_join','Clip join','Continue', value => edit('h3c_clip_join','join','joinSelect',Object.keys(this.joins).find(key => this.joins[key] === value)), {values:Object.values(this.joins)});
     this.memories = {off:'Off',scene:'Same scene',scene_tail:'Scene tail (latest)',selected:'Selected moments',cast:'Cast'};
     add('combo','h3c_clip_memory','Clip visual memory','Off', value => {
-      if (isReadOnly() || !editor.box() || this.controls.h3c_clip_memory?.disabled) return;
+      if (isReadOnly() || !editor.box()) return;
+      const controls = this.controlState();
+      if (this.controls.h3c_clip_memory?.disabled || controls.memory.disabled) return;
       editor.box().memory = Object.keys(this.memories).find(key => this.memories[key] === value);
       editor.commit();
     }, {values:Object.values(this.memories)});
-    add('toggle','h3c_clip_refmods',FLF_REFMODS_COPY.label,false, value => edit('h3c_clip_refmods','refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
+    add('toggle','h3c_clip_refmods',FLF_REFMODS_COPY.label,false, value => edit('h3c_clip_refmods','refmods','refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
     if (typeof onToggleOptionalSockets === 'function') {
       this._optionalSockets = typeof optionalSockets === 'function' ? optionalSockets : this._optionalSockets;
       this._onToggleOptionalSockets = onToggleOptionalSockets;
@@ -221,6 +227,15 @@ export class TimelineFace {
     this.settings();
   }
 
+  controlState() {
+    const editor = this.editor;
+    const hasContext = typeof editor?.host?.context === 'function';
+    return clipControlState(editor?.state, editor?.selected ?? 0, {
+      readOnly: editor?.readOnly,
+      context: hasContext ? editor.host.context() : undefined,
+    });
+  }
+
   settings() {
     const editor = this.editor, box = editor.box(), widgets = this.controls;
     setText(this.generateButton, box ? `Generate clip ${editor.selected + 1}` : 'Generate clip');
@@ -229,10 +244,7 @@ export class TimelineFace {
     this.seedError = box ? editor.seedInput.validationMessage : '';
     if (!widgets) return;
     const hasContext = typeof editor.host?.context === 'function';
-    const controls = clipControlState(editor.state, editor.selected, {
-      readOnly: editor.readOnly,
-      context: hasContext ? editor.host.context() : undefined,
-    });
+    const controls = this.controlState();
     const setDisabled = (widget, disabled) => {
       widget.disabled = disabled;
       widget.options.disabled = disabled;
