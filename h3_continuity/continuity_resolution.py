@@ -834,11 +834,23 @@ def context_windows_fit(
     return count <= 1, count, snapped_len
 
 
-def segment_has_windowed_protection_work(segment: Any) -> bool:
-    """Return True when ``segment`` carries regions requiring windowed protection hooks on
-    multi-window clips (matching ``H3C_ContinuityProtection.execute``).
+def _positive_strength(strength: Any) -> bool:
+    if strength is None or isinstance(strength, bool):
+        return False
+    try:
+        val = float(strength)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(val) and val > 0.0
+
+
+def segment_has_windowed_protection_work(segment: Any, *, strength: Any = None) -> bool:
+    """Return True when ``segment`` carries regions or active ``strength > 0`` requiring
+    windowed protection on multi-window clips (matching ``H3C_ContinuityProtection.execute``).
     """
     if segment is None:
+        return True
+    if _positive_strength(strength):
         return True
     info = getattr(segment, "protection_source", None)
     record = getattr(segment, "timeline", None)
@@ -864,8 +876,8 @@ def protection_skips_for_context_windows(
     resolved_values: dict[str, Any] | None = None,
 ) -> bool:
     """Return True when ``H3C_ContinuityProtection`` with ``on_context_windows='auto'`` passes
-    through on a multi-window clip without carried/ending/spatial-mask regions (e.g., pure
-    multi-window ``cut_memory`` clips), matching ``H3C_ContinuityProtection.execute``.
+    through on a multi-window clip without carried/ending/spatial-mask regions and with
+    ``strength == 0.0`` (matching ``H3C_ContinuityProtection.execute``).
     """
     if has_windowed_work or upstream_window_settings is None:
         return False
@@ -877,6 +889,22 @@ def protection_skips_for_context_windows(
         return False
     policy = "auto" if raw_policy is None else raw_policy
     if policy != "auto":
+        return False
+    if resolved_values is not None and "strength" in resolved_values:
+        raw_strength = resolved_values["strength"]
+    else:
+        raw_strength = protection_inputs.get("strength", 0.70)
+    if is_link(raw_strength):
+        return False
+    if raw_strength is None:
+        raw_strength = 0.70
+    if isinstance(raw_strength, bool):
+        return False
+    try:
+        strength_val = float(raw_strength)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(strength_val) or strength_val > 0.0:
         return False
     length, overlap = upstream_window_settings
     fits_one, _, _ = context_windows_fit(segment_frames, length, overlap)

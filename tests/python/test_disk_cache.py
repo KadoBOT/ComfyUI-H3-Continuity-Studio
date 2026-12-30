@@ -659,6 +659,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
             self.assertIn('TestE2ESampler', RAN)
             seg2_win_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
             self.assertIs(seg2_win_live['timeline']['degradation_protection']['windowed_protection'], True)
+            self.assertEqual(seg2_win_live['timeline']['degradation_protection']['strength'], 0.70)
             run(build_e2e_graph('run5_cw', 1536, frames=209, downstream_cw=True), cache_type=execution.CacheType.NONE)
             self.assertNotIn('TestE2ESampler', RAN)
             seg2_win_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
@@ -672,6 +673,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
             self.assertIn('TestE2ESampler', RAN)
             seg2_cm_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
             self.assertIs(seg2_cm_live['timeline']['degradation_protection']['windowed_protection'], True)
+            self.assertEqual(seg2_cm_live['timeline']['degradation_protection']['strength'], 0.70)
             run(build_e2e_graph('run7_cm_cw', 1536, frames=209, downstream_cw=True, cut_memory=True), cache_type=execution.CacheType.NONE)
             self.assertNotIn('TestE2ESampler', RAN)
             seg2_cm_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
@@ -702,22 +704,42 @@ class ProtectionSchedulerTest(unittest.TestCase):
                 cache_type=execution.CacheType.NONE)
             self.assertIn('TestProtectedSampler', RAN)
 
-            # 2. Multi-window cut_memory clip (209f > 124f) with on_context_windows='auto': passes through & ignores protection widgets.
+            # 2. Multi-window cut_memory clip (209f > 124f) with strength > 0: windowed protection caches, hits, and invalidates on strength/mode.
             run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', manifest='mw_cm1'),
                 cache_type=execution.CacheType.NONE)
             self.assertIn('TestProtectedSampler', RAN)
-            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.20, prot_mode='photometric', manifest='mw_cm2'),
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', manifest='mw_cm1_hit', second_pass=1536),
+                cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestProtectedSampler', RAN)
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.35, prot_mode='full', manifest='mw_cm2'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.35, prot_mode='photometric', manifest='mw_cm3'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+
+            # 2b. Multi-window cut_memory clip with strength=0.0 passes through & ignores unused protection widgets.
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.0, prot_mode='full', manifest='mw_cm_zero1'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(kind='cut_memory', with_cw=True, cw_length=124, frames=209, strength=0.0, prot_mode='photometric', manifest='mw_cm_zero2'),
                 cache_type=execution.CacheType.NONE)
             self.assertNotIn('TestProtectedSampler', RAN)
 
-            # 3. Multi-window continuing clip (209f > 124f) with on_context_windows='auto': windowed protection caches & hits!
-            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.55, manifest='mw_cont1'),
+            # 3. Multi-window continuing clip (209f > 124f) with on_context_windows='auto': windowed protection caches, hits, and invalidates on strength/mode/feature_guard.
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', feature_guard=0.55, manifest='mw_cont1'),
                 cache_type=execution.CacheType.NONE)
             self.assertIn('TestProtectedSampler', RAN)
-            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.55, manifest='mw_cont2', second_pass=1536),
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', feature_guard=0.55, manifest='mw_cont2', second_pass=1536),
                 cache_type=execution.CacheType.NONE)
             self.assertNotIn('TestProtectedSampler', RAN)
-            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, feature_guard=0.25, manifest='mw_cont3'),
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.35, prot_mode='full', feature_guard=0.55, manifest='mw_cont2b'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.35, prot_mode='photometric', feature_guard=0.55, manifest='mw_cont2c'),
+                cache_type=execution.CacheType.NONE)
+            self.assertIn('TestProtectedSampler', RAN)
+            run(self.graph(with_cw=True, cw_length=124, frames=209, strength=0.70, prot_mode='full', feature_guard=0.25, manifest='mw_cont3'),
                 cache_type=execution.CacheType.NONE)
             self.assertIn('TestProtectedSampler', RAN)
 
@@ -1412,10 +1434,17 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         return graph
 
     def test_multi_window_auto_protection_and_sigmas_tail_hit_and_invalidate_cache(self):
-        # Multi-window pure cut_memory clip: protection auto-passes through, cache saves and hits on repeat run.
+        # Multi-window cut_memory clip with prot_strength > 0: windowed protection caches, hits on repeat, misses on strength change.
         run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.7, manifest="a"))
         self.assertIn("TestComboSampler", RAN)
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.7, manifest="a_hit"))
+        self.assertNotIn("TestComboSampler", RAN)
         run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.3, manifest="b"))
+        self.assertIn("TestComboSampler", RAN)
+        # Multi-window pure cut_memory clip with prot_strength=0.0: protection auto-passes through and caches/hits.
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.0, manifest="b0"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.0, manifest="b1"))
         self.assertNotIn("TestComboSampler", RAN)
 
         # Multi-window continuing clip with protection enabled: windowed protection caches and hits on repeat run,

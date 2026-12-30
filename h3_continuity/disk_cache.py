@@ -487,13 +487,13 @@ class GraphHasher:
                     resolved_values[key] = val
         return resolved_values
 
-    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy):
+    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy, *, strength=0.0):
         """Determine whether upstream Context Windows affect an active H3C_ContinuityProtection node."""
         from . import continuity_resolution
         protection = _protection_module()
         cur_link = start_inputs.get("model")
         seen = {str(start_node_id)}
-        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment, strength=strength)
         while is_link(cur_link):
             nid, slot = str(cur_link[0]), int(cur_link[1])
             if nid in seen:
@@ -616,15 +616,25 @@ class GraphHasher:
                     )
                     if policy not in cw_policies:
                         raise Uncacheable(f"continuity protection unsupported on_context_windows policy {policy!r}")
-                    cw_state = self._resolve_protection_context_windows(node_id, inputs, segment, policy)
+                    strength = self._resolve_scalar_input(
+                        inputs, "strength", getattr(protection, "DEFAULT_STRENGTH", 0.70), label="continuity protection"
+                    )
+                    if isinstance(strength, bool):
+                        raise Uncacheable("continuity protection strength must be a number, not bool")
+                    try:
+                        strength_f = float(strength)
+                    except (TypeError, ValueError):
+                        raise Uncacheable("continuity protection strength must be numeric") from None
+                    if not math.isfinite(strength_f) or not 0.0 <= strength_f <= 1.0:
+                        raise Uncacheable("continuity protection strength must be between 0 and 1")
+                    cw_state = self._resolve_protection_context_windows(
+                        node_id, inputs, segment, policy, strength=strength_f
+                    )
                     if cw_state == "passthrough_multi_window":
                         inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
                     else:
                         if not hasattr(protection, "cache_descriptor"):
                             raise Uncacheable("continuity protection cache descriptor is unavailable")
-                        strength = self._resolve_scalar_input(
-                            inputs, "strength", protection.DEFAULT_STRENGTH, label="continuity protection"
-                        )
                         prot_mode = self._resolve_scalar_input(
                             inputs, "mode", "full", label="continuity protection"
                         )
