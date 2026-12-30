@@ -140,6 +140,11 @@
         "h3_export_workflow"
       ]
     },
+    "GET /h3c/diagnostics/bundle": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Browser-triggered redacted support diagnostics download for Studio Help dialog and error recovery toast."
+    },
     "GET /h3c/library/projects": {
       "status": "mcp_covered",
       "tools": [
