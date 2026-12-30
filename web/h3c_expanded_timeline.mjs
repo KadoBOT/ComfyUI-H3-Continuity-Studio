@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=0a85aae5b2b2';
+import * as model from './h3c_timeline_model.mjs?v=eafe0bdfdcea';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=5f7746173591';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0a85aae5b2b2';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=ef4ea014e782';
+} from './h3c_partial_video.mjs?v=b7b003628ece';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=eafe0bdfdcea';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=ab511de01da4';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=b1525e68dcd1';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=f9b75363d425';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a8ba6e326ce6';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=7867e2f29fc4';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,21 +23,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=59e1ec0e3bd6';
+} from './h3c_audio_mix_overlay.mjs?v=1d2f1e25a898';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=97526ef84520';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=98885b258cfd';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c7d76f48b833';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=2e6883d82b8a';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=b7262b73a333';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0a85aae5b2b2';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=eafe0bdfdcea';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=748866f72cac';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=f349de88a73b';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -55,8 +55,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=3cc561c95323';
-import { placeClip } from './h3c_track_editor.mjs?v=60b8a2565ea4';
+} from './h3c_timeline_interactions.mjs?v=b5a7fdf4c2d7';
+import { placeClip } from './h3c_track_editor.mjs?v=86d828a683d2';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1377,11 +1377,14 @@ const CSS = `
 .h3cet-edge-handle.right:hover { background: linear-gradient(270deg, rgba(110,165,255,0.22) 0, rgba(110,165,255,0.22) 8px, transparent 8px); }
 .h3cet-onscreen-track { position: absolute; top: 0; left: 0; right: 0; height: 5px; background: rgba(0,0,0,0.72); z-index: 3; pointer-events: none; }
 .h3cet-onscreen-span { position: absolute; top: 0; bottom: 0; background: #f1c25b; }
-.h3cet-thumb-tags { position: absolute; bottom: 5px; right: 5px; display: flex; gap: 3px; pointer-events: none; z-index: 4; }
+.h3cet-thumb-tags { position: absolute; bottom: 5px; right: calc(min(var(--h3c-target-min, 24px), 35%) + var(--h3c-target-gap, 4px)); max-width: calc(100% - 56px); display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); pointer-events: none; z-index: 6; }
 .h3cet-thumb-badge { font-size: 9.5px; padding: 1px 5px; border-radius: 3px; background: rgba(12,14,20,0.86); color: #cdd5e3; border: 1px solid rgba(255,255,255,0.14); }
 .h3cet-thumb-badge.is-next { color: #f5d27b; border-color: rgba(232,188,84,0.45); }
 .h3cet-thumb-badge.is-warn { color: #ffb3ad; border-color: rgba(224,96,90,0.5); }
-.h3cet-thumb-badge.is-retime { color: #e5d8ff; background: rgba(54,36,78,0.9); border-color: rgba(155,116,232,0.65); }
+.h3cet-thumb-badge.is-retime { color: #e5d8ff; background: rgba(54,36,78,0.9); border-color: rgba(155,116,232,0.65); border-radius: 999px; font-weight: 600; line-height: 1.25; }
+.h3cet-root button.h3cet-thumb-badge.is-retime { pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 7px; font-family: inherit; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root button.h3cet-thumb-badge.is-retime:hover { background: rgba(84,54,126,0.95); border-color: #c2a2ff; color: #f4eeff; }
+.h3cet-root button.h3cet-thumb-badge.is-retime:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cet-relink-btn { position: absolute; top: 6px; right: 6px; z-index: 6; }
 .h3cet-stack-wrap { position: relative; margin-top: 5px; padding-left: 8px; display: flex; flex-direction: column; gap: 5px; }
 .h3cet-stack-bracket { position: absolute; left: 0; top: -118px; bottom: 5px; width: 6px; border-left: 2px solid #f1c25b; border-top: 2px solid #f1c25b; border-bottom: 2px solid #f1c25b; border-radius: 4px 0 0 4px; opacity: 0.84; pointer-events: none; }
@@ -1633,22 +1636,27 @@ const CSS = `
 .h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #45b8a8; display: inline-block; flex-shrink: 0; }
 .h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: #7e8798; }
 /* Bottom inline borderless chip row (Higgsfield / Dreamina style) */
-.h3cet-chips-row { display: flex; align-items: center; gap: 4px 3px; flex-wrap: wrap; padding-top: 2px; }
-.h3cet-root .h3cet-chip { display: inline-flex; align-items: center; gap: 3px; min-height: 28px; padding: 0 5px; background: transparent; border: 1px solid transparent; border-radius: 8px; color: #d6dae2; font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease; }
-.h3cet-root .h3cet-chip-cam { flex: 0 1 auto; min-width: 72px; max-width: 190px; }
+.h3cet-chips-row { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: nowrap; padding-top: 2px; }
+.h3cet-root .h3cet-chip { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; padding: 0 3px; background: transparent; border: 1px solid transparent; border-radius: 8px; color: #d6dae2; font-family: inherit; font-weight: 500; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease; }
+.h3cet-root .h3cet-chip-cam { flex: 0 1 auto; min-width: 72px; max-width: 148px; overflow: hidden; }
+.h3cet-root .h3cet-chip-mem { flex: 0 1 auto; min-width: 72px; max-width: 152px; overflow: hidden; }
 .h3cet-root .h3cet-chip:hover:not(:disabled), .h3cet-root .h3cet-chip:focus-within { background: #252a33; }
 .h3cet-root .h3cet-chip:disabled { opacity: 0.45; cursor: default; }
 .h3cet-root .h3cet-chip.is-open { background: #252a33; border-color: #4b5363; }
 .h3cet-chip-k { color: #8b93a1; font-weight: 400; flex-shrink: 0; }
-.h3cet-chip-v { color: #dfe3ea; font-weight: 600; max-width: 145px; overflow: hidden; text-overflow: ellipsis; }
-.h3cet-root .h3cet-chip svg { width: 11px; height: 11px; color: #8b93a1; flex-shrink: 0; transition: transform 140ms ease; }
-.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.h3cet-chip-v { color: #dfe3ea; font-weight: 600; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+.h3cet-root .h3cet-chip svg { width: 10px; height: 10px; color: #8b93a1; flex-shrink: 0; transition: transform 140ms ease; }
+.h3cet-root .h3cet-chip select, .h3cet-root .h3cet-chip input { min-height: 26px; padding: 0; background: transparent; border: 0; color: #dfe3ea; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
 .h3cet-root .h3cet-chip select { field-sizing: content; max-width: 155px; }
 .h3cet-root .h3cet-chip select:disabled, .h3cet-root .h3cet-chip input:disabled { opacity: 0.5; cursor: default; }
 .h3cet-root .h3cet-chip select option { background: #252a33; color: #dfe3ea; font-weight: 400; }
-.h3cet-root .h3cet-chip-length { padding-left: 3px; }
-.h3cet-root .h3cet-chip-length input { width: auto; min-width: 24px; max-width: 44px; field-sizing: content; text-align: right; cursor: text; appearance: textfield; -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-chip-length { padding-left: 2px; }
+.h3cet-root .h3cet-chip-length input { width: auto; min-width: 22px; max-width: 40px; field-sizing: content; text-align: right; cursor: text; appearance: textfield; -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
 .h3cet-root .h3cet-chip-length input::-webkit-inner-spin-button, .h3cet-root .h3cet-chip-length input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.h3cet-root .h3cet-chip-speed { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-chip-speed.is-retimed { border-radius: 999px; min-height: var(--h3c-target-min, 24px); padding: 0 7px; background: rgba(139,92,246,0.24); border-color: rgba(167,139,250,0.75); color: #efe7ff; font-weight: 600; }
+.h3cet-root .h3cet-chip-speed.is-retimed:hover:not(:disabled), .h3cet-root .h3cet-chip-speed.is-retimed.is-open { background: rgba(139,92,246,0.36); border-color: #c4b5fd; color: #f5efff; }
+.h3cet-root .h3cet-chip-speed.is-retimed svg { color: #d8c6ff; }
 .h3cet-chip-mem.mem-scene .h3cet-chip-k, .h3cet-chip-mem.mem-scene_tail .h3cet-chip-k { color: #7edba4; }
 .h3cet-chip-mem.mem-cast .h3cet-chip-k { color: #cba8f8; }
 .h3cet-chip-mem.mem-selected .h3cet-chip-k { color: #a7e888; }
@@ -1656,7 +1664,7 @@ const CSS = `
 .h3cet-root .h3cet-more[aria-expanded="true"] { background: #252a33; color: #fff; }
 .h3cet-root .h3cet-more[aria-expanded="true"] svg { transform: rotate(180deg); color: #dfe3ea; }
 .h3cet-grow { flex: 1 1 2px; min-width: 2px; }
-.h3cet-root .h3cet-p-go { margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 13px; border-radius: 17px; border: 1px solid #ecebe6; background: #ecebe6; color: #16181d; font-family: inherit; font-weight: 600; font-size: 12px; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root .h3cet-p-go { margin-left: auto; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 11px; border-radius: 17px; border: 1px solid #ecebe6; background: #ecebe6; color: #16181d; font-family: inherit; font-weight: 600; font-size: 11.5px; line-height: 1; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, border-color 120ms ease; }
 .h3cet-root .h3cet-p-go:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
 .h3cet-root .h3cet-p-go:disabled { opacity: 0.45; cursor: default; }
 /* Inline Pinned Moments & Progressive More Drawer (below hairline divider) */
@@ -1695,6 +1703,27 @@ const CSS = `
 .h3cet-popover.h3cet-sec-menu { min-width: 216px; padding: 4px; gap: 1px; }
 .h3cet-popover.h3cet-ctx-more-menu { min-width: 184px; }
 .h3cet-popover.h3cet-mem-menu { min-width: 310px; max-width: min(360px, calc(100% - 16px)); }
+.h3cet-popover.h3cet-speed-menu { min-width: min(320px, calc(100% - 16px)); max-width: min(448px, calc(100% - 16px)); padding: 10px 11px; gap: 8px; }
+.h3cet-speed-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.h3cet-speed-presets { display: flex; align-items: center; gap: var(--h3c-target-gap, 4px); flex-wrap: wrap; }
+.h3cet-root .h3cet-speed-preset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0 6px; border-radius: 5px; border: 1px solid var(--h3c-border-control, #6b768c); background: #222634; color: #dfe3ea; font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1; cursor: pointer; font-variant-numeric: tabular-nums; transition: background-color 120ms ease, border-color 120ms ease; }
+.h3cet-root .h3cet-speed-preset:hover:not(:disabled) { background: #2b3143; border-color: #8b98b2; color: #eef2fb; }
+.h3cet-root .h3cet-speed-preset.is-active { background: rgba(139,92,246,0.32); border-color: #b794f4; color: #f4eeff; font-weight: 600; }
+.h3cet-root .h3cet-speed-preset:disabled { opacity: 0.45; cursor: default; }
+.h3cet-speed-input-wrap { display: inline-flex; align-items: center; gap: 2px; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; background: #12151d; border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 5px; padding: 0 6px; flex-shrink: 0; }
+.h3cet-speed-input-wrap:focus-within { border-color: #a78bfa; outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8cb8ff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3cet-root .h3cet-speed-input { width: 36px; min-height: var(--h3c-target-min, 24px); padding: 0; border: 0; background: transparent; color: #eef2fb; font-family: inherit; font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.h3cet-root .h3cet-speed-input:focus, .h3cet-root .h3cet-speed-input:focus-visible { outline: none; }
+.h3cet-root .h3cet-speed-input::-webkit-inner-spin-button, .h3cet-root .h3cet-speed-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.h3cet-speed-suffix { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); user-select: none; }
+.h3cet-speed-checks { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.h3cet-speed-checks .h3cet-pop-check { font-size: 11.5px; min-height: var(--h3c-target-min, 24px); }
+.h3cet-speed-checks .h3cet-pop-check.is-disabled { opacity: 0.5; cursor: default; }
+.h3cet-speed-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 7px; border-top: 1px solid #2b3140; font-size: 10.5px; }
+.h3cet-speed-readout { color: var(--h3c-text-muted, #9ca5b5); font-variant-numeric: tabular-nums; }
+.h3cet-root .h3cet-speed-reset { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); background: transparent; border: 0; padding: 0 6px; border-radius: 4px; color: var(--h3c-text-muted, #9ca5b5); font-family: inherit; font-size: 10.5px; font-weight: 500; cursor: pointer; }
+.h3cet-root .h3cet-speed-reset:hover:not(:disabled) { color: #eef2fb; text-decoration: underline; text-underline-offset: 2px; }
+.h3cet-root .h3cet-speed-reset:disabled { opacity: 0.4; cursor: default; }
 .h3cet-mem-menu .h3cet-pop-list { max-height: 360px; }
 .h3cet-pop-title { font-size: 11.5px; font-weight: 600; color: #e6ecf7; padding: 0 2px; }
 .h3cet-pop-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
@@ -1720,7 +1749,7 @@ const CSS = `
 .h3cet-empty-track { font-size: 11.5px; color: #7e889b; padding: 24px 12px; }
 .h3cet-root :is(button, select, input, textarea):focus-visible { outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset); }
 @media (max-width: 960px) { .h3cet-bar { flex-wrap: wrap; row-gap: 4px; overflow-x: visible; } .h3cet-ctx { flex-wrap: wrap; margin-left: 0; } }
-@media (max-width: 720px) { .h3cet-pair { grid-template-columns: 1fr; } .h3cet-footer-hints { display: none; } }
+@media (max-width: 720px) { .h3cet-pair { grid-template-columns: 1fr; } .h3cet-footer-hints { display: none; } .h3cet-chips-row { flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { .h3cet-root *, .h3cet-root *::before, .h3cet-root *::after { transition: none !important; animation: none !important; } }
 `;
 
@@ -3378,6 +3407,7 @@ export class ExpandedTimeline {
           } else {
             this._renderComposer();
           }
+          this._activePopover?.sync?.();
         }
       }
     } finally {
@@ -4499,9 +4529,31 @@ export class ExpandedTimeline {
       if (model.isLoopClosing(state, idx, renderIndex.trackIndex)) tags.append(el('span', 'h3cet-thumb-badge', 'Loop'));
       const retimeBadge = model.formatRetimeBadge(box);
       if (retimeBadge) {
-        const rb = el('span', 'h3cet-thumb-badge is-retime', retimeBadge);
-        rb.title = `Clip retime: ${retimeBadge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}`;
-        tags.append(rb);
+        const canEditRetime = !readOnly && !box.freeze;
+        const pitchSuffix = model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : '';
+        if (canEditRetime) {
+          const rb = el('button', 'h3cet-thumb-badge is-retime', retimeBadge);
+          rb.type = 'button';
+          rb.dataset.retimeBadge = box.id;
+          rb.setAttribute('aria-label', `Edit speed and reverse for Clip ${idx + 1} (${retimeBadge})`);
+          rb.title = `Clip retime: ${retimeBadge}${pitchSuffix}. Click to edit or reset speed & reverse.`;
+          rb.addEventListener('click', (event) => {
+            event.stopPropagation();
+            this.openClipComposer(idx, null, this._promptNodes.get(box.id)?.cell);
+            const speedBtn = this._composerEl?.querySelector?.(`[data-speed-clip="${box.id}"]`);
+            if (speedBtn && this._activePopover?.key !== `speed:${box.id}`) {
+              this._openSpeedPopover(idx, speedBtn);
+            }
+          });
+          tags.append(rb);
+        } else {
+          const rb = el('span', 'h3cet-thumb-badge is-retime', retimeBadge);
+          rb.dataset.retimeBadge = box.id;
+          rb.title = readOnly
+            ? `Clip retime: ${retimeBadge}${pitchSuffix} (read-only timeline)`
+            : `Clip retime: ${retimeBadge}${pitchSuffix}`;
+          tags.append(rb);
+        }
       }
       if (box.patches?.length) {
         tags.append(el('span', 'h3cet-thumb-badge', `${box.patches.length} ${box.patches.length === 1 ? 'edit' : 'edits'}`));
@@ -7649,9 +7701,39 @@ export class ExpandedTimeline {
     if (camBtn) camBtn.title = `Camera: ${activeShotCam === 'Any' ? 'Choose framing & movement' : activeShotCam}`;
 
     const durIn = this._composerEl.querySelector?.(`[data-dur-input="${box.id}"]`);
-    if (durIn && durIn !== activeEl) {
-      const nextSec = model.seconds(model.visibleFrames(state, idx));
-      if (durIn.value !== nextSec) durIn.value = nextSec;
+    if (durIn) {
+      const renderedTotal = model.renderedFrames(state, idx);
+      const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      const tOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
+      const isTrimmed = tIn > 0 || tOut < renderedTotal;
+      const isRetimed = model.isClipRetimed(box);
+      const maxF = (isTrimmed || isRetimed) ? model.maxVisibleFramesByTrim(state, idx) : model.maxFrames(state);
+      durIn.max = model.seconds(maxF);
+      if (durIn !== activeEl) {
+        const nextSec = model.seconds(model.visibleFrames(state, idx));
+        if (durIn.value !== nextSec) durIn.value = nextSec;
+      }
+    }
+
+    const speedBtn = this._composerEl.querySelector?.(`[data-speed-clip="${box.id}"]`);
+    if (speedBtn) {
+      const readOnly = (editor.readOnly?.length ?? 0) > 0;
+      const isRetimed = model.isClipRetimed(box);
+      const badge = isRetimed ? model.formatRetimeBadge(box) : '1×';
+      speedBtn.classList.toggle('is-retimed', isRetimed);
+      speedBtn.classList.toggle('is-open', this._activePopover?.key === `speed:${box.id}`);
+      speedBtn.disabled = readOnly || Boolean(box.freeze);
+      speedBtn.setAttribute('aria-label', `Speed & reverse: ${badge}`);
+      speedBtn.setAttribute('aria-expanded', String(this._activePopover?.key === `speed:${box.id}`));
+      speedBtn.title = readOnly
+        ? 'Timeline is read-only — speed and reverse are disabled.'
+        : box.freeze
+          ? 'Speed and reverse are unavailable on freeze clips.'
+          : isRetimed
+            ? `Clip retime: ${badge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
+            : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
+      const speedLbl = speedBtn.querySelector?.('.h3cet-speed-chip-lbl');
+      if (speedLbl) setText(speedLbl, badge);
     }
 
     const memBtn = this._composerEl.querySelector?.(`[data-mem-clip="${box.id}"]`);
@@ -8239,13 +8321,19 @@ export class ExpandedTimeline {
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const tOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
     const isTrimmed = tIn > 0 || tOut < renderedTotal;
-    const maxF = isTrimmed ? Math.max(1, renderedTotal - tIn) : model.maxFrames(state);
+    const isRetimed = model.isClipRetimed(box);
+    const useNonDestructive = isTrimmed || isRetimed;
+    const maxF = useNonDestructive ? model.maxVisibleFramesByTrim(state, idx) : model.maxFrames(state);
     const durChip = el('label', 'h3cet-chip h3cet-chip-length');
     durChip.title = isImported
       ? 'An imported clip keeps the length of its file.'
-      : isTrimmed
-        ? `Trimmed visible length (up to ${model.seconds(maxF)} s non-destructively; edit Rendered frames in More to re-render).`
-        : `Up to ${model.seconds(maxF)} s. Snaps to the H3 frame grid unless Exact is on.`;
+      : isRetimed && isTrimmed
+        ? `Retimed & trimmed visible length (up to ${model.seconds(maxF)} s non-destructively; edit Rendered frames in More to re-render).`
+        : isRetimed
+          ? `Retimed visible length (up to ${model.seconds(maxF)} s non-destructively; edit Rendered frames in More to re-render).`
+          : isTrimmed
+            ? `Trimmed visible length (up to ${model.seconds(maxF)} s non-destructively; edit Rendered frames in More to re-render).`
+            : `Up to ${model.seconds(maxF)} s. Snaps to the H3 frame grid unless Exact is on.`;
     const durIn = el('input');
     durIn.type = 'number';
     durIn.step = '0.5';
@@ -8270,10 +8358,10 @@ export class ExpandedTimeline {
       const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
       const curOut = Number.isInteger(box.trim_out) ? Math.min(curRendered, box.trim_out) : curRendered;
       const curTrimmed = curIn > 0 || curOut < curRendered;
+      const curRetimed = model.isClipRetimed(box);
       editor.host?.undoStep?.();
-      if (curTrimmed) {
-        const nextOut = Math.max(curIn + 1, Math.min(curRendered, curIn + targetFrames));
-        model.trimClip(state, idx, { trim_out: nextOut >= curRendered ? null : nextOut });
+      if (curTrimmed || curRetimed) {
+        model.setVisibleFramesByTrim(state, idx, targetFrames);
       } else {
         model.setFrames(state, idx, targetFrames, editor.host.context());
       }
@@ -8284,6 +8372,31 @@ export class ExpandedTimeline {
     });
     durChip.append(durIn, el('span', 'h3cet-chip-k', 's'));
     row.append(durChip);
+
+    // 1b. Speed & reverse chip: [1× v] or active purple [2× v] / [↺ 0.5× v]
+    const speedBadge = isRetimed ? model.formatRetimeBadge(box) : '1×';
+    const speedPopOpen = this._activePopover?.key === `speed:${box.id}`;
+    const speedBtn = el('button', `h3cet-chip h3cet-chip-speed${isRetimed ? ' is-retimed' : ''}${speedPopOpen ? ' is-open' : ''}`);
+    speedBtn.type = 'button';
+    speedBtn.dataset.speedClip = box.id;
+    speedBtn.setAttribute('aria-haspopup', 'dialog');
+    speedBtn.setAttribute('aria-expanded', String(speedPopOpen));
+    speedBtn.setAttribute('aria-label', `Speed & reverse: ${speedBadge}`);
+    speedBtn.disabled = readOnly || Boolean(box.freeze);
+    speedBtn.title = readOnly
+      ? 'Timeline is read-only — speed and reverse are disabled.'
+      : box.freeze
+        ? 'Speed and reverse are unavailable on freeze clips.'
+        : isRetimed
+          ? `Clip retime: ${speedBadge}${model.clipSpeed(box) !== 1 && !model.clipAudioPitchPreserve(box) ? ' (varispeed)' : ''}. Click to edit or reset speed & reverse.`
+          : 'Clip speed & reverse (1×). Non-destructive CPU retiming.';
+    const speedLbl = el('span', 'h3cet-speed-chip-lbl', speedBadge);
+    speedBtn.append(speedLbl, icon('chevron'));
+    speedBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._openSpeedPopover(idx, speedBtn);
+    });
+    row.append(speedBtn);
 
     // 2. Camera [side tracking v] — reflects active shot on multi-shot clips
     const activeShotCam = summary.shots[this._activeShotIdx]?.cameraLabel || summary.cameraLabel || '';
@@ -8695,17 +8808,18 @@ export class ExpandedTimeline {
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const tOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
     const isTrimmed = tIn > 0 || tOut < renderedTotal;
+    const isRetimed = model.isClipRetimed(box);
 
     const timingRow = el('div', 'h3cet-pop-row');
     timingRow.style.flexWrap = 'wrap';
-    timingRow.append(el('span', 'h3cet-field-lbl', isTrimmed
+    timingRow.append(el('span', 'h3cet-field-lbl', (isTrimmed || isRetimed)
       ? `Rendered frames (${model.seconds(box.frames)} s)`
       : `Frames (${model.seconds(box.frames)} s)`));
     const frIn = el('input', 'h3cet-pop-input');
     frIn.type = 'number';
     frIn.style.width = '78px';
     frIn.dataset.setFrames = box.id;
-    frIn.setAttribute('aria-label', isTrimmed ? 'Rendered frames' : 'Frames');
+    frIn.setAttribute('aria-label', (isTrimmed || isRetimed) ? 'Rendered frames' : 'Frames');
     frIn.placeholder = 'Frames (24 fps)';
     frIn.value = String(box.frames);
     markCommittedNumberInput(frIn);
@@ -9889,7 +10003,19 @@ export class ExpandedTimeline {
     pop.style.top = `${Math.round(top)}px`;
   }
 
-  _openAnchoredPopover(key, anchorEl, build, { preferUp = false, align = 'center', className = '', label = '', role = 'dialog', ariaLabel = null, onMount = null } = {}) {
+  _openAnchoredPopover(key, anchorEl, build, {
+    preferUp = false,
+    align = 'center',
+    className = '',
+    label = '',
+    role = 'dialog',
+    ariaLabel = null,
+    initialFocus = null,
+    resolveAnchor = null,
+    onMount = null,
+    onClose = null,
+    sync = null,
+  } = {}) {
     if (this._activePopover?.key === key) {
       this._closeSubPopover({ restoreFocus: true });
       return;
@@ -9903,6 +10029,15 @@ export class ExpandedTimeline {
     const explicitLabel = ariaLabel || label;
     if (explicitLabel) pop.setAttribute('aria-label', explicitLabel);
     pop.addEventListener('click', (event) => event.stopPropagation());
+    if (role === 'dialog') {
+      pop.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+          event.preventDefault();
+          event.stopPropagation();
+          this._closeSubPopover({ restoreFocus: true });
+        }
+      });
+    }
     build(pop);
     if (pop.getAttribute('aria-label') == null && pop.getAttribute('aria-labelledby') == null) {
       const derivedLabel = explicitLabel
@@ -9915,23 +10050,38 @@ export class ExpandedTimeline {
     this.root.append(pop);
     this._positionPopover(pop, anchorEl, { preferUp, align });
     anchorEl.classList.add('is-open');
+    if (anchorEl.getAttribute?.('aria-expanded') != null || anchorEl.getAttribute?.('aria-haspopup') != null) {
+      anchorEl.setAttribute('aria-expanded', 'true');
+    }
+    const isAttached = (node) => Boolean(node && ('isConnected' in node ? node.isConnected : node.parentNode));
+    const resolveCurrentAnchor = () => {
+      const resolved = typeof resolveAnchor === 'function' ? resolveAnchor() : null;
+      if (isAttached(resolved)) return resolved;
+      const cur = this._activePopover?.anchor;
+      if (isAttached(cur)) return cur;
+      if (isAttached(anchorEl)) return anchorEl;
+      return null;
+    };
     const mountHandle = typeof onMount === 'function' ? onMount(pop) : null;
     const focusTrap = mountHandle ? null : createModalFocusManager({
       container: pop,
+      initialFocus,
       fallbackFocus: () => {
-        if (anchorEl?.isConnected) return anchorEl;
-        if (this._composerEl?.isConnected) return this._composerEl;
+        const live = resolveCurrentAnchor();
+        if (live) return live;
+        if (isAttached(this._composerEl)) return this._composerEl;
         return this.root;
       },
     });
-    focusTrap?.activate();
+    focusTrap?.activate({ previousFocus: typeof resolveAnchor === 'function' ? null : anchorEl });
     this._activePopover = {
       key,
       el: pop,
       anchor: anchorEl,
+      sync: typeof sync === 'function' ? sync : null,
       reposition: () => {
-        if (!pop.isConnected) return;
-        const liveAnchor = anchorEl?.isConnected ? anchorEl : (this._composerEl?.isConnected ? this._composerEl : null);
+        if (!isAttached(pop)) return;
+        const liveAnchor = resolveCurrentAnchor() ?? (isAttached(this._composerEl) ? this._composerEl : null);
         if (!liveAnchor) { this._closeSubPopover(); return; }
         this._positionPopover(pop, liveAnchor, { preferUp, align });
       },
@@ -9939,7 +10089,14 @@ export class ExpandedTimeline {
         if (typeof mountHandle?.destroy === 'function') mountHandle.destroy(opts);
         else if (typeof mountHandle === 'function') mountHandle(opts);
         pop.remove();
-        anchorEl.classList.remove('is-open');
+        const liveAnchor = resolveCurrentAnchor();
+        for (const btn of new Set([anchorEl, liveAnchor].filter(Boolean))) {
+          btn.classList.remove('is-open');
+          if (btn.getAttribute?.('aria-expanded') != null || btn.getAttribute?.('aria-haspopup') != null) {
+            btn.setAttribute('aria-expanded', 'false');
+          }
+        }
+        onClose?.(opts);
         focusTrap?.deactivate({ restoreFocus: opts.restoreFocus !== false });
       },
     };
@@ -10264,6 +10421,206 @@ export class ExpandedTimeline {
       const next = src.includes(mention) ? src : (src.trim() ? `${src.trim()} ${mention}` : mention);
       editor.applyPrompt(src, next, { structural: true });
     }
+  }
+
+  _openSpeedPopover(idx, anchorEl) {
+    const editor = this.editor;
+    const state = editor?.state;
+    const box = state?.boxes?.[idx];
+    if (!box) return;
+    const readOnly = (editor.readOnly?.length ?? 0) > 0;
+    if (readOnly || box.freeze) return;
+    const boxId = box.id;
+    const key = `speed:${boxId}`;
+    const resolveLiveAnchor = () => this._composerEl?.querySelector?.(`[data-speed-clip="${boxId}"]`) ?? anchorEl;
+    const resolveClip = () => {
+      const curState = editor?.state;
+      const curIdx = curState?.boxes?.findIndex?.((b) => b.id === boxId) ?? -1;
+      return { curState, curIdx, curBox: curIdx >= 0 ? curState.boxes[curIdx] : null };
+    };
+
+    const presetBtns = [];
+    let syncPopover = () => {};
+    this._openAnchoredPopover(key, anchorEl, (pop) => {
+      pop.dataset.popover = 'speed-reverse';
+      pop.append(el('div', 'h3cet-pop-title', 'Speed & reverse'));
+
+      const topRow = el('div', 'h3cet-speed-top');
+      const presetRow = el('div', 'h3cet-speed-presets');
+      presetRow.setAttribute('role', 'group');
+      presetRow.setAttribute('aria-label', 'Speed presets');
+
+      const speedWrap = el('label', 'h3cet-speed-input-wrap');
+      speedWrap.title = 'Constant clip speed (0.25× to 4×)';
+      const speedIn = el('input', 'h3cet-speed-input');
+      speedIn.type = 'number';
+      speedIn.min = String(model.MIN_CLIP_SPEED);
+      speedIn.max = String(model.MAX_CLIP_SPEED);
+      speedIn.step = '0.05';
+      speedIn.inputMode = 'decimal';
+      speedIn.dataset.speedInput = boxId;
+      speedIn.setAttribute('aria-label', 'Speed multiplier');
+      speedWrap.append(speedIn, el('span', 'h3cet-speed-suffix', '×'));
+
+      const checksRow = el('div', 'h3cet-speed-checks');
+      const revLabel = el('label', 'h3cet-pop-check');
+      revLabel.title = 'Play this clip backward (non-destructive CPU stack rebuild)';
+      const revIn = el('input');
+      revIn.type = 'checkbox';
+      revIn.dataset.speedReverse = boxId;
+      revIn.setAttribute('aria-label', 'Reverse clip playback');
+      revLabel.append(revIn, el('span', null, 'Reverse'));
+
+      const pitchLabel = el('label', 'h3cet-pop-check');
+      pitchLabel.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+      const pitchIn = el('input');
+      pitchIn.type = 'checkbox';
+      pitchIn.dataset.speedPitch = boxId;
+      pitchIn.setAttribute('aria-label', 'Preserve audio pitch');
+      pitchLabel.append(pitchIn, el('span', null, 'Preserve pitch'));
+      checksRow.append(revLabel, pitchLabel);
+
+      const foot = el('div', 'h3cet-speed-foot');
+      const readoutEl = el('span', 'h3cet-speed-readout');
+      readoutEl.dataset.speedReadout = boxId;
+      const resetBtn = el('button', 'h3cet-speed-reset', 'Reset retime');
+      resetBtn.type = 'button';
+      resetBtn.dataset.speedReset = boxId;
+      foot.append(readoutEl, resetBtn);
+
+      syncPopover = () => {
+        const { curState, curIdx, curBox } = resolveClip();
+        if (!curBox) {
+          this._closeSubPopover({ restoreFocus: false });
+          return;
+        }
+        const curReadOnly = (editor.readOnly?.length ?? 0) > 0;
+        const disabled = curReadOnly || Boolean(curBox.freeze);
+        const curSpeed = model.clipSpeed(curBox);
+        const curRev = model.clipReverse(curBox);
+        const curPitch = model.clipAudioPitchPreserve(curBox);
+        const curRetimed = model.isClipRetimed(curBox);
+
+        for (const { btn, rate } of presetBtns) {
+          const active = Math.abs(curSpeed - rate) < 1e-6;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', String(active));
+          btn.disabled = disabled;
+        }
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const speedUncommitted = speedIn === activeEl
+          && speedIn.dataset.h3cCommittedValue !== undefined
+          && speedIn.value !== speedIn.dataset.h3cCommittedValue;
+        if (!speedUncommitted) {
+          speedIn.value = curSpeed.toFixed(2);
+          markCommittedNumberInput(speedIn);
+        }
+        speedIn.disabled = disabled;
+        revIn.checked = curRev;
+        revIn.disabled = disabled;
+        revLabel.classList.toggle('is-disabled', disabled);
+
+        const pitchDisabled = disabled || curSpeed === model.DEFAULT_CLIP_SPEED;
+        pitchIn.checked = curPitch;
+        pitchIn.disabled = pitchDisabled;
+        pitchLabel.classList.toggle('is-disabled', pitchDisabled);
+
+        const rendered = model.renderedFrames(curState, curIdx);
+        const tIn = Number.isInteger(curBox.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+        const tOut = Number.isInteger(curBox.trim_out) ? Math.min(rendered, curBox.trim_out) : rendered;
+        const srcFrames = Math.max(0, tOut - tIn);
+        const visFrames = model.visibleFrames(curState, curIdx);
+        setText(readoutEl, `Source ${model.seconds(srcFrames)} s → On screen ${model.seconds(visFrames)} s`);
+
+        resetBtn.disabled = disabled || !curRetimed;
+
+        const liveAnchor = resolveLiveAnchor();
+        if (this._activePopover?.key === key && liveAnchor?.isConnected) {
+          this._activePopover.anchor = liveAnchor;
+          liveAnchor.classList.add('is-open');
+          liveAnchor.setAttribute('aria-expanded', 'true');
+          this._activePopover.reposition?.();
+        }
+      };
+
+      const applyRetime = (patch) => {
+        const { curState, curIdx, curBox } = resolveClip();
+        const curReadOnly = (editor.readOnly?.length ?? 0) > 0;
+        if (!curBox || curReadOnly || curBox.freeze || editor.promptDraftsReady?.() === false) return;
+        editor.host?.undoStep?.();
+        const res = model.setClipRetime(curState, curIdx, patch);
+        if (!res) return;
+        editor.commit();
+        editor.host?.undoStep?.();
+        syncPopover();
+      };
+
+      for (const rate of model.CLIP_SPEED_PRESETS) {
+        const btn = el('button', 'h3cet-speed-preset', `${rate}×`);
+        btn.type = 'button';
+        btn.dataset.speedPreset = String(rate);
+        btn.setAttribute('aria-pressed', 'false');
+        btn.addEventListener('click', () => applyRetime({ speed: rate }));
+        btn.addEventListener('keydown', (event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          event.stopPropagation();
+          const i = presetBtns.findIndex((p) => p.btn === btn);
+          if (i < 0) return;
+          const nextIdx = event.key === 'ArrowRight'
+            ? (i + 1) % presetBtns.length
+            : (i - 1 + presetBtns.length) % presetBtns.length;
+          presetBtns[nextIdx]?.btn?.focus?.();
+        });
+        presetBtns.push({ btn, rate });
+        presetRow.append(btn);
+      }
+
+      const commitCustomSpeed = () => {
+        const val = Number(speedIn.value);
+        if (!Number.isFinite(val) || val <= 0) {
+          const { curBox } = resolveClip();
+          if (curBox) {
+            speedIn.value = model.clipSpeed(curBox).toFixed(2);
+            markCommittedNumberInput(speedIn);
+          }
+          return;
+        }
+        applyRetime({ speed: val });
+        const { curBox } = resolveClip();
+        if (curBox) {
+          speedIn.value = model.clipSpeed(curBox).toFixed(2);
+          markCommittedNumberInput(speedIn);
+        }
+      };
+      speedIn.addEventListener('change', commitCustomSpeed);
+      speedIn.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          commitCustomSpeed();
+        }
+      });
+
+      revIn.addEventListener('change', () => applyRetime({ reverse: revIn.checked }));
+      pitchIn.addEventListener('change', () => applyRetime({ audio_pitch_preserve: pitchIn.checked }));
+      resetBtn.addEventListener('click', () => applyRetime({ reset: true }));
+
+      topRow.append(presetRow, speedWrap);
+      pop.append(topRow, checksRow, foot);
+      syncPopover();
+    }, {
+      className: 'h3cet-speed-menu',
+      preferUp: true,
+      align: 'left',
+      role: 'dialog',
+      ariaLabel: 'Speed & reverse',
+      resolveAnchor: resolveLiveAnchor,
+      initialFocus: () => presetBtns.find(({ btn }) => btn.classList.contains('is-active') && !btn.disabled)?.btn
+        ?? presetBtns.find(({ btn }) => !btn.disabled)?.btn
+        ?? null,
+      sync: () => syncPopover(),
+    });
   }
 
   _openCameraPopover(idx, layerId, anchorEl) {

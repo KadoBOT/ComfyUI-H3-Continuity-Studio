@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0a85aae5b2b2';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=eafe0bdfdcea';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0a85aae5b2b2';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=eafe0bdfdcea';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -3030,6 +3030,85 @@ export function setJoin(state, index, kind, note, context) {
   else delete box.join;
 }
 
+// Pure clip-control projection shared by TimelineEditor (Studio Inspector) and TimelineFace (node face).
+export function clipControlState(state, index, { readOnly = false, context = null, trackIndex = null } = {}) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  const hasClips = boxes.length > 0;
+  const clipValues = hasClips ? boxes.map((_, i) => `Clip ${i + 1}`) : ['No clips'];
+  const locked = Array.isArray(readOnly) ? readOnly.length > 0 : Boolean(readOnly);
+  const validIndex = Number.isInteger(index) && index >= 0 && index < boxes.length;
+  const box = validIndex ? boxes[index] : null;
+  if (!box) {
+    return {
+      hasBox: false,
+      hasClips,
+      locked,
+      isImported: false,
+      isFreeze: false,
+      isRetimed: false,
+      isFresh: false,
+      renderedFrames: 0,
+      visibleFrames: 0,
+      clip: { value: 'No clips', values: clipValues, disabled: !hasClips },
+      frames: { value: 1, min: 1, max: maxFrames(state), readOnly: false, disabled: true },
+      exact: { value: false, disabled: true },
+      join: { value: 'continue', disabled: true },
+      seed: { value: '', disabled: true },
+      newSeed: { disabled: true },
+      seedMode: { value: 'fixed', label: 'Fixed', disabled: true },
+      memory: { value: 'off', allowCast: Boolean(state?.bible), disabled: true },
+      refmods: { value: false, disabled: true },
+    };
+  }
+  const isImportedBox = isImported(state, index);
+  const isFreezeBox = Boolean(box.freeze);
+  const isRetimedBox = isClipRetimed(box);
+  const isFreshBox = isFresh(state, index, trackIndex);
+  const rendered = renderedFrames(state, index);
+  const visible = visibleFrames(state, index);
+  const framesValue = !isImportedBox && !isFreezeBox && isRetimedBox ? rendered : visible;
+  const ctx = context != null && Number.isFinite(Number(context)) ? Number(context) : 0;
+  const frameLimits = isImportedBox
+    ? { min: 1, max: IMPORTED_MAX_FRAMES }
+    : limits(isFreshBox, ctx, maxFrames(state));
+  const lengthDisabled = locked || isImportedBox || isFreezeBox || isRetimedBox;
+  const seedModeValue = box.seed_mode === 'randomize' ? 'randomize' : 'fixed';
+  return {
+    hasBox: true,
+    hasClips,
+    locked,
+    isImported: isImportedBox,
+    isFreeze: isFreezeBox,
+    isRetimed: isRetimedBox,
+    isFresh: isFreshBox,
+    renderedFrames: rendered,
+    visibleFrames: visible,
+    clip: { value: `Clip ${index + 1}`, values: clipValues, disabled: !hasClips },
+    frames: {
+      value: framesValue,
+      min: frameLimits.min,
+      max: frameLimits.max,
+      readOnly: isImportedBox,
+      disabled: lengthDisabled,
+    },
+    exact: { value: Boolean(box.exact), disabled: lengthDisabled },
+    join: { value: joinKind(box), disabled: locked || index === 0 },
+    seed: { value: String(box.seed ?? ''), disabled: locked },
+    newSeed: { disabled: locked },
+    seedMode: {
+      value: seedModeValue,
+      label: seedModeValue === 'randomize' ? 'Randomize' : 'Fixed',
+      disabled: locked,
+    },
+    memory: {
+      value: box.memory ?? 'off',
+      allowCast: Boolean(state?.bible || box.memory === 'cast'),
+      disabled: locked,
+    },
+    refmods: { value: Boolean(box.flf_refmods), disabled: locked },
+  };
+}
+
 // The file `slot` plays now, as reference_replacements.file_for resolves it: a replacement's own file or its source
 // slot's, else the slot's own picture or clip. null when nothing plays there or the replacements form a cycle.
 export function recordingFile(state, slot) {
@@ -4768,6 +4847,50 @@ export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}
     visible: visibleFrames(state, index),
     ...(tracks.enabled(state) ? { start: box.start } : {}),
   };
+}
+
+// Maximum visible frames reachable on clip `index` via right-edge non-destructive trim
+// (keeping trim_in fixed on forward clips, or trim_out fixed on reversed clips).
+export function maxVisibleFramesByTrim(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return 1;
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) return 1;
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  if (box.freeze) return Math.max(1, rendered - curIn);
+  const spd = clipSpeed(box);
+  const rev = clipReverse(box);
+  const maxSource = rev ? Math.max(1, curOut) : Math.max(1, rendered - curIn);
+  return retimedFrames(maxSource, spd);
+}
+
+// Map a target visible frame count on a retimed or trimmed clip to non-destructive trimClip bounds.
+// Scales visible frames by clipSpeed(box), adjusts trim_out on forward clips, and adjusts trim_in
+// backward from trim_out on reversed clips (matching right-edge drag math).
+export function setVisibleFramesByTrim(state, index, targetVisibleFrames, { rippleMarkers } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box) throw new Error(`Clip ${index + 1} not found.`);
+  const rendered = renderedFrames(state, index);
+  if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
+  const curIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+  const curOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const spd = box.freeze ? DEFAULT_CLIP_SPEED : clipSpeed(box);
+  const rev = box.freeze ? false : clipReverse(box);
+  const targetVis = Math.max(1, Math.round(Number(targetVisibleFrames) || 1));
+  const targetSource = spd === DEFAULT_CLIP_SPEED ? targetVis : Math.max(1, Math.round(targetVis * spd));
+  if (rev) {
+    const nextIn = Math.max(0, Math.min(curOut - 1, curOut - targetSource));
+    return trimClip(state, index, {
+      trim_in: nextIn <= 0 ? null : nextIn,
+      ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+    });
+  }
+  const nextOut = Math.max(curIn + 1, Math.min(rendered, curIn + targetSource));
+  return trimClip(state, index, {
+    trim_out: nextOut >= rendered ? null : nextOut,
+    ...(typeof rippleMarkers === 'boolean' ? { rippleMarkers } : {}),
+  });
 }
 
 // Slip a trimmed clip's [trim_in, trim_out) window within [0, rendered), keeping visible duration & box.start constant.
