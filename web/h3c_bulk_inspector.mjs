@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=a9bbcc26ebbb';
-import * as videoLayers from './h3c_layers.mjs?v=a9bbcc26ebbb';
+import * as model from './h3c_timeline_model.mjs?v=f691661509f1';
+import * as videoLayers from './h3c_layers.mjs?v=f691661509f1';
 import * as tracks from './h3c_tracks.mjs?v=0ff9eca5fb74';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
