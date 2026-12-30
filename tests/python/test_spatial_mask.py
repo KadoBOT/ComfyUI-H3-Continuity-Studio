@@ -1077,6 +1077,155 @@ console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: tr
         self.assertIn("spatial_mask", masked_rec)
         self.assertEqual(masked_rec["spatial_mask"], stacks._spatial_mask_stamp(sm))
 
+    def test_overlapping_spatial_mask_patches_preserve_box_order_and_composite_deterministically(self):
+        import av
+
+        w, h, n_frames = 64, 64, 22
+        clip_dir = Path(self.tmp.name) / "zorder_clip"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+
+        def _write_solid_mp4(path: Path, y_val: int) -> None:
+            with av.open(str(path), mode="w") as container:
+                stream = container.add_stream("libx264", rate=24)
+                stream.width = w
+                stream.height = h
+                stream.pix_fmt = "yuv420p"
+                stream.options = {"crf": "0"}
+                yuv = np.empty((h * 3 // 2, w), dtype=np.uint8)
+                yuv[:h, :] = y_val
+                yuv[h:, :] = 128
+                for _ in range(n_frames):
+                    frame = av.VideoFrame.from_ndarray(yuv, format="yuv420p")
+                    for pkt in stream.encode(frame):
+                        container.mux(pkt)
+                for pkt in stream.encode(None):
+                    container.mux(pkt)
+
+        def _read_y_frames(path: Path) -> list[np.ndarray]:
+            out = []
+            with av.open(str(path), mode="r") as container:
+                for frame in container.decode(video=0):
+                    out.append(frame.to_ndarray(format="yuv420p")[:h, :].copy())
+            return out
+
+        _write_solid_mp4(clip_dir / "base.mp4", 30)
+        _write_solid_mp4(clip_dir / "patch_a.mp4", 120)
+        _write_solid_mp4(clip_dir / "patch_b.mp4", 220)
+
+        # Mask A covers x in [0, 40), Mask B covers x in [24, 64); overlap is x in [24, 40)
+        mask_a_img = Image.new("L", (w, h), 0)
+        mask_b_img = Image.new("L", (w, h), 0)
+        for y in range(h):
+            for x in range(0, 40):
+                mask_a_img.putpixel((x, y), 255)
+            for x in range(24, 64):
+                mask_b_img.putpixel((x, y), 255)
+        desc_a = stills.import_mask(_png_bytes(mask_a_img))
+        desc_b = stills.import_mask(_png_bytes(mask_b_img))
+
+        main_entry = {
+            "stem": "seg_001",
+            "created": "2026-12-01T00:00:00",
+            "frames": n_frames,
+            "context_frames": 0,
+            "audio_sample_rate": None,
+            "video": {"file": "base.mp4", "fps": 24, "width": w, "height": h, "frames": n_frames},
+        }
+        entry_a = {
+            "stem": "patch_a",
+            "created": "2026-12-01T00:01:00",
+            "patch": "p_z",
+            "base_take": "2026-12-01T00:00:00",
+            "frames": n_frames,
+            "played": n_frames,
+            "video": {"file": "patch_a.mp4", "fps": 24, "width": w, "height": h, "frames": n_frames},
+        }
+        entry_b = {
+            "stem": "patch_b",
+            "created": "2026-12-01T00:02:00",
+            "patch": "p_a",
+            "base_take": "2026-12-01T00:00:00",
+            "frames": n_frames,
+            "played": n_frames,
+            "video": {"file": "patch_b.mp4", "fps": 24, "width": w, "height": h, "frames": n_frames},
+        }
+        manifest = {"segments": [main_entry], "patches": [entry_a, entry_b]}
+
+        # Deliberately give p_z a later in_frame and larger id than p_a to verify box.patches order wins over sorting.
+        patch_a = {
+            "id": "p_z",
+            "kind": "ai_chunk",
+            "in_frame": 4,
+            "out_frame": 20,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "spatial_mask": {"file": desc_a, "feather_px": 0, "invert": False},
+        }
+        patch_b = {
+            "id": "p_a",
+            "kind": "ai_chunk",
+            "in_frame": 0,
+            "out_frame": 16,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "spatial_mask": {"file": desc_b, "feather_px": 0, "invert": False},
+        }
+
+        def _parse(order):
+            return rules.parse(json.dumps({
+                "version": 1,
+                "prompt": "",
+                "requires": [rules.CLIP_EDITS_FEATURE],
+                "boxes": [{"id": "b1", "frames": n_frames, "patches": order}],
+            }))
+
+        tl_ab = _parse([patch_a, patch_b])
+        tl_ba = _parse([patch_b, patch_a])
+
+        active_ab = stacks._active_patches(str(clip_dir), tl_ab, manifest, 0, main_entry)
+        active_ba = stacks._active_patches(str(clip_dir), tl_ba, manifest, 0, main_entry)
+        self.assertEqual([p["id"] for p, _, _ in active_ab], ["p_z", "p_a"])
+        self.assertEqual([p["id"] for p, _, _ in active_ba], ["p_a", "p_z"])
+
+        # Single-pass fast path must remain disabled for multi-patch masked stacks
+        self.assertIsNone(stacks._single_pass_patch(tl_ab, 0, None, active_ab, n_frames))
+
+        # Swapping overlapping patch order must change stacks.sources() cache digest
+        sig_ab = stacks.sources(str(clip_dir), tl_ab, 0, main_entry, manifest=manifest)
+        sig_ba = stacks.sources(str(clip_dir), tl_ba, 0, main_entry, manifest=manifest)
+        self.assertIsNotNone(sig_ab)
+        self.assertNotEqual(sig_ab, sig_ba)
+
+        # Build stacks in both orders and verify deterministic z-order compositing on overlapping frame 8
+        with mock.patch.object(stacks.store, "save_segment", return_value=None), \
+             mock.patch.object(stacks.torch, "zeros", create=True, return_value=None):
+            out_ab_1 = stacks.build(str(clip_dir), tl_ab, 0, main_entry, crf=0, manifest=manifest)
+            y_ab_1 = _read_y_frames(clip_dir / out_ab_1["video"]["file"])
+
+            out_ab_2 = stacks.build(str(clip_dir), tl_ab, 0, main_entry, crf=0, manifest=manifest)
+            y_ab_2 = _read_y_frames(clip_dir / out_ab_2["video"]["file"])
+
+            out_ba = stacks.build(str(clip_dir), tl_ba, 0, main_entry, crf=0, manifest=manifest)
+            y_ba = _read_y_frames(clip_dir / out_ba["video"]["file"])
+
+        # Repeated builds for the same order must produce identical pixels
+        np.testing.assert_array_equal(y_ab_1[8], y_ab_2[8])
+
+        # Frame 8 is active for both p_z (A, luma=120) and p_a (B, luma=220).
+        # Left-only (x=8): A (~120); Right-only (x=56): B (~220); Overlap (x=32): top patch wins.
+        self.assertAlmostEqual(float(y_ab_1[8][32, 8]), 120.0, delta=2.0)
+        self.assertAlmostEqual(float(y_ab_1[8][32, 56]), 220.0, delta=2.0)
+        self.assertAlmostEqual(float(y_ab_1[8][32, 32]), 220.0, delta=2.0)  # B on top in [A, B]
+
+        self.assertAlmostEqual(float(y_ba[8][32, 8]), 120.0, delta=2.0)
+        self.assertAlmostEqual(float(y_ba[8][32, 56]), 220.0, delta=2.0)
+        self.assertAlmostEqual(float(y_ba[8][32, 32]), 120.0, delta=2.0)  # A on top in [B, A]
+
+        # Frame 20 is outside both patches -> base luma (~30) everywhere
+        self.assertAlmostEqual(float(y_ab_1[20][32, 32]), 30.0, delta=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

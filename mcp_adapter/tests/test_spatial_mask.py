@@ -150,6 +150,130 @@ class SpatialMaskMcpTests(unittest.TestCase):
                 ],
             )
 
+    def test_timeline_edit_overlapping_spatial_mask_patches_and_lock_to_boxes(self):
+        mask_a = {
+            'file': {'filename': 'mask_a.png', 'subfolder': 'h3_previews', 'type': 'output'},
+            'feather_px': 8,
+            'invert': False,
+        }
+        mask_b = {
+            'file': {'filename': 'mask_b.png', 'subfolder': 'h3_previews', 'type': 'output'},
+            'feather_px': 12,
+            'invert': False,
+        }
+        compiled_mask = {
+            'file': {'filename': 'mask_compiled.png', 'subfolder': 'h3_previews', 'type': 'output'},
+            'feather_px': 16,
+            'invert': False,
+        }
+        compile_calls = []
+
+        def mask_from_boxes(request):
+            compile_calls.append(json.loads(request['body']))
+            return 200, {'ok': True, 'spatial_mask': compiled_mask}
+
+        self.host.routes[('POST', '/h3c/patches/mask-from-boxes')] = mask_from_boxes
+
+        # Two overlapping active explicit spatial_mask patches + a third overlapping lock_to_boxes=True patch succeed.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='add_patch',
+                    box_id='b1',
+                    patch={
+                        'id': 'm1',
+                        'kind': 'ai_chunk',
+                        'in_frame': 0,
+                        'out_frame': 60,
+                        'audio_mode': 'keep_original',
+                        'spatial_mask': mask_a,
+                    },
+                ),
+                TimelineOperation(
+                    op='add_patch',
+                    box_id='b1',
+                    patch={
+                        'id': 'm2',
+                        'kind': 'ai_chunk',
+                        'in_frame': 10,
+                        'out_frame': 25,
+                        'audio_mode': 'keep_original',
+                        'spatial_mask': mask_b,
+                    },
+                ),
+                TimelineOperation(
+                    op='add_patch',
+                    box_id='b1',
+                    patch={
+                        'id': 'm3_locked',
+                        'kind': 'ai_chunk',
+                        'in_frame': 15,
+                        'out_frame': 45,
+                        'audio_mode': 'keep_original',
+                        'lock_to_boxes': True,
+                        'visual_boxes': [{
+                            'id': 1,
+                            'intent': 'change',
+                            'note': 'replace background sign',
+                            'keyframes': [{'frame': 15, 'bbox': [0.1, 0.1, 0.3, 0.3], 'visible': True}],
+                        }],
+                    },
+                ),
+            ],
+        )
+        saved = json.loads(res['document_json'])
+        saved_patches = saved['timeline']['boxes'][0]['patches']
+        self.assertEqual([p['id'] for p in saved_patches], ['m1', 'm2', 'm3_locked'])
+        self.assertEqual(len(compile_calls), 1)
+        self.assertEqual(saved_patches[2]['spatial_mask']['file']['filename'], 'mask_compiled.png')
+
+        # Overlapping full-frame video patch must still fail with HTTP 400 (including after nested masked patches).
+        with self.assertRaises(StudioError) as ctx_full:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [
+                    TimelineOperation(
+                        op='add_patch',
+                        box_id='b1',
+                        patch={
+                            'id': 'full_conflict',
+                            'kind': 'ai_chunk',
+                            'in_frame': 50,
+                            'out_frame': 80,
+                            'audio_mode': 'keep_original',
+                        },
+                    ),
+                ],
+            )
+        self.assertEqual(ctx_full.exception.status, 400)
+        self.assertIn('video channel', str(ctx_full.exception))
+
+        # Overlapping masked patches that share the audio channel must fail with HTTP 400.
+        with self.assertRaises(StudioError) as ctx_audio:
+            self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [
+                    TimelineOperation(
+                        op='update_patch',
+                        box_id='b1',
+                        patch_id='m1',
+                        patch={'audio_mode': 'regenerate'},
+                    ),
+                    TimelineOperation(
+                        op='update_patch',
+                        box_id='b1',
+                        patch_id='m2',
+                        patch={'audio_mode': 'regenerate'},
+                    ),
+                ],
+            )
+        self.assertEqual(ctx_audio.exception.status, 400)
+        self.assertIn('audio channel', str(ctx_audio.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

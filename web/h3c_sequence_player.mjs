@@ -7,7 +7,7 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=63a367caf033';
+} from './h3c_timeline_model.mjs?v=4c2b74575381';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';

@@ -2516,6 +2516,107 @@ test('Studio Stage mask preview stays responsive on single-video takes, re-align
   }
 });
 
+test('overlapping active spatial-mask patches coexist across addPatch, updatePatch, and togglePatchBypass while full-frame and audio conflicts remain strict', async () => {
+  const model = await import('../../web/h3c_timeline_model.mjs');
+  const state = model.normalize({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 124, prompt: 'Two-region edit.', seed: 1, cut: true }],
+  });
+
+  const maskA = {
+    file: { filename: 'mask_a.png', subfolder: 'h3_previews', type: 'output' },
+    feather_px: 8,
+    invert: false,
+  };
+  const maskB = {
+    file: { filename: 'mask_b.png', subfolder: 'h3_previews', type: 'output' },
+    feather_px: 12,
+    invert: false,
+  };
+
+  // 1. Adding two overlapping active spatial-mask patches keeps both active in box.patches order.
+  const idA = model.addPatch(state, 0, {
+    id: 'm1',
+    kind: 'ai_chunk',
+    in_frame: 10,
+    out_frame: 60,
+    audio_mode: 'keep_original',
+    spatial_mask: maskA,
+  });
+  const idB = model.addPatch(state, 0, {
+    id: 'm2',
+    kind: 'keyframe_chunk',
+    in_frame: 20,
+    out_frame: 70,
+    audio_mode: 'keep_original',
+    spatial_mask: maskB,
+  });
+  assert.equal(idA, 'm1');
+  assert.equal(idB, 'm2');
+  assert.equal(state.boxes[0].patches[0].bypass, false);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+
+  // 2. Bypassing and un-bypassing one masked patch does NOT auto-bypass the other overlapping masked patch.
+  model.togglePatchBypass(state, 0, 'm2', true);
+  assert.equal(state.boxes[0].patches[1].bypass, true);
+  const unbypassMaskRes = model.togglePatchBypass(state, 0, 'm2', false);
+  assert.equal(unbypassMaskRes.bypass, false);
+  assert.deepEqual(unbypassMaskRes.autoBypassed, []);
+  assert.equal(state.boxes[0].patches[0].bypass, false);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+
+  // 3. Updating a masked patch span while overlapping another masked patch succeeds without bypassing either.
+  model.updatePatch(state, 0, 'm2', { in_frame: 15, out_frame: 65 });
+  assert.equal(state.boxes[0].patches[0].bypass, false);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+
+  // 4. Clearing spatial_mask on an active overlapping patch triggers a video-channel conflict.
+  assert.throws(
+    () => model.updatePatch(state, 0, 'm2', { spatial_mask: null }),
+    (err) => /video channel/i.test(err.message) && Array.isArray(err.channels) && err.channels.includes('video'),
+  );
+
+  // 5. Adding an overlapping full-frame video patch conflicts on the video channel unless bypassOverlapping is set.
+  assert.throws(
+    () => model.addPatch(state, 0, { id: 'full1', kind: 'ai_chunk', in_frame: 30, out_frame: 50 }),
+    (err) => /video channel/i.test(err.message) && Array.isArray(err.conflicts) && err.conflicts.length === 2,
+  );
+  model.addPatch(state, 0, { id: 'full1', kind: 'ai_chunk', in_frame: 30, out_frame: 50, bypass: true });
+  assert.equal(state.boxes[0].patches[0].bypass, false);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+
+  // Un-bypassing the full-frame patch auto-bypasses both overlapping masked patches.
+  const fullToggle = model.togglePatchBypass(state, 0, 'full1', false);
+  assert.deepEqual(fullToggle.autoBypassed, ['m1', 'm2']);
+  assert.equal(state.boxes[0].patches[0].bypass, true);
+  assert.equal(state.boxes[0].patches[1].bypass, true);
+
+  // Un-bypassing m1 auto-bypasses full1; then un-bypassing m2 keeps both m1 and m2 active.
+  const m1Back = model.togglePatchBypass(state, 0, 'm1', false);
+  assert.deepEqual(m1Back.autoBypassed, ['full1']);
+  const m2Back = model.togglePatchBypass(state, 0, 'm2', false);
+  assert.deepEqual(m2Back.autoBypassed, []);
+  assert.equal(state.boxes[0].patches[0].bypass, false);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+  assert.equal(state.boxes[0].patches[2].bypass, true);
+
+  // 6. Audio-channel non-overlap remains strict even when both patches have spatial_mask.
+  model.updatePatch(state, 0, 'm1', { audio_mode: 'regenerate' });
+  assert.throws(
+    () => model.updatePatch(state, 0, 'm2', { audio_mode: 'regenerate' }),
+    (err) => /audio channel/i.test(err.message) && !/video/i.test(err.message) && JSON.stringify(err.channels) === '["audio"]',
+  );
+  model.updatePatch(state, 0, 'm2', { audio_mode: 'regenerate' }, { bypassOverlapping: true });
+  assert.equal(state.boxes[0].patches[0].bypass, true);
+  assert.equal(state.boxes[0].patches[1].bypass, false);
+
+  // Un-bypassing m1 auto-bypasses m2 because they conflict on the audio channel.
+  const audioToggle = model.togglePatchBypass(state, 0, 'm1', false);
+  assert.deepEqual(audioToggle.autoBypassed, ['m2']);
+  assert.equal(state.boxes[0].patches[1].bypass, true);
+});
+
 
 
 
