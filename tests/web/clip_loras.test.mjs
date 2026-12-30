@@ -568,3 +568,92 @@ test('wireClipLoraRouterGraph falls back safely on nested or ambiguous graphs wi
   }, '5'), true);
 });
 
+test('ensureLorasLoaded returns active promise without duplicate listLoras calls and handles failure safely', async () => {
+  const doc = {version: 1, boxes: [{id: 'b1', frames: 48, seed: 1, prompt: 'Wide.'}]};
+  let listCalls = 0;
+  let resolveFetch = null;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    listLoras: () => {
+      listCalls += 1;
+      return new Promise((resolve) => { resolveFetch = resolve; });
+    },
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  const p1 = editor.ensureLorasLoaded();
+  const p2 = editor.ensureLorasLoaded();
+  assert.strictEqual(p1, p2, 'Concurrent calls must share the same in-flight promise');
+  assert.equal(listCalls, 1, 'listLoras must not be called twice while loading');
+  assert.equal(editor.loraLoading, true);
+
+  resolveFetch(['style.safetensors']);
+  const result = await p1;
+  assert.deepEqual(result, ['style.safetensors']);
+  assert.equal(editor.loraLoading, false);
+  const p3 = await editor.ensureLorasLoaded();
+  assert.deepEqual(p3, ['style.safetensors']);
+  assert.equal(listCalls, 1, 'Resolved cache must not trigger another fetch');
+
+  // Error path resolves cleanly (no unhandled rejection) and records loraError.
+  const errHost = {
+    ...host,
+    listLoras: async () => { throw new Error('LoRA endpoint unavailable'); },
+  };
+  const errEditor = new TimelineEditor(errHost);
+  const errResult = await errEditor.ensureLorasLoaded();
+  assert.equal(errResult, null);
+  assert.equal(errEditor.loraLoading, false);
+  assert.equal(errEditor.loraError, 'LoRA endpoint unavailable');
+});
+
+test('Saved Windows backslash LoRA path matches forward-slash installed LoRA without false missing warning', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [{
+      id: 'b1',
+      frames: 48,
+      seed: 1,
+      prompt: 'Wide.',
+      lora_overrides: [
+        {name: 'sub\\style.safetensors', strength_model: 0.75, enabled: true},
+      ],
+    }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    listLoras: async () => ['sub/style.safetensors', 'motion.safetensors'],
+    hasClipLoraRouter: () => true,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await editor.ensureLorasLoaded();
+
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].classList.contains('is-missing'), false);
+
+  const select = findAll(rows[0], (n) => n.tagName === 'SELECT')[0];
+  assert.equal(select.value, 'sub\\style.safetensors');
+  const options = findAll(select, (n) => n.tagName === 'OPTION');
+  assert.equal(options[0].value, 'sub\\style.safetensors');
+  assert.equal(options[0].textContent, 'sub\\style.safetensors');
+
+  const missingWarning = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-missing-warning'));
+  assert.equal(missingWarning.length, 0);
+  assert.equal(editor.state.boxes[0].lora_overrides[0].name, 'sub\\style.safetensors');
+});
+
+

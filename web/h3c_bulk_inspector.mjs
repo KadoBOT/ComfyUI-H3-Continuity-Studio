@@ -7,6 +7,14 @@ import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
+import {
+  buildLoraChoiceSet,
+  createLoraRouterBanner,
+  formatMissingLorasMessage,
+  pickNextLoraName,
+  resolveLoraOptions,
+  syncLoraSelectOptions,
+} from './h3c_lora_controls.mjs?v=8c286cb8fb20';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1074,8 +1082,11 @@ export class BulkInspector {
     contSec.append(contRow);
 
     // 5. Clip LoRAs
+    this._loraAddPending = false;
     const loraSec = el('section', 'h3ct-bulk-section');
     loraSec.append(el('div', 'h3ct-bulk-section-title', 'Clip LoRAs'));
+    this.loraErrorEl = el('p', 'h3ct-hint problem');
+    this.loraErrorEl.hidden = true;
     this.loraMixedRow = el('div', 'h3ct-bulk-lora-mixed');
     this.loraMixedRow.hidden = true;
     this.loraMixedLabel = el('span', null, 'Mixed LoRA overrides across selected clips.');
@@ -1090,6 +1101,8 @@ export class BulkInspector {
     this.loraMixedRow.append(this.loraMixedLabel, this.loraReplaceBtn, this.loraClearMixedBtn);
 
     this.loraListEl = el('div', 'h3ct-bulk-lora-list');
+    this.loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
+    this.loraMissingEl.hidden = true;
     this.loraActionsRow = el('div', 'h3ct-bulk-row');
     this.loraAddBtn = btn('+ Add LoRA', 'Add a LoRA override to all eligible selected clips', () => {
       if (this._isBlocked()) return;
@@ -1104,7 +1117,20 @@ export class BulkInspector {
     this.loraActionsRow.append(this.loraAddBtn, this.loraClearBtn);
     this.loraHint = el('p', 'h3ct-bulk-hint');
     this.loraHint.hidden = true;
-    loraSec.append(this.loraMixedRow, this.loraListEl, this.loraActionsRow, this.loraHint);
+    this.loraRouterWrap = el('div', 'h3ct-lora-body');
+    this.loraRouterWrap.hidden = true;
+    this._loraRouterBanner = createLoraRouterBanner({
+      onWire: () => this.editor.wireClipLoraRouterFromUi?.(),
+    });
+    loraSec.append(
+      this.loraErrorEl,
+      this.loraMixedRow,
+      this.loraListEl,
+      this.loraMissingEl,
+      this.loraActionsRow,
+      this.loraHint,
+      this.loraRouterWrap,
+    );
 
     grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
 
@@ -1148,15 +1174,51 @@ export class BulkInspector {
     });
   }
 
-  _addSharedLora() {
-    this.editor.ensureLorasLoaded?.();
+  async _addSharedLora() {
+    if (this._isBlocked() || this._loraAddPending) return;
+    const initialIds = new Set(this.editor.selectedIds ?? []);
+    if (initialIds.size <= 1) return;
+
+    const needsLoad = this.editor.loraChoices === null && typeof this.editor.ensureLorasLoaded === 'function';
+    if (needsLoad) {
+      this._loraAddPending = true;
+      const loadPromise = this.editor.ensureLorasLoaded();
+      this.render();
+      await loadPromise;
+      this._loraAddPending = false;
+    }
+
+    if (this._isBlocked()) {
+      this.render();
+      return;
+    }
+    const currentIds = this.editor.selectedIds;
+    const selectionUnchanged = Boolean(currentIds)
+      && currentIds.size > 1
+      && currentIds.size === initialIds.size
+      && [...initialIds].every((id) => currentIds.has(id));
+    if (!selectionUnchanged) {
+      if (currentIds && currentIds.size > 1) this.render();
+      return;
+    }
+
     const indices = selectedBoxIndices(this.editor.state, this.editor.selectedIds);
     const summary = summarizeBulkSelection(this.editor.state, indices);
+    if (summary.loraEligible.length === 0) {
+      this.render();
+      return;
+    }
     const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
+    if (this.editor.loraChoices === null && this.editor.loraError) {
+      this.setNotice(this.editor.loraError, true);
+      this.render();
+      return;
+    }
     const choices = this.editor.loraChoices ?? [];
-    const picked = choices.find((name) => !base.some((o) => o.name === name)) ?? choices[0] ?? '';
+    const picked = pickNextLoraName(choices, base);
     if (!picked) {
-      this.setNotice('No installed LoRAs found in models/loras.', true);
+      this.setNotice(this.editor.loraError || 'No installed LoRAs found in models/loras.', true);
+      this.render();
       return;
     }
     base.push({ name: picked, strength_model: 1.0, enabled: true });
@@ -1365,19 +1427,37 @@ export class BulkInspector {
 
     // Clip LoRAs
     const noLoraEligible = summary.loraEligible.length === 0;
+    const commonLoras = summary.lora_overrides.mixed ? [] : summary.lora_overrides.value;
+    if (commonLoras.length) editor.ensureLorasLoaded?.();
+    const loraBusy = Boolean(this._loraAddPending || editor.loraLoading);
+    if (editor.loraError) {
+      this.loraErrorEl.hidden = false;
+      setText(this.loraErrorEl, editor.loraError);
+    } else {
+      this.loraErrorEl.hidden = true;
+    }
+    setText(this.loraAddBtn, loraBusy ? 'Loading LoRAs…' : '+ Add LoRA');
+    setText(this.loraReplaceBtn, loraBusy ? 'Loading LoRAs…' : 'Add shared LoRA');
+    let hasAnyLoras = false;
     if (summary.lora_overrides.mixed) {
+      hasAnyLoras = true;
       this.loraMixedRow.hidden = false;
       this.loraListEl.hidden = true;
+      this.loraMissingEl.hidden = true;
       this.loraActionsRow.hidden = true;
-      this.loraReplaceBtn.disabled = blocked || noLoraEligible;
+      this.loraReplaceBtn.disabled = blocked || noLoraEligible || loraBusy;
       this.loraClearMixedBtn.disabled = blocked || noLoraEligible;
     } else {
       this.loraMixedRow.hidden = true;
       this.loraListEl.hidden = false;
       this.loraActionsRow.hidden = false;
-      const common = summary.lora_overrides.value;
+      const common = commonLoras;
+      hasAnyLoras = common.length > 0;
       const choices = editor.loraChoices ?? [];
-      if (common.length) editor.ensureLorasLoaded?.();
+      const choicesLoaded = Array.isArray(editor.loraChoices) && !editor.loraLoading;
+      const normalizedChoices = buildLoraChoiceSet(choices);
+      const missingNames = [];
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       const rows = [];
       for (let i = 0; i < common.length; i += 1) {
         const entry = common[i];
@@ -1392,23 +1472,32 @@ export class BulkInspector {
         item.toggle.checked = entry.enabled !== false;
         item.toggle.disabled = blocked || noLoraEligible;
         item.select.disabled = blocked || noLoraEligible;
-        const names = [...choices];
-        if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
-        const sig = `${names.join('\0')}`;
-        if (item.optSig !== sig) {
-          item.optSig = sig;
-          item.select.replaceChildren(...(names.length ? names.map((n) => opt(n, n)) : [opt('', 'No LoRAs found')]));
-        }
-        item.select.value = entry.name;
+        const resolved = resolveLoraOptions(entry.name, choices, {
+          loading: Boolean(editor.loraLoading),
+          loaded: choicesLoaded,
+          normalizedChoices,
+        });
+        if (resolved.isMissing && !missingNames.includes(entry.name)) missingNames.push(entry.name);
+        item.row.classList.toggle('is-missing', resolved.isMissing);
+        item.select.classList.toggle('is-missing', resolved.isMissing);
+        item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
+        const desiredSm = String(entry.strength_model ?? 1.0);
         item.smInput.disabled = blocked || noLoraEligible;
-        item.smInput.value = String(entry.strength_model ?? 1.0);
+        if (activeEl !== item.smInput && item.smInput.value !== desiredSm) item.smInput.value = desiredSm;
+        const desiredSc = entry.strength_clip !== undefined ? String(entry.strength_clip) : '';
         item.scInput.disabled = blocked || noLoraEligible;
-        item.scInput.value = entry.strength_clip !== undefined ? String(entry.strength_clip) : '';
+        if (activeEl !== item.scInput && item.scInput.value !== desiredSc) item.scInput.value = desiredSc;
         item.removeBtn.disabled = blocked || noLoraEligible;
         rows.push(item.row);
       }
       syncChildren(this.loraListEl, rows);
-      this.loraAddBtn.disabled = blocked || noLoraEligible;
+      if (missingNames.length) {
+        this.loraMissingEl.hidden = false;
+        setText(this.loraMissingEl, formatMissingLorasMessage(missingNames));
+      } else {
+        this.loraMissingEl.hidden = true;
+      }
+      this.loraAddBtn.disabled = blocked || noLoraEligible || loraBusy;
       this.loraClearBtn.disabled = blocked || noLoraEligible || common.length === 0;
     }
     if (summary.loraIneligibleCount > 0) {
@@ -1416,6 +1505,21 @@ export class BulkInspector {
       setText(this.loraHint, `${summary.loraIneligibleCount} imported/freeze clip${summary.loraIneligibleCount === 1 ? '' : 's'} will be skipped for LoRA edits.`);
     } else {
       this.loraHint.hidden = true;
+    }
+    if (hasAnyLoras) {
+      const hasRouter = typeof editor.host?.hasClipLoraRouter === 'function' ? Boolean(editor.host.hasClipLoraRouter()) : null;
+      if (hasRouter === true) editor.loraRouterNotice = '';
+      const routerNodes = this._loraRouterBanner.update({
+        hasRouter,
+        canWire: typeof editor.host?.wireClipLoraRouter === 'function',
+        disabled: blocked,
+        routerNotice: editor.loraRouterNotice,
+      });
+      this.loraRouterWrap.hidden = routerNodes.length === 0;
+      syncChildren(this.loraRouterWrap, routerNodes);
+    } else {
+      this.loraRouterWrap.hidden = true;
+      syncChildren(this.loraRouterWrap, []);
     }
   }
 }
