@@ -6,6 +6,7 @@ fast path when an unfaded full-clip AI patch applies, otherwise YUV 4:2:0 fade b
 resolution, or freeze-frame holds) at the main video's size, colour space, and frame rate; the sound follows the active
 audio mode. A stack is saved as `stack@<clip id>` and rebuilt only when its sources or edit metadata change."""
 
+import bisect
 import copy
 import datetime
 import hashlib
@@ -1028,11 +1029,26 @@ _NON_MONOTONIC_CACHE_MAX_BYTES = 256 * 1024 * 1024
 def _estimate_frame_bytes(size, fmt) -> int:
     """Return exact decoded ndarray byte size for a `(width, height)` frame in pixel format `fmt`."""
     pixels = max(1, int(size[0]) * int(size[1]))
-    name = (str(fmt) if fmt is not None else "").lower()
+    raw_fmt = getattr(fmt, "name", fmt)
+    name = (str(raw_fmt) if raw_fmt is not None else "").lower()
     if name in ("yuv420p", "yuvj420p", "nv12", "nv21"):
         return max(1, pixels * 3 // 2)
-    if name in ("yuv420p10le", "yuv420p10be", "yuv420p12le", "yuv420p12be", "yuv420p16le", "yuv420p16be"):
+    if name in (
+        "yuv420p10le", "yuv420p10be", "yuv420p12le", "yuv420p12be", "yuv420p16le", "yuv420p16be",
+        "p010le", "p010be", "p016le", "p016be",
+    ):
         return max(1, pixels * 3)
+    if name in ("yuv422p10le", "yuv422p10be", "yuv422p12le", "yuv422p12be", "yuv422p16le", "yuv422p16be"):
+        return max(1, pixels * 4)
+    if name in ("yuva420p10le", "yuva420p10be", "yuva420p16le", "yuva420p16be"):
+        return max(1, pixels * 5)
+    if name in (
+        "yuv444p10le", "yuv444p10be", "yuv444p12le", "yuv444p12be", "yuv444p16le", "yuv444p16be",
+        "rgb48le", "rgb48be", "bgr48le", "bgr48be",
+    ):
+        return max(1, pixels * 6)
+    if name in ("rgba64le", "rgba64be", "bgra64le", "bgra64be"):
+        return max(1, pixels * 8)
     if name in ("rgb24", "bgr24", "yuv444p", "yuvj444p"):
         return max(1, pixels * 3)
     if name in ("rgba", "bgra", "argb", "abgr", "yuva420p"):
@@ -1045,9 +1061,11 @@ def _estimate_frame_bytes(size, fmt) -> int:
 
 
 def _build_video_pts_index(container):
-    """Build a presentation-order PTS index `(video_stream, sorted_pts, pts_to_index)` without decoding.
+    """Build a presentation-order PTS and keyframe index without decoding.
 
-    Returns `None` if the container cannot be indexed cleanly (missing/duplicate/discarded/corrupt PTS or demux error).
+    Returns `(video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts)` or `None` if the container cannot
+    be indexed cleanly (non-keyframe start, leading RASL B-frames, missing/duplicate/discarded/corrupt PTS,
+    unexpected 0-byte coded packets, or demux error).
     """
     av_error = getattr(getattr(av, "error", None), "FFmpegError", None)
     index_errors = (av_error, OSError, ValueError, RuntimeError) if isinstance(av_error, type) else (OSError, ValueError, RuntimeError)
@@ -1057,17 +1075,30 @@ def _build_video_pts_index(container):
             return None
         video_stream = video_streams[0]
         pts_list = []
+        keyframes = []
+        first_kf_pts = None
         for packet in container.demux(video_stream):
-            if packet.dts is None and packet.pts is None:
+            if packet.dts is None and packet.pts is None and getattr(packet, "size", 0) == 0:
                 continue
-            if packet.pts is None:
+            if packet.pts is None or getattr(packet, "size", 1) == 0:
                 return None
             if getattr(packet, "is_discard", False) or getattr(packet, "is_corrupt", False):
                 return None
-            pts_list.append(int(packet.pts))
+            pkt_pts = int(packet.pts)
+            is_kf = bool(getattr(packet, "is_keyframe", False))
+            if first_kf_pts is None:
+                if not is_kf:
+                    return None
+                first_kf_pts = pkt_pts
+            elif pkt_pts < first_kf_pts:
+                return None
+            pts_list.append(pkt_pts)
+            if is_kf:
+                pkt_dts = int(packet.dts) if packet.dts is not None else pkt_pts
+                keyframes.append((pkt_pts, pkt_dts))
     except index_errors:
         return None
-    if not pts_list:
+    if not pts_list or not keyframes:
         return None
     sorted_pts = sorted(pts_list)
     pts_to_index = {}
@@ -1075,7 +1106,10 @@ def _build_video_pts_index(container):
         if pts in pts_to_index:
             return None
         pts_to_index[pts] = idx
-    return video_stream, sorted_pts, pts_to_index
+    keyframes.sort(key=lambda item: item[0])
+    kf_pts = [item[0] for item in keyframes]
+    kf_dts = [item[1] for item in keyframes]
+    return video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts
 
 
 def _decode_batch_sequential(path, batch, batch_needed, size, fmt, *, container=None):
@@ -1154,51 +1188,87 @@ def _frames(path, picks, size, fmt, *, max_cache_bytes=_NON_MONOTONIC_CACHE_MAX_
             else:
                 index = _build_video_pts_index(container)
                 if index is not None:
-                    video_stream, sorted_pts, pts_to_index = index
+                    video_stream, sorted_pts, pts_to_index, kf_pts, kf_dts = index
                     total_frames = len(sorted_pts)
                     while batch_idx < len(batches):
                         batch, batch_needed = batches[batch_idx]
                         if any(p < 0 for p in batch_needed):
-                            break
+                            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+                            batch_idx += 1
+                            continue
                         effective_needed = {min(p, total_frames - 1) for p in batch_needed}
                         min_needed = min(effective_needed)
                         max_needed = max(effective_needed)
+                        kf_idx = max(0, bisect.bisect_right(kf_pts, sorted_pts[min_needed]) - 1)
+                        seek_candidates = [kf_pts[kf_idx]]
+                        alt_ts = min(kf_pts[kf_idx], kf_dts[kf_idx])
+                        if alt_ts < seek_candidates[-1]:
+                            seek_candidates.append(alt_ts)
+                        if kf_idx > 0:
+                            prev_ts = min(kf_pts[kf_idx - 1], kf_dts[kf_idx - 1])
+                            if prev_ts < seek_candidates[-1]:
+                                seek_candidates.append(prev_ts)
+
                         cached = {}
-                        seek_ok = True
-                        try:
-                            container.seek(
-                                sorted_pts[min_needed],
-                                backward=True,
-                                any_frame=False,
-                                stream=video_stream,
-                            )
-                            prev_pts = None
-                            for frame in container.decode(video_stream):
-                                if frame.pts is None:
-                                    seek_ok = False
-                                    break
-                                frame_pts = int(frame.pts)
-                                if prev_pts is not None and frame_pts <= prev_pts:
-                                    seek_ok = False
-                                    break
-                                prev_pts = frame_pts
-                                number = pts_to_index.get(frame_pts)
-                                if number is None:
-                                    seek_ok = False
-                                    break
-                                if number > max_needed:
-                                    break
-                                if number in effective_needed:
-                                    cached[number] = frame.reformat(
-                                        width=size[0], height=size[1], format=fmt
-                                    ).to_ndarray()
-                                    if len(cached) == len(effective_needed):
+                        fatal_seek_error = False
+                        batch_ok = False
+                        for seek_ts in seek_candidates:
+                            cached.clear()
+                            overshot = False
+                            stream_ok = True
+                            try:
+                                container.seek(
+                                    seek_ts,
+                                    backward=True,
+                                    any_frame=False,
+                                    stream=video_stream,
+                                )
+                                prev_pts = None
+                                for frame in container.decode(video_stream):
+                                    if frame.pts is None:
+                                        stream_ok = False
                                         break
-                        except seek_errors:
-                            seek_ok = False
-                        if not seek_ok or len(cached) != len(effective_needed):
+                                    frame_pts = int(frame.pts)
+                                    is_first = prev_pts is None
+                                    if not is_first and frame_pts <= prev_pts:
+                                        stream_ok = False
+                                        break
+                                    prev_pts = frame_pts
+                                    number = pts_to_index.get(frame_pts)
+                                    if number is None:
+                                        stream_ok = False
+                                        break
+                                    if is_first and number > min_needed:
+                                        overshot = True
+                                        break
+                                    if number > max_needed:
+                                        break
+                                    if number in effective_needed:
+                                        cached[number] = frame.reformat(
+                                            width=size[0], height=size[1], format=fmt
+                                        ).to_ndarray()
+                                        if len(cached) == len(effective_needed):
+                                            break
+                            except seek_errors:
+                                fatal_seek_error = True
+                                stream_ok = False
+                            if fatal_seek_error or not stream_ok:
+                                fatal_seek_error = True
+                                break
+                            if len(cached) == len(effective_needed):
+                                batch_ok = True
+                                break
+                            if not overshot:
+                                break
+
+                        if fatal_seek_error:
                             cached.clear()
                             break
+                        if not batch_ok:
+                            cached.clear()
+                            yield from _decode_batch_sequential(path, batch, batch_needed, size, fmt)
+                            batch_idx += 1
+                            continue
                         for pick in batch:
                             yield cached[min(pick, total_frames - 1)]
                         cached.clear()
