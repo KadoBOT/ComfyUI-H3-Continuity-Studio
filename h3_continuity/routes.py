@@ -20,12 +20,15 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    cast_library,
     dataset_export,
+    diagnostics,
     field_assist,
     imported_videos,
     library_service,
     llm,
     nodes as continuity,
+    project_archive,
     project_store,
     prompt_fields,
     prompt_presets,
@@ -199,6 +202,7 @@ VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
+IMPORT_SUBTITLES_ROUTE = "/h3c/timeline/import/subtitles"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -237,6 +241,10 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+CAST_ASSETS_ROUTE = "/h3c/cast-assets"
+CAST_ASSET_ITEM_ROUTE = "/h3c/cast-assets/{id}"
+CAST_ASSET_IMPORT_ROUTE = "/h3c/cast-assets/import"
+CAST_ASSET_MEDIA_ROUTE = "/h3c/cast-assets/{id}/media/{filename}"
 MASK_FROM_BOXES_ROUTE = "/h3c/patches/mask-from-boxes"
 
 
@@ -552,6 +560,16 @@ async def timeline_export_subtitles(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle export request is not JSON"}, status=400)
     result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_subtitles, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def timeline_import_subtitles(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle import request is not JSON"}, status=400)
+    result = await _run_cancellable(_FAST_EXECUTOR, timeline_node.request_import_subtitles, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -2026,6 +2044,159 @@ async def project_export(request):
         return web.json_response({"error": str(error)}, status=400)
 
 
+_ARCHIVE_FOLDER_FIELD_MAX_BYTES = 4096
+
+
+def _archive_download_name(raw_seq, fallback_id):
+    safe_seq = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw_seq or fallback_id)).strip("._") or "project"
+    return f"{safe_seq}.h3c-archive.zip"
+
+
+def _create_export_archive_temp(stage_dir):
+    os.makedirs(stage_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".export_archive_", suffix=".zip")
+    os.close(fd)
+    return tmp_path
+
+
+async def project_export_archive(request):
+    tmp_path = None
+    prepared = False
+    resp = None
+    pending_tmp = None
+    pending_export = None
+    pending_open = None
+    cancel_event = threading.Event()
+    try:
+        pid = request.match_info["id"]
+        preflight = str(request.query.get("preflight", "0")).strip().lower() in ("1", "true", "yes")
+        if preflight:
+            info = await _run(_FAST_EXECUTOR, project_store.check_export_archive, pid)
+            download_name = _archive_download_name(info.get("sequence"), pid)
+            return web.json_response({"ok": True, "project_id": pid, "filename": download_name})
+
+        include_archived_takes = str(request.query.get("include_archived_takes", "0")).strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        stage_dir = continuity.sequences_root()
+        pending_tmp = _run(_SEQUENCE_EXECUTOR, _create_export_archive_temp, stage_dir)
+        try:
+            tmp_path = await asyncio.shield(pending_tmp)
+            pending_tmp = None
+        except asyncio.CancelledError:
+            def _cleanup_orphaned_tmp(fut):
+                if not fut.cancelled() and fut.exception() is None:
+                    orphan = fut.result()
+                    if orphan:
+                        _SEQUENCE_EXECUTOR.submit(_cleanup_import_upload_temp, orphan)
+            pending_tmp.add_done_callback(_cleanup_orphaned_tmp)
+            raise
+        pending_export = _run(
+            _SEQUENCE_EXECUTOR,
+            project_store.export_archive,
+            pid,
+            tmp_path,
+            include_archived_takes=include_archived_takes,
+            cancel_event=cancel_event,
+        )
+        manifest = await asyncio.shield(pending_export)
+        pending_export = None
+        raw_seq = (manifest.get("metadata") or {}).get("sequence") or pid
+        download_name = _archive_download_name(raw_seq, pid)
+        file_size = await _run(_FAST_EXECUTOR, os.path.getsize, tmp_path)
+
+        resp = web.StreamResponse(
+            status=200,
+            headers={
+                "Content-Type": "application/zip",
+                "Content-Disposition": f'attachment; filename="{download_name}"',
+                "Content-Length": str(file_size),
+            },
+        )
+        await resp.prepare(request)
+        prepared = True
+        pending_open = _run(_SEQUENCE_EXECUTOR, open, tmp_path, "rb")
+        try:
+            handle = await asyncio.shield(pending_open)
+            pending_open = None
+        except asyncio.CancelledError:
+            def _close_orphaned_export_handle(fut, path=tmp_path):
+                if not fut.cancelled() and fut.exception() is None:
+                    h = fut.result()
+                    def _close_and_unlink():
+                        try:
+                            h.close()
+                        finally:
+                            _cleanup_import_upload_temp(path)
+                    _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+            pending_open.add_done_callback(_close_orphaned_export_handle)
+            raise
+        pending_read = None
+        try:
+            while True:
+                pending_read = _run(_SEQUENCE_EXECUTOR, handle.read, 1024 * 1024)
+                chunk = await asyncio.shield(pending_read)
+                pending_read = None
+                if not chunk:
+                    break
+                await resp.write(chunk)
+        finally:
+            if pending_read is not None and not pending_read.done():
+                try:
+                    await asyncio.shield(pending_read)
+                except BaseException:
+                    pass
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, handle.close))
+            except BaseException:
+                pass
+        await resp.write_eof()
+        return resp
+    except ConnectionResetError:
+        if prepared:
+            return resp
+        return web.json_response({"error": "Client connection reset during archive export."}, status=499)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        if prepared:
+            raise
+        return _storage_error_response(error, route="project_export_archive")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        if prepared:
+            raise
+        return web.json_response({"error": str(error)}, status=400)
+    finally:
+        if pending_tmp is not None:
+            try:
+                created_path = await asyncio.shield(pending_tmp)
+                if not tmp_path and created_path:
+                    tmp_path = created_path
+            except BaseException:
+                pass
+        if pending_open is not None:
+            try:
+                orphan_handle = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_handle = None
+            if orphan_handle is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_handle.close))
+                except BaseException:
+                    pass
+        if pending_export is not None and not pending_export.done():
+            cancel_event.set()
+            try:
+                await asyncio.shield(pending_export)
+            except BaseException:
+                pass
+        if tmp_path:
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path))
+            except BaseException:
+                pass
+
+
 async def project_export_dataset(request):
     try:
         pid = request.match_info["id"]
@@ -2108,6 +2279,148 @@ async def project_import(request):
         return _storage_error_response(error, route="project_import")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
+
+
+async def project_import_archive(request):
+    """Stream a multipart `.h3c-archive.zip` upload to disk and restore it into a new independent project."""
+    tmp_path = None
+    pending_open = None
+    pending_import = None
+    cancel_event = threading.Event()
+    try:
+        if request.content_type != "multipart/form-data":
+            raise ValueError("Project archive import must be multipart/form-data.")
+        reader = await request.multipart()
+        folder = None
+        saw_archive = False
+        total_bytes = 0
+        total_upload_bytes = 0
+        max_bytes = int(project_archive.ARCHIVE_MAX_BYTES)
+
+        while True:
+            field = await reader.next()
+            if field is None:
+                break
+            if field.name == "folder":
+                folder_chunks = []
+                folder_bytes = 0
+                while True:
+                    chunk = await field.read_chunk(1024)
+                    if not chunk:
+                        break
+                    folder_bytes += len(chunk)
+                    total_upload_bytes += len(chunk)
+                    if folder_bytes > _ARCHIVE_FOLDER_FIELD_MAX_BYTES:
+                        raise ValueError("Folder field exceeds maximum allowed length.")
+                    if total_upload_bytes > max_bytes:
+                        raise ValueError(
+                            f"Project archive exceeds maximum upload size of {max_bytes // (1024 * 1024)} MB."
+                        )
+                    folder_chunks.append(chunk)
+                try:
+                    raw_folder = b"".join(folder_chunks).decode("utf-8").strip()
+                except UnicodeDecodeError as exc:
+                    raise ValueError("Folder field must be valid UTF-8 text.") from exc
+                if raw_folder:
+                    folder = raw_folder
+            elif field.name in ("archive", "file"):
+                if saw_archive:
+                    raise ValueError("Multiple archive fields in project archive import request.")
+                saw_archive = True
+                stage_dir = continuity.sequences_root()
+                pending_open = _run(_SEQUENCE_EXECUTOR, _open_import_upload_temp, stage_dir)
+                try:
+                    out_f, tmp_path = await asyncio.shield(pending_open)
+                    pending_open = None
+                except asyncio.CancelledError:
+                    def _cleanup_orphaned_import_open(fut):
+                        if not fut.cancelled() and fut.exception() is None:
+                            orphan_f, orphan_path = fut.result()
+                            def _close_and_unlink():
+                                try:
+                                    orphan_f.close()
+                                finally:
+                                    _cleanup_import_upload_temp(orphan_path)
+                            _SEQUENCE_EXECUTOR.submit(_close_and_unlink)
+                    pending_open.add_done_callback(_cleanup_orphaned_import_open)
+                    raise
+                pending_write = None
+                try:
+                    while True:
+                        chunk = await field.read_chunk(1024 * 1024)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        total_upload_bytes += len(chunk)
+                        if total_bytes > max_bytes or total_upload_bytes > max_bytes:
+                            raise ValueError(
+                                f"Project archive exceeds maximum upload size of {max_bytes // (1024 * 1024)} MB."
+                            )
+                        pending_write = _run(_SEQUENCE_EXECUTOR, out_f.write, chunk)
+                        await asyncio.shield(pending_write)
+                        pending_write = None
+                finally:
+                    if pending_write is not None and not pending_write.done():
+                        try:
+                            await asyncio.shield(pending_write)
+                        except BaseException:
+                            pass
+                    try:
+                        await asyncio.shield(_run(_SEQUENCE_EXECUTOR, out_f.close))
+                    except BaseException:
+                        pass
+            else:
+                while True:
+                    chunk = await field.read_chunk(65536)
+                    if not chunk:
+                        break
+                    total_upload_bytes += len(chunk)
+                    if total_upload_bytes > max_bytes:
+                        raise ValueError(
+                            f"Project archive exceeds maximum upload size of {max_bytes // (1024 * 1024)} MB."
+                        )
+
+        if not saw_archive or tmp_path is None or total_bytes <= 0:
+            raise ValueError("Project archive import requires a non-empty archive file.")
+
+        pending_import = _run(
+            _SEQUENCE_EXECUTOR,
+            project_store.import_archive,
+            tmp_path,
+            folder=folder,
+            cancel_event=cancel_event,
+        )
+        result = await asyncio.shield(pending_import)
+        pending_import = None
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_import_archive")
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+    finally:
+        if pending_open is not None:
+            try:
+                orphan_f, orphan_path = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_f, orphan_path = None, None
+            if orphan_f is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_f.close))
+                except BaseException:
+                    pass
+            if not tmp_path and orphan_path:
+                tmp_path = orphan_path
+        if pending_import is not None and not pending_import.done():
+            cancel_event.set()
+            try:
+                await asyncio.shield(pending_import)
+            except BaseException:
+                pass
+        if tmp_path:
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, tmp_path))
+            except BaseException:
+                pass
 
 
 async def projects_migrate_legacy(request):
@@ -2332,6 +2645,165 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def diagnostics_bundle(request):
+    """Return a redacted JSON diagnostics bundle as a downloadable attachment."""
+    try:
+        project_id = (request.query.get("project_id") or "").strip() or None
+        bundle = await _run(_FAST_EXECUTOR, diagnostics.collect_diagnostics_bundle, project_id)
+        filename = diagnostics.format_diagnostics_filename(bundle.get("generated_at"))
+        payload = json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8")
+        return web.Response(
+            body=payload,
+            content_type="application/json",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except Exception as error:
+        return web.json_response(
+            {"ok": False, "error": diagnostics.redact_text(f"{type(error).__name__}: {error}")},
+            status=500,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+async def cast_assets_list(request):
+    try:
+        q = request.query.get("q", "")
+        kind = request.query.get("kind", "")
+        tag = request.query.get("tag", "")
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.list_assets(q=q, kind=kind, tag=tag),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_list")
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_create(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.create_asset(
+                name=body.get("name"),
+                kind=body.get("kind"),
+                description=body.get("description"),
+                voice=body.get("voice"),
+                tags=body.get("tags"),
+                pictures=body.get("pictures"),
+                voice_clip=body.get("voice_clip"),
+                timeline=body.get("timeline"),
+                entity_id=body.get("entity_id"),
+                source_project_id=body.get("source_project_id", ""),
+                asset_id=body.get("id"),
+            ),
+        )
+        return web.json_response(result, status=201)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_create")
+    except FileExistsError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_update(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.update_asset(
+                asset_id,
+                name=body.get("name") if "name" in body else None,
+                kind=body.get("kind") if "kind" in body else None,
+                description=body.get("description") if "description" in body else None,
+                voice=body.get("voice") if "voice" in body else None,
+                tags=body.get("tags") if "tags" in body else None,
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_update")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_delete(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        result = await _run(_FAST_EXECUTOR, lambda: cast_library.delete_asset(asset_id))
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_delete")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_import(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        asset_ids = body.get("asset_ids")
+        if asset_ids is None and body.get("asset_id"):
+            asset_ids = [body.get("asset_id")]
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.import_assets(
+                asset_ids=asset_ids,
+                timeline=body.get("timeline"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_import")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_media(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        filename = request.match_info.get("filename", "")
+        content_type = cast_library.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        found = await _run(_FAST_EXECUTOR, lambda: cast_library.resolve_asset_media_path(asset_id, filename))
+        if found:
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
+    except (ValueError, OSError):
+        pass
+    raise web.HTTPNotFound()
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -2342,13 +2814,16 @@ def register():
     if instance is None:
         return False
     routes = instance.routes
+    diagnostics.install_log_handler()
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
+    routes.get("/h3c/diagnostics/bundle")(diagnostics_bundle)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
+    routes.post(IMPORT_SUBTITLES_ROUTE)(timeline_import_subtitles)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -2415,9 +2890,16 @@ def register():
     routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
     routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
     routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
+    routes.get(CAST_ASSETS_ROUTE)(cast_assets_list)
+    routes.post(CAST_ASSETS_ROUTE)(cast_assets_create)
+    routes.post(CAST_ASSET_IMPORT_ROUTE)(cast_assets_import)
+    routes.put(CAST_ASSET_ITEM_ROUTE)(cast_assets_update)
+    routes.delete(CAST_ASSET_ITEM_ROUTE)(cast_assets_delete)
+    routes.get(CAST_ASSET_MEDIA_ROUTE)(cast_assets_media)
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
+    routes.post("/h3c/projects/import-archive")(project_import_archive)
     routes.post("/h3c/projects/migrate-legacy")(projects_migrate_legacy)
     routes.get("/h3c/projects/{id}")(project_load)
     routes.delete("/h3c/projects/{id}")(project_delete)
@@ -2428,6 +2910,7 @@ def register():
     routes.delete("/h3c/projects/{id}/checkpoints/{cid}")(project_checkpoint_delete)
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
+    routes.get("/h3c/projects/{id}/export-archive")(project_export_archive)
     routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
     routes.post("/h3c/datasets/export")(datasets_export)
     routes.get("/h3c/library/projects")(library_projects_list)

@@ -2,7 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+import {canonicalJson} from './h3c_project_switch.mjs?v=569955732464';
 import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const MAX_ERROR_REASON_LEN = 160;
@@ -750,6 +750,65 @@ export class ProjectStoreClient {
   async exportJson(id = this.projectId) {
     const pid = this._requireProjectId(id);
     return this._request(`/${encodeURIComponent(pid)}/export`);
+  }
+
+  archiveExportUrl(id = this.projectId, {includeArchivedTakes = false} = {}) {
+    const pid = this._requireProjectId(id);
+    const qs = `include_archived_takes=${includeArchivedTakes ? '1' : '0'}`;
+    return `${this._baseUrl}/${encodeURIComponent(pid)}/export-archive?${qs}`;
+  }
+
+  async exportArchive(id = this.projectId, {includeArchivedTakes = false} = {}) {
+    const pid = this._requireProjectId(id);
+    const url = this.archiveExportUrl(pid, {includeArchivedTakes});
+    const preflightUrl = `${url}&preflight=1`;
+    let response;
+    try {
+      response = await this._fetch(preflightUrl, {method: 'GET'});
+    } catch (cause) {
+      const err = new Error(cause?.message || 'Network error');
+      err.isNetworkError = true;
+      throw err;
+    }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
+    if (!response.ok) {
+      const err = new Error(data?.error || `HTTP ${response.status}`);
+      err.status = response.status;
+      if (data?.error_code) err.error_code = data.error_code;
+      throw err;
+    }
+    const filename = (typeof data?.filename === 'string' && data.filename.trim())
+      ? data.filename.trim()
+      : `${pid}.h3c-archive.zip`;
+    return {url, filename};
+  }
+
+  async importArchive(file, {folder = null} = {}) {
+    if (!file) throw new Error('Archive file is required.');
+    const form = new FormData();
+    form.append('archive', file, file.name || 'project.h3c-archive.zip');
+    if (typeof folder === 'string' && folder.trim()) {
+      form.append('folder', folder.trim());
+    }
+    let response;
+    try {
+      response = await this._fetch(`${this._baseUrl}/import-archive`, {
+        method: 'POST',
+        body: form,
+      });
+    } catch (cause) {
+      const err = new Error(cause?.message || 'Network error');
+      err.isNetworkError = true;
+      throw err;
+    }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
+    if (!response.ok) {
+      const err = new Error(data?.error || `HTTP ${response.status}`);
+      err.status = response.status;
+      if (data?.error_code) err.error_code = data.error_code;
+      throw err;
+    }
+    return data;
   }
 
   async exportDataset(options = {}) {
