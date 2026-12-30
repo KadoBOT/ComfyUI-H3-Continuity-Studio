@@ -21,6 +21,31 @@ def ticks_for_frames(frames):
     return round(frames * AUDIO_TICKS_PER_SECOND / FPS)
 
 
+def cumulative_ticks_for_frames(cumulative_frames):
+    """Exact 40 Hz audio tick boundary for a cumulative scene frame count."""
+    return round(cumulative_frames * AUDIO_TICKS_PER_SECOND / FPS)
+
+
+def seam_overlap_ticks(cumulative_frames, cur_frames, context_frames, *, prev_stitched_ticks=None, cur_ticks=None):
+    """Exact 40 Hz audio overlap ticks at a continuation seam so cumulative audio stays locked to rational video time.
+
+    `cumulative_frames` is the total scene video frames before appending the current clip's new frames
+    (`cur_frames - context_frames`). When `prev_stitched_ticks` is omitted, assumes prior stitched audio
+    already sits at `cumulative_ticks_for_frames(cumulative_frames)`.
+    """
+    if context_frames <= 0:
+        return 0
+    prev_ticks = (
+        cumulative_ticks_for_frames(cumulative_frames)
+        if prev_stitched_ticks is None
+        else int(prev_stitched_ticks)
+    )
+    clip_ticks = ticks_for_frames(cur_frames) if cur_ticks is None else int(cur_ticks)
+    next_frames = cumulative_frames + max(0, cur_frames - context_frames)
+    target_total = cumulative_ticks_for_frames(next_frames)
+    return prev_ticks + clip_ticks - target_total
+
+
 def audio_tail_start(source_frames, source_ticks, context_frames):
     """First audio tick of the source's last `context_frames` frames, kept inside the source audio."""
     start = round((source_frames - context_frames) * AUDIO_TICKS_PER_SECOND / FPS)
@@ -33,8 +58,36 @@ def effective_audio_context(context_frames, carry_audio, audio_context_frames=0)
     return min(context_frames, audio_context_frames or context_frames) if carry_audio else 0
 
 
-def audio_context_window(source_frames, source_ticks, context_frames, audio_context_frames=0):
-    """(source start, target start, copied ticks), a suffix of our existing aligned audio block."""
+def audio_context_window(source_frames, source_ticks, context_frames, audio_context_frames=0, *,
+                         cumulative_frames=None, target_frames=None, target_ticks=None):
+    """(source start, target start, copied ticks), a suffix of our existing aligned audio block.
+
+    When `cumulative_frames` (> 0) is provided, aligns the carried overlap to the exact rational
+    24 fps -> 40 Hz cumulative scene tick boundary so multi-segment chains do not drift.
+    """
+    if cumulative_frames is not None and cumulative_frames > 0:
+        if target_frames is not None:
+            full = seam_overlap_ticks(cumulative_frames, target_frames, context_frames, cur_ticks=target_ticks)
+        else:
+            full = (
+                cumulative_ticks_for_frames(cumulative_frames)
+                - cumulative_ticks_for_frames(max(0, cumulative_frames - context_frames))
+            )
+        min_required = min(full, ticks_for_frames(context_frames))
+        if source_ticks < min_required:
+            raise ValueError(
+                f'the previous segment has only {source_ticks} audio ticks, fewer than the aligned {min_required}'
+            )
+        full = max(0, min(full, source_ticks))
+        eff_ctx = effective_audio_context(context_frames, True, audio_context_frames)
+        if not audio_context_frames or eff_ctx >= context_frames:
+            ticks = full
+        else:
+            ticks = min(full, ticks_for_frames(eff_ctx))
+        target_start = full - ticks
+        source_start = source_ticks - ticks
+        return source_start, target_start, ticks
+
     full = ticks_for_frames(context_frames)
     ticks = ticks_for_frames(effective_audio_context(context_frames, True, audio_context_frames))
     if source_ticks < full:

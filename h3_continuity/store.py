@@ -172,6 +172,46 @@ def played_frames(entry):
     return entry["played"] if "played" in entry else entry["frames"] - entry.get("context_frames", 0)
 
 
+def scene_cumulative_frames(manifest, base_entry):
+    """Total video frames of the contiguous same-scene chain ending at `base_entry`."""
+    if not base_entry:
+        return 0
+    segments = (manifest or {}).get("segments") or []
+    by_index = {entry.get("index"): entry for entry in segments if entry.get("index") is not None}
+    chain = [base_entry]
+    seen = {id(base_entry)}
+    cur = base_entry
+    while int(cur.get("context_frames") or 0) > 0:
+        cur_idx = cur.get("index")
+        prev = by_index.get(cur_idx - 1) if isinstance(cur_idx, int) else None
+        if prev is None or id(prev) in seen:
+            break
+        lineage_break = bool(
+            cur.get("carried_from")
+            and prev.get("created")
+            and cur["carried_from"] != prev["created"]
+        )
+        res_break = (
+            cur.get("latent_width") is not None
+            and prev.get("latent_width") is not None
+            and (cur.get("latent_width"), cur.get("latent_height"))
+            != (prev.get("latent_width"), prev.get("latent_height"))
+        )
+        prev_ctx = int(prev.get("context_frames") or 0)
+        prev_full_new = int(prev.get("frames") or 0) - prev_ctx
+        trim_break = played_frames(prev) != prev_full_new
+        if lineage_break or res_break or trim_break:
+            break
+        chain.append(prev)
+        seen.add(id(prev))
+        cur = prev
+    chain.reverse()
+    total = int(chain[0].get("frames") or 0)
+    for entry in chain[1:]:
+        total += max(0, int(entry.get("frames") or 0) - int(entry.get("context_frames") or 0))
+    return total
+
+
 def sequence_seconds(manifest, bridges=()):
     inserting = [e for e in bridges if (e.get("timeline") or {}).get("mode", "insert") != "edit"]
     return seconds(sum(played_frames(e) for e in [*manifest["segments"], *inserting]))

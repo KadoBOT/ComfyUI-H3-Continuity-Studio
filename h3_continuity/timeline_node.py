@@ -4566,7 +4566,14 @@ class H3C_Timeline(io.ComfyNode):
                 folder, parsed, previous_index, previous if prev_resolved is None else None,
                 manifest, context, carried_audio=effective_carry_audio, take_index=take_index,
             )
-        sequence = continuity.SequenceRef(name, folder, next_index + 1, previous, video, audio)
+        cum_frames = (
+            store.scene_cumulative_frames(manifest, previous)
+            if (previous is not None and video is not None)
+            else 0
+        )
+        sequence = continuity.SequenceRef(
+            name, folder, next_index + 1, previous, video, audio, cumulative_frames=cum_frames
+        )
         memories = visual_memory.records(
             parsed, next_index, folder, by_index, is_done, width, height, layer_entries,
             manifest=manifest, take_index=take_index,

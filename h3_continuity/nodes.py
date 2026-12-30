@@ -230,6 +230,7 @@ class SequenceRef:
     base: dict | None
     video: torch.Tensor | None
     audio: torch.Tensor | None
+    cumulative_frames: int = 0
 
 
 @dataclass
@@ -248,6 +249,7 @@ class SegmentPlan:
     ending_audio: torch.Tensor | None = None
     timeline_complete: bool = False
     carried_audio_start: int = 0
+    carried_audio_source_start: int | None = None
     # The Timeline's box ids in order: saving numbers every saved segment by its box (store.align).
     box_order: list | None = None
     # One queued regeneration's consent, never persisted into a take's metadata.
@@ -280,7 +282,7 @@ def _plural(count, word):
 
 
 def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None, negative=None, node="H3 Continue", *, audio_context_frames=0,
-                    noise_vae=None, audio_feather=0, audio_continuation="freeze"):
+                    noise_vae=None, audio_feather=0, audio_continuation="freeze", cumulative_frames=None):
     """Carries the end of the previous segment into `latent`. Returns the latent, the conditionings
     without guides inside the carried frames, the SegmentPlan for H3 Save Segment and the number of
     removed guides. Without a previous latent nothing is carried and `latent` is returned as is."""
@@ -290,22 +292,35 @@ def prepare_segment(sequence, latent, context_frames, carry_audio, positive=None
     if sequence.video is None:
         return latent, positive, negative, SegmentPlan(sequence, 0, 0, frames, size, None, None), 0
     context = int(context_frames)
+    eff_cum = cumulative_frames if cumulative_frames is not None else getattr(sequence, "cumulative_frames", 0)
+    eff_cum = int(eff_cum) if eff_cum else 0
     out, carried_video, carried_audio, ticks = latents.build_continuation(
         latent, sequence.video, sequence.audio, context, carry_audio, node=node, audio_context_frames=audio_context_frames,
-        noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation)
+        noise_vae=noise_vae, audio_feather=audio_feather, audio_continuation=audio_continuation,
+        cumulative_frames=eff_cum or None)
     positive, removed_positive = latents.drop_guides_before(positive, context)
     negative, removed_negative = latents.drop_guides_before(negative, context)
+    source_frames = timing.frames_for_tokens(sequence.video.shape[2])
     if carry_audio and audio_continuation == "guide" and sequence.audio is not None:
         if positive is None:
             raise ValueError(f"{node}: audio_continuation='guide' requires a connected positive conditioning.")
-        source_frames = timing.frames_for_tokens(sequence.video.shape[2])
         guide_audio, target_start, _ = latents.extract_audio_guide(
-            source_frames, sequence.audio, context, audio_context_frames
+            source_frames, sequence.audio, context, audio_context_frames,
+            cumulative_frames=eff_cum or None, target_frames=frames, target_ticks=int(audio.shape[-1]),
         )
         positive = latents.inject_audio_guide(positive, guide_audio, target_start, max_ticks=int(audio.shape[-1]))
     plan = SegmentPlan(sequence, context, ticks, frames, size, carried_video, carried_audio,
                        audio_continuation=audio_continuation if carry_audio else "freeze")
-    plan.carried_audio_start = timing.ticks_for_frames(context) - ticks if ticks else 0
+    if carry_audio and ticks and sequence.audio is not None:
+        source_start, target_start, _ = timing.audio_context_window(
+            source_frames, sequence.audio.shape[-1], context, audio_context_frames,
+            cumulative_frames=eff_cum or None, target_frames=frames, target_ticks=int(audio.shape[-1]),
+        )
+        plan.carried_audio_start = target_start
+        if eff_cum:
+            plan.carried_audio_source_start = source_start
+    else:
+        plan.carried_audio_start = 0
     return out, positive, negative, plan, max(removed_positive, removed_negative)
 
 
@@ -385,7 +400,11 @@ class H3C_Sequence(io.ComfyNode):
         if index <= count:
             moved = f"segments {index}-{count}" if count > index else f"segment {index}"
             info += f" Saving it moves {moved} to takes/."
-        return io.NodeOutput(SequenceRef(name, folder, index, base, video, audio), last_frame, description, info)
+        cum_frames = store.scene_cumulative_frames(manifest, base) if base is not None else 0
+        return io.NodeOutput(
+            SequenceRef(name, folder, index, base, video, audio, cumulative_frames=cum_frames),
+            last_frame, description, info,
+        )
 
 
 class H3C_Continue(io.ComfyNode):
@@ -994,8 +1013,11 @@ class H3C_SaveSegment(io.ComfyNode):
                 "latent_width": width, "latent_height": height, "video": None, "audio_sample_rate": sample_rate,
                 "description": description or segment.description or "", "created": now.isoformat(timespec="seconds"),
             }
-            if segment.carried_audio_start:
-                entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+                pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                if segment.carried_audio_source_start is not None:
+                    pin['source_start_tick'] = segment.carried_audio_source_start
+                entry['audio_pin'] = pin
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if segment.carried_video is not None and (sequence.base or {}).get("created"):
@@ -1109,8 +1131,11 @@ class H3C_SaveSegment(io.ComfyNode):
             trim_start = int(record.get("trim_start_frames") or 0)
             if trim_start > 0:
                 entry["trim_start_frames"] = trim_start
-            if segment.carried_audio_start:
-                entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+                pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                if segment.carried_audio_source_start is not None:
+                    pin['source_start_tick'] = segment.carried_audio_source_start
+                entry['audio_pin'] = pin
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:
@@ -1862,8 +1887,11 @@ class H3C_SaveSegment(io.ComfyNode):
                              "candidate": candidate},
                 "played": record["played"],
             }
-            if segment.carried_audio_start:
-                entry['audio_pin'] = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+            if segment.carried_audio_start or segment.carried_audio_source_start is not None:
+                pin = {'start_tick': segment.carried_audio_start, 'ticks': segment.carried_ticks}
+                if segment.carried_audio_source_start is not None:
+                    pin['source_start_tick'] = segment.carried_audio_source_start
+                entry['audio_pin'] = pin
             if getattr(segment, "audio_continuation", "freeze") != "freeze" and segment.carried_ticks > 0:
                 entry['audio_continuation'] = segment.audio_continuation
             if images is not None:

@@ -1782,6 +1782,9 @@ def decode_context_av(
         hop = audio_halo._resolve_hop(audio_vae, sr)
         carried_ticks = int(getattr(segment, "carried_ticks", 0) or 0) if segment is not None else 0
         carried_audio_start = int(getattr(segment, "carried_audio_start", 0) or 0) if segment is not None else 0
+        carried_audio_source_start = (
+            getattr(segment, "carried_audio_source_start", None) if segment is not None else None
+        )
         allow_prev_audio_halo = (
             context_frames > 0
             and carried_ticks > 0
@@ -1789,11 +1792,13 @@ def decode_context_av(
             and prev_audio is not None
             and prev_frames >= context_frames
         )
-        tail_start = (
-            timing.audio_tail_start(prev_frames, int(prev_audio.shape[-1]), context_frames)
-            if allow_prev_audio_halo
-            else None
-        )
+        if allow_prev_audio_halo:
+            if carried_audio_source_start is not None:
+                tail_start = max(0, min(int(carried_audio_source_start), int(prev_audio.shape[-1])))
+            else:
+                tail_start = timing.audio_tail_start(prev_frames, int(prev_audio.shape[-1]), context_frames)
+        else:
+            tail_start = None
         if video_output == "full_clip" or context_frames <= 0:
             prepend_audio = (
                 prev_audio[:1, ..., max(0, tail_start - int(halo_ticks)) : tail_start]
