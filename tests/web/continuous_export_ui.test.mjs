@@ -922,3 +922,54 @@ test('Studio.requestContinuousExport preserves read-only and projectAttached gua
   assert.equal(await ro.studio.requestContinuousExport(), null);
   assert.equal(ro.preflightCalls.length, 0);
 });
+
+test('Studio.requestContinuousExport forwards allow_ignored_edits: true only after warning confirmation', async () => {
+  const status = {
+    ok: true,
+    boxes: [{id: 'a', status: 'done'}],
+    video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+  };
+  const retimedPreflight = {
+    ok: true,
+    eligible: true,
+    warnings: ['speed', 'reverse'],
+    has_warnings: true,
+    scenes: [{first: 1, last: 1, segments: [1], played_frames: 73}],
+    notes: [],
+  };
+  const cleanPreflight = {
+    ok: true,
+    eligible: true,
+    warnings: [],
+    has_warnings: false,
+    scenes: [{first: 1, last: 1, segments: [1], played_frames: 73}],
+    notes: [],
+  };
+
+  // Legacy path (no continuousExportClient): confirmed warnings -> {allow_ignored_edits: true}
+  const legacyWarn = makeStudio({status, preflightResult: retimedPreflight, confirmResult: true});
+  await legacyWarn.studio.requestContinuousExport();
+  assert.equal(legacyWarn.queueCalls.length, 1);
+  assert.deepEqual(legacyWarn.queueCalls[0], {allow_ignored_edits: true});
+
+  // Legacy path: clean preflight -> {}
+  const legacyClean = makeStudio({status, preflightResult: cleanPreflight, confirmResult: true});
+  await legacyClean.studio.requestContinuousExport();
+  assert.equal(legacyClean.queueCalls.length, 1);
+  assert.deepEqual(legacyClean.queueCalls[0], {});
+
+  // Client-backed path: confirmed warnings -> {allow_ignored_edits: true}
+  const clientWarn = makeStudio({status, preflightResult: retimedPreflight, confirmResult: true});
+  clientWarn.studio.host.continuousExportClient = new ContinuousExportClient({onStateChange() {}});
+  await clientWarn.studio.requestContinuousExport();
+  assert.equal(clientWarn.queueCalls.length, 1);
+  assert.deepEqual(clientWarn.queueCalls[0], {allow_ignored_edits: true});
+
+  // Client-backed path: clean preflight -> {}
+  const clientClean = makeStudio({status, preflightResult: cleanPreflight, confirmResult: true});
+  clientClean.studio.host.continuousExportClient = new ContinuousExportClient({onStateChange() {}});
+  await clientClean.studio.requestContinuousExport();
+  assert.equal(clientClean.queueCalls.length, 1);
+  assert.deepEqual(clientClean.queueCalls[0], {});
+});
+

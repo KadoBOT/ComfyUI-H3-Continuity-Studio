@@ -506,9 +506,10 @@ class M2KeyframeChunkTests(unittest.TestCase):
                 _, originals = protection.prepare_latent(latent, seg, front)
                 self.assertEqual(originals.shape[2], 12)
 
-        # 3b. Near-start fresh clip (no prefix pin -> status == "skip"): does not crash & protection skips cleanly
+        # 3b. Near-start fresh clip with keep_ending (suffix pin only): prefixless protection stays active
+        #     and keyframe guide still owns capstone suppression.
         p_near = {
-            "id": "p_near_skip",
+            "id": "p_near_active",
             "kind": "keyframe_chunk",
             "in_frame": 0,
             "out_frame": 20,
@@ -519,7 +520,7 @@ class M2KeyframeChunkTests(unittest.TestCase):
             "bypass": False,
         }
         doc_near = document([box("a", 124, "Kitchen.", cut=True, patches=[p_near])], requires=[patches.FEATURE])
-        doc_near["render_patch"] = "p_near_skip"
+        doc_near["render_patch"] = "p_near_active"
         with mock.patch.object(conditioning, "_core", return_value=FakeCoreNodes()):
             out_near = timeline_node.H3C_Timeline.execute(
                 clip=RecordingClip(),
@@ -532,12 +533,52 @@ class M2KeyframeChunkTests(unittest.TestCase):
                 timeline=json.dumps(doc_near),
             )
         _, _, lat_near, seg_near, _, _, _ = out_near.args
-        self.assertEqual(seg_near.protection_source["status"], "skip")
-        self.assertIsNotNone(protection.passthrough_reason(seg_near))
+        self.assertIsNone(seg_near.carried_video)
+        self.assertIsNotNone(seg_near.ending_video)
+        self.assertEqual(seg_near.protection_source["status"], "ready")
+        self.assertEqual(seg_near.protection_source["mode"], "patch_prefixless")
+        self.assertIs(seg_near.protection_source["has_prefix_pin"], False)
+        self.assertEqual(
+            seg_near.protection_source["capstone_suppressed"],
+            "Patch keyframe guide owns the target pose.",
+        )
+        self.assertIsNone(protection.passthrough_reason(seg_near))
+        front_n, back_n, desc_n = protection.load_anchors(seg_near)
+        self.assertTrue(torch.equal(front_n, base_v[:, :, :1]))
+        self.assertIsNone(back_n)
+        self.assertEqual(desc_n["mode"], "patch_prefixless")
+        self.assertIs(desc_n["has_prefix_pin"], False)
+        self.assertEqual(desc_n["capstone_suppressed"], "Patch keyframe guide owns the target pose.")
+        prepared_n, originals_n = protection.prepare_latent(lat_near, seg_near, front_n)
+        self.assertIsNone(originals_n)
+        self.assertIn("noise_mask", prepared_n)
+
+        # 3c. Near-start fresh clip with continue_to_end & no spatial mask (no pins at all -> skip): passes through
+        p_near_skip = {
+            **p_near,
+            "id": "p_near_skip",
+            "exit_mode": "continue_to_end",
+        }
+        doc_skip = document([box("a", 124, "Kitchen.", cut=True, patches=[p_near_skip])], requires=[patches.FEATURE])
+        doc_skip["render_patch"] = "p_near_skip"
+        with mock.patch.object(conditioning, "_core", return_value=FakeCoreNodes()):
+            out_skip = timeline_node.H3C_Timeline.execute(
+                clip=RecordingClip(),
+                vae=FakeVideoVAE(),
+                name="seq_kf",
+                width=SIZE,
+                height=SIZE,
+                context_frames=39,
+                carry_audio=True,
+                timeline=json.dumps(doc_skip),
+            )
+        _, _, lat_skip, seg_skip, _, _, _ = out_skip.args
+        self.assertEqual(seg_skip.protection_source["status"], "skip")
+        self.assertIsNotNone(protection.passthrough_reason(seg_skip))
         fake_model = object()
-        prot_out = protection.H3C_ContinuityProtection.execute(fake_model, lat_near, seg_near)
+        prot_out = protection.H3C_ContinuityProtection.execute(fake_model, lat_skip, seg_skip)
         self.assertIs(prot_out.args[0], fake_model)
-        self.assertIs(prot_out.args[1], lat_near)
+        self.assertIs(prot_out.args[1], lat_skip)
 
     # ------------------------------------------------------------------
     # 4. H3C_Timeline.check_lazy_status resolves mentions on keyframe_chunk
