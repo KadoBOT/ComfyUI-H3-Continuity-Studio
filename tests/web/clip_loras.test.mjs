@@ -809,4 +809,206 @@ test('Switching clips or entering Bulk Inspector while /h3c/loras is pending cle
   assert.deepEqual(editor2.state.boxes[0].lora_overrides, []);
 });
 
+test('Studio LoRA picker renders continuity weight readiness and router compatibility badges and updates ChainSettings', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [{
+      id: 'b1',
+      frames: 48,
+      seed: 1,
+      prompt: 'Wide.',
+      lora_overrides: [
+        {name: 'h3_antiburn_universal_v1.safetensors', strength_model: 0.4, enabled: true},
+        {name: 'style.safetensors', strength_model: 0.6, enabled: true},
+      ],
+    }],
+  };
+  let catalog = null;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    continuityWeights: () => catalog,
+    listLoras: async () => {
+      catalog = Object.freeze([
+        Object.freeze({
+          filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+          kind: 'vae_calibrator',
+          storage: 'bundled',
+          available: true,
+          size_bytes: 75304,
+          sha256_verified: true,
+          compatible_nodes: Object.freeze(['H3C_ContextAVDecode', 'H3C_Timeline']),
+        }),
+        Object.freeze({
+          filename: 'h3_seam_continuity_lora_v1.safetensors',
+          kind: 'dit_lora',
+          storage: 'bundled',
+          available: true,
+          size_bytes: 2528872,
+          sha256_verified: true,
+          compatible_nodes: Object.freeze(['H3C_ContinuationModel', 'H3C_ClipLoraRouter']),
+        }),
+        Object.freeze({
+          filename: 'h3_antiburn_universal_v1.safetensors',
+          kind: 'dit_lora',
+          storage: 'external',
+          external_status: 'local_installed',
+          available: true,
+          size_bytes: 9437184,
+          sha256: null,
+          sha256_verified: false,
+          local_sha256: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
+          compatible_nodes: Object.freeze(['H3C_ContinuationModel', 'H3C_ClipLoraRouter']),
+        }),
+      ]);
+      return ['h3_antiburn_universal_v1.safetensors', 'style.safetensors'];
+    },
+    hasClipLoraRouter: () => true,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await editor.ensureLorasLoaded();
 
+  // ChainSettings was refreshed with the verified VAE calibrator badge.
+  assert.equal(editor.chain.vaeCalibratorStatusEl.hidden, false);
+  assert.equal(editor.chain.vaeCalibratorStatusEl.textContent, 'Verified');
+
+  // Row 0 (antiburn LoRA) shows Local · Router badge; Row 1 (regular LoRA) keeps badge hidden.
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 2);
+  const badge0 = findAll(rows[0], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  const badge1 = findAll(rows[1], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge0.hidden, false);
+  assert.equal(badge0.textContent, 'Local · Router');
+  assert.match(badge0.className, /is-local/);
+  assert.match(badge0.title, /local SHA-256 abcdef012345/);
+  assert.equal(badge1.hidden, true);
+
+  // Continuity weights catalog strip shows both dit_lora entries.
+  const catalogEl = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-catalog'))[0];
+  assert.ok(catalogEl, 'Continuity weights catalog strip should render');
+  assert.match(catalogEl.textContent, /Seam LoRA: Verified · Router/);
+  assert.match(catalogEl.textContent, /Anti-burn LoRA: Local · Router/);
+});
+
+test('Clip LoRAs filters per-row matches to dit_lora and downgrades bundled Seam LoRA badge when missing from models/loras', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+      available: true,
+      size_bytes: 2652000,
+      sha256: '1111111111111111',
+      sha256_verified: true,
+    },
+    {
+      filename: 'h3_vae_roundtrip_calibrator_v1.safetensors',
+      kind: 'vae_calibrator',
+      storage: 'bundled',
+      compatible_nodes: ['H3C_ContextAVDecode'],
+      available: true,
+      size_bytes: 75304,
+      sha256: '2222222222222222',
+      sha256_verified: true,
+    },
+    {
+      filename: 'h3_custom_external_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'unpublished',
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+      available: false,
+      size_bytes: null,
+      sha256: null,
+      sha256_verified: false,
+    },
+    {
+      filename: 'h3_custom_with_recipe_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'unpublished',
+      recipe: 'configs/training/custom_recipe.yaml',
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+      available: false,
+      size_bytes: null,
+      sha256: null,
+      sha256_verified: false,
+    },
+  ];
+  installDom();
+  const doc = {
+    version: 1,
+    boxes: [{
+      id: 'b1',
+      prompt: 'Shot 1',
+      frames: 48,
+      seed: 1,
+      lora_overrides: [
+        { name: 'h3_seam_continuity_lora_v1.safetensors', strength_model: 0.7, enabled: true },
+        { name: 'h3_vae_roundtrip_calibrator_v1.safetensors', strength_model: 1.0, enabled: true },
+        { name: 'h3_custom_external_v1.safetensors', strength_model: 0.5, enabled: true },
+        { name: 'h3_custom_with_recipe_v1.safetensors', strength_model: 0.5, enabled: true },
+      ],
+    }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    // Neither bundled Seam LoRA nor non-LoRA calibrator is installed in models/loras/.
+    listLoras: async () => ['other_style.safetensors'],
+    continuityWeights: () => weights,
+    hasClipLoraRouter: () => true,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await editor.ensureLorasLoaded();
+  editor.render();
+
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 4);
+
+  // Row 0: bundled Seam LoRA missing from models/loras/ should downgrade to warn badge (not green Verified · Router).
+  assert.equal(rows[0].classList.contains('is-missing'), true);
+  const badge0 = findAll(rows[0], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge0.hidden, false);
+  assert.equal(badge0.textContent, 'Bundled · Not in models/loras');
+  assert.match(badge0.className, /is-warn/);
+  assert.match(badge0.title, /seam_lora_strength/);
+  assert.match(badge0.title, /models\/loras\//);
+
+  // Row 1: non-LoRA kind (vae_calibrator) must NOT receive a LoRA continuity badge.
+  const badge1 = findAll(rows[1], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge1.hidden, true);
+
+  // Row 2: generic external weight without recipe must not mention antiburn_universal_lora.yaml.
+  const badge2 = findAll(rows[2], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge2.hidden, false);
+  assert.doesNotMatch(badge2.title, /antiburn_universal_lora\.yaml/);
+  assert.match(badge2.title, /Install into models\/loras\//);
+
+  // Row 3: external weight with explicit recipe interpolates weight.recipe.
+  const badge3 = findAll(rows[3], (n) => n.classList?.contains?.('h3ct-lora-weight-badge'))[0];
+  assert.equal(badge3.hidden, false);
+  assert.match(badge3.title, /configs\/training\/custom_recipe\.yaml/);
+});
+
+test('h3c_timeline.js preserves continuity_weights in loadLoras and exposes read-only host getter', () => {
+  const src = fs.readFileSync(new URL('../../web/h3c_timeline.js', import.meta.url), 'utf8');
+  assert.match(src, /continuityWeights:\s*\(\)\s*=>\s*this\.continuityWeights\s*\?\?\s*null/);
+  assert.match(src, /this\.continuityWeights\s*=\s*freezeContinuityWeights\(result\?\.continuity_weights\)/);
+  assert.match(src, /if\s*\(!this\.editor\?\._loraLoadPromise\)/);
+  assert.match(src, /this\.editor\._refreshLoraInspectors\(\)/);
+});
