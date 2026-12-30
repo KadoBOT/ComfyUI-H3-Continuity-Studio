@@ -550,9 +550,20 @@ def _freeze_anchor_slot(segment, source, total_tok):
     if raw_frame is None:
         return None, None
     freeze_frame = max(0, int(raw_frame))
-    src_ctx = int(source.get('context_frames', 0) or 0)
-    patch_origin = stacks._patch_origin_frame(source)
-    played = store.played_frames(source)
+    if source.get('latent_is_full_clip'):
+        patch_origin = 0
+        patch_window = source.get('patch_window') or (source.get('timeline') or {}).get('patch_window')
+        if isinstance(patch_window, dict) and patch_window.get('is_full_clip') is False:
+            src_ctx = max(0, int(patch_window.get('context_frames', 0) or 0))
+            total_l = int(patch_window.get('total_l') or 0) or timing.frames_for_tokens(total_tok)
+            played = max(0, total_l - src_ctx)
+        else:
+            src_ctx = max(0, int(source.get('context_frames', 0) or 0))
+            played = store.played_frames(source)
+    else:
+        src_ctx = max(0, int(source.get('context_frames', 0) or 0))
+        patch_origin = stacks._patch_origin_frame(source)
+        played = store.played_frames(source)
     local_frame = max(0, freeze_frame - patch_origin)
     if played > 0:
         local_frame = min(local_frame, played - 1)
@@ -717,7 +728,7 @@ def load_anchor_clip(segment, descriptor=None):
     freeze_frame, freeze_slot = _freeze_anchor_slot(segment, source, total_tok)
     if freeze_frame is not None:
         anc_video = store.load_video_window(folder, source, freeze_slot, 1)
-        if anc_video.ndim != 5 or anc_video.shape[:2] != (1, 24) or tuple(anc_video.shape[3:]) != segment.latent_size:
+        if tuple(anc_video.shape) != (1, 24, 1, *segment.latent_size) or not anc_video.is_floating_point():
             raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
         return anc_video, freeze_slot
     src_ctx = int(source.get('context_frames', 0) or 0)

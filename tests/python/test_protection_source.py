@@ -882,6 +882,138 @@ class ProtectionSourceTest(unittest.TestCase):
         self.assertTrue(torch.equal(front_h, v_patch[:, :, 16:17]))
         self.assertTrue(torch.equal(anc_h, v_patch[:, :, 16:17]))
 
+    def test_freeze_frame_root_spliced_full_clip_partial_patch_coordinates(self):
+        # Grid-aligned partial AI patch spliced into a full 37-token (124-frame) base latent
+        # (base_ctx=39, base_played=85, output_start_l=51): MP4-space metadata keeps context_frames=0,
+        # patch_origin_frame=12, frames=56, played=56 while latent_is_full_clip=True.
+        v_full = torch.arange(37, dtype=torch.float32).view(1, 1, 37, 1, 1).expand(1, 24, 37, 4, 4).clone()
+        e_spliced = dict(
+            index=1, stem='patch@p_splice', created='take_spliced', frames=56, context_frames=0, played=56,
+            patch_origin_frame=12, latent_is_full_clip=True,
+            patch_window=dict(is_full_clip=False, context_frames=39, output_start_l=51, total_l=124),
+            latent_width=64, latent_height=64, timeline=dict(box='src', layout='ls'),
+        )
+        store.save_segment(self.folder, e_spliced, v_full, torch.zeros(1, 32, 2, 207), None)
+
+        # Also cover legacy manifests storing patch_window only under timeline['patch_window'] without total_l.
+        e_spliced_tl = dict(
+            index=1, stem='patch@p_splice_tl', created='take_spliced_tl', frames=56, context_frames=0, played=56,
+            patch_origin_frame=12, latent_is_full_clip=True,
+            latent_width=64, latent_height=64,
+            timeline=dict(box='src', layout='ls2', patch_window=dict(is_full_clip=False, context_frames=39, output_start_l=51)),
+        )
+        store.save_segment(self.folder, e_spliced_tl, v_full, torch.zeros(1, 32, 2, 207), None)
+
+        manifest = dict(version=1, name='test', segments=[], patches=[e_spliced, e_spliced_tl])
+        store.write_manifest(self.folder, manifest)
+
+        # source_frame=30 -> abs_frame = 39 + 30 = 69 -> token 21 ([69, 73)).
+        # source_frame=70 (past partial MP4 window 56) -> abs_frame = 39 + 70 = 109 -> token 32 ([107, 111)).
+        # source_frame=999 -> clamped to played-1=84 -> abs_frame = 123 -> token 36 ([120, 124)).
+        for take_id in ('take_spliced', 'take_spliced_tl'):
+            for src_frame, expected_slot in ((30, 21), (70, 32), (999, 36)):
+                doc = parsed([
+                    dict(id='frz', frames=39, exact=True, cut=True, new_scene=True, prompt='Frozen spliced', seed=1,
+                         freeze=dict(source_take=take_id, source_frame=src_frame, frames=39)),
+                    dict(id='cont', frames=85, prompt='Continue', seed=2),
+                ], requires=['clip-edits-1'])
+                info = protection.source_info(doc, 1, {}, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+                self.assertEqual(info['status'], 'ready')
+                front, back, desc = protection.load_anchors(self.segment(info))
+                anc, off = protection.load_anchor_clip(self.segment(info), desc)
+                self.assertIsNone(back)
+                self.assertEqual(off, expected_slot)
+                self.assertTrue(torch.equal(front, v_full[:, :, expected_slot:expected_slot + 1]))
+                self.assertTrue(torch.equal(anc, v_full[:, :, expected_slot:expected_slot + 1]))
+
+    def test_freeze_frame_anchor_phase_stats_validation_and_same_token_receipt_invalidation(self):
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_base = dict(index=1, stem='seg_0001', created='take_native', frames=90, context_frames=0, played=90,
+                      latent_width=64, latent_height=64, timeline=dict(box='src', layout='l1'))
+        store.save_segment(self.folder, e_base, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_base}
+        manifest = dict(version=1, name='test', segments=[e_base])
+        store.write_manifest(self.folder, manifest)
+
+        # 1-token freeze anchor works with compute_phase_stats for both phase-0 (slot 5) and phase-1 (slot 6).
+        for src_frame, expected_slot in ((17, 5), (20, 6)):
+            doc = parsed([
+                dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                     freeze=dict(source_take='take_native', source_frame=src_frame, frames=48)),
+                dict(id='cont', frames=85, prompt='Continue', seed=2),
+            ], requires=['clip-edits-1'])
+            info = protection.source_info(doc, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest)
+            anc, off = protection.load_anchor_clip(self.segment(info))
+            self.assertEqual((off, anc.shape[2]), (expected_slot, 1))
+            stats = protection.compute_phase_stats(anc, abs_offset=off)
+            expected_mean = torch.full((24,), float(expected_slot), dtype=torch.float32)
+            self.assertTrue(torch.allclose(stats[0].mean, expected_mean))
+            self.assertTrue(torch.allclose(stats[1].mean, expected_mean))
+            self.assertTrue(torch.allclose(stats['all'].mean, expected_mean))
+
+        # load_anchor_clip freeze branch rejects non-floating-point or wrong-temporal-length tensors.
+        doc_20 = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=20, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        doc_21 = parsed([
+            dict(id='frz', frames=48, exact=True, cut=True, new_scene=True, prompt='Frozen hold', seed=1,
+                 freeze=dict(source_take='take_native', source_frame=21, frames=48)),
+            dict(id='cont', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        seg_20 = self.segment(protection.source_info(doc_20, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest))
+        seg_21 = self.segment(protection.source_info(doc_21, 1, entries, lambda i, e: False, (), 0, folder=self.folder, manifest=manifest))
+
+        with mock.patch.object(store, 'load_video_window', return_value=torch.zeros(1, 24, 1, 4, 4, dtype=torch.int64)):
+            with self.assertRaisesRegex(ValueError, 'compatible H3 video anchor'):
+                protection.load_anchor_clip(seg_20)
+        with mock.patch.object(store, 'load_video_window', return_value=torch.zeros(1, 24, 2, 4, 4, dtype=torch.float32)):
+            with self.assertRaisesRegex(ValueError, 'compatible H3 video anchor'):
+                protection.load_anchor_clip(seg_20)
+
+        # Same-token freeze["source_frame"] change (20 -> 21, both slot 6) invalidates cached receipts.
+        _, _, desc_20 = protection.load_anchors(seg_20)
+        _, _, desc_21 = protection.load_anchors(seg_21)
+        fp_20 = protection.cache_descriptor(seg_20)
+        fp_21 = protection.cache_descriptor(seg_21)
+        self.assertEqual((fp_20['anchor_offset'], fp_21['anchor_offset']), (6, 6))
+        self.assertNotEqual(desc_20['source_digest'], desc_21['source_digest'])
+        self.assertNotEqual(fp_20, fp_21)
+
+        samples = torch.zeros(1, 24, 12, 4, 4)
+        sample_digest = protection.disk_cache.content_digest(samples)
+
+        def _make_receipt(desc, offset):
+            r = protection.ProtectionReceipt()
+            r.complete = True
+            r.from_cache = True
+            r.accepted.add(sample_digest)
+            r.descriptor = dict(
+                desc, protection_mode='full', strength=0.7, anchor_offset=offset,
+                attention_balance=None, attention_blocks=None, seam_adapter_strength=0.0,
+            )
+            r.prepared = protection._json_canonical(dict(
+                method=protection.METHOD, base_descriptor=desc, anchor_offset=offset,
+                protection_mode='full', strength=0.7, configured_attention_balance=None,
+                configured_attention_blocks=None, seam_adapter_strength=0.0,
+                has_spatial_mask=False, windowed_at_prepare=False, cw_policy='auto',
+            ))
+            return r
+
+        r_20 = _make_receipt(desc_20, fp_20['anchor_offset'])
+        r_21 = _make_receipt(desc_21, fp_21['anchor_offset'])
+        latent = dict(samples=samples)
+
+        self.assertEqual(protection._validate_cached_receipt(seg_20, r_20, r_20, latent)['source_digest'],
+                         desc_20['source_digest'])
+        self.assertEqual(protection._validate_cached_receipt(seg_21, r_21, r_21, latent)['source_digest'],
+                         desc_21['source_digest'])
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_21, r_21, r_20, latent)
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            protection._validate_cached_receipt(seg_20, r_20, r_21, latent)
+
     def test_freeze_frame_root_resolves_archived_take_and_reports_missing_take_error(self):
         import datetime
         from h3_continuity import stacks
