@@ -942,7 +942,11 @@ test('Fix Round 1 regressions: Critical #1 (HTMLOptionsCollection), #2 (fade han
           ok: true,
           busy: false,
           patch: {
-            in_use: { created: '2026-11-10T12:00:00', seed: 77 },
+            in_use: {
+              created: '2026-11-10T12:00:00',
+              seed: 77,
+              video: { filename: 'patch@p1_active.mp4', subfolder: 'h3_sequences/test-seq', type: 'output' },
+            },
             takes: [{
               folder: 'takes/patch@p1_1',
               created: '2026-11-10T11:55:00',
@@ -955,7 +959,7 @@ test('Fix Round 1 regressions: Critical #1 (HTMLOptionsCollection), #2 (fade han
           },
         };
       }
-      return { ok: true, busy: false, box: { in_use: null, takes: [] }, bridge: null };
+      return { ok: true, busy: false, box: { in_use: { created: '2026-11-10T12:00:00', seed: 11, video: { filename: 'seg_0001.mp4', subfolder: 'h3_sequences/test-seq', type: 'output' } }, takes: [] }, bridge: null };
     },
     flattenImpl: async (body) => {
       if (mode === 'instant_async') return flattenDeferred;
@@ -993,6 +997,37 @@ test('Fix Round 1 regressions: Critical #1 (HTMLOptionsCollection), #2 (fade han
   assert.equal(studio.chosenAvailable(validPatchChosen), true);
   assert.equal(studio.chosenAvailable({ ...validPatchChosen, video: { ...validPatchChosen.video, type: 'temp' } }), false);
   assert.equal(studio.chosenLabel(validPatchChosen), 'Clip 1 · patch p1 · take 1');
+
+  // Active patch thumbnail click keeps chosen view intact and chosenAvailable accepts section.in_use.video
+  const activePatchThumb = studio.patchInspector.takesPanel.patchSection.inUseEl
+    .querySelector?.('.h3ctk-thumb-btn')
+    ?? (function walk(n) {
+      if (n.classList?.contains('h3ctk-thumb-btn')) return n;
+      for (const c of n.children ?? []) { const f = walk(c); if (f) return f; }
+      return null;
+    })(studio.patchInspector.takesPanel.patchSection.inUseEl);
+  assert.ok(activePatchThumb, 'active patch take renders clickable thumbnail');
+  activePatchThumb.click();
+  assert.equal(studio.view, 'chosen');
+  assert.equal(studio.chosen?.patch, 'p1');
+  assert.equal(studio.chosen?.video?.filename, 'patch@p1_active.mp4');
+  assert.equal(studio.chosenAvailable(studio.chosen), true);
+  assert.equal(studio.chosenAvailable({ ...studio.chosen, video: { ...studio.chosen.video, type: 'temp' } }), false);
+
+  // Active clip thumbnail click routes through h3c-play-take(inUse: true) to 'take' view with autoplay, without clearing via chosenAvailable
+  studio.root.dispatchEvent(new CustomEvent('h3c-play-take', {
+    bubbles: true,
+    detail: {
+      box: 'b1',
+      bridge: false,
+      inUse: true,
+      video: { filename: 'seg_0001.mp4', subfolder: 'h3_sequences/test-seq', type: 'output' },
+      label: 'Clip 1 · active',
+      autoplay: true,
+    },
+  }));
+  assert.equal(studio.chosen, null);
+  assert.equal(studio.view, 'take');
 
   // Critical #2: CSS ensures .h3ct-patch-meta doesn't block .h3ct-fade-handle drags, while .h3ct-patch-bypass stays clickable
   const editorStyle = document.getElementById('h3ct-style')?.textContent ?? '';

@@ -21,57 +21,65 @@ const CSS = `
 .h3ctk-root .h3ci-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .h3ctk-head, .h3ctk-confirm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3ctk-title { margin-right: auto; font-size: 12px; font-weight: 600; color: #dfe3ea; letter-spacing: .01em; }
-.h3ctk-view-toggle { display: inline-flex; align-items: center; padding: 2px; gap: 2px; border-radius: 6px;
-  background: #101319; border: 1px solid #2a303c; }
+.h3ctk-view-toggle { display: inline-flex; align-items: center; padding: 2px; gap: var(--h3c-target-gap, 4px); border-radius: 6px;
+  background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-border, #2c313c); }
 .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn,
 .h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab]) {
-  min-height: 22px; height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; border-radius: 4px;
-  border: 1px solid transparent; background: transparent; color: #9ca5b5; }
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px;
+  font-size: 11px; font-weight: 500; border-radius: 4px;
+  border: 1px solid transparent; background: transparent; color: var(--h3c-text-muted, #9ca5b5); }
 .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:hover:not(:disabled),
 .h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab]):hover:not(:disabled) {
-  color: #dfe3ea; background: #1c212c; border-color: transparent; filter: none; }
+  color: var(--h3c-text, #dfe3ea); background: var(--h3c-surface-hover, #252a33); border-color: transparent; filter: none; }
 .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn[aria-pressed="true"],
 .h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab])[aria-pressed="true"] {
-  background: #1d2c44; border-color: #3d6bb8; color: #dbe9ff; }
+  background: var(--h3b-pressed, #2a3a55); border-color: var(--h3c-state-active-border, #5b84c9); color: var(--h3c-accent-text, #e3edff); }
 .h3ctk-rows { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .h3ctk-rows.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; align-items: start; }
 .h3ctk-in-use, .h3ctk-row { display: flex; flex-direction: row; align-items: stretch; gap: 9px; padding: 8px 9px; margin: 0; min-width: 0;
-  background: #1a1d24; border: 1px solid #2c313c; border-radius: 6px; transition: border-color .14s ease, background-color .14s ease; }
+  background: #1a1d24; border: 1px solid var(--h3c-border, #2c313c); border-radius: 6px; transition: border-color .14s ease, background-color .14s ease; }
 .h3ctk-in-use { background: #19202d; border-color: #354c73; }
 .h3ctk-row:hover { border-color: #3f4859; background: #1e222b; }
 .h3ctk-card-body { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-width: 0; }
 .h3ctk-thumb { position: relative; width: 112px; flex: 0 0 112px; aspect-ratio: 16 / 9; align-self: flex-start;
-  overflow: hidden; border-radius: 5px; background: #101319; border: 1px solid #29303d; }
+  overflow: hidden; border-radius: 5px; background: var(--h3c-surface-recessed, #12151b); border: 1px solid var(--h3c-border, #2c313c); }
 .h3ctk-thumb-btn,
 .h3cx-studio .h3ctk-thumb .h3ctk-thumb-btn { appearance: none; display: flex; align-items: center; justify-content: center;
   width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0;
-  background: transparent; color: #7e889b; cursor: pointer; overflow: hidden; }
+  background: transparent; color: var(--h3c-icon-muted, #8892a4); cursor: pointer; overflow: hidden; }
+.h3ctk-thumb-btn:focus-visible,
+.h3cx-studio .h3ctk-thumb .h3ctk-thumb-btn:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset-inset, -2px); }
 .h3ctk-thumb-btn:disabled,
 .h3cx-studio .h3ctk-thumb .h3ctk-thumb-btn:disabled { cursor: default; opacity: 1; }
 .h3ctk-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .16s ease; }
 .h3ctk-thumb:hover .h3ctk-thumb-btn:not(:disabled) .h3ctk-thumb-img { transform: scale(1.03); }
 .h3ctk-thumb-fallback { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 100%;
-  color: #778296; background: linear-gradient(135deg, #131720 0%, #1b212e 100%); }
-.h3ctk-thumb-fallback svg { width: 22px; height: 22px; opacity: .75; }
+  color: var(--h3c-icon-muted, #8892a4);
+  background: linear-gradient(135deg, var(--h3c-surface-recessed, #12151b) 0%, var(--h3c-surface-low, #181c23) 100%); }
+.h3ctk-thumb-fallback svg { width: 22px; height: 22px; opacity: 1; }
 .h3ctk-thumb-actions { position: absolute; right: 3px; bottom: 3px; display: inline-flex; align-items: center; justify-content: center;
-  gap: 3px; padding: 2px; border-radius: 4px; background: rgba(11, 14, 20, 0.86); border: 1px solid rgba(255,255,255,.12);
+  gap: var(--h3c-target-gap, 4px); padding: 2px; border-radius: 4px;
+  background: var(--h3c-overlay-scrim, rgba(13, 15, 20, 0.86)); border: 1px solid var(--h3c-border-strong, #414754);
   opacity: 0; pointer-events: none; transition: opacity .14s ease; }
 .h3ctk-thumb:hover .h3ctk-thumb-actions,
 .h3ctk-thumb:focus-within .h3ctk-thumb-actions { opacity: 1; pointer-events: auto; }
 .h3ctk-thumb-actions .h3ct-button,
 .h3cx-studio .h3ctk-thumb-actions .h3ct-button:not([role=tab]) {
-  min-width: 20px; width: 20px; min-height: 20px; height: 20px; padding: 0 !important; font-size: 10px; border-radius: 4px; gap: 3px;
-  background: rgba(28, 34, 46, 0.92); border-color: #3d475c; color: #e6ecf7; }
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px; font-size: 11px;
+  border-radius: 4px; gap: var(--h3c-target-gap, 4px);
+  background: var(--h3b-bg, #252a33); border-color: var(--h3b-line, #3a414d); color: var(--h3b-text, #dfe3ea); }
 .h3ctk-thumb-actions .h3ci-caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .h3ctk-thumb-actions .h3ct-button:hover:not(:disabled),
 .h3cx-studio .h3ctk-thumb-actions .h3ct-button:not([role=tab]):hover:not(:disabled) {
-  background: #355a99; border-color: #5b8fe8; color: #ffffff; filter: none; }
+  background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: var(--h3c-text-on-accent, #ffffff); filter: none; }
 .h3ctk-thumb-actions .h3ci-button svg,
 .h3cx-studio .h3ctk-thumb-actions .h3ci-button svg { width: 11px; height: 11px; flex: 0 0 11px; }
-.h3ctk-rows.is-grid .h3ctk-thumb-actions { left: 4px; right: 4px; bottom: 4px; padding: 3px; gap: 4px; }
+.h3ctk-rows.is-grid .h3ctk-thumb-actions { left: 4px; right: 4px; bottom: 4px; padding: 3px; gap: var(--h3c-target-gap, 4px); }
 .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button,
 .h3cx-studio .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button:not([role=tab]) {
-  width: auto; min-width: 0; min-height: 22px; height: 22px; padding: 0 6px 0 5px !important; }
+  width: auto; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 6px 2px 5px; }
 .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ci-caption { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; }
 .h3ctk-rows.is-grid .h3ctk-row { flex-direction: column; padding: 7px; gap: 7px; }
 .h3ctk-rows.is-grid .h3ctk-thumb { width: 100%; flex: 0 0 auto; }
@@ -145,10 +153,23 @@ const CSS = `
 .h3ctk-imported { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: #22384c; border: 1px solid #4d7ea8; color: #cfe8ff; }
 @media (pointer: coarse) {
+  .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn,
+  .h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab]) {
+    min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px); padding: 4px 10px; }
+  .h3ctk-thumb-actions .h3ct-button,
+  .h3cx-studio .h3ctk-thumb-actions .h3ct-button:not([role=tab]),
+  .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button,
+  .h3cx-studio .h3ctk-rows.is-grid .h3ctk-thumb-actions .h3ct-button:not([role=tab]) {
+    min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px); }
   .h3ctk-star, .h3cx-studio .h3ctk-stars .h3ctk-star { min-width: 28px; min-height: 32px; height: 32px; padding: 2px; font-size: 15px; }
   .h3ctk-card-actions .h3ctk-delete,
   .h3cx-studio .h3ctk-card-actions .h3ci-button.h3ctk-delete:not([role=tab]):has(>.h3ci-sr) {
     width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+}
+@media (forced-colors: active) {
+  .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn[aria-pressed="true"],
+  .h3cx-studio .h3ctk-view-toggle .h3ct-button.h3ctk-view-btn:not([role=tab])[aria-pressed="true"] {
+    border-color: Highlight; }
 }
 `;
 const WAIT = 'Wait for the Timeline’s status to catch up with the last edit.';
@@ -448,7 +469,7 @@ class Section {
     this.root.append(head, this.inUseEl, this.rowsEl, this.actions, this.confirmEl, this.noteEl);
   }
 
-  setViewMode(mode, {persist = true} = {}) {
+  setViewMode(mode, {persist = true, sync = true} = {}) {
     const next = mode === 'grid' ? 'grid' : 'list';
     this.viewMode = next;
     this.root.setAttribute('data-view', next);
@@ -456,6 +477,7 @@ class Section {
     this.listViewButton.setAttribute('aria-pressed', String(next === 'list'));
     this.gridViewButton.setAttribute('aria-pressed', String(next === 'grid'));
     if (persist) saveViewMode(next);
+    if (sync) this.panel.syncViewMode?.(next, this);
   }
 
   thumbUrl(take) {
@@ -512,7 +534,7 @@ class Section {
       wrap.classList.add('is-fallback');
     }
     wrap.append(trigger);
-    if (!active) {
+    if (!active && (canPlay || canCompare)) {
       const overlay = el('div', 'h3ctk-thumb-actions');
       const playOverlay = withIcon(button('Play', canPlay ? 'Play this take in the player' : 'This take has no video', (event) => {
         event?.stopPropagation?.();
@@ -544,6 +566,7 @@ class Section {
     this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note && !showSequenceActions);
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
+    this.viewToggleEl.hidden = !(part.takes?.length > 0);
     const inUse = part.in_use, inUseNodes = [];
     const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
     const boxObj = boxId ? this.panel.editor.state?.boxes?.find((b) => b.id === boxId) : this.panel.editor.box?.();
@@ -562,8 +585,8 @@ class Section {
             {bubbles: true, detail: {box: boxId, autoplay: true}}));
         } : null)
         : this.patch
-          ? (inUse.video ? () => this.panel.play(this, inUse) : null)
-          : (this.inUseVideo ? () => this.panel.play(this, inUse.video ? inUse : {...inUse, video: this.inUseVideo}) : null);
+          ? (inUse.video ? () => this.panel.play(this, inUse, {inUse: true}) : null)
+          : (this.inUseVideo ? () => this.panel.play(this, inUse.video ? inUse : {...inUse, video: this.inUseVideo}, {inUse: true}) : null);
       const thumbEl = this.thumb(inUse, {active: true, canPlay: Boolean(playActive), onPlay: playActive});
       const body = el('div', 'h3ctk-card-body');
       const top = el('div', 'h3ctk-card-top');
@@ -588,7 +611,7 @@ class Section {
         }
       } else if (this.patch && inUse.video) {
         cardActions.append(withIcon(button('Play', 'Play the active patch take in the Studio player', () => {
-          this.panel.play(this, inUse);
+          this.panel.play(this, inUse, {inUse: true});
         }), 'play', 'Play', {text: true}));
       }
       if (this.panel.editor.host.projectAttached !== true && this.kind === 'box') {
@@ -946,7 +969,15 @@ export class TakesPanel {
     this.show();
   }
 
-  play(section, take) {
+  syncViewMode(mode, source = null) {
+    for (const section of [this.boxSection, this.bridgeSection, this.patchSection]) {
+      if (section && section !== source && section.viewMode !== mode) {
+        section.setViewMode(mode, {persist: false, sync: false});
+      }
+    }
+  }
+
+  play(section, take, {inUse = false} = {}) {
     const boxId = this.list.box;
     const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
@@ -958,6 +989,7 @@ export class TakesPanel {
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
+        ...(inUse ? {inUse: true} : {}),
         take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
   }

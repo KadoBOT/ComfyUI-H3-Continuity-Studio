@@ -224,13 +224,20 @@ test('takes render lazy thumbnails via host.viewUrl and fall back to image place
   assert.ok(fallback2);
   assert.equal(fallback2.children[0]?.tagName, 'SVG');
 
-  // Broken image switches once to placeholder without retrying on redraw
+  // Broken image switches once to placeholder without retrying on redraw and preserves DOM identity
+  const firstRow = rows[0];
+  const activeThumb = section.inUseEl.children[0];
   savedImg.onerror();
   assert.equal(findAll(rows[0], (n) => n.tagName === 'IMG').length, 0);
   assert.equal(findAll(rows[0], (n) => n.classList?.contains('h3ctk-thumb-fallback')).length, 1);
   assert.equal(savedImg.onerror, null);
+  activeImg.onerror();
+  assert.equal(findAll(section.inUseEl, (n) => n.tagName === 'IMG').length, 0);
+  assert.equal(findAll(section.inUseEl, (n) => n.classList?.contains('h3ctk-thumb-fallback')).length, 1);
   panel.show();
   assert.equal(findAll(rowsOf(section)[0], (n) => n.tagName === 'IMG').length, 0, 'redraw must not retry failed thumb URL');
+  assert.equal(rowsOf(section)[0], firstRow, 'redraw must preserve saved row DOM identity after thumb fallback');
+  assert.equal(section.inUseEl.children[0], activeThumb, 'redraw must preserve active inUseEl child DOM identity after thumb fallback');
 
   // Host without viewUrl degrades gracefully to placeholders
   const noViewEditor = {...editor, host: {...editor.host, viewUrl: undefined}};
@@ -305,7 +312,7 @@ test('thumbnail click plays clip/bridge takes and hover action bar triggers Play
       viewUrl: (file) => `/view?filename=${file.filename}`,
       takes: async () => ({
         ok: true,
-        box: {in_use: take(0), takes: [take(1)], warnings: []},
+        box: {in_use: take(0), takes: [take(1), take(2, {video: null})], warnings: []},
         bridge: {in_use: take(9), takes: []},
       }),
     },
@@ -324,19 +331,40 @@ test('thumbnail click plays clip/bridge takes and hover action bar triggers Play
   panel.root.addEventListener('h3c-compare-take', (e) => compared.push(e.detail));
   panel.bridgeRoot.addEventListener('h3c-play-bridge', (e) => playedBridge.push(e.detail));
 
-  // Click saved take thumbnail -> h3c-play-take
+  // viewToggleEl is visible when saved takes exist, hidden when section has no saved takes, and syncs sibling sections
+  assert.equal(panel.boxSection.viewToggleEl.hidden, false);
+  assert.equal(panel.bridgeSection.viewToggleEl.hidden, true);
+  panel.boxSection.gridViewButton.click();
+  assert.equal(panel.bridgeSection.rowsEl.classList.contains('is-grid'), true, 'sibling bridge section syncs to grid mode');
+  panel.boxSection.listViewButton.click();
+  assert.equal(panel.bridgeSection.rowsEl.classList.contains('is-grid'), false, 'sibling bridge section syncs back to list mode');
+
+  // Click active clip take thumbnail -> h3c-play-take with inUse: true
+  const activeClipThumbBtn = findAll(panel.boxSection.inUseEl, (n) => n.classList?.contains('h3ctk-thumb-btn'))[0];
+  activeClipThumbBtn.click();
+  assert.equal(played.length, 1);
+  assert.equal(played[0].inUse, true);
+  assert.equal(played[0].box, 'b1');
+  assert.equal(played[0].bridge, false);
+
+  // Click saved take thumbnail -> h3c-play-take (not inUse)
   const savedRow = rowsOf(panel.boxSection)[0];
   const savedThumbBtn = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-btn'))[0];
   savedThumbBtn.click();
-  assert.equal(played.length, 1);
-  assert.equal(played[0].take, 'takes/t1');
+  assert.equal(played.length, 2);
+  assert.equal(played[1].take, 'takes/t1');
+  assert.equal(played[1].inUse, undefined);
+
+  // Saved take with no video omits .h3ctk-thumb-actions overlay
+  const noVideoRow = rowsOf(panel.boxSection)[1];
+  assert.equal(findAll(noVideoRow, (n) => n.classList?.contains('h3ctk-thumb-actions')).length, 0);
 
   // Click hover Play and Compare buttons inside thumbnail overlay
   const hoverPlay = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-play'))[0];
   const hoverCompare = findAll(savedRow, (n) => n.classList?.contains('h3ctk-thumb-compare'))[0];
   hoverPlay.click();
-  assert.equal(played.length, 2);
-  assert.equal(played[1].take, 'takes/t1');
+  assert.equal(played.length, 3);
+  assert.equal(played[2].take, 'takes/t1');
   hoverCompare.click();
   assert.equal(compared.length, 1);
   assert.equal(compared[0].take, 'takes/t1');
@@ -347,4 +375,37 @@ test('thumbnail click plays clip/bridge takes and hover action bar triggers Play
   bridgeThumbBtn.click();
   assert.equal(playedBridge.length, 1);
   assert.deepEqual(playedBridge[0], {box: 'b1', autoplay: true});
+
+  // Active patch take thumbnail click -> h3c-play-take with patch and inUse: true
+  const patchEditor = {
+    ...editor,
+    host: {
+      ...editor.host,
+      takes: async () => ({
+        ok: true,
+        patch: {in_use: take(5, {video: output('patch_active.mp4')}), takes: [take(6)]},
+      }),
+    },
+  };
+  const patchPanel = new TakesPanel(patchEditor, {target: 'patch'});
+  const patchPlayed = [];
+  patchPanel.root.addEventListener('h3c-play-take', (e) => patchPlayed.push(e.detail));
+  patchPanel.renderPatch('b1', 'p1');
+  await settle();
+  const activePatchThumbBtn = findAll(patchPanel.patchSection.inUseEl, (n) => n.classList?.contains('h3ctk-thumb-btn'))[0];
+  activePatchThumbBtn.click();
+  assert.equal(patchPlayed.length, 1);
+  assert.equal(patchPlayed[0].patch, 'p1');
+  assert.equal(patchPlayed[0].inUse, true);
+  assert.equal(patchPlayed[0].video.filename, 'patch_active.mp4');
+
+  // Accessibility CSS: inset focus ring, >= 24px targets + 44px coarse pointer, theme tokens, forced-colors
+  const css = document.getElementById('h3ctk-style')?.textContent ?? '';
+  assert.match(css, /\.h3ctk-thumb-btn:focus-visible[\s\S]*outline-offset:\s*var\(--h3c-focus-offset-inset,\s*-2px\)/);
+  assert.match(css, /\.h3ctk-view-btn:not\(\[role=tab\]\)\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)/);
+  assert.match(css, /\.h3ctk-thumb-actions\s+\.h3ct-button:not\(\[role=tab\]\)\s*\{[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/);
+  assert.match(css, /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*\.h3ctk-view-btn[\s\S]*--h3c-target-coarse,\s*44px/);
+  assert.match(css, /--h3b-pressed,\s*#2a3a55/);
+  assert.match(css, /--h3c-state-active-border,\s*#5b84c9/);
+  assert.match(css, /@media\s*\(forced-colors:\s*active\)/);
 });
