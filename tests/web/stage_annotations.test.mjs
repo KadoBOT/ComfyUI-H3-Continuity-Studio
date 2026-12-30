@@ -796,3 +796,194 @@ test('test_overlay_survives_pointer_capture_errors_on_cancel_and_move', async ()
 
   overlay.close();
 });
+
+test('test_overlay_keyboard_creation_selection_resize_and_focus_restoration', async () => {
+  const { body } = setupOverlayDom();
+  const { StageAnnotationsOverlay, MAX_VISUAL_BOXES } = await import('../../web/h3c_stage_annotations.mjs');
+
+  const stage = document.createElement('div');
+  stage._rect = { left: 0, top: 0, width: 1000, height: 500 };
+  body.append(stage);
+
+  const video = document.createElement('video');
+  video._rect = { left: 0, top: 0, width: 1000, height: 500 };
+  video.videoWidth = 1000;
+  video.videoHeight = 500;
+  stage.append(video);
+
+  let frame = 10;
+  let boxes = [];
+  const overlay = new StageAnnotationsOverlay();
+  overlay.open({
+    stage,
+    getVideo: () => video,
+    getFrame: () => frame,
+    minFrame: 0,
+    maxFrame: 100,
+    boxes,
+    onChange: (next) => { boxes = next; },
+  });
+
+  const surface = findAll(stage, (el) => el.classList?.contains('h3csa-surface'))[0];
+  const overlayEl = findAll(stage, (el) => el.classList?.contains('h3csa-overlay'))[0];
+  const addBoxBtn = findAll(stage, (el) => el.dataset?.saAction === 'add-box')[0];
+  assert.ok(addBoxBtn);
+  assert.equal(addBoxBtn.disabled, false);
+
+  // 1) Add box creates centered [0.35, 0.35, 0.30, 0.30], selects it, and focuses the new .h3csa-box
+  addBoxBtn.click();
+  assert.equal(boxes.length, 1);
+  assert.deepEqual(boxes[0].keyframes[0].bbox, [0.35, 0.35, 0.3, 0.3]);
+  assert.equal(document.activeElement?.classList?.contains('h3csa-box'), true);
+  assert.equal(document.activeElement?.dataset?.boxId, '1');
+  assert.equal(document.activeElement?.getAttribute('aria-pressed'), 'true');
+
+  // Second Add box staggers position so it does not overlap identically
+  addBoxBtn.click();
+  assert.equal(boxes.length, 2);
+  assert.notDeepEqual(boxes[1].keyframes[0].bbox, boxes[0].keyframes[0].bbox);
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+
+  // 2) Enter and Space select a focused .h3csa-box and prevent Space scrolling
+  const box1El = findAll(surface, (el) => el.classList?.contains('h3csa-box') && el.dataset?.boxId === '1')[0];
+  assert.equal(box1El.getAttribute('aria-pressed'), 'false');
+  box1El.focus();
+  let spacePrevented = false;
+  overlayEl.dispatchEvent({
+    type: 'keydown',
+    key: ' ',
+    target: box1El,
+    preventDefault() { spacePrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(spacePrevented, true);
+  assert.equal(document.activeElement?.dataset?.boxId, '1');
+  assert.equal(document.activeElement?.getAttribute('aria-pressed'), 'true');
+
+  const box2El = findAll(surface, (el) => el.classList?.contains('h3csa-box') && el.dataset?.boxId === '2')[0];
+  box2El.focus();
+  overlayEl.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    target: box2El,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+  assert.equal(document.activeElement?.getAttribute('aria-pressed'), 'true');
+
+  // 3) Arrow nudge, Shift+Arrow resize, and PageUp/PageDown coarse resize preserve focus on recreated .h3csa-box
+  const beforeNudgeX = boxes[1].keyframes[0].bbox[0];
+  overlayEl.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    target: document.activeElement,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[0] - (beforeNudgeX + 0.005)) < 1e-9);
+  assert.equal(document.activeElement?.classList?.contains('h3csa-box'), true);
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+
+  const beforeShiftW = boxes[1].keyframes[0].bbox[2];
+  overlayEl.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowRight',
+    shiftKey: true,
+    target: document.activeElement,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[2] - (beforeShiftW + 0.005)) < 1e-9);
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+
+  const beforePageW = boxes[1].keyframes[0].bbox[2];
+  const beforePageH = boxes[1].keyframes[0].bbox[3];
+  overlayEl.dispatchEvent({
+    type: 'keydown',
+    key: 'PageUp',
+    target: document.activeElement,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[2] - (beforePageW + 0.05)) < 1e-9);
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[3] - (beforePageH + 0.05)) < 1e-9);
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+
+  // 4) Edge handles expose role="slider", keyboard resize, and single-pointer stepper; corner handles expose role="button"
+  const eHandle = findAll(surface, (el) => el.classList?.contains('h3csa-handle') && el.dataset?.handle === 'e')[0];
+  assert.ok(eHandle);
+  assert.equal(eHandle.getAttribute('role'), 'slider');
+  assert.equal(eHandle.getAttribute('aria-orientation'), 'horizontal');
+  assert.equal(eHandle.tabIndex, 0);
+  eHandle.focus();
+  const beforeEdgeW = boxes[1].keyframes[0].bbox[2];
+  eHandle.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[2] - (beforeEdgeW + 0.005)) < 1e-9);
+  assert.equal(document.activeElement?.dataset?.handle, 'e');
+  assert.equal(document.activeElement?.dataset?.boxId, '2');
+
+  // Single-pointer stepper popover opens on click and adjusts edge without dragging
+  document.activeElement.click();
+  const stepper = findAll(body, (el) => el.classList?.contains('h3c-handle-stepper'))[0];
+  assert.ok(stepper);
+  const incBtn = findAll(stepper, (el) => el.dataset?.step === 'inc')[0];
+  assert.ok(incBtn);
+  const beforeStepW = boxes[1].keyframes[0].bbox[2];
+  incBtn.click();
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[2] - (beforeStepW + 0.005)) < 1e-9);
+
+  // Corner handle has role="button", tabIndex=0, aria-label, and resizes on arrow keys with focus preserved
+  const nwHandle = findAll(surface, (el) => el.classList?.contains('h3csa-handle') && el.dataset?.handle === 'nw')[0];
+  assert.ok(nwHandle);
+  assert.equal(nwHandle.getAttribute('role'), 'button');
+  assert.equal(nwHandle.tabIndex, 0);
+  assert.match(nwHandle.getAttribute('aria-label') ?? '', /top-left corner/i);
+  nwHandle.focus();
+  const beforeNwX = boxes[1].keyframes[0].bbox[0];
+  nwHandle.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} });
+  assert.ok(Math.abs(boxes[1].keyframes[0].bbox[0] - (beforeNwX - 0.005)) < 1e-9);
+  assert.equal(document.activeElement?.dataset?.handle, 'nw');
+
+  // 5) Keyframe deletion restores focus when Delete keyframe button becomes disabled
+  frame = 20;
+  overlay.syncFrame(20);
+  const activeBox = findAll(surface, (el) => el.classList?.contains('h3csa-box') && el.dataset?.boxId === '2')[0];
+  activeBox.focus();
+  overlayEl.dispatchEvent({ type: 'keydown', key: 'ArrowRight', target: activeBox, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(boxes[1].keyframes.map((k) => k.frame), [10, 20]);
+  const delKfBtn = findAll(stage, (el) => el.dataset?.saAction === 'delete-keyframe')[0];
+  delKfBtn.focus();
+  delKfBtn.click();
+  assert.deepEqual(boxes[1].keyframes.map((k) => k.frame), [10]);
+  assert.equal(delKfBtn.disabled, true);
+  assert.equal(document.activeElement?.classList?.contains('h3csa-box'), true);
+
+  // 6) Deleting selected box falls back to remaining box, then to Add box button
+  overlayEl.dispatchEvent({ type: 'keydown', key: 'Delete', target: document.activeElement, preventDefault() {}, stopPropagation() {} });
+  assert.equal(boxes.length, 1);
+  assert.equal(document.activeElement?.classList?.contains('h3csa-box'), true);
+  assert.equal(document.activeElement?.dataset?.boxId, '1');
+
+  overlayEl.dispatchEvent({ type: 'keydown', key: 'Delete', target: document.activeElement, preventDefault() {}, stopPropagation() {} });
+  assert.equal(boxes.length, 0);
+  assert.equal(document.activeElement, addBoxBtn);
+
+  // 7) Small boxes (<56px rendered) hide mid-edge handles while keeping corners & Shift+Arrow active
+  overlay.setBoxes([{
+    id: 1,
+    intent: 'change',
+    note: 'tiny',
+    keyframes: [{ frame: 20, bbox: [0.4, 0.4, 0.04, 0.04], visible: true }],
+  }]);
+  overlay.selectBox(1);
+  const smallHandles = findAll(surface, (el) => el.classList?.contains('h3csa-handle')).map((h) => h.dataset.handle);
+  assert.deepEqual(smallHandles.sort(), ['ne', 'nw', 'se', 'sw']);
+
+  // 8) Reaching MAX_VISUAL_BOXES disables Add box button
+  while (boxes.length < MAX_VISUAL_BOXES) addBoxBtn.click();
+  assert.equal(boxes.length, MAX_VISUAL_BOXES);
+  assert.equal(addBoxBtn.disabled, true);
+
+  overlay.close();
+});

@@ -161,3 +161,32 @@ test('Audio mix Mute/Solo, gain bar, and fade handles meet 24px minimum target s
   assert.match(studio, /\.h3cx-track\s+\.h3ct-lane\.h3ct-has-audio-head\s*>\s*\.h3ct-track\s*\{[^}]*min-width:\s*calc\(var\(--h3cx-track-width,\s*480px\)\s*-\s*var\(--h3ct-track-head,\s*68px\)\)/i);
   assert.match(studio, /\.h3cx-studio\s+\.h3ct-audio-lane-btn\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)[^}]*padding:\s*0/i);
 });
+
+test('Stage annotations and PatchInspector box chips meet WCAG 2.2 focus-visible, AA contrast, and 24px target rules', () => {
+  const sa = readWeb('h3c_stage_annotations.mjs');
+  assert.match(sa, /ensureThemeStyle\(\)/);
+
+  const boxRule = /\.h3csa-box\s*\{[^}]*\}/.exec(sa)?.[0] ?? '';
+  assert.ok(boxRule, '.h3csa-box rule exists');
+  assert.doesNotMatch(boxRule, /outline:\s*none/i);
+
+  assert.match(
+    sa,
+    /\.h3csa-box:focus-visible,\s*\.h3csa-handle:focus-visible,\s*\.h3csa-btn:focus-visible,\s*\.h3csa-note:focus-visible\s*\{[^}]*outline:\s*var\(--h3c-focus-width,\s*2px\)\s+solid\s+var\(--h3c-focus-color,\s*#8fbcff\)[^}]*outline-offset:\s*var\(--h3c-focus-offset,\s*1px\)[^}]*box-shadow:\s*0\s+0\s+0\s+3px\s+rgba\(16,\s*18,\s*24,\s*0\.85\)/i,
+  );
+
+  const badgeRule = /\.h3csa-badge\s*\{[^}]*\}/.exec(sa)?.[0] ?? '';
+  assert.match(badgeRule, /color:\s*#0b0e14/i);
+
+  const handleRule = /\.h3csa-handle\s*\{[^}]*\}/.exec(sa)?.[0] ?? '';
+  assert.match(handleRule, /width:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(handleRule, /height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(handleRule, /background:\s*transparent/i);
+  assert.match(sa, /\.h3csa-handle::after\s*\{[^}]*width:\s*10px;[^}]*height:\s*10px;/i);
+
+  const patch = readWeb('h3c_patch_inspector.mjs');
+  assert.match(patch, /\.h3cp-box-chip\s*\{[^}]*gap:\s*var\(--h3c-target-gap,\s*4px\)/i);
+  assert.match(patch, /\.h3cp-box-chip-btn\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(patch, /\.h3cp-box-remove\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(patch, /el\('button',\s*'h3cp-box-remove h3c-target-24',\s*'×'\)/);
+});
