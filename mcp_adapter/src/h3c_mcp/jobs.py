@@ -83,16 +83,46 @@ def closure(api, outputs):
     return result
 
 
-def _box_visible_frames(box):
+def _is_finite_number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+
+
+def _snap_frames(raw_len, fresh):
+    offset = 5 if fresh else 0
+    return 17 * max(1, round((raw_len - offset) / 17)) + offset
+
+
+def _box_base_frames(box, *, fresh=None):
+    if not isinstance(box, dict):
+        return None
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict):
+        freeze_frames = freeze.get('frames', 24)
+        if type(freeze_frames) is int and freeze_frames >= 1:
+            return freeze_frames
+    raw_frames = box.get('frames')
+    if _is_finite_number(raw_frames) and float(raw_frames) > 0:
+        raw_len = round(float(raw_frames))
+    else:
+        raw_seconds = box.get('seconds')
+        if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
+            raw_len = round(float(raw_seconds) * _FPS)
+        else:
+            return None
+    if bool(box.get('exact')) or bool(box.get('imported')):
+        return raw_len
+    if fresh is not None:
+        return _snap_frames(raw_len, fresh)
+    return raw_len
+
+
+def _box_visible_frames(box, *, fresh=None):
     if not isinstance(box, dict):
         return 0
     freeze = box.get('freeze')
-    is_freeze = isinstance(freeze, dict) and type(freeze.get('frames')) is int
-    if is_freeze:
-        rendered = freeze['frames']
-    else:
-        raw = box.get('frames')
-        rendered = raw if type(raw) is int else 0
+    is_freeze = isinstance(freeze, dict)
+    base = _box_base_frames(box, fresh=fresh)
+    rendered = base if base is not None else 0
     trim_in = box.get('trim_in') if type(box.get('trim_in')) is int and box.get('trim_in', 0) > 0 else 0
     trim_out = min(rendered, box['trim_out']) if type(box.get('trim_out')) is int else rendered
     trimmed = max(0, trim_out - trim_in)
@@ -131,7 +161,7 @@ def _previous_index(timeline, index, adjacent=True):
                 best_start = start
     if before is None:
         return None
-    if adjacent and boxes[before].get('start', 0) + _box_visible_frames(boxes[before]) != target_start:
+    if adjacent and boxes[before].get('start', 0) + _box_visible_frames(boxes[before], fresh=_is_fresh(timeline, before)) != target_start:
         return None
     return before
 
@@ -157,7 +187,7 @@ def _following_index(timeline, index):
                 best_start = start
     if after is None:
         return None
-    if target_start + _box_visible_frames(box) != boxes[after].get('start', 0):
+    if target_start + _box_visible_frames(box, fresh=_is_fresh(timeline, index)) != boxes[after].get('start', 0):
         return None
     return after
 
@@ -197,7 +227,7 @@ def _first_clip_index(timeline):
         if not isinstance(box, dict):
             continue
         start = box.get('start') if type(box.get('start')) is int else 0
-        end = start + _box_visible_frames(box)
+        end = start + _box_visible_frames(box, fresh=_is_fresh(timeline, i))
         spans.append((i, start, end, priority.get(box.get('track'), -1)))
     if not spans:
         return None
@@ -221,7 +251,7 @@ def _last_clip_index(timeline):
         if not isinstance(box, dict):
             continue
         start = box.get('start') if type(box.get('start')) is int else 0
-        end = start + _box_visible_frames(box)
+        end = start + _box_visible_frames(box, fresh=_is_fresh(timeline, i))
         spans.append((i, start, end, priority.get(box.get('track'), -1)))
     if not spans:
         return None
@@ -332,7 +362,7 @@ def _box_frame_targets(timeline, index, context_frames):
     box = boxes[index]
     fresh = _is_fresh(timeline, index)
     carried = 0 if fresh else context_frames
-    frames = box.get('frames') if type(box.get('frames')) is int else _box_visible_frames(box)
+    frames = box.get('frames') if type(box.get('frames')) is int else _box_visible_frames(box, fresh=fresh)
     last = max(0, frames - (1 if fresh else 0))
     shot_map = _shot_frames(box.get('prompt', ''), carried, last)
     targets = [({'kind': 'first'}, 0)]
@@ -574,6 +604,10 @@ class NativeJobs:
                 affected_replacements=bp.get('affected_replacements') or [],
                 skip_outdated_blocked=bp.get('skip_outdated_blocked') or {'blocked': False, 'blockers': []},
             )
+            if 'preflight_warnings' in bp:
+                batch_plan_summary['preflight_warnings'] = bp.get('preflight_warnings') or []
+            if 'preflight_summary' in bp:
+                batch_plan_summary['preflight_summary'] = bp.get('preflight_summary')
             if rerender_all:
                 batch_plan_summary['rendered_count'] = len(bp.get('rendered_items') or [])
         else:

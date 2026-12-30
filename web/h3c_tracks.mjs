@@ -230,8 +230,47 @@ export function followingIndex(state, index, durationOrIndex = null) {
   if (after < 0) return null;
   return targetStart + dur(box, index) === boxes[after].start ? after : null;
 }
-export function outputSpans(state, durationOrIndex = null) {
+export function visibleClipAt(state, frame, durationOrIndex = null) {
+  if (!Number.isFinite(frame) || frame < 0) return null;
+  const allSpans = durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placements
+    ? durationOrIndex.placements
+    : placements(state, typeof durationOrIndex === 'function' ? durationOrIndex : length);
+  const disabledIds = new Set((state?.boxes ?? []).filter(b => b?.disabled === true).map(b => b.id));
+  const priority = new Map((state?.tracks ?? [{id: 'legacy'}]).map((t, i) => [t.id, i]));
+  const active = allSpans.filter(p => !disabledIds.has(p.id) && p.start <= frame && frame < p.end);
+  if (!active.length) return null;
+  if (active.length > 1) active.sort((a, b) => (priority.get(a.track) ?? -1) - (priority.get(b.track) ?? -1));
+  let top = active.at(-1);
+  const switches = state?.overlap_switches ?? [];
+  if (top && switches.length) {
+    const activeById = new Map(active.map(p => [p.id, p]));
+    for (const sw of switches) {
+      if (!sw) continue;
+      if ((top.id === sw.from || top.id === sw.to) && activeById.has(sw.from) && activeById.has(sw.to)) {
+        top = activeById.get(frame < sw.at ? sw.from : sw.to);
+        break;
+      }
+    }
+  }
+  return top?.id ?? null;
+}
+export function isBridgeOccluded(state, boxId, durationOrIndex = null) {
+  const idx = typeof durationOrIndex === 'function'
+    ? buildIndex(state, durationOrIndex)
+    : (durationOrIndex && typeof durationOrIndex === 'object' && durationOrIndex.placementById ? durationOrIndex : buildIndex(state));
+  const afterP = idx.placementById.get(boxId);
+  if (!afterP) return true;
+  const cut = afterP.start;
+  if (visibleClipAt(state, cut, idx) !== boxId) return true;
+  const predId = idx.prevById.get(boxId) ?? null;
+  if (predId != null && cut > 0) {
+    if (visibleClipAt(state, cut - 1, idx) !== predId) return true;
+  }
+  return false;
+}
+export function outputSpans(state, durationOrIndex = null, activeBridges = null) {
   const idx = typeof durationOrIndex === 'function' ? buildIndex(state, durationOrIndex) : (durationOrIndex ?? buildIndex(state));
+  const active = activeBridges != null ? new Set(activeBridges) : null;
   const disabledIds = new Set((state?.boxes ?? []).filter(b => b?.disabled === true).map(b => b.id));
   const bridgeAdjacentDisabled = (b) => {
     if (!disabledIds.size) return false;
@@ -243,7 +282,7 @@ export function outputSpans(state, durationOrIndex = null) {
     return prevIdx != null && disabledIds.has(state.boxes[prevIdx]?.id);
   };
   const events=(state.bridges??[])
-    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true && !bridgeAdjacentDisabled(b))
+    .filter(b => (b.mode ?? 'insert') !== 'replace' && b.mode !== 'edit' && b.bypass !== true && !bridgeAdjacentDisabled(b) && (active === null || active.has(b.before)) && !isBridgeOccluded(state, b.before, idx))
     .map(b=>({at:startFrame(state,b.before,idx),frames:b.frames,id:b.before}))
     .sort((a,b)=>a.at-b.at);
   const result=[]; let frame=0, output=0;
@@ -256,11 +295,11 @@ export function outputSpans(state, durationOrIndex = null) {
   if (end>frame) result.push({start:frame,end,outputStart:output,outputEnd:output+end-frame,bridgeId:null});
   return result;
 }
-export function outputFrame(state, frame, duration = length) {
-  return frame+outputSpans(state, duration).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
+export function outputFrame(state, frame, duration = length, activeBridges = null) {
+  return frame+outputSpans(state, duration, activeBridges).filter(s=>s.bridgeId && s.start<=frame).reduce((n,s)=>n+s.outputEnd-s.outputStart,0);
 }
-export function timelineFrame(state, frame, duration = length) {
-  const spans=outputSpans(state, duration), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
+export function timelineFrame(state, frame, duration = length, activeBridges = null) {
+  const spans=outputSpans(state, duration, activeBridges), span=spans.find(s=>frame>=s.outputStart&&frame<s.outputEnd);
   return span ? {frame:span.start+(span.bridgeId?0:frame-span.outputStart),bridgeId:span.bridgeId} : {frame:durationFrames(state, duration),bridgeId:null};
 }
 export function predecessor(state, id, duration = length) {

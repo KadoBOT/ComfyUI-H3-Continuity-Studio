@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=5036eaa1144b';
-import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
-import * as tracks from './h3c_tracks.mjs?v=fc578df978ef';
-import * as model from './h3c_timeline_model.mjs?v=ea8c52e7ec74';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=ea8c52e7ec74';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=6dcd216d632f';
+import {hasCheckIssue} from './h3c_check.mjs?v=aac2badca8b6';
+import * as tracks from './h3c_tracks.mjs?v=e394bad93f6b';
+import * as model from './h3c_timeline_model.mjs?v=208745905ee5';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=208745905ee5';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=ddedae4f74a1';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f4df89597d68';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=03d66563d8d3';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ad163a57cc65';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -368,7 +368,7 @@ export class TrackEditor {
   const connectedSets=cache?.connectedSets??this.editor.connectedSets();
   const context=this.editor.host.context();
   const described=cache?.described??new Array(state.boxes.length);
-  const ctx={renderIndex,trackIndex,connectedSets,context,described};
+  const ctx={renderIndex,trackIndex,connectedSets,context,described,continuityReports:cache?.continuityReports??null};
   const videoTracks=state.tracks.filter(t=>t.type==='video');
   const canImport=!this.editor.readOnly.length&&typeof this.editor.host?.importVideo==='function';
   const master=this.row({id:'combined',type:'video',name:'All video lanes'},false);
@@ -628,6 +628,7 @@ export class TrackEditor {
      : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel??'Clip 1 frame 0'}`;
    label.append(badge);
   }
+  this.editor.drawContinuityBadge?.(label,index,visible,this.span,0,ctx?.continuityReports);
   item.append(label);
   if(box.layers?.length||box.patches?.length)this.editor.drawStack?.(item,label,index);
   item.addEventListener('click',event=>{event.stopPropagation();const idx=Number(item.dataset.index);this.selectedTrack=this.editor.state.boxes[idx]?.track??this.selectedTrack;this.editor.selectClip(idx,event);});
