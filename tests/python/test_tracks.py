@@ -46,6 +46,18 @@ class TracksTest(unittest.TestCase):
   self.assertEqual(tracks.timeline_frame(data,53),dict(frame=48,bridgeId='B'))
   self.assertEqual(tracks.timeline_frame(data,84),dict(frame=72,bridgeId=None))
   self.assertEqual(tracks.output_spans(data)[-1]['outputEnd'],132)
+  # active_bridges filtering: empty excludes bridge, matching set includes it, flf2va supported
+  self.assertEqual(tracks.output_spans(data, active_bridges=set())[-1]['outputEnd'], 120)
+  self.assertEqual(tracks.output_frame(data, 48, active_bridges=set()), 48)
+  self.assertEqual(tracks.timeline_frame(data, 53, active_bridges=set()), dict(frame=53, bridgeId=None))
+  self.assertEqual(tracks.output_spans(data, active_bridges={'B'})[-1]['outputEnd'], 132)
+  self.assertEqual(tracks.output_frame(data, 48, active_bridges={'B'}), 60)
+  self.assertEqual(tracks.timeline_frame(data, 53, active_bridges={'B'}), dict(frame=48, bridgeId='B'))
+  data_flf = copy.deepcopy(FIXTURE)
+  data_flf['bridges'] = [dict(before='B', mode='flf2va', frames=20)]
+  self.assertEqual(tracks.output_spans(data_flf)[-1]['outputEnd'], 140)
+  self.assertEqual(tracks.output_spans(data_flf, active_bridges=set())[-1]['outputEnd'], 120)
+  self.assertEqual(tracks.output_spans(data_flf, active_bridges={'B'})[-1]['outputEnd'], 140)
 
  def test_reconcile_overlap_switches_clamps_removes_and_supports_custom_duration(self):
   data = {

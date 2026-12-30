@@ -27,12 +27,15 @@ def start_frame(data, box_id):
     return next((p["start"] for p in placements(data) if p["id"] == box_id), 0)
 
 
-def output_spans(data):
+def output_spans(data, active_bridges=None):
+    active = set(active_bridges) if active_bridges is not None else None
     events = sorted(
         (
             dict(at=start_frame(data, b["before"]), frames=b["frames"], id=b["before"])
             for b in data.get("bridges", [])
-            if b.get("mode", "insert") in ("insert", "flf2va") and not b.get("bypass")
+            if b.get("mode", "insert") in ("insert", "flf2va")
+            and not b.get("bypass")
+            and (active is None or b["before"] in active)
         ),
         key=lambda b: b["at"],
     )
@@ -51,13 +54,13 @@ def output_spans(data):
     return result
 
 
-def output_frame(data, frame):
-    return frame + sum(p["outputEnd"]-p["outputStart"] for p in output_spans(data)
+def output_frame(data, frame, active_bridges=None):
+    return frame + sum(p["outputEnd"]-p["outputStart"] for p in output_spans(data, active_bridges=active_bridges)
                        if p["bridgeId"] and p["start"] <= frame)
 
 
-def timeline_frame(data, frame):
-    span = next((p for p in output_spans(data) if p["outputStart"] <= frame < p["outputEnd"]), None)
+def timeline_frame(data, frame, active_bridges=None):
+    span = next((p for p in output_spans(data, active_bridges=active_bridges) if p["outputStart"] <= frame < p["outputEnd"]), None)
     return (dict(frame=span["start"]+(0 if span["bridgeId"] else frame-span["outputStart"]), bridgeId=span["bridgeId"])
             if span else dict(frame=duration_frames(data), bridgeId=None))
 

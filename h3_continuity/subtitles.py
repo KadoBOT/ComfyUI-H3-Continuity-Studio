@@ -330,7 +330,7 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
 def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str, Any]]:
     """Compute output spans mapping Timeline frames to output video frames (including active inserted bridges)."""
     if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
-        return tracks.output_spans(tracks.document(timeline))
+        return tracks.output_spans(tracks.document(timeline), active_bridges=active_bridges)
 
     active_set = set(active_bridges) if active_bridges is not None else None
     box_spans = _box_placements(timeline)

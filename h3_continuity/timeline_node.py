@@ -473,7 +473,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if parsed.all_bridges:
                 status["partial_video"]["note"] = "Bridges and replacements are left out."
         if track_mode:
-            spans = tracks.output_spans(tracks.document(parsed))
+            active_bridge_ids = {e['box'] for e in spliced}
+            span_bridges = active_bridge_ids
+            if hasattr(track_output, '_active_inserting_bridges') and hasattr(track_output, '_entries'):
+                t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+                span_bridges = track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+            spans = tracks.output_spans(tracks.document(parsed), active_bridges=span_bridges)
             total_track_frames = spans[-1]['outputEnd'] if spans else 0
             if loop_trim and total_track_frames > 1:
                 total_track_frames -= 1
@@ -483,7 +488,6 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 if do_video:
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
-                active_bridge_ids = {e['box'] for e in spliced}
                 _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
@@ -2940,7 +2944,11 @@ def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
     if parsed.tracks is not None:
         from . import tracks as _tracks
         active_bridge_ids = {e["box"] for e in spliced}
-        spans = _tracks.output_spans(_tracks.document(parsed))
+        span_bridges = active_bridge_ids
+        if hasattr(track_output, "_active_inserting_bridges") and hasattr(track_output, "_entries"):
+            t_entries = track_output._entries(manifest) if isinstance(manifest, dict) and "segments" in manifest else {}
+            span_bridges = track_output._active_inserting_bridges(parsed, t_entries, active_bridges=active_bridge_ids)
+        spans = _tracks.output_spans(_tracks.document(parsed), active_bridges=span_bridges)
         total_frames = spans[-1]["outputEnd"] if spans else 0
         if out_frame > total_frames:
             return total_frames, set(), [], []

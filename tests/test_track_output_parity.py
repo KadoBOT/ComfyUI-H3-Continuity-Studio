@@ -532,7 +532,39 @@ def _reference_edit_list(tracks_mod, rules_mod, store_mod, bridges_mod, trim_off
                 return
         result.append(row)
 
-    for span in tracks_mod.output_spans(data):
+    active_inserting = set()
+    active_set = set(active_bridges) if active_bridges is not None else None
+    for br in parsed.bridges:
+        mode = br.get("mode", "insert")
+        if mode not in ("insert", "flf2va") or br.get("bypass") is True:
+            continue
+        bid = br["before"]
+        if active_set is not None and bid not in active_set:
+            continue
+        b_entry = entries.get("bridge:" + bid)
+        if b_entry is None:
+            continue
+        b_rec = b_entry.get("timeline") or {}
+        if b_rec.get("mode", "insert") != mode:
+            continue
+        frames = int(br.get("frames") or 0)
+        if frames <= 0 or store_mod.played_frames(b_entry) != frames:
+            continue
+        if b_rec.get("layout") is not None and b_rec.get("layout") != bridges_mod.layout(parsed, br):
+            continue
+        after_p = placement_by_id.get(bid)
+        if after_p is None:
+            continue
+        cut = after_p["start"]
+        bridge_priority = priority.get(after_p["track"], -1)
+        if any(
+            p["start"] <= cut < p["end"] and priority.get(p["track"], -1) > bridge_priority
+            for p in placements
+        ):
+            continue
+        active_inserting.add(bid)
+
+    for span in tracks_mod.output_spans(data, active_bridges=active_inserting):
         if span["bridgeId"]:
             count = span["outputEnd"] - span["outputStart"]
             append(
@@ -723,6 +755,7 @@ class EditListIntervalSweepParityTests(unittest.TestCase):
             ],
             "bridges": [
                 {"box": "a2", "frames": 12, "context_frames": 0, "timeline": {"mode": "edit", "left": 6, "right": 6}},
+                {"box": "a3", "frames": 10, "context_frames": 0, "timeline": {"mode": "insert"}},
             ],
         }
 
@@ -812,6 +845,7 @@ class EditListIntervalSweepParityTests(unittest.TestCase):
                     bridge_entries.append({"box": bid, "frames": 8, "context_frames": 0, "timeline": {"mode": "edit", "left": 4, "right": 4}})
                 elif i % 12 == 9:
                     bridges.append({"before": bid, "mode": "insert", "frames": 6})
+                    bridge_entries.append({"box": bid, "frames": 6, "context_frames": 0, "timeline": {"mode": "insert"}})
             prev_on_track[tid] = bid
 
         parsed = SimpleNamespace(
@@ -840,6 +874,286 @@ class EditListIntervalSweepParityTests(unittest.TestCase):
             50.0,
             f"120-box edit_list median {median_ms:.2f} ms regressed (expected well below 146.91 ms baseline)",
         )
+
+    def test_unrendered_insert_and_flf2va_bridges_emit_zero_rows(self):
+        env = self._load_edit_list_env()
+        track_output, _, _, _, bridges_mod = env
+        bridges_mod.layout = lambda _parsed, br: f"layout:{br['before']}:{br.get('mode', 'insert')}:{br.get('frames')}"
+        for mode in ("insert", "flf2va"):
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="a1", frames=24, cut=True),
+                    SimpleNamespace(id="a2", frames=24, cut=True),
+                ],
+                tracks=[{"id": "v1", "type": "video", "name": "Video 1"}],
+                placements={
+                    "a1": {"id": "a1", "track": "v1", "start": 0, "end": 24},
+                    "a2": {"id": "a2", "track": "v1", "start": 24, "end": 48},
+                },
+                all_bridges=[{"before": "a2", "mode": mode, "frames": 12}],
+                bridges=[{"before": "a2", "mode": mode, "frames": 12}],
+                overlap_switches=[],
+                trim_in=[0, 0],
+            )
+            valid_entry = {
+                "box": "a2",
+                "frames": 12,
+                "context_frames": 0,
+                "timeline": {"mode": mode, "layout": f"layout:a2:{mode}:12"},
+            }
+            valid_manifest = {"segments": [], "bridges": [valid_entry]}
+
+            # 1) Valid rendered bridge emits bridge row
+            rows_active = self._assert_matches_reference(env, parsed, valid_manifest, active_bridges={"a2"})
+            self.assertEqual([r["bridgeId"] for r in rows_active], [None, "a2", None])
+            self.assertEqual(rows_active[-1]["outputEnd"], 60)
+
+            # 2) active_bridges=set() emits zero bridge rows
+            rows_inactive = self._assert_matches_reference(env, parsed, valid_manifest, active_bridges=set())
+            self.assertEqual([r["bridgeId"] for r in rows_inactive], [None, None])
+            self.assertEqual(rows_inactive[-1]["outputEnd"], 48)
+
+            # 3) Missing bridge:<id> in manifest emits zero bridge rows
+            rows_missing = self._assert_matches_reference(env, parsed, {"segments": [], "bridges": []})
+            self.assertTrue(all(r["bridgeId"] is None for r in rows_missing))
+            self.assertEqual(rows_missing[-1]["outputEnd"], 48)
+
+            # 4) Wrong played_frames emits zero bridge rows
+            bad_frames = {"segments": [], "bridges": [{**valid_entry, "frames": 20}]}
+            rows_bad_frames = self._assert_matches_reference(env, parsed, bad_frames)
+            self.assertTrue(all(r["bridgeId"] is None for r in rows_bad_frames))
+
+            # 5) Mismatched layout emits zero bridge rows
+            bad_layout = {"segments": [], "bridges": [{**valid_entry, "timeline": {"mode": mode, "layout": "stale"}}]}
+            rows_bad_layout = self._assert_matches_reference(env, parsed, bad_layout)
+            self.assertTrue(all(r["bridgeId"] is None for r in rows_bad_layout))
+
+            # 6) Mismatched mode emits zero bridge rows
+            other_mode = "flf2va" if mode == "insert" else "insert"
+            bad_mode = {"segments": [], "bridges": [{**valid_entry, "timeline": {"mode": other_mode}}]}
+            rows_bad_mode = self._assert_matches_reference(env, parsed, bad_mode)
+            self.assertTrue(all(r["bridgeId"] is None for r in rows_bad_mode))
+
+    def test_v2_cutaway_occludes_v1_insert_and_flf2va_bridges(self):
+        env = self._load_edit_list_env()
+        for mode in ("insert", "flf2va"):
+            # V1: a1 [0, 48), a2 [48, 96) with rendered bridge before a2 (cut at 48)
+            # V2: c1 [24, 72) covers the cut point at 48
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="a1", frames=48, cut=True),
+                    SimpleNamespace(id="a2", frames=48, cut=True),
+                    SimpleNamespace(id="c1", frames=48, cut=True),
+                ],
+                tracks=[
+                    {"id": "v1", "type": "video", "name": "Video 1"},
+                    {"id": "v2", "type": "video", "name": "Video 2"},
+                ],
+                placements={
+                    "a1": {"id": "a1", "track": "v1", "start": 0, "end": 48},
+                    "a2": {"id": "a2", "track": "v1", "start": 48, "end": 96},
+                    "c1": {"id": "c1", "track": "v2", "start": 24, "end": 72},
+                },
+                all_bridges=[{"before": "a2", "mode": mode, "frames": 12}],
+                bridges=[{"before": "a2", "mode": mode, "frames": 12}],
+                overlap_switches=[],
+                trim_in=[0, 0, 0],
+            )
+            manifest = {
+                "segments": [],
+                "bridges": [{"box": "a2", "frames": 12, "context_frames": 0, "timeline": {"mode": mode}}],
+            }
+            rows = self._assert_matches_reference(env, parsed, manifest, active_bridges={"a2"})
+            self.assertEqual(
+                [(r["sources"][0]["id"], r["outputStart"], r["outputEnd"], r["bridgeId"]) for r in rows],
+                [
+                    ("a1", 0, 24, None),
+                    ("c1", 24, 72, None),
+                    ("a2", 72, 96, None),
+                ],
+            )
+
+            # V2 cutaway starting exactly at the cut point (48) also occludes the V1 bridge
+            parsed.placements["c1"] = {"id": "c1", "track": "v2", "start": 48, "end": 72}
+            rows_edge = self._assert_matches_reference(env, parsed, manifest, active_bridges={"a2"})
+            self.assertEqual(
+                [(r["sources"][0]["id"], r["outputStart"], r["outputEnd"], r["bridgeId"]) for r in rows_edge],
+                [
+                    ("a1", 0, 48, None),
+                    ("c1", 48, 72, None),
+                    ("a2", 72, 96, None),
+                ],
+            )
+
+        # Conversely, a V2 inserting bridge over a V1 clip is NOT occluded by lower-priority V1
+        parsed_v2_br = SimpleNamespace(
+            boxes=[
+                SimpleNamespace(id="a1", frames=96, cut=True),
+                SimpleNamespace(id="c1", frames=24, cut=True),
+                SimpleNamespace(id="c2", frames=24, cut=True),
+            ],
+            tracks=[
+                {"id": "v1", "type": "video", "name": "Video 1"},
+                {"id": "v2", "type": "video", "name": "Video 2"},
+            ],
+            placements={
+                "a1": {"id": "a1", "track": "v1", "start": 0, "end": 96},
+                "c1": {"id": "c1", "track": "v2", "start": 24, "end": 48},
+                "c2": {"id": "c2", "track": "v2", "start": 48, "end": 72},
+            },
+            all_bridges=[{"before": "c2", "mode": "insert", "frames": 12}],
+            bridges=[{"before": "c2", "mode": "insert", "frames": 12}],
+            overlap_switches=[],
+            trim_in=[0, 0, 0],
+        )
+        manifest_v2 = {
+            "segments": [],
+            "bridges": [{"box": "c2", "frames": 12, "context_frames": 0, "timeline": {"mode": "insert"}}],
+        }
+        rows_v2 = self._assert_matches_reference(env, parsed_v2_br, manifest_v2, active_bridges={"c2"})
+        self.assertEqual(
+            [(r["sources"][0]["id"], r["outputStart"], r["outputEnd"], r["bridgeId"]) for r in rows_v2],
+            [
+                ("a1", 0, 24, None),
+                ("c1", 24, 48, None),
+                ("bridge:c2", 48, 60, "c2"),
+                ("c2", 60, 84, None),
+                ("a1", 84, 108, None),
+            ],
+        )
+
+    def test_prepare_rows_skips_unrendered_inserting_bridges_in_all_modes(self):
+        track_output, _ = TrackOutputParityTests._load_track_output(self)
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("a1.mp4", "a2.mp4"):
+                with open(os.path.join(folder, name), "wb") as f:
+                    f.write(b"x")
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="a1", frames=24, cut=True),
+                    SimpleNamespace(id="a2", frames=24, cut=True),
+                ],
+                tracks=[{"id": "v1", "type": "video", "name": "Video 1"}],
+                placements={
+                    "a1": {"id": "a1", "track": "v1", "start": 0, "end": 24},
+                    "a2": {"id": "a2", "track": "v1", "start": 24, "end": 48},
+                },
+                all_bridges=[{"before": "a2", "mode": "flf2va", "frames": 20}],
+                bridges=[{"before": "a2", "mode": "flf2va", "frames": 20}],
+                overlap_switches=[],
+                layers={},
+                trim_in=[0, 0],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a1"}, "frames": 24, "context_frames": 0, "video": {"file": "a1.mp4"}},
+                    {"timeline": {"box": "a2"}, "frames": 24, "context_frames": 0, "video": {"file": "a2.mp4"}},
+                ],
+                "bridges": [],
+            }
+            for mode in ("full", "so_far", "partial"):
+                view, entries, rows, _loop_trim, note = track_output._prepare_rows(
+                    folder, "demo", parsed, manifest, 16, mode=mode, active_bridges=set()
+                )
+                self.assertIsNotNone(rows, msg=f"mode={mode} failed with note={note}")
+                self.assertEqual(note, "", msg=f"mode={mode} had unexpected note={note}")
+                self.assertEqual(rows[-1]["outputEnd"], 48)
+                self.assertTrue(all(r["bridgeId"] is None for r in rows))
+                self.assertTrue(all(not r.get("missing") for r in rows))
+
+    def test_build_clock_and_audio_sync_for_active_inactive_and_occluded_bridges(self):
+        track_output, _ = TrackOutputParityTests._load_track_output(self)
+        with tempfile.TemporaryDirectory() as folder:
+            for name, rgb in (("a1.mp4", (200, 40, 40)), ("a2.mp4", (40, 200, 40)), ("c1.mp4", (40, 40, 200))):
+                _write_colored_mp4(Path(folder) / name, [rgb] * 24)
+            _write_colored_mp4(Path(folder) / "br_a2.mp4", [(200, 200, 40)] * 12)
+
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="a1", frames=24, cut=True),
+                    SimpleNamespace(id="a2", frames=24, cut=True),
+                ],
+                tracks=[{"id": "v1", "type": "video", "name": "Video 1"}],
+                placements={
+                    "a1": {"id": "a1", "track": "v1", "start": 0, "end": 24},
+                    "a2": {"id": "a2", "track": "v1", "start": 24, "end": 48},
+                },
+                all_bridges=[{"before": "a2", "mode": "insert", "frames": 12}],
+                bridges=[{"before": "a2", "mode": "insert", "frames": 12}],
+                overlap_switches=[],
+                layers={},
+                switches={},
+                trim_in=[0, 0],
+                trim_out=[None, None],
+                source_take=[None, None],
+                freeze=[None, None],
+                patches=[[], []],
+            )
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "a1"}, "frames": 24, "context_frames": 0, "video": {"file": "a1.mp4", "fps": 24}},
+                    {"timeline": {"box": "a2"}, "frames": 24, "context_frames": 0, "video": {"file": "a2.mp4", "fps": 24}},
+                ],
+                "bridges": [
+                    {"box": "a2", "frames": 12, "context_frames": 0, "timeline": {"mode": "insert"}, "video": {"file": "br_a2.mp4", "fps": 24}},
+                ],
+            }
+            # Inactive bridge -> 48 frames, single continuous clock span [0, 48, 0, 1]
+            rec_inactive, note_inactive = track_output.build(
+                folder, "demo", parsed, manifest, 16, "full", active_bridges=set()
+            )
+            self.assertIsNotNone(rec_inactive, note_inactive)
+            self.assertEqual(rec_inactive["frames"], 48)
+            self.assertEqual(rec_inactive["clock"], [[0, 48, 0, 1]])
+
+            # Active bridge -> 60 frames, clock includes 12f paused bridge span at frame 24
+            rec_active, note_active = track_output.build(
+                folder, "demo", parsed, manifest, 16, "full", active_bridges={"a2"}
+            )
+            self.assertIsNotNone(rec_active, note_active)
+            self.assertEqual(rec_active["frames"], 60)
+            self.assertEqual(rec_active["clock"], [[0, 24, 0, 1], [24, 12, 24, 0], [36, 24, 24, 1]])
+
+            # Occluded V1 bridge by V2 cutaway [12, 36) -> 48 frames, no bridge in clock
+            parsed_occ = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="a1", frames=24, cut=True),
+                    SimpleNamespace(id="a2", frames=24, cut=True),
+                    SimpleNamespace(id="c1", frames=24, cut=True),
+                ],
+                tracks=[
+                    {"id": "v1", "type": "video", "name": "Video 1"},
+                    {"id": "v2", "type": "video", "name": "Video 2"},
+                ],
+                placements={
+                    "a1": {"id": "a1", "track": "v1", "start": 0, "end": 24},
+                    "a2": {"id": "a2", "track": "v1", "start": 24, "end": 48},
+                    "c1": {"id": "c1", "track": "v2", "start": 12, "end": 36},
+                },
+                all_bridges=[{"before": "a2", "mode": "insert", "frames": 12}],
+                bridges=[{"before": "a2", "mode": "insert", "frames": 12}],
+                overlap_switches=[],
+                layers={},
+                switches={},
+                trim_in=[0, 0, 0],
+                trim_out=[None, None, None],
+                source_take=[None, None, None],
+                freeze=[None, None, None],
+                patches=[[], [], []],
+            )
+            manifest_occ = {
+                "segments": [
+                    *manifest["segments"],
+                    {"timeline": {"box": "c1"}, "frames": 24, "context_frames": 0, "video": {"file": "c1.mp4", "fps": 24}},
+                ],
+                "bridges": manifest["bridges"],
+            }
+            rec_occ, note_occ = track_output.build(
+                folder, "demo_occ", parsed_occ, manifest_occ, 16, "full", active_bridges={"a2"}
+            )
+            self.assertIsNotNone(rec_occ, note_occ)
+            self.assertEqual(rec_occ["frames"], 48)
+            self.assertEqual(rec_occ["clock"], [[0, 48, 0, 1]])
 
 
 if __name__ == "__main__":
