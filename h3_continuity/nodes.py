@@ -2796,6 +2796,83 @@ def full_video_state(folder, kind="full"):
                 "error": build.get("error")}
 
 
+def _same_folder(a, b):
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+        return True
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+_ACTIVE_VIDEO_BUILD_REQUESTS: dict[str, int] = {}
+
+
+def _begin_video_build_request(folder: str) -> str:
+    """Register an in-flight `request_video_build` call for `folder` before releasing `sequence_lock`."""
+    key = os.path.normcase(os.path.normpath(folder))
+    with _BUILDS_LOCK:
+        _ACTIVE_VIDEO_BUILD_REQUESTS[key] = _ACTIVE_VIDEO_BUILD_REQUESTS.get(key, 0) + 1
+    return key
+
+
+def _end_video_build_request(key: str | None) -> None:
+    """Unregister a previously registered `request_video_build` call."""
+    if not key:
+        return
+    with _BUILDS_LOCK:
+        count = _ACTIVE_VIDEO_BUILD_REQUESTS.get(key, 0)
+        if count <= 1:
+            _ACTIVE_VIDEO_BUILD_REQUESTS.pop(key, None)
+        else:
+            _ACTIVE_VIDEO_BUILD_REQUESTS[key] = count - 1
+
+
+def has_active_video_build(folder):
+    """Return True if any background video build thread or in-flight build request is active for sequence `folder`."""
+    if not isinstance(folder, str) or not folder.strip():
+        return False
+    import sys
+
+    with _BUILDS_LOCK:
+        for req_folder, count in _ACTIVE_VIDEO_BUILD_REQUESTS.items():
+            if count > 0 and _same_folder(req_folder, folder):
+                return True
+        for key, build in _BUILDS.items():
+            thread = (build or {}).get("thread")
+            if thread is None or not thread.is_alive():
+                continue
+            build_folder = key[0] if isinstance(key, tuple) and key else key
+            if _same_folder(build_folder, folder):
+                return True
+
+    pkg = __package__ or "h3_continuity"
+    partial_video = sys.modules.get(f"{pkg}.partial_video")
+    if partial_video is not None:
+        with partial_video._LOCK:
+            for job_folder, job in partial_video._JOBS.items():
+                thread = (job or {}).get("thread")
+                if thread is None or not thread.is_alive():
+                    continue
+                if _same_folder(job_folder, folder):
+                    return True
+
+    track_output = sys.modules.get(f"{pkg}.track_output")
+    if track_output is not None:
+        with track_output._LOCK:
+            for key, job in track_output._JOBS.items():
+                thread = (job or {}).get("thread")
+                if thread is None or not thread.is_alive():
+                    continue
+                job_folder = key[0] if isinstance(key, tuple) and key else key
+                if _same_folder(job_folder, folder):
+                    return True
+
+    return False
+
+
 def wait_full_video(folder, timeout=None):
     """Waits for the background builds of `folder`, if any (tests and shutdown)."""
     deadline = None if timeout is None else time.monotonic() + timeout

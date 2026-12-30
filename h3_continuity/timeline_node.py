@@ -3249,6 +3249,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     range_boxes = set()
     range_spliced = []
     range_replaced = []
+    build_request_key = None
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -3327,6 +3328,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                     return {"ok": False, "error": "Render every clip before exporting the master full video."}
                 if waiting:
                     return {"ok": False, "error": " ".join(waiting)}
+            build_request_key = continuity._begin_video_build_request(folder)
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
@@ -3424,6 +3426,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+    finally:
+        continuity._end_video_build_request(build_request_key)
 
 
 def _invalidate_disk_bytes_cache(folder):
