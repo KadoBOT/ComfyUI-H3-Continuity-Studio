@@ -40,6 +40,7 @@ MANIFEST_FILENAME = weights_manifest.MANIFEST_FILENAME
 VAE_CALIBRATOR_FILENAME = weights_manifest.VAE_CALIBRATOR_FILENAME
 SEAM_LORA_FILENAME = weights_manifest.SEAM_LORA_FILENAME
 SEAM_ADAPTER_FILENAME = weights_manifest.SEAM_ADAPTER_FILENAME
+PRE_AUG_DENOISE_MASK_KEY = "h3c_pre_aug_denoise_mask"
 
 
 def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
@@ -416,13 +417,24 @@ class _SidecarLoRARunner:
         if self._seam_scoped:
             if self._seam_window_tokens <= 0 or transformer_options is None:
                 return run_fn()
-            if denoise_mask is None or not torch.is_tensor(denoise_mask) or denoise_mask.ndim not in (3, 4, 5):
+            boundary_mask = (
+                transformer_options.get(PRE_AUG_DENOISE_MASK_KEY)
+                if isinstance(transformer_options, dict)
+                else None
+            )
+            if (
+                not torch.is_tensor(boundary_mask)
+                or boundary_mask.ndim not in (3, 4, 5)
+                or int(boundary_mask.shape[-3]) <= 0
+            ):
+                boundary_mask = denoise_mask
+            if boundary_mask is None or not torch.is_tensor(boundary_mask) or boundary_mask.ndim not in (3, 4, 5):
                 return run_fn()
-            mask_t = int(denoise_mask.shape[-3])
+            mask_t = int(boundary_mask.shape[-3])
             if mask_t <= 0:
                 return run_fn()
             with _pause_malloc_graph():
-                c_tok = _extract_leading_frozen_tokens(denoise_mask, mask_t)
+                c_tok = _extract_leading_frozen_tokens(boundary_mask, mask_t)
             # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
             # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
             if c_tok <= 0:
