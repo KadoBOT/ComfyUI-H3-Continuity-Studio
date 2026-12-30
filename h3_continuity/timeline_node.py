@@ -4,6 +4,7 @@ import copy
 import datetime
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -22,6 +23,7 @@ from .interrupt import check_interrupted
 from .story_node import StoryType
 from .still_nodes import StillRecipeType
 
+_LOGGER = logging.getLogger(__name__)
 IMAGE_SLOTS = rules.IMAGE_SLOTS
 AUDIO_SLOTS = [f"audio{i}" for i in range(1, rules.MAX_REF_AUDIOS + 1)]
 EMPTY_TIMELINE = '{"version": 1, "prompt": "", "boxes": []}'
@@ -4200,16 +4202,19 @@ class H3C_Timeline(io.ComfyNode):
             opt_profile = _opt_delivery_str("profile")
             opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             raw_export_cal = opts.get("vae_calibrator_strength")
-            if raw_export_cal is None or raw_export_cal == "":
-                export_cal_strength = parsed.vae_calibrator_strength
-            else:
+            if raw_export_cal not in (None, ""):
                 if (isinstance(raw_export_cal, bool) or not isinstance(raw_export_cal, (int, float))
                         or not math.isfinite(float(raw_export_cal))
                         or not 0.0 <= float(raw_export_cal) <= 1.0):
                     raise ValueError(
                         "H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0."
                     )
-                export_cal_strength = float(raw_export_cal)
+                if float(raw_export_cal) > 0.0:
+                    _LOGGER.warning(
+                        "H3 Timeline: render_continuous_export.vae_calibrator_strength=%.2f is deprecated and ignored; "
+                        "VAE calibration runs strictly at encode time.",
+                        float(raw_export_cal),
+                    )
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
@@ -4228,7 +4233,7 @@ class H3C_Timeline(io.ComfyNode):
                 video_bitrate=_opt_delivery_int("video_bitrate"),
                 audio_bitrate=_opt_delivery_int("audio_bitrate"),
                 timeline=parsed,
-                vae_calibrator_strength=export_cal_strength,
+                vae_calibrator_strength=0.0,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
@@ -5942,6 +5947,9 @@ class H3C_Timeline(io.ComfyNode):
         overlap_meta = cont.overlap_meta
         base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
 
+        cal_wrapper = vae if (type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae")) else None
+        raw_vae = _unwrap_vae(vae)
+
         base_video = None
         ctx_frames_t = None
         ctx_tokens = 0
@@ -5956,7 +5964,7 @@ class H3C_Timeline(io.ComfyNode):
             ):
                 base_video = loaded_v[:1]
                 ctx_frames_t = cls._load_gpu_flatten_context_frames(
-                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, raw_vae
                 )
             if base_video is None or ctx_frames_t is None:
                 out_ctx = 0
@@ -5980,12 +5988,13 @@ class H3C_Timeline(io.ComfyNode):
             grid_frames=grid_frames,
             width=width,
             height=height,
-            vae=vae,
+            vae=raw_vae,
             prefix_frames=ctx_frames_t,
             return_frames=False,
             check_cancel=check_interrupted,
             error_context="flattened clip",
         )
+        preserve_prefix = 0
         if (
             out_ctx > 0
             and base_video is not None
@@ -5996,6 +6005,18 @@ class H3C_Timeline(io.ComfyNode):
             video_latent[:, :, :ctx_tokens] = base_video[:1, :, :ctx_tokens].to(
                 device=video_latent.device, dtype=video_latent.dtype
             )
+            preserve_prefix = ctx_tokens
+        if cal_wrapper is not None and float(getattr(cal_wrapper, "strength", 0.0)) > 0.0:
+            if hasattr(cal_wrapper, "calibrate") and callable(cal_wrapper.calibrate):
+                video_latent = cal_wrapper.calibrate(video_latent, preserve_prefix_tokens=preserve_prefix)
+            elif getattr(cal_wrapper, "_calibrator", None) is not None:
+                with torch.no_grad():
+                    video_latent = cal_wrapper._calibrator(
+                        video_latent,
+                        abs_offset=int(getattr(cal_wrapper, "abs_offset", 0)),
+                        strength=float(cal_wrapper.strength),
+                        preserve_prefix_tokens=preserve_prefix,
+                    )
 
         expected_ticks = timing.ticks_for_frames(grid_frames)
         stack_sr = stack_entry.get("audio_sample_rate")

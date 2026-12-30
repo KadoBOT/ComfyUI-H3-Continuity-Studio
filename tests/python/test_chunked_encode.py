@@ -695,6 +695,38 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertGreater(proxy_vae.proxy_calls, 1)
         self.assertEqual(tuple(z_proxy.shape), expected_shape)
 
+        # 4. CalibratedVAEWrapper encodes chunks with raw VAE and calibrates assembled latent ONCE
+        from h3_continuity import learned_continuity
+
+        cal_model = learned_continuity.H3LatentRoundtripCalibrator(hidden_channels=16)
+        with torch.no_grad():
+            cal_model.phase_bias.fill_(0.05)
+        raw_for_cal = _FiniteRFCausalVideoVAE(history_tokens=4)
+        cal_wrapper = learned_continuity.CalibratedVAEWrapper(raw_for_cal, cal_model, strength=0.8, abs_offset=0)
+        cal_calls = []
+        orig_calibrate = cal_wrapper.calibrate
+
+        def spy_calibrate(z, **kw):
+            cal_calls.append(tuple(z.shape))
+            return orig_calibrate(z, **kw)
+
+        cal_wrapper.calibrate = spy_calibrate
+        z_cal, _ = chunked_encode.encode_video_file(
+            mp4,
+            start_frame=0,
+            frame_count=120,
+            grid_frames=grid_frames,
+            width=64,
+            height=48,
+            vae=cal_wrapper,
+            max_chunk_frames=56,
+        )
+        self.assertGreater(len(raw_for_cal.encode_calls), 1)
+        self.assertEqual(cal_calls, [expected_shape])
+        with torch.no_grad():
+            expected_cal = cal_model(z_chunked, abs_offset=0, strength=0.8)
+        self.assertLess(float((z_cal - expected_cal).abs().max()), 1e-5)
+
     def test_audio_chunked_encode_single_and_multi_chunk_exact_shape_and_accuracy(self):
         # 209 frames -> ticks_for_frames(209) = round(209 * 40 / 24) = 348 ticks (> 256 DEFAULT_CORE_TICKS)
         grid_frames = 209

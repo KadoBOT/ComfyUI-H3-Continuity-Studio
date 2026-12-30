@@ -123,7 +123,7 @@ Opt-in context-warmed single-clip audio+video decoder (`H3C_ContextAVDecode`). D
 | `halo_ticks` | int, advanced | `0`–`128` step `8`, default `40` (1.0 s; `>= 32` covers BigVGAN's ~30.5-tick half-RF). |
 | `core_ticks` | int, advanced | `32`–`1024` step `32`, default `256` (6.4 s core per BigVGAN chunk). |
 | `video_output` | combo, advanced | `full_clip` (default; drop-in for `H3 Save Segment`, `guide_frames`, `save_memory_frames`, RIFE/upscalers) or `new_frames_only` (1-chunk-warmed lightweight preview skipping dead carried `ViT3DDecoder` chunks). |
-| `vae_calibrator_strength` | float, advanced | `0.0`–`1.0` step `0.05`, default `0.0` (opt-in bundled `H3LatentRoundtripCalibrator` pre-decode video latent calibration). |
+| `vae_calibrator_strength` | float, advanced | `0.0`–`1.0` step `0.05`, default `0.0` (deprecated, ignored: VAE calibration now runs strictly at encode time via `H3C_Timeline` chain settings; kept for saved workflow compatibility). |
 
 Outputs: `images` (`IMAGE`), `audio` (`AUDIO`), `info` (`STRING`).
 
@@ -143,7 +143,7 @@ Streaming scene-aware continuous latent master exporter (`H3C_ExportContinuousLa
 | `audio_core_ticks`, `audio_halo_ticks` | int, advanced | BigVGAN Halo chunking (`256` core / `40` halo default). |
 | `loop_trim` | bool, advanced | Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade. |
 | `container`, `audio_format` | combo, advanced | Output container and audio codec (`auto` chooses defaults for the selected video codec). |
-| `vae_calibrator_strength` | float, advanced | `0.0`–`1.0` step `0.05`, default `0.0` (opt-in bundled `H3LatentRoundtripCalibrator` pre-decode calibration per stitched scene latent; Studio Continuous Export inherits timeline `vae_calibrator_strength` unless overridden). |
+| `vae_calibrator_strength` | float, advanced | `0.0`–`1.0` step `0.05`, default `0.0` (deprecated, ignored: VAE calibration now runs strictly at encode time via `H3C_Timeline` chain settings; kept for saved workflow compatibility). |
 
 Outputs: `video_path` (`STRING`), `info` (`STRING`). See [Long continuing chains](../continuity/long-chains.md#continuous-latent-export-halo-av-decode).
 

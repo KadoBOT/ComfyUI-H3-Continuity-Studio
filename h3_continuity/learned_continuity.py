@@ -762,13 +762,34 @@ class CalibratedVAEWrapper:
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
 
+    def calibrate(
+        self,
+        latent: torch.Tensor,
+        *,
+        abs_offset: int | None = None,
+        preserve_prefix_tokens: int = 0,
+        preserve_suffix_tokens: int = 0,
+    ) -> torch.Tensor:
+        """Apply ``H3LatentRoundtripCalibrator`` once to an already-encoded latent."""
+        if self.strength == 0.0:
+            return latent
+        squeeze_4d = latent.ndim == 4
+        z5 = latent.unsqueeze(0) if squeeze_4d else latent
+        cal = _module_for_device(self._calibrator, z5.device)
+        off = self.abs_offset if abs_offset is None else int(abs_offset)
+        with torch.no_grad():
+            corrected = cal(
+                z5,
+                abs_offset=off,
+                strength=self.strength,
+                preserve_prefix_tokens=preserve_prefix_tokens,
+                preserve_suffix_tokens=preserve_suffix_tokens,
+            )
+        return corrected.squeeze(0) if squeeze_4d else corrected
+
     def encode(self, pixels: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
         encoded = self._vae.encode(pixels, *args, **kwargs)
-        z5 = encoded.unsqueeze(0) if encoded.ndim == 4 else encoded
-        cal = _module_for_device(self._calibrator, z5.device)
-        with torch.no_grad():
-            corrected = cal(z5, abs_offset=self.abs_offset, strength=self.strength)
-        return corrected.squeeze(0) if encoded.ndim == 4 else corrected
+        return self.calibrate(encoded)
 
     def decode(self, *args: Any, **kwargs: Any) -> Any:
         return self._vae.decode(*args, **kwargs)

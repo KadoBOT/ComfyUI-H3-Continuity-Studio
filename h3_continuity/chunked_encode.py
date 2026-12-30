@@ -457,8 +457,15 @@ def encode_video_file(
     else:
         padded_picks = window_picks
 
+    cal_wrapper = None
+    encode_vae = vae
+    if type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+        cal_wrapper = vae
+        while encode_vae is not None and type(encode_vae).__name__ == "CalibratedVAEWrapper" and hasattr(encode_vae, "_vae"):
+            encode_vae = encode_vae._vae
+
     _, chunks = plan_video_encode_chunks(
-        vae,
+        encode_vae,
         grid_frames,
         width,
         height,
@@ -530,7 +537,7 @@ def encode_video_file(
                 buf.clear()
 
             with torch.no_grad():
-                z_chunk = vae.encode(chunk_tensor)
+                z_chunk = encode_vae.encode(chunk_tensor)
             del chunk_tensor
 
             if z_chunk.ndim == 4:
@@ -564,6 +571,19 @@ def encode_video_file(
             f"H3 Timeline: VAE encoded {error_context} as {tuple(video_latent.shape)}, "
             f"expected (1, 24, {expected_tokens}, H/16, W/16)."
         )
+
+    if cal_wrapper is not None and float(getattr(cal_wrapper, "strength", 0.0)) > 0.0:
+        if check_cancel is not None:
+            check_cancel()
+        if hasattr(cal_wrapper, "calibrate") and callable(cal_wrapper.calibrate):
+            video_latent = cal_wrapper.calibrate(video_latent)
+        elif getattr(cal_wrapper, "_calibrator", None) is not None:
+            with torch.no_grad():
+                video_latent = cal_wrapper._calibrator(
+                    video_latent,
+                    abs_offset=int(getattr(cal_wrapper, "abs_offset", 0)),
+                    strength=float(cal_wrapper.strength),
+                )
 
     frames_out: torch.Tensor | None = None
     if collected_frames is not None:
