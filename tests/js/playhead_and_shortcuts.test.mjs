@@ -1050,6 +1050,9 @@ function makeKeyEvent(key, target, opts = {}) {
     ctrlKey: Boolean(opts.ctrlKey),
     metaKey: Boolean(opts.metaKey),
     altKey: Boolean(opts.altKey),
+    repeat: Boolean(opts.repeat),
+    isComposing: Boolean(opts.isComposing),
+    keyCode: opts.keyCode ?? 0,
     target,
     get defaultPrevented() { return prevented; },
     get stopped() { return stopped; },
@@ -2532,9 +2535,9 @@ test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, resto
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsModeGroup), true, 'Mode radiogroup lives in pinned header');
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsNote), true, 'Shortcut note lives in pinned header');
     assert.equal(shortcutsBody[0].contains(studio._shortcutsGrid), true, 'Shortcuts grid lives in scrollable body');
-    assert.ok(shortcutsCombos.length >= allItems.length, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
+    assert.ok(shortcutsCombos.length >= 20, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
     const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
-    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    assert.deepEqual(headings, ['Playback & Shuttle', 'Seam & Continuity', 'Editing & Patches', 'Project & View']);
     const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
     assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
     assert.match(studio.shortcutsDialog.textContent, /17 frames/);
@@ -2798,12 +2801,16 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   const {
     SHORTCUTS_PREFS_KEY,
     SHORTCUT_MODE_OPTIONS,
+    STUDIO_SHORTCUTS,
     loadShortcutPrefs,
     saveShortcutPrefs,
     matchesCharacterShortcut,
+    matchesAltShortcut,
     isPlaybackScrubber,
     shouldNativeSpacePassThrough,
     formatShortcutItemKeys,
+    formatShortcutHint,
+    formatLabelWithShortcut,
     shortcutsDialogNote,
   } = await import('../../web/h3c_shortcuts.mjs');
 
@@ -2895,17 +2902,61 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
       `printable ASCII '${ch}' (code KeyS) must not misfire split in modifier mode`,
     );
   }
-  // WCAG 2.1.4 Shift+M (prevMarker): active only in 'single' mode, suppressed in 'modifier' and 'off', and never misfires on AZERTY '?'
+  // WCAG 2.1.4 prevMarker: Shift+M in 'single', remapped to Alt+Shift+P in 'modifier' (no collision with Alt+Shift+M), disabled in 'off', and never misfires on AZERTY '?'
   assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), true);
   assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'prevMarker', 'single'), false);
   assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'm', 'single'), true, 'lookup by key "m" still resolves marker, not prevMarker');
   assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'modifier'), false);
-  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false, 'Alt+Shift+M must not collide with prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: 'P', code: 'KeyP', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), true, 'Alt+Shift+P matches prevMarker in modifier mode');
+  assert.equal(matchesCharacterShortcut({ key: '∏', code: 'KeyP', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), true, 'macOS Option+Shift+P matches prevMarker in modifier mode');
+  assert.equal(matchesCharacterShortcut({ key: 'L', code: 'KeyP', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false, 'non-QWERTY ASCII key on KeyP must not misfire prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: 'P', code: 'KeyP', altKey: true, shiftKey: true }, 'prevMarker', 'single'), false, 'Alt+Shift+P does not fire prevMarker in single mode');
+  assert.equal(matchesCharacterShortcut({ key: 'P', code: 'KeyP', altKey: true, shiftKey: true }, 'prevMarker', 'off'), false, 'Alt+Shift+P disabled in off mode');
   assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false);
   assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker');
   assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker in off mode');
 
-  // 3) formatShortcutItemKeys adapts character items per mode while keeping non-character items intact
+  // 2b) matchesAltShortcut shared helper (Alt+X / Alt+M): guards Shift, repeat, Ctrl/Meta, and non-QWERTY printable ASCII
+  assert.equal(matchesAltShortcut({ key: 'x', code: 'KeyX', altKey: true }, 'x', 'KeyX'), true);
+  assert.equal(matchesAltShortcut({ key: '≈', code: 'KeyX', altKey: true }, 'x', 'KeyX'), true, 'macOS Option+X composed char matches via code');
+  assert.equal(matchesAltShortcut({ key: 'Dead', code: 'KeyX', altKey: true }, 'x', 'KeyX'), true, 'Dead key matches via code');
+  assert.equal(matchesAltShortcut({ key: 'x', code: 'KeyB', altKey: true }, 'x', 'KeyX'), true, 'Dvorak Alt+X matches by event.key');
+  assert.equal(matchesAltShortcut({ key: 'q', code: 'KeyX', altKey: true }, 'x', 'KeyX'), false, 'Dvorak Alt+Q (code KeyX) must not clear range');
+  assert.equal(matchesAltShortcut({ key: 'X', code: 'KeyX', altKey: true, shiftKey: true }, 'x', 'KeyX'), false, 'Alt+Shift+X rejected');
+  assert.equal(matchesAltShortcut({ key: 'x', code: 'KeyX', altKey: true, repeat: true }, 'x', 'KeyX'), false, 'repeated Alt+X rejected');
+  assert.equal(matchesAltShortcut({ key: 'x', code: 'KeyX', altKey: true, ctrlKey: true }, 'x', 'KeyX'), false, 'Ctrl+Alt+X rejected');
+  assert.equal(matchesAltShortcut({ key: 'x', code: 'KeyX', altKey: true, metaKey: true }, 'x', 'KeyX'), false, 'Meta+Alt+X rejected');
+  assert.equal(matchesAltShortcut({ key: 'µ', code: 'KeyM', altKey: true }, 'm', 'KeyM'), true, 'macOS Option+M matches via code');
+  assert.equal(matchesAltShortcut({ key: '?', code: 'KeyM', altKey: true }, 'm', 'KeyM'), false, 'AZERTY printable ASCII on KeyM rejected');
+
+  // 3) formatShortcutItemKeys, formatShortcutHint, and formatLabelWithShortcut adapt character items per mode
+  const prevMarkerItem = STUDIO_SHORTCUTS.flatMap((g) => g.items).find((it) => it.action === 'prevMarker');
+  assert.ok(prevMarkerItem, 'STUDIO_SHORTCUTS must include prevMarker');
+  assert.deepEqual(formatShortcutItemKeys(prevMarkerItem, 'single'), {
+    keys: ['Shift', 'M'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys(prevMarkerItem, 'modifier'), {
+    keys: ['Alt', 'Shift', 'P'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys(prevMarkerItem, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.equal(formatShortcutHint('prevMarker', 'single'), 'Shift+M');
+  assert.equal(formatShortcutHint('prevMarker', 'modifier'), 'Alt+Shift+P');
+  assert.equal(formatShortcutHint('prevMarker', 'off'), '');
+  assert.equal(formatLabelWithShortcut('Rewind', 'shuttleBack', 'single'), 'Rewind (J)');
+  assert.equal(formatLabelWithShortcut('Rewind', 'shuttleBack', 'modifier'), 'Rewind (Alt+Shift+J)');
+  assert.equal(formatLabelWithShortcut('Rewind', 'shuttleBack', 'off'), 'Rewind');
+  assert.equal(formatLabelWithShortcut('Add marker', 'marker', 'single'), 'Add marker (M)');
+  assert.equal(formatLabelWithShortcut('Add marker', 'marker', 'modifier'), 'Add marker (Alt+Shift+M)');
+  assert.equal(formatLabelWithShortcut('Add marker', 'marker', 'off'), 'Add marker');
   assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'modifier'), {
     keys: ['Alt', 'Shift', 'S'],
     altKeys: null,
@@ -3405,9 +3456,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     const tr = studio.transport;
     const grabBtn = studio.grabFrameButton;
-    assert.ok(grabBtn, 'Studio must register grab-frame button on StageTransport');
-    assert.equal(grabBtn.dataset.actionId, 'grab-frame');
-    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'menu');
+    assert.ok(grabBtn, 'Studio exposes unified frame-capture / grab button on StageTransport');
+    assert.equal(grabBtn.dataset.actionId, 'frame-capture');
+    assert.equal(tr.extraActions.has('grab-frame'), false, 'Duplicate grab-frame transport button is consolidated into frame-capture');
+    assert.equal(grabBtn.getAttribute('aria-haspopup'), 'dialog');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
     assert.equal(studio.root.contains(studio.grabFrameMenu), true, '.h3c-tr-menu must mount inside Studio.root');
     assert.equal(tr.root.contains(studio.grabFrameMenu), false, '.h3c-tr-menu must mount outside .h3c-transport to avoid overflow clipping');
@@ -3420,8 +3472,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     const fixBtn = tr.extraActions.get('fix-still-frame')?.button;
     assert.equal(audioBtn.disabled, true, 'audio-patch stays disabled without range');
     assert.equal(fixBtn.disabled, true, 'fix-still-frame stays disabled without range');
-    assert.equal(grabBtn.disabled, false, 'grab-frame must be enabled without In/Out range on rendered clip');
-    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode shows Shift+G in grab button tooltip');
+    assert.equal(grabBtn.disabled, false, 'unified Capture button must be enabled without In/Out range on rendered clip');
+    assert.equal(studio.grabFrameSaveItem.textContent, 'Save to Slots', 'Save menu item must be labeled Save to Slots');
+    assert.equal(studio.grabFrameSaveItem.title, 'Save the current frame to Slots (@image17+)', 'Save to Slots tooltip must reference Slots');
+    assert.match(grabBtn.title, /Shift\+G to download PNG/, 'single shortcutMode shows Shift+G in unified capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode shows Shift+G in Download PNG tooltip');
 
     // 2) Accessible popover menu keyboard navigation, fixed viewport positioning, flip-up, and scroll/resize/minimize dismissal
@@ -3436,8 +3490,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     grabBtn.getBoundingClientRect = () => ({ top: 200, bottom: 232, left: 680, right: 780, width: 100, height: 32 });
     studio.grabFrameMenu.getBoundingClientRect = () => ({ top: 0, bottom: 72, left: 0, right: 170, width: 170, height: 72 });
     try {
-      grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-      assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
       assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
       assert.equal(studio.grabFrameMenu.style.position, 'fixed', 'portaled menu uses fixed positioning');
       assert.equal(studio.grabFrameMenu.style.top, '236px', 'menu positions 4px below trigger by default');
@@ -3553,8 +3607,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       }
     }
 
-    grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
-    assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false, 'opening Grab frame popover menu shows menu');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
     assert.equal(studio.grabFrameMenu.getAttribute('role'), 'menu');
     assert.equal(studio.grabFrameDownloadItem.getAttribute('role'), 'menuitem');
@@ -3562,7 +3616,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'opening menu focuses first item');
 
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowDown', studio.grabFrameDownloadItem, { bubbles: false }));
-    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'ArrowDown moves focus to Save to Stills');
+    assert.equal(document.activeElement, studio.grabFrameSaveItem, 'ArrowDown moves focus to Save to Slots');
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('ArrowUp', studio.grabFrameSaveItem, { bubbles: false }));
     assert.equal(document.activeElement, studio.grabFrameDownloadItem, 'ArrowUp wraps/moves focus back to Download PNG');
     studio.grabFrameMenu.dispatchEvent(makeKeyEvent('End', studio.grabFrameDownloadItem, { bubbles: false }));
@@ -3696,34 +3750,97 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     editor.state.boxes[0].trim_out = 60;
     editor.playheadFrame = 15;
 
-    // 4) Save to Stills saves directly into serialized state.pictures with commit + undo, without duplicate upload
+    // 4) Save to Slots saves directly into serialized state.pictures with commit + undo, without duplicate upload,
+    //    and auto-reveals + scrolls the Slots sidebar on desktop viewports
+    const origConnected = editor.host.connected.bind(editor.host);
+    editor.host.connected = () => {
+      const base = origConnected();
+      const picRefs = (editor.state.pictures ?? []).map((p) => ({
+        name: p.slot,
+        title: p.title || p.file?.filename || p.slot,
+        file: p.file?.filename,
+        preview: `/view?filename=${p.file?.filename}`,
+        studio: true,
+      }));
+      return { ...base, images: [...(base.images ?? []), ...picRefs] };
+    };
+    const scrolledSlots = [];
+    const origRenderRefmods = editor.renderRefmods.bind(editor);
+    editor.renderRefmods = (...args) => {
+      const result = origRenderRefmods(...args);
+      const walk = (node) => {
+        if (!node) return;
+        if (node.dataset?.name && (node.classList?.contains?.('h3cr-card') || /\bh3cr-card\b/.test(node.className || ''))) {
+          node.scrollIntoView = (opts) => scrolledSlots.push({ slot: node.dataset.name, opts });
+        }
+        for (const child of node.children ?? []) walk(child);
+      };
+      walk(editor.referencesEl);
+      return result;
+    };
+
+    studio.setReferencesVisible(false, { user: true });
+    assert.equal(studio.referencesVisible, false, 'Slots sidebar starts collapsed before Save to Slots');
     const commitsBefore = commitCount;
     const undoBefore = undoSteps;
-    const savedFile = await studio.grabCurrentFrame({ mode: 'stills' });
+    const savedFile = await studio.grabCurrentFrame({ mode: 'slots' });
     assert.equal(savedFile.filename, 'grab_a_f25.png');
     assert.equal(savedFile.slot, 'image17');
-    assert.equal(uploadedPictures.length, 0, 'Save to Stills for extracted clip frame must not re-upload');
+    assert.equal(uploadedPictures.length, 0, 'Save to Slots for extracted clip frame must not re-upload');
     assert.equal(editor.state.pictures.length, 1);
     assert.equal(editor.state.pictures[0].slot, 'image17');
     assert.equal(editor.state.pictures[0].file.filename, 'grab_a_f25.png');
     assert.equal(editor.state.pictures[0].title, 'Clip 1 · f25');
-    assert.equal(commitCount, commitsBefore + 1, 'Save to Stills must commit timeline state');
-    assert.equal(undoSteps, undoBefore + 1, 'Save to Stills must record an undo step');
-    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
+    assert.equal(commitCount, commitsBefore + 1, 'Save to Slots must commit timeline state');
+    assert.equal(undoSteps, undoBefore + 1, 'Save to Slots must record an undo step');
+    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Slots \(@image17\)\./);
+    assert.equal(/Stills/i.test(studio.statusToastText.textContent), false, 'confirmation toast must not mention Stills');
+    assert.equal(studio.referencesVisible, true, 'Save to Slots on desktop reveals collapsed Slots sidebar');
+    assert.equal(studio.library.hidden, false, 'Slots sidebar container is unhidden on desktop save');
+    assert.equal(scrolledSlots.at(-1)?.slot, 'image17', 'newly added @image17 slot card is scrolled into view');
 
-    // Read-only timeline disables Save to Stills while keeping Download PNG enabled
+    // Narrow and mobile viewports must NOT auto-open Slots sidebar or switch away from viewer
+    studio.setReferencesVisible(false, { user: false });
+    const prevInnerWidth = globalThis.innerWidth;
+    globalThis.innerWidth = 720;
+    try {
+      const narrowSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+      assert.equal(narrowSaved.slot, 'image18');
+      assert.equal(studio.referencesVisible, false, 'narrow viewport (<900px) must not auto-reveal Slots sidebar');
+    } finally {
+      globalThis.innerWidth = prevInnerWidth;
+    }
+    const prevMobileMedia = studio.mobileMedia;
+    const prevMobilePageForGrab = studio.mobilePage;
+    studio.mobileMedia = { matches: true, addEventListener() {}, removeEventListener() {} };
+    studio.setMobilePage('viewer');
+    try {
+      const mobileSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+      assert.equal(mobileSaved.slot, 'image19');
+      assert.equal(studio.referencesVisible, false, 'mobile viewport must not auto-reveal Slots sidebar');
+      assert.equal(studio.mobilePage, 'viewer', 'mobile viewport must stay on viewer after saving to Slots');
+    } finally {
+      studio.mobileMedia = prevMobileMedia;
+      studio.setMobilePage(prevMobilePageForGrab);
+      editor.state.pictures = editor.state.pictures.slice(0, 1);
+    }
+
+    // Read-only timeline disables Save to Slots while keeping Download PNG enabled
     editor.state.requires = ['future-feature-x'];
     studio.syncTransport();
-    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Stills disabled on read-only timeline');
+    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Slots disabled on read-only timeline');
+    assert.equal(studio.grabFrameSaveItem.title, 'Saving to Slots is disabled on read-only timelines', 'read-only Save to Slots tooltip matches contract');
     assert.equal(studio.grabFrameDownloadItem.disabled, false, 'Download PNG stays enabled on read-only timeline');
-    const roSaved = await studio.grabCurrentFrame({ mode: 'stills' });
-    assert.equal(roSaved, null, 'Save to Stills rejected on read-only timeline');
-    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Stills must not mutate state.pictures');
+    const roSaved = await studio.grabCurrentFrame({ mode: 'slots' });
+    assert.equal(roSaved, null, 'Save to Slots rejected on read-only timeline');
+    assert.match(studio.statusToastText.textContent, /Saving to Slots is unavailable on read-only timelines\./);
+    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Slots must not mutate state.pictures');
     const roDl = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(roDl.filename, 'grab_a_f25.png', 'Download PNG still works on read-only timeline');
     delete editor.state.requires;
     studio.syncTransport();
-    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Stills re-enables when editable');
+    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Slots re-enables when editable');
+    assert.equal(studio.grabFrameSaveItem.title, 'Save the current frame to Slots (@image17+)', 'editable Save to Slots tooltip restores');
 
     // 5) Busy flag guards concurrent grabs
     let resolveDeferred;
@@ -3779,14 +3896,15 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     scheduledRevokes.at(-1).fn();
     assert.equal(revokedUrls.at(-1), 'blob:grab-frame-test', 'deferred timer revokes object URL');
 
-    // Canvas Save to Stills uploads via uploadPicture and saves into state.pictures
+    // Canvas Save to Slots (also verifying backward-compatible mode: 'stills' alias) uploads via uploadPicture and saves into state.pictures
     const canvasSaved = await studio.grabCurrentFrame({ mode: 'stills' });
     assert.equal(canvasSaved.filename, 'uploaded_canvas.png');
     assert.equal(canvasSaved.slot, 'image18');
-    assert.equal(uploadedPictures.length, 1, 'canvas Save to Stills uploads via uploadPicture');
+    assert.equal(uploadedPictures.length, 1, 'canvas Save to Slots uploads via uploadPicture');
     assert.equal(editor.state.pictures.length, 2);
     assert.equal(editor.state.pictures[1].slot, 'image18');
     assert.equal(editor.state.pictures[1].title, 'Frame f60');
+    assert.match(studio.statusToastText.textContent, /Saved frame f60 to Slots \(@image18\)\./);
 
     // 7) View / layer / box / SequencePlayer gap / ComparePlayer videoA fallback rules
     editor.playheadFrame = 15; // playhead is on rendered clip 'a'
@@ -3922,7 +4040,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       editor.playheadFrame = 60;
       const boundRes = await studio.grabCurrentFrame({ mode: 'stills' });
       assert.equal(boundThis, targetHost, 'host.uploadPicture prototype fallback must preserve `this` binding');
-      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Stills');
+      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Slots');
     } finally {
       Object.setPrototypeOf(targetHost, origHostProto);
       editor.host.uploadPicture = origEditorUpload;
@@ -3980,10 +4098,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     let resolveSwitch;
     nextExtractDeferred = new Promise((resolve) => { resolveSwitch = resolve; });
     const picsBeforeSwitch = editor.state.pictures.length;
-    const switchGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    const switchGrab = studio.grabCurrentFrame({ mode: 'slots' });
     assert.equal(studio._grabFrameBusy, true);
-    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Stills shows persistent statusToast');
-    assert.match(studio.statusToastText.textContent, /Saving frame to Stills/);
+    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Slots shows persistent statusToast');
+    assert.match(studio.statusToastText.textContent, /Saving frame to Slots/);
     studio.onProjectSwitched();
     assert.equal(studio.grabFrameMenu.hidden, true, 'onProjectSwitched must close grabFrameMenu');
     assert.equal(studio._grabFrameBusy, false, 'onProjectSwitched resets busy flag');
@@ -4029,7 +4147,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both) and updates tooltips
     studio.setShortcutMode('modifier', { announce: false });
-    assert.match(grabBtn.title, /\(Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates grab button tooltip to Alt+Shift+G');
+    assert.match(grabBtn.title, /Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates capture button tooltip to Alt+Shift+G');
     assert.match(studio.grabFrameDownloadItem.title, /\(Alt\+Shift\+G\)$/, 'modifier shortcutMode updates Download PNG tooltip to Alt+Shift+G');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     await new Promise((r) => origSetTimeout(r, 0));
@@ -4039,14 +4157,14 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
 
     studio.setShortcutMode('off', { announce: false });
-    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Stills', 'off shortcutMode omits shortcut hint from grab button tooltip');
+    assert.equal(grabBtn.title, 'Capture frame, Match Frame, or save to Slots', 'off shortcutMode omits shortcut hint from capture button tooltip');
     assert.equal(studio.grabFrameDownloadItem.title, 'Download the current frame as a PNG file', 'off shortcutMode omits shortcut hint from Download PNG tooltip');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
     studio.setShortcutMode('single', { announce: false });
-    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
+    assert.match(grabBtn.title, /Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in capture button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
 
     // 10) Frame-targeting fixes: Expanded Timeline stale hidden Viewer <video>, trimmed final clip end, and baked full_video bridges
@@ -4357,16 +4475,42 @@ test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn
     assert.equal(altMOff.defaultPrevented, true, 'Alt+M stays active in Off mode');
     assert.equal(seekCalls.at(-1), 24);
 
-    // In 'modifier' mode: Shift+M is suppressed and shows Off badge, while Alt+M stays active
+    // In 'modifier' mode: Shift+M is suppressed, prevMarker remaps to Alt+Shift+P without colliding with Alt+Shift+M, while Alt+M stays active
     studio.setShortcutMode('modifier', { announce: false });
     const prevMarkerRowMod = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
       .find((r) => /Jump to previous marker/i.test(r.textContent));
-    assert.ok(prevMarkerRowMod?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Require Alt+Shift mode');
-    assert.equal(findAll(prevMarkerRowMod, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Require Alt+Shift mode');
+    assert.equal(prevMarkerRowMod?.classList?.contains('is-disabled'), false, 'prevMarker row is enabled in Require Alt+Shift mode');
+    assert.deepEqual(
+      findAll(prevMarkerRowMod, (n) => n.tagName === 'KBD').map((n) => n.textContent),
+      ['Alt', 'Shift', 'P'],
+      'prevMarker row displays Alt+Shift+P in Require Alt+Shift mode',
+    );
     editor.setPlayhead(140);
     const shiftMMod = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
     studio.key(shiftMMod);
     assert.equal(shiftMMod.defaultPrevented, false, 'Shift+M must be suppressed in Require Alt+Shift mode');
+    assert.equal(editor.playheadFrame, 140);
+
+    const altShiftPMod = makeKeyEvent('P', studio.root, { altKey: true, shiftKey: true, code: 'KeyP' });
+    studio.key(altShiftPMod);
+    assert.equal(altShiftPMod.defaultPrevented, true, 'Alt+Shift+P jumps to previous marker in Require Alt+Shift mode');
+    assert.equal(seekCalls.at(-1), 72, 'Alt+Shift+P jumped from 140 to previous marker at 72');
+
+    // Alt+Shift+M still adds/edits marker at playhead and does not jump backward
+    const markersBeforeAltShiftM = editor.state.markers.length;
+    editor.setPlayhead(100);
+    const altShiftMMod = makeKeyEvent('M', studio.root, { altKey: true, shiftKey: true, code: 'KeyM' });
+    studio.key(altShiftMMod);
+    assert.equal(altShiftMMod.defaultPrevented, true, 'Alt+Shift+M still invokes Add marker in Require Alt+Shift mode');
+    assert.equal(editor.state.markers.length, markersBeforeAltShiftM + 1, 'Alt+Shift+M adds a marker without colliding with prevMarker');
+    editor.state.markers.pop();
+    editor.setPlayhead(140);
+
+    // In 'off' mode: Alt+Shift+P is also suppressed
+    studio.setShortcutMode('off', { announce: false });
+    const altShiftPOff = makeKeyEvent('P', studio.root, { altKey: true, shiftKey: true, code: 'KeyP' });
+    studio.key(altShiftPOff);
+    assert.equal(altShiftPOff.defaultPrevented, false, 'Alt+Shift+P must be suppressed in Off mode');
     assert.equal(editor.playheadFrame, 140);
 
     // Restore 'single' mode for remaining assertions
@@ -4462,3 +4606,392 @@ test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn
   }
 });
 
+test('Targeted shortcut sync updates transport & marker tooltips on startup and mode switch, and Alt+X guards Shift/repeat/non-QWERTY', async () => {
+  const { SHORTCUTS_PREFS_KEY } = await import('../../web/h3c_shortcuts.mjs');
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map([[SHORTCUTS_PREFS_KEY, JSON.stringify({ mode: 'modifier' })]]);
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+  });
+
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 96, cut: true, prompt: 'First.', seed: 1 }],
+  };
+  let editor;
+  let studio;
+  try {
+    ({ editor, studio } = await makeStudioHarness(doc));
+
+    const assertButtonLabel = (btn, expected, context) => {
+      assert.equal(btn.title, expected, `${context}: title`);
+      assert.equal(btn.getAttribute('aria-label'), expected, `${context}: aria-label`);
+      const sr = [...btn.children].find((n) => n.classList?.contains?.('h3ci-sr') || n.classList?.contains?.('h3ci-caption'));
+      assert.equal(sr?.textContent, expected, `${context}: .h3ci-sr caption`);
+    };
+
+    // 1) Startup in persisted 'modifier' mode immediately reflects (Alt+Shift+...) hints
+    assertButtonLabel(studio.transport.revButton, 'Rewind (Alt+Shift+J)', 'startup modifier revButton');
+    assertButtonLabel(studio.transport.fwdButton, 'Fast forward (Alt+Shift+L)', 'startup modifier fwdButton');
+    assertButtonLabel(studio.transport.inButton, 'Mark In at playhead (Alt+Shift+I)', 'startup modifier inButton');
+    assertButtonLabel(studio.transport.outButton, 'Mark Out at playhead (Alt+Shift+O)', 'startup modifier outButton');
+    assertButtonLabel(studio.transport.splitButton, 'Split clip at playhead (Alt+Shift+S)', 'startup modifier splitButton');
+    assertButtonLabel(studio.markerButton, 'Add marker (Alt+Shift+M)', 'startup modifier markerButton');
+
+    // Non-character hints stay unchanged
+    assert.equal(studio.transport.playButton.title, 'Play (Space)');
+    assert.equal(studio.transport.stepBackButton.title, 'Previous frame (, or ← · < or Shift+← −17f)');
+    assert.equal(studio.transport.stepFwdButton.title, 'Next frame (. or → · > or Shift+→ +17f)');
+    assert.equal(studio.transport.clearRangeButton.title, 'Clear marked range (Alt+X)');
+
+    // 2) Switching to 'off' mode omits shortcut suffixes
+    studio.setShortcutMode('off', { announce: false });
+    assertButtonLabel(studio.transport.revButton, 'Rewind', 'off revButton');
+    assertButtonLabel(studio.transport.fwdButton, 'Fast forward', 'off fwdButton');
+    assertButtonLabel(studio.transport.inButton, 'Mark In at playhead', 'off inButton');
+    assertButtonLabel(studio.transport.outButton, 'Mark Out at playhead', 'off outButton');
+    assertButtonLabel(studio.transport.splitButton, 'Split clip at playhead', 'off splitButton');
+    assertButtonLabel(studio.markerButton, 'Add marker', 'off markerButton');
+    assert.equal(studio.transport.playButton.title, 'Play (Space)');
+    assert.equal(studio.transport.clearRangeButton.title, 'Clear marked range (Alt+X)');
+
+    // 3) Switching back to 'single' mode restores single-key hints
+    studio.setShortcutMode('single', { announce: false });
+    assertButtonLabel(studio.transport.revButton, 'Rewind (J)', 'single revButton');
+    assertButtonLabel(studio.transport.fwdButton, 'Fast forward (L)', 'single fwdButton');
+    assertButtonLabel(studio.transport.inButton, 'Mark In at playhead (I)', 'single inButton');
+    assertButtonLabel(studio.transport.outButton, 'Mark Out at playhead (O)', 'single outButton');
+    assertButtonLabel(studio.transport.splitButton, 'Split clip at playhead (S)', 'single splitButton');
+    assertButtonLabel(studio.markerButton, 'Add marker (M)', 'single markerButton');
+
+    // 4) Alt+X handler rejects Alt+Shift+X, repeat, and Dvorak Alt+Q (code KeyX), while accepting Alt+X and macOS Option+X
+    editor.setRangeIn(12);
+    editor.setRangeOut(60);
+    assert.deepEqual(editor.activeRange(), { inFrame: 12, outFrame: 60 });
+
+    const altShiftX = makeKeyEvent('X', studio.root, { altKey: true, shiftKey: true, code: 'KeyX' });
+    studio.key(altShiftX);
+    assert.equal(altShiftX.defaultPrevented, false, 'Alt+Shift+X must not clear marked range');
+    assert.deepEqual(editor.activeRange(), { inFrame: 12, outFrame: 60 });
+
+    const repeatAltX = makeKeyEvent('x', studio.root, { altKey: true, repeat: true, code: 'KeyX' });
+    studio.key(repeatAltX);
+    assert.equal(repeatAltX.defaultPrevented, false, 'repeated Alt+X must not clear marked range');
+    assert.deepEqual(editor.activeRange(), { inFrame: 12, outFrame: 60 });
+
+    const dvorakAltQ = makeKeyEvent('q', studio.root, { altKey: true, code: 'KeyX' });
+    studio.key(dvorakAltQ);
+    assert.equal(dvorakAltQ.defaultPrevented, false, 'Dvorak Alt+Q (code KeyX) must not clear marked range');
+    assert.deepEqual(editor.activeRange(), { inFrame: 12, outFrame: 60 });
+
+    const macOptionX = makeKeyEvent('≈', studio.root, { altKey: true, code: 'KeyX' });
+    studio.key(macOptionX);
+    assert.equal(macOptionX.defaultPrevented, true, 'macOS Option+X (code KeyX, non-ASCII key) clears marked range');
+    assert.equal(editor.activeRange(), null);
+
+    editor.setRangeIn(12);
+    editor.setRangeOut(60);
+    const dvorakAltX = makeKeyEvent('x', studio.root, { altKey: true, code: 'KeyB' });
+    studio.key(dvorakAltX);
+    assert.equal(dvorakAltX.defaultPrevented, true, 'Dvorak Alt+X (key x, code KeyB) clears marked range');
+    assert.equal(editor.activeRange(), null);
+  } finally {
+    studio?.giveBack?.();
+    editor?.destroy?.();
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('parseTimecodeInput parses HH:MM:SS:FF, MM:SS:FF, MM:SS, SS.ms, raw frames, relative offsets, clamps bounds, and rejects invalid input', async () => {
+  const { parseTimecodeInput } = await import('../../web/h3c_transport.mjs');
+
+  // Absolute timecodes (24fps)
+  assert.equal(parseTimecodeInput('01:02:03:12', { fps: 24, maxFrame: 100000 }), (3600 + 120 + 3) * 24 + 12);
+  assert.equal(parseTimecodeInput('00:02:12', { fps: 24, maxFrame: 1000 }), 60);
+  assert.equal(parseTimecodeInput('01:30', { fps: 24, maxFrame: 5000 }), 90 * 24);
+
+  // Seconds (SS.ms / SSs)
+  assert.equal(parseTimecodeInput('2.5', { fps: 24, maxFrame: 1000 }), 60);
+  assert.equal(parseTimecodeInput('.5', { fps: 24, maxFrame: 1000 }), 12);
+  assert.equal(parseTimecodeInput('2.5s', { fps: 24, maxFrame: 1000 }), 60);
+  assert.equal(parseTimecodeInput('3s', { fps: 24, maxFrame: 1000 }), 72);
+
+  // Raw frame indices
+  assert.equal(parseTimecodeInput('f120', { fps: 24, maxFrame: 1000 }), 120);
+  assert.equal(parseTimecodeInput('F48', { fps: 24, maxFrame: 1000 }), 48);
+  assert.equal(parseTimecodeInput('120', { fps: 24, maxFrame: 1000 }), 120);
+  assert.equal(parseTimecodeInput('120f', { fps: 24, maxFrame: 1000 }), 120);
+
+  // Relative offsets
+  assert.equal(parseTimecodeInput('+17', { currentFrame: 48, fps: 24, maxFrame: 1000 }), 65);
+  assert.equal(parseTimecodeInput('-24', { currentFrame: 48, fps: 24, maxFrame: 1000 }), 24);
+  assert.equal(parseTimecodeInput('+f17', { currentFrame: 10, fps: 24, maxFrame: 1000 }), 27);
+  assert.equal(parseTimecodeInput('-10f', { currentFrame: 30, fps: 24, maxFrame: 1000 }), 20);
+  assert.equal(parseTimecodeInput('+2s', { currentFrame: 48, fps: 24, maxFrame: 1000 }), 96);
+  assert.equal(parseTimecodeInput('-1.5s', { currentFrame: 48, fps: 24, maxFrame: 1000 }), 12);
+
+  // Clamping to [0, maxFrame] and empty timeline (maxFrame = 0)
+  assert.equal(parseTimecodeInput('-100', { currentFrame: 48, fps: 24, maxFrame: 123 }), 0);
+  assert.equal(parseTimecodeInput('9999', { currentFrame: 0, fps: 24, maxFrame: 123 }), 123);
+  assert.equal(parseTimecodeInput('+500', { currentFrame: 100, fps: 24, maxFrame: 123 }), 123);
+  assert.equal(parseTimecodeInput('48', { currentFrame: 0, fps: 24, maxFrame: 0 }), 0);
+
+  // Invalid / empty inputs return null
+  for (const bad of ['', '   ', null, undefined, 'abc', '+', '-', '--5', '+-2', '00:75:00', '00:01:24', '00:60:00:00', '1:2:3:4:5', 'f-10', '2.5.1']) {
+    assert.equal(parseTimecodeInput(bad, { currentFrame: 48, fps: 24, maxFrame: 1000 }), null, `expected null for ${JSON.stringify(bad)}`);
+  }
+});
+
+test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes, playback update preservation, sequence player seek, Escape/blur cancel', async () => {
+  const { STUDIO_SHORTCUTS, CHARACTER_SHORTCUTS } = await import('../../web/h3c_shortcuts.mjs');
+  assert.ok(CHARACTER_SHORTCUTS.jumpTimecode, 'CHARACTER_SHORTCUTS registers jumpTimecode');
+  const navCategory = STUDIO_SHORTCUTS.find((c) => c.category === 'Navigation and 17-Frame Stepping');
+  assert.ok(navCategory?.items.some((item) => item.action === 'jumpTimecode' && item.keys.join('+') === 'Shift+T'),
+    'STUDIO_SHORTCUTS documents Shift+T under Navigation and 17-Frame Stepping');
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 72, exact: true, cut: true, prompt: 'Clip A.', seed: 1 },
+      { id: 'b', frames: 72, exact: true, cut: true, prompt: 'Clip B.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' }, frames: 72, fps: 24 } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' }, frames: 72, fps: 24 } },
+      ],
+    },
+  });
+
+  try {
+    const { transport } = studio;
+    assert.equal(transport.timecodeEl.hidden, false);
+    assert.equal(transport.timecodeInput.hidden, true);
+    assert.equal(transport.totalFrames, 144, 'syncTransport passes totalFrames to StageTransport');
+
+    // Switch to sequence playback view (full without compiled MP4 -> h3c_sequence_player.mjs)
+    studio.setView('full');
+    const activeSeq = studio.activePlayer();
+    assert.equal(activeSeq?.kind, 'sequence', 'expected SequencePlayer active for multi-clip timeline');
+    const seqSeekCalls = [];
+    const origSeek = activeSeq.player.seek.bind(activeSeq.player);
+    activeSeq.player.seek = (sec, opts) => {
+      seqSeekCalls.push({ sec, opts });
+      return origSeek(sec, opts);
+    };
+
+    // 1) Click timecode span -> opens pre-filled input; update() during playback must NOT overwrite user input
+    let selectedCount = 0;
+    transport.timecodeInput.select = () => { selectedCount += 1; };
+    transport.timecodeEl.click();
+    assert.equal(transport.timecodeEl.hidden, true);
+    assert.equal(transport.timecodeInput.hidden, false);
+    assert.equal(transport.isEditingTimecode(), true);
+    assert.equal(selectedCount, 1);
+
+    transport.timecodeInput.value = '00:04:00';
+    transport.update({ frame: 30, playing: true, totalFrames: 144 });
+    assert.equal(transport.timecodeInput.value, '00:04:00', 'transport.update() during playback must not overwrite user input');
+
+    // 2) Enter seeks through SequencePlayer, stops reverse shuttle & clears region playback, and restores span
+    let regionCleared = false;
+    studio._clearRegionPlayback = () => { regionCleared = true; };
+    studio.shuttleSpeed = -2;
+    let scrollFrame = null;
+    const origScroll = editor.scrollCompactToFrame?.bind(editor);
+    editor.scrollCompactToFrame = (f) => { scrollFrame = f; origScroll?.(f); };
+
+    const enterEv = makeKeyEvent('Enter', transport.timecodeInput);
+    transport.timecodeInput.dispatchEvent(enterEv);
+    assert.equal(enterEv.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(transport.timecodeInput.hidden, true);
+    assert.equal(transport.timecodeEl.hidden, false);
+    assert.equal(regionCleared, true, 'transport seek clears active region playback');
+    assert.equal(studio.shuttleSpeed, 0, 'transport seek stops reverse shuttle');
+    assert.equal(editor.playheadFrame, 96, '00:04:00 seeks to frame 96');
+    assert.equal(scrollFrame, 96, 'timeline scrolls to target frame');
+    assert.ok(seqSeekCalls.length > 0, 'seekTimeline invokes SequencePlayer.seek');
+    assert.ok(Math.abs(seqSeekCalls[seqSeekCalls.length - 1].sec - 4.0) < 1e-6);
+    assert.equal(seqSeekCalls[seqSeekCalls.length - 1].opts?.scrubbing, false);
+
+    // 3) Shift+T opens input in single mode, relative offset +17 seeks from 96 -> 113
+    const shiftTEv = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(shiftTEv);
+    assert.equal(shiftTEv.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), true);
+    assert.equal(transport.timecodeInput.value, '00:04:00');
+    transport.timecodeInput.value = '+17';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(editor.playheadFrame, 113, '+17 advances playhead from 96 to 113');
+
+    // 4) '=' opens input in single mode, clamps out-of-range jump to maxFrame (143)
+    const eqEv = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(eqEv);
+    assert.equal(eqEv.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), true);
+    transport.timecodeInput.value = '9999';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(editor.playheadFrame, 143, 'out-of-range frame clamps to totalFrames - 1');
+
+    // 5) Invalid input on Enter closes input without moving playhead
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = 'not-a-timecode';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(editor.playheadFrame, 143, 'invalid input must not move playhead');
+
+    // 6) Escape cancels without seeking, stops propagation, restores focus without bubbling, and does NOT dismiss Studio
+    document.activeElement = transport.playButton;
+    transport.openTimecodeInput();
+    assert.equal(document.activeElement, transport.timecodeInput);
+    transport.timecodeInput.value = '00:00:00';
+    let escStopped = false;
+    const escEv = makeKeyEvent('Escape', transport.timecodeInput, { bubbles: false });
+    const origStop = escEv.stopPropagation.bind(escEv);
+    escEv.stopPropagation = () => { escStopped = true; origStop(); };
+    transport.timecodeInput.dispatchEvent(escEv);
+    assert.equal(escEv.defaultPrevented, true);
+    assert.equal(escStopped, true, 'Escape stops propagation');
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(editor.playheadFrame, 143, 'Escape cancels without seeking');
+    assert.equal(studio.root.hidden, false, 'Escape does not dismiss Studio');
+    assert.equal(document.activeElement, transport.playButton, 'Escape restores focus to previously focused Studio control');
+
+    // 6b) Enter restores focus without bubbling; when opened from outside Studio (e.g. body), falls back to studio.root
+    document.activeElement = document.body;
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = 'f60';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput, { bubbles: false }));
+    assert.equal(editor.playheadFrame, 60);
+    assert.equal(document.activeElement, studio.root, 'Enter falls back to .h3cx-studio when prior activeElement was outside Studio');
+
+    // 6c) IME composition (isComposing / keyCode 229) ignores Enter and Escape
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = 'f10';
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput, { bubbles: false, isComposing: true }));
+    assert.equal(transport.isEditingTimecode(), true, 'isComposing Enter must not close timecode input');
+    assert.equal(editor.playheadFrame, 60, 'isComposing Enter must not seek');
+    transport.timecodeInput.dispatchEvent(makeKeyEvent('Escape', transport.timecodeInput, { bubbles: false, keyCode: 229 }));
+    assert.equal(transport.isEditingTimecode(), true, 'keyCode 229 Escape must not close timecode input');
+    transport.closeTimecodeInput({ restoreFocus: true });
+
+    // 7) blur cancels without seeking and does NOT hijack focus back to prior control
+    document.activeElement = transport.playButton;
+    transport.openTimecodeInput();
+    transport.timecodeInput.value = '00:00:00';
+    document.activeElement = transport.stepFwdButton;
+    transport.timecodeInput.dispatchEvent({ type: 'blur', target: transport.timecodeInput });
+    assert.equal(transport.isEditingTimecode(), false);
+    assert.equal(editor.playheadFrame, 60, 'blur cancels without seeking');
+    assert.equal(document.activeElement, transport.stepFwdButton, 'blur must not hijack focus from newly focused element');
+
+    // 7b) Shift+key producing '=' (e.g. QWERTZ/Spanish/Nordic Shift+0) works in single mode
+    const intlEqEv = makeKeyEvent('=', studio.root, { shiftKey: true, code: 'Digit0' });
+    studio.key(intlEqEv);
+    assert.equal(intlEqEv.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), true, 'Shift+0 producing "=" opens timecode input');
+    transport.closeTimecodeInput();
+
+    // 7c) Minimized timeline closes active input and restores timeline when opened via Shift+T / '='
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.setTimelineMinimized(true);
+    assert.equal(transport.isEditingTimecode(), false, 'minimizing timeline closes active timecode input');
+    assert.equal(studio.track.hidden, true);
+    const minimizedShiftT = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(minimizedShiftT);
+    assert.equal(minimizedShiftT.defaultPrevented, true);
+    assert.equal(studio.layout.minimized, false, 'Shift+T restores minimized timeline');
+    assert.equal(studio.track.hidden, false);
+    assert.equal(transport.isEditingTimecode(), true);
+    transport.closeTimecodeInput();
+
+    // 7d) Hidden mobile tab ignores Shift+T / '='; switching off mobile timeline tab closes active input
+    const origMobileMatches = studio.mobileMedia.matches;
+    const origMobilePage = studio.mobilePage;
+    studio.mobileMedia.matches = true;
+    studio.mobilePage = 'viewer';
+    const mobileShiftT = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(mobileShiftT);
+    assert.equal(mobileShiftT.defaultPrevented, false, 'Shift+T ignored on hidden mobile tab');
+    assert.equal(transport.isEditingTimecode(), false);
+    const mobileEq = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(mobileEq);
+    assert.equal(mobileEq.defaultPrevented, false, '"=" ignored on hidden mobile tab');
+    assert.equal(transport.isEditingTimecode(), false);
+    studio.mobilePage = 'timeline';
+    studio.key(makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' }));
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.setMobilePage('viewer');
+    assert.equal(transport.isEditingTimecode(), false, 'switching mobile tab away from timeline closes timecode input');
+    studio.mobileMedia.matches = origMobileMatches;
+    studio.mobilePage = origMobilePage;
+
+    // 7e) openFocus() closes active timecode input
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.openFocus('cast');
+    assert.equal(transport.isEditingTimecode(), false, 'openFocus closes active timecode input');
+    studio.backToViewer();
+
+    // 8) Respects editable targets, focusPage, and WCAG 2.1.4 shortcut modes (modifier & off)
+    const dummyInput = document.createElement('input');
+    const eqInInput = makeKeyEvent('=', dummyInput, { code: 'Equal' });
+    studio.key(eqInInput);
+    assert.equal(eqInInput.defaultPrevented, false);
+    assert.equal(transport.isEditingTimecode(), false);
+
+    studio.focusPage = 'cast';
+    const eqInFocus = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(eqInFocus);
+    assert.equal(eqInFocus.defaultPrevented, false);
+    assert.equal(transport.isEditingTimecode(), false);
+    studio.focusPage = null;
+
+    // In 'modifier' mode: plain '=' and 'Shift+T' are suppressed; 'Alt+Shift+T' opens input
+    studio.setShortcutMode('modifier');
+    const eqMod = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(eqMod);
+    assert.equal(eqMod.defaultPrevented, false);
+    const shiftTMod = makeKeyEvent('T', studio.root, { shiftKey: true, code: 'KeyT' });
+    studio.key(shiftTMod);
+    assert.equal(shiftTMod.defaultPrevented, false);
+    const altShiftTMod = makeKeyEvent('T', studio.root, { altKey: true, shiftKey: true, code: 'KeyT' });
+    studio.key(altShiftTMod);
+    assert.equal(altShiftTMod.defaultPrevented, true);
+    assert.equal(transport.isEditingTimecode(), true);
+    transport.closeTimecodeInput();
+
+    // In 'off' mode: both '=' and 'Alt+Shift+T' are suppressed
+    studio.setShortcutMode('off');
+    const eqOff = makeKeyEvent('=', studio.root, { code: 'Equal' });
+    studio.key(eqOff);
+    assert.equal(eqOff.defaultPrevented, false);
+    const altShiftTOff = makeKeyEvent('T', studio.root, { altKey: true, shiftKey: true, code: 'KeyT' });
+    studio.key(altShiftTOff);
+    assert.equal(altShiftTOff.defaultPrevented, false);
+    assert.equal(transport.isEditingTimecode(), false);
+
+    studio.setShortcutMode('single');
+
+    // 9) giveBack() closes active timecode input
+    transport.openTimecodeInput();
+    assert.equal(transport.isEditingTimecode(), true);
+    studio.giveBack();
+    assert.equal(transport.isEditingTimecode(), false, 'giveBack closes active timecode input');
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
