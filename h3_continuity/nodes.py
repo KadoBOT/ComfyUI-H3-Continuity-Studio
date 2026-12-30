@@ -461,7 +461,7 @@ class H3C_Continue(io.ComfyNode):
 
 
 _UNSET = object()
-_CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
+_CLIP_STRENGTH_INPUTS = continuity_resolution._CLIP_STRENGTH_INPUTS
 
 
 def _seam_lora_fingerprint(seam_lora_strength=0.0):
@@ -474,122 +474,9 @@ def _seam_lora_fingerprint(seam_lora_strength=0.0):
     )
 
 
-def _is_lora_stack_link_key(key: str) -> bool:
-    if not isinstance(key, str):
-        return False
-    low = key.lower()
-    return "stack" in low and ("lora" in low or low in ("stack", "prev_stack", "optional_stack"))
-
-
-def _extract_static_lora_names_from_inputs(inputs: dict, class_type: str | None) -> tuple[bool, list[str]]:
-    """Extract LoRA filenames from a statically inspected node's inputs.
-
-    Returns `(recognized, names)` where `recognized` is True if the node declares at least one
-    recognized LoRA input slot (even if currently set to None/Off).
-    """
-    names: list[str] = []
-    seen: set[str] = set()
-
-    def _add(raw_name):
-        if isinstance(raw_name, str):
-            cleaned = raw_name.strip()
-            if cleaned and cleaned != "None" and cleaned not in seen:
-                seen.add(cleaned)
-                names.append(cleaned)
-
-    for lora in run_record._loras(inputs, class_type):
-        _add(lora.get("name"))
-
-    recognized = False
-    for key, value in inputs.items():
-        if continuity_resolution.is_link(value):
-            continue
-        match = run_record._LORA_INPUT.fullmatch(key) if isinstance(key, str) else None
-        is_lora_key = run_record._is_lora_input(key) and not _is_lora_stack_link_key(key)
-        if match:
-            recognized = True
-            if isinstance(value, str) and inputs.get("switch" + (match.group(1) or "")) != "Off":
-                suffix = match.group(1) or ""
-                clip_strength = next(
-                    (inputs[ck + suffix] for ck in _CLIP_STRENGTH_INPUTS if ck + suffix in inputs),
-                    None,
-                )
-                clip_num = run_record._number(clip_strength)
-                if clip_num is not None and clip_num != 0.0:
-                    _add(value)
-        elif is_lora_key and isinstance(value, (dict, list, tuple, str)):
-            recognized = True
-            if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
-                rows = value["__value__"]
-            elif isinstance(value, (list, tuple)):
-                rows = value
-            elif isinstance(value, dict):
-                rows = [value]
-            else:
-                rows = ()
-            for row in rows:
-                if isinstance(row, dict):
-                    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in run_record._LORA_SWITCH_KEYS):
-                        continue
-                    clip_strength = next((row[ck] for ck in _CLIP_STRENGTH_INPUTS if ck in row), None)
-                    clip_num = run_record._number(clip_strength)
-                    if clip_num is not None and clip_num != 0.0:
-                        raw_name = next(
-                            (row[nk] for nk in run_record._LORA_NAME_KEYS if isinstance(row.get(nk), str)),
-                            None,
-                        )
-                        _add(raw_name)
-                elif isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str):
-                    clip_num = run_record._number(row[2])
-                    if clip_num is not None and clip_num != 0.0:
-                        _add(row[0])
-    return recognized, names
-
-
-def _resolve_static_lora_stack_names(dynprompt, start_node_id: str) -> list[str] | None:
-    """Statically resolve LoRA filenames from an upstream `LORA_STACK` chain in `dynprompt`.
-
-    Returns an ordered deduplicated list of LoRA filenames, or `None` if any upstream node in
-    the stack chain cannot be statically resolved.
-    """
-    visited: set[str] = set()
-    stack = [str(start_node_id)]
-    names: list[str] = []
-    seen_names: set[str] = set()
-
-    while stack:
-        nid = stack.pop()
-        if nid in visited:
-            return None
-        visited.add(nid)
-        if not dynprompt.has_node(nid):
-            return None
-        node = dynprompt.get_node(nid)
-        if not isinstance(node, dict):
-            return None
-        inputs = node.get("inputs")
-        if not isinstance(inputs, dict):
-            return None
-
-        chained_links: list[str] = []
-        for key, value in inputs.items():
-            if continuity_resolution.is_link(value):
-                if _is_lora_stack_link_key(key):
-                    chained_links.append(str(value[0]))
-                else:
-                    return None
-
-        recognized, node_names = _extract_static_lora_names_from_inputs(inputs, node.get("class_type"))
-        if not recognized and not chained_links:
-            return None
-        for name in node_names:
-            if name not in seen_names:
-                seen_names.add(name)
-                names.append(name)
-        for linked_id in reversed(chained_links):
-            stack.append(linked_id)
-
-    return names
+_is_lora_stack_link_key = continuity_resolution._is_lora_stack_link_key
+_extract_static_lora_names_from_inputs = continuity_resolution._extract_static_lora_names_from_inputs
+_resolve_static_lora_stack_names = continuity_resolution.resolve_static_lora_stack_names
 
 
 def _lookup_dynprompt_node(dynprompt, unique_id):

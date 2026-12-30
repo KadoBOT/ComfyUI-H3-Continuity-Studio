@@ -7,6 +7,7 @@ import copy
 import io
 import os
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -77,10 +78,35 @@ class VisualBoxesTests(unittest.TestCase):
         self.assertEqual(normalized[0]["intent"], "change")
         self.assertEqual(normalized[1]["intent"], "keep")
         self.assertEqual(visual_boxes.MAX_VISUAL_BOXES, 8)
+        self.assertEqual(visual_boxes.MAX_VISUAL_BOX_KEYFRAMES, 512)
         self.assertEqual(visual_boxes.MAX_BOX_NOTE_CHARS, 200)
         self.assertEqual(visual_boxes.MIN_BOX_SIZE, 0.01)
         self.assertEqual(visual_boxes.VISUAL_BOX_INTENTS, ("change", "keep"))
         self.assertEqual(visual_boxes.MAX_COMPILED_MASK_KEYFRAMES, 24)
+        self.assertEqual(visual_boxes.MAX_MASK_DIMENSION, 8192)
+        self.assertEqual(visual_boxes.MAX_MASK_PIXELS, 33_554_432)
+        self.assertEqual(visual_boxes.MAX_MASK_FRAME_SPAN, 144_000)
+
+        # Accepts MAX_VISUAL_BOX_KEYFRAMES keyframes and rejects MAX_VISUAL_BOX_KEYFRAMES + 1
+        max_kfs = [
+            {"frame": f, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True}
+            for f in range(visual_boxes.MAX_VISUAL_BOX_KEYFRAMES)
+        ]
+        norm_max_kfs = visual_boxes.validate_visual_boxes(
+            [_box(1, keyframes=max_kfs)],
+            min_frame=0,
+            max_frame=visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 10,
+        )
+        self.assertEqual(len(norm_max_kfs[0]["keyframes"]), visual_boxes.MAX_VISUAL_BOX_KEYFRAMES)
+        too_many_kfs = max_kfs + [
+            {"frame": visual_boxes.MAX_VISUAL_BOX_KEYFRAMES, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True}
+        ]
+        with self.assertRaises(ValueError):
+            visual_boxes.validate_visual_boxes(
+                [_box(1, keyframes=too_many_kfs)],
+                min_frame=0,
+                max_frame=visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 10,
+            )
 
         # Rejects > 8 boxes
         with self.assertRaises(ValueError):
@@ -644,6 +670,123 @@ class VisualBoxesTests(unittest.TestCase):
                 out_frame=50,
                 save_png_fn=save_occ,
             )
+
+    def test_compile_rejects_oversized_dimensions_pixels_span_and_keyframes_before_rasterizing(self):
+        save_called = False
+
+        def probe_save(_png_bytes: bytes) -> dict:
+            nonlocal save_called
+            save_called = True
+            return {"filename": "probe.png", "subfolder": "h3_previews", "type": "output"}
+
+        simple_box = [_box(1, intent="change", keyframes=[{"frame": 0, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True}])]
+
+        # Oversized width, height, total pixels (including 8192x8192 = 67 MP and 14000x14000), and frame span
+        bad_params = [
+            (visual_boxes.MAX_MASK_DIMENSION + 1, 64, 0, 24),
+            (64, visual_boxes.MAX_MASK_DIMENSION + 1, 0, 24),
+            (visual_boxes.MAX_MASK_DIMENSION, visual_boxes.MAX_MASK_DIMENSION, 0, 24),
+            (14000, 14000, 0, 24),
+            (64, 64, 0, visual_boxes.MAX_MASK_FRAME_SPAN + 1),
+        ]
+        for w, h, in_f, out_f in bad_params:
+            with self.subTest(width=w, height=h, in_frame=in_f, out_frame=out_f):
+                save_called = False
+                with self.assertRaises(ValueError):
+                    visual_boxes.compile_visual_boxes_to_spatial_mask(
+                        simple_box,
+                        width=w,
+                        height=h,
+                        in_frame=in_f,
+                        out_frame=out_f,
+                        save_png_fn=probe_save,
+                    )
+                self.assertFalse(save_called)
+
+        # Defense in depth: _rasterize_boxes_png directly rejects oversized dimensions/pixels
+        for w, h in (
+            (visual_boxes.MAX_MASK_DIMENSION + 1, 16),
+            (16, visual_boxes.MAX_MASK_DIMENSION + 1),
+            (visual_boxes.MAX_MASK_DIMENSION, visual_boxes.MAX_MASK_DIMENSION),
+            (14000, 14000),
+        ):
+            with self.subTest(raster_width=w, raster_height=h):
+                with self.assertRaises(ValueError):
+                    visual_boxes._rasterize_boxes_png([[0.1, 0.1, 0.2, 0.2]], w, h)
+
+        # Excessive keyframes per box raises ValueError before save_png_fn runs
+        too_many_kfs = [
+            {"frame": f, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True}
+            for f in range(visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 1)
+        ]
+        save_called = False
+        with self.assertRaises(ValueError):
+            visual_boxes.compile_visual_boxes_to_spatial_mask(
+                [_box(1, intent="change", keyframes=too_many_kfs)],
+                width=64,
+                height=64,
+                in_frame=0,
+                out_frame=visual_boxes.MAX_VISUAL_BOX_KEYFRAMES + 10,
+                save_png_fn=probe_save,
+            )
+        self.assertFalse(save_called)
+
+    def test_evenly_subsample_ranges_matches_list_implementation_and_uses_low_heap(self):
+        # Verify exact equivalence with _evenly_subsample across edge cases
+        range_sets = [
+            [],
+            [range(4, 20, 4)],
+            [range(4, 100, 4), range(104, 250, 4), range(304, 500, 4)],
+            [range(4, 12, 4), range(24, 32, 4)],
+        ]
+        for ranges in range_sets:
+            flat = [frame for r in ranges for frame in r]
+            for budget in (0, 1, 2, 3, 5, 10, 22, 24, 50):
+                with self.subTest(ranges=ranges, budget=budget):
+                    self.assertEqual(
+                        visual_boxes._evenly_subsample_ranges(ranges, budget),
+                        visual_boxes._evenly_subsample(flat, budget),
+                    )
+
+        # Large valid moving span samples identically with negligible peak Python heap
+        span = 100_000
+        moving_boxes = [
+            _box(
+                1,
+                intent="change",
+                keyframes=[
+                    {"frame": 0, "bbox": [0.1, 0.1, 0.2, 0.2], "visible": True},
+                    {"frame": span - 1, "bbox": [0.5, 0.5, 0.2, 0.2], "visible": True},
+                ],
+            ),
+            _box(
+                2,
+                intent="change",
+                keyframes=[{"frame": 0, "bbox": [0.6, 0.1, 0.2, 0.2], "visible": True}],
+            ),
+        ]
+        tracemalloc.start()
+        try:
+            compiled = visual_boxes.compile_visual_boxes_to_spatial_mask(
+                moving_boxes,
+                width=16,
+                height=16,
+                in_frame=0,
+                out_frame=span,
+                save_png_fn=lambda _b: {"filename": "m.png", "subfolder": "h3_previews", "type": "output"},
+            )
+            _, peak_bytes = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertLess(peak_bytes, 10 * 1024 * 1024)
+        self.assertEqual(len(compiled["keyframes"]), visual_boxes.MAX_COMPILED_MASK_KEYFRAMES)
+        expected_intermediates = visual_boxes._evenly_subsample(
+            list(range(4, span - 1, 4)),
+            visual_boxes.MAX_COMPILED_MASK_KEYFRAMES - 2,
+        )
+        expected_frames = sorted({0, span - 1, *expected_intermediates})
+        self.assertEqual([kf["frame"] for kf in compiled["keyframes"]], expected_frames)
 
     def test_patches_preserves_visual_boxes_and_strips_on_audio(self):
         vb = [_box(1, intent="change", note="fix left", keyframes=[{"frame": 30, "bbox": [0.1, 0.2, 0.3, 0.4], "visible": True}])]

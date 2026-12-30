@@ -318,6 +318,43 @@ def _input_weight_fingerprint(name, value, class_type="", has_lora_list=False):
     return None
 
 
+def _extract_lora_stack_names(value, *, clip_linked=True):
+    """Extract ordered, deduplicated active LoRA filenames from a literal or evaluated LORA_STACK."""
+    names = []
+    seen = set()
+
+    def _walk(item):
+        if not isinstance(item, (list, tuple)):
+            return
+        if len(item) >= 2 and isinstance(item[0], str):
+            name = item[0].strip()
+            if not name or name == "None":
+                return
+            try:
+                sm = float(item[1])
+            except (TypeError, ValueError):
+                sm = None
+            if len(item) >= 3 and item[2] is not None:
+                try:
+                    sc = float(item[2])
+                except (TypeError, ValueError):
+                    sc = None
+            else:
+                sc = 0.0
+            eff_sc = sc if clip_linked else 0.0
+            if sm == 0.0 and eff_sc == 0.0:
+                return
+            if name not in seen:
+                seen.add(name)
+                names.append(name)
+            return
+        for sub in item:
+            _walk(sub)
+
+    _walk(value)
+    return tuple(names)
+
+
 def _links(node):
     for name, value in node.get("inputs", {}).items():
         if is_link(value):
@@ -336,6 +373,7 @@ def _ancestors(dynprompt, start):
 
 
 _SEGMENT_UNAVAILABLE = object()
+_STACK_UNAVAILABLE = object()
 
 
 def _protection_module():
@@ -345,10 +383,11 @@ def _protection_module():
 
 class GraphHasher:
     """Hashes the graph above a link. `keys` maps (source id, slot) to the key name it stands for; `outputs(id)`
-    returns a node's outputs from this run, or None."""
+    returns a node's outputs from this run, or None; `key_values` maps key names to their evaluated values."""
 
-    def __init__(self, dynprompt, keys, outputs):
+    def __init__(self, dynprompt, keys, outputs, key_values=None):
         self.dynprompt, self.keys, self.outputs = dynprompt, keys, outputs
+        self.key_values = key_values if key_values is not None else {}
         self.key_sources = {source for source, _ in keys}
         self.ran = _ancestors(dynprompt, self.key_sources)
         self.memo = {}
@@ -549,6 +588,7 @@ class GraphHasher:
         resolved = None
         extra_desc = None
         skip_is_changed = False
+        lora_stack_names = ()
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
@@ -623,14 +663,61 @@ class GraphHasher:
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
             resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
+            if resolved is None:
+                raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
             inputs = resolved.inputs
+            skip_is_changed = True
         elif class_type == "H3C_ClipLoraRouter":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
             resolved = continuity_resolution.resolve_clip_lora_router(
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )
+            if resolved is None:
+                raise Uncacheable(f"{self.label(node_id)} seam_lora_strength is invalid")
             inputs = resolved.inputs
+            skip_is_changed = True
+            stack_input = inputs.get("lora_stack")
+            if is_link(stack_input):
+                src_id, src_slot = str(stack_input[0]), int(stack_input[1])
+                src_label = self.label(src_id) if self.dynprompt.has_node(src_id) else f"node {src_id}"
+                if src_id in self.ran:
+                    stack_val = _STACK_UNAVAILABLE
+                    src_outputs = self.outputs(src_id)
+                    if src_outputs is not None and 0 <= src_slot < len(src_outputs):
+                        stack_val = src_outputs[src_slot]
+                    elif (src_id, src_slot) in self.keys:
+                        key_name = self.keys[(src_id, src_slot)]
+                        if key_name in self.key_values:
+                            stack_val = self.key_values[key_name]
+                    if stack_val is not _STACK_UNAVAILABLE:
+                        lora_stack_names = _extract_lora_stack_names(
+                            stack_val, clip_linked=resolved.clip_linked
+                        )
+                    else:
+                        static_names = continuity_resolution.resolve_static_lora_stack_names(
+                            self.dynprompt, src_id
+                        )
+                        if static_names is None:
+                            raise Uncacheable(
+                                f"{self.label(node_id)} lora_stack output from {src_label} is not available; "
+                                "connect the lora_stack output to a cache key instead"
+                            )
+                        lora_stack_names = tuple(static_names)
+                else:
+                    static_names = continuity_resolution.resolve_static_lora_stack_names(
+                        self.dynprompt, src_id
+                    )
+                    if static_names is None:
+                        raise Uncacheable(
+                            f"{self.label(node_id)} dynamic lora_stack from {src_label} cannot be statically "
+                            "fingerprinted; connect the lora_stack output to a cache key instead"
+                        )
+                    lora_stack_names = tuple(static_names)
+            elif stack_input is not None:
+                lora_stack_names = _extract_lora_stack_names(
+                    stack_input, clip_linked=resolved.clip_linked
+                )
         elif class_type == "H3C_Timeline":
             segment_overrides = None
             values = self.outputs(node_id)
@@ -752,6 +839,15 @@ class GraphHasher:
                     for item in resolved.clip_lora_overrides
                 ]
                 h.update(f"\0__clip_lora_overrides__={_literal(clip_overrides_payload)}".encode())
+        if lora_stack_names:
+            stack_weights_payload = [
+                {
+                    "name": lora_name,
+                    "weight": weight_fingerprint(lora_name, ("loras",)),
+                }
+                for lora_name in lora_stack_names
+            ]
+            h.update(f"\0__lora_stack_weights__={_literal(stack_weights_payload)}".encode())
         if extra_desc is not None:
             h.update(b"extra_desc" + _literal(extra_desc).encode())
         self.memo[node_id] = h.hexdigest()
@@ -1363,7 +1459,7 @@ def describe_key(dynprompt, unique_id, namespace, values, execution_list=None):
         raise Uncacheable("connect the sampler's output to result")
     if not links:
         raise Uncacheable("connect at least one key")
-    hasher = GraphHasher(dynprompt, links, _run_outputs(execution_list))
+    hasher = GraphHasher(dynprompt, links, _run_outputs(execution_list), key_values=values)
     graph = hasher.link(unique_id, "result", *result)
     keys = {}
     for (source, slot), name in sorted(links.items(), key=lambda item: item[1]):
