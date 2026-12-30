@@ -684,6 +684,7 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
             audio_pin: dict | None
             overlap_source: str | None
             overlap_meta: dict | None
+            audio_carried_from: str | None = None
 
         class _StubPatches:
             GRID_BASE = 5

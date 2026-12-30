@@ -30,7 +30,7 @@ from .timing import FPS
 
 AUDIO_MODE_ALIASES = {"preserve_source": "keep_original"}
 PATCH_AUDIO_CROSSFADE_SECONDS = 0.020
-STACK_FORMAT_VERSION = 2
+STACK_FORMAT_VERSION = 3
 
 
 def normalize_audio_mode(mode: str | None) -> str:
@@ -1419,8 +1419,9 @@ def _sound(
             base_sr = base_entry.get("audio_sample_rate")
             base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
         if base_wave is not None and base_sr:
+            main_ctx = int(main_entry.get("context_frames") or 0)
             base_ctx = int(base_entry.get("context_frames") or 0)
-            base_origin = _patch_origin_frame(base_entry)
+            base_origin = _patch_origin_frame(base_entry, base_context_frames=main_ctx)
             s0 = timing.sample_at_frame(base_ctx, base_sr)
             want = timing.sample_at_frame(played, base_sr)
             if base_origin > 0:
@@ -1485,14 +1486,14 @@ def _sound(
 
     if keep_context and trim_in == 0 and float(speed) == 1.0 and not reverse and sound is not None:
         main_ctx = int(main_entry.get("context_frames") or 0)
-        if main_ctx > 0 and _patch_origin_frame(main_entry) == 0:
+        if main_ctx > 0 and _patch_origin_frame(main_entry, base_context_frames=main_ctx) == 0:
             wave, sr = sound
             prefix_len = timing.sample_at_frame(main_ctx, sr)
             use_base_prefix = switch is None or switch.get("sound") in ("screen", clip_id)
             if use_base_prefix and base_wave is None and base_sr:
                 base_wave = store.load_waveform(base_dir, base_entry)
             base_ctx = int(base_entry.get("context_frames") or 0)
-            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry) == 0:
+            if use_base_prefix and base_wave is not None and base_sr and base_ctx > 0 and _patch_origin_frame(base_entry, base_context_frames=main_ctx) == 0:
                 lead = base_wave.float().cpu()
                 if int(base_sr) != sr:
                     import comfy.audio
@@ -1599,6 +1600,8 @@ def _audio_tail_intact(
         return False
     if _patch_origin_frame(eff_audio, base_context_frames=base_context_frames) != 0:
         return False
+    if ("played" in eff_audio or "frames" in eff_audio) and store.played_frames(eff_audio) != played:
+        return False
     if any(
         normalize_audio_mode(p.get("audio_mode")) != "keep_original" and int(p.get("out_frame") or 0) >= played
         for p, _, _ in active_patches
@@ -1684,7 +1687,7 @@ def _apply_continuity_metadata(
         audio_offset_frames = (audio_base_ctx - out_ctx) + int(trim_in or 0)
         if audio_offset_frames != 0:
             out_entry["audio_base_offset_frames"] = audio_offset_frames
-    elif v_tail_intact and not a_tail_intact:
+    elif v_tail_intact:
         out_entry["audio_tail_intact"] = False
 
 
@@ -1773,6 +1776,11 @@ def build(
             if audio_pair is not None and (audio_pair[1] is not main_entry or audio_pair[0] != base_dir)
             else None
         )
+        if audio_override is not None:
+            ao_dir, ao_entry = audio_override
+            ao_sr = ao_entry.get("audio_sample_rate")
+            if not ao_sr or store.load_waveform(ao_dir, ao_entry) is None:
+                audio_override = None
     else:
         audio_override = None
     eff_audio = audio_override[1] if audio_override is not None else main_entry
