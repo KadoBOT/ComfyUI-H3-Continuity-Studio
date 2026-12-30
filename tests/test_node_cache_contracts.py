@@ -146,8 +146,19 @@ class _ComfyStubContext:
                 self.__dict__.update(kwargs)
                 self.not_idempotent = kwargs.get("not_idempotent", False)
 
-        class _ComfyNode:
+        class _ComfyNodeInternal:
+            pass
+
+        class _ComfyNode(_ComfyNodeInternal):
             hidden = types.SimpleNamespace(dynprompt=None, unique_id=None, execution_list=None)
+
+        def _first_real_override(cls, method_name):
+            for base in cls.__mro__:
+                if base in (_ComfyNode, _ComfyNodeInternal, object):
+                    break
+                if method_name in base.__dict__:
+                    return base.__dict__[method_name]
+            return None
 
         class _NodeOutput:
             def __init__(self, *args, **kwargs):
@@ -208,10 +219,14 @@ class _ComfyStubContext:
         ui_mod = types.SimpleNamespace(PreviewText=lambda text: {"text": text})
 
         comfy_api = types.ModuleType("comfy_api")
+        comfy_api_internal = types.ModuleType("comfy_api.internal")
+        comfy_api_internal._ComfyNodeInternal = _ComfyNodeInternal
+        comfy_api_internal.first_real_override = _first_real_override
         comfy_api_latest = types.ModuleType("comfy_api.latest")
         comfy_api_latest.ComfyExtension = type("ComfyExtension", (), {})
         comfy_api_latest.io = io_mod
         comfy_api_latest.ui = ui_mod
+        comfy_api.internal = comfy_api_internal
         comfy_api.latest = comfy_api_latest
 
         input_impl = types.ModuleType("comfy_api.latest._input_impl")
@@ -223,7 +238,14 @@ class _ComfyStubContext:
         comfy_exec = types.ModuleType("comfy_execution")
         comfy_exec_utils = types.ModuleType("comfy_execution.graph_utils")
         comfy_exec_utils.ExecutionBlocker = type("ExecutionBlocker", (), {})
-        comfy_exec_utils.is_link = lambda v: isinstance(v, list) and len(v) == 2
+        comfy_exec_utils.is_link = (
+            lambda v: isinstance(v, list)
+            and len(v) == 2
+            and isinstance(v[0], (str, int))
+            and not isinstance(v[0], bool)
+            and isinstance(v[1], int)
+            and not isinstance(v[1], bool)
+        )
         comfy_exec.graph_utils = comfy_exec_utils
 
         comfy_pkg = types.ModuleType("comfy")
@@ -310,6 +332,7 @@ class _ComfyStubContext:
 
         for name, mod in (
             ("comfy_api", comfy_api),
+            ("comfy_api.internal", comfy_api_internal),
             ("comfy_api.latest", comfy_api_latest),
             ("comfy_api.latest._input_impl", input_impl),
             ("comfy_api.latest._input_impl.video_types", video_types),
@@ -1200,6 +1223,23 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
 
     def test_graph_hasher_ignores_is_changed_on_passthrough_continuity_protection(self):
         H3C_ContinuityProtection = self.protection.H3C_ContinuityProtection
+        H3C_ContinuationModel = self.nodes_mod.H3C_ContinuationModel
+        H3C_ClipLoraRouter = self.nodes_mod.H3C_ClipLoraRouter
+        H3C_SigmasTail = self.nodes_mod.H3C_SigmasTail
+
+        # Verify _ComfyStubContext exposes _ComfyNodeInternal + first_real_override so _has_fingerprint is active.
+        self.assertTrue(self.disk_cache._has_fingerprint(H3C_ContinuityProtection))
+        self.assertTrue(self.disk_cache._has_fingerprint(H3C_ContinuationModel))
+        self.assertTrue(self.disk_cache._has_fingerprint(H3C_ClipLoraRouter))
+        self.assertFalse(self.disk_cache._has_fingerprint(H3C_SigmasTail))
+
+        # Sanity-check: a fingerprinted io.ComfyNode without skip_is_changed still raises Uncacheable on missing/NaN is_changed.
+        class _GenericFingerprinted(self.disk_cache.io.ComfyNode):
+            @classmethod
+            def fingerprint_inputs(cls, **kwargs):
+                return "fp"
+
+        self.assertTrue(self.disk_cache._has_fingerprint(_GenericFingerprinted))
 
         class _DynPrompt:
             def __init__(self, nodes_map):
@@ -1210,6 +1250,18 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
 
             def get_node(self, node_id):
                 return self._nodes[node_id]
+
+        with mock.patch.object(
+            self.disk_cache,
+            "node_class",
+            side_effect=lambda name: _GenericFingerprinted if name == "GenericFingerprinted" else None,
+        ):
+            for bad_node in (
+                {"class_type": "GenericFingerprinted", "inputs": {}},
+                {"class_type": "GenericFingerprinted", "inputs": {}, "is_changed": float("nan")},
+            ):
+                with self.assertRaises(self.disk_cache.Uncacheable):
+                    self.disk_cache.GraphHasher(_DynPrompt({"g": bad_node}), {}, lambda _nid: None).node("g")
 
         def _make_graph(*, enabled=True, seam_adapter_strength=0.0, is_changed="OMIT"):
             protect_node = {
@@ -1269,6 +1321,415 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             h_bridge_a = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), bridge_segment)
             h_bridge_b = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.7, is_changed=("seam_adapter", "f.safetensors", "def456")), bridge_segment)
             self.assertEqual(h_bridge_a, h_bridge_b)
+
+    def test_graph_hasher_skips_raw_is_changed_on_continuation_model(self):
+        H3C_ContinuationModel = self.nodes_mod.H3C_ContinuationModel
+        self.assertTrue(self.disk_cache._has_fingerprint(H3C_ContinuationModel))
+
+        lora_file = Path(self.tmp) / "h3_seam_continuity_lora_v1.safetensors"
+        lora_file.write_bytes(b"seam-lora-v1" * 16)
+
+        class _DynPrompt:
+            def __init__(self, nodes_map):
+                self._nodes = nodes_map
+
+            def has_node(self, node_id):
+                return node_id in self._nodes
+
+            def get_node(self, node_id):
+                return self._nodes[node_id]
+
+        def _make_graph(*, seam_lora_strength=0.0, is_changed="OMIT"):
+            cont_node = {
+                "class_type": "H3C_ContinuationModel",
+                "inputs": {
+                    "model": ["base", 0],
+                    "continuation_model": ["cont", 0],
+                    "segment": ["tl", 3],
+                    "seam_lora_strength": seam_lora_strength,
+                    "seam_lora_scoped": False,
+                },
+            }
+            if is_changed != "OMIT":
+                cont_node["is_changed"] = is_changed
+            return _DynPrompt({
+                "base": {"class_type": "TestModel", "inputs": {"tag": "base"}},
+                "cont": {"class_type": "TestModel", "inputs": {"tag": "cont"}},
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "cm": cont_node,
+            })
+
+        fresh_segment = types.SimpleNamespace(carried_video=None)
+        cont_segment = types.SimpleNamespace(carried_video="carried")
+
+        def _hash_cm(dynprompt, segment):
+            def _outputs(nid):
+                if nid == "tl":
+                    return (None, None, None, [segment])
+                return None
+
+            hasher = self.disk_cache.GraphHasher(dynprompt, {("tl", 1): "key0"}, _outputs)
+            return hasher.node("cm")
+
+        with (
+            mock.patch.object(
+                self.disk_cache,
+                "node_class",
+                side_effect=lambda name: H3C_ContinuationModel if name == "H3C_ContinuationModel" else None,
+            ),
+            mock.patch.object(self.continuity_resolution, "seam_lora_path", return_value=lora_file),
+        ):
+            # Fresh clips: identical hash across seam_lora_strength, different is_changed, missing is_changed, and NaN.
+            h_fresh_off = _hash_cm(_make_graph(seam_lora_strength=0.0, is_changed=("seam_lora", "off")), fresh_segment)
+            h_fresh_on = _hash_cm(_make_graph(seam_lora_strength=0.75, is_changed=("seam_lora", "f.safetensors", "abc")), fresh_segment)
+            h_fresh_missing = _hash_cm(_make_graph(seam_lora_strength=0.75, is_changed="OMIT"), fresh_segment)
+            h_fresh_nan = _hash_cm(_make_graph(seam_lora_strength=0.75, is_changed=float("nan")), fresh_segment)
+            self.assertEqual(h_fresh_off, h_fresh_on)
+            self.assertEqual(h_fresh_off, h_fresh_missing)
+            self.assertEqual(h_fresh_off, h_fresh_nan)
+
+            # Continuing clips: distinct hashes when seam_lora_strength > 0 changes or bundled seam LoRA bytes change.
+            h_cont_off = _hash_cm(_make_graph(seam_lora_strength=0.0, is_changed=float("nan")), cont_segment)
+            h_cont_a = _hash_cm(_make_graph(seam_lora_strength=0.5, is_changed="OMIT"), cont_segment)
+            h_cont_b = _hash_cm(_make_graph(seam_lora_strength=0.9, is_changed="OMIT"), cont_segment)
+            self.assertNotEqual(h_cont_off, h_cont_a)
+            self.assertNotEqual(h_cont_a, h_cont_b)
+
+            _touch_with_delta(str(lora_file), b"seam-lora-v2-retrained" * 16)
+            h_cont_a_v2 = _hash_cm(_make_graph(seam_lora_strength=0.5, is_changed="OMIT"), cont_segment)
+            self.assertNotEqual(h_cont_a, h_cont_a_v2)
+
+            # Fresh clip hash remains invariant even after the unused bundled seam LoRA file changes on disk.
+            h_fresh_after_edit = _hash_cm(_make_graph(seam_lora_strength=0.75, is_changed=float("nan")), fresh_segment)
+            self.assertEqual(h_fresh_off, h_fresh_after_edit)
+
+            # Invalid literal seam_lora_strength on continuing clips raises Uncacheable (matches resolve_sigmas_tail).
+            for bad_strength in (True, False, float("nan"), float("inf"), "bad"):
+                with self.assertRaises(self.disk_cache.Uncacheable):
+                    _hash_cm(_make_graph(seam_lora_strength=bad_strength, is_changed="OMIT"), cont_segment)
+                # Fresh clips ignore seam_lora_strength and remain invariant.
+                self.assertEqual(
+                    h_fresh_off,
+                    _hash_cm(_make_graph(seam_lora_strength=bad_strength, is_changed="OMIT"), fresh_segment),
+                )
+
+    def test_graph_hasher_skips_raw_is_changed_on_clip_lora_router_and_hashes_lora_stacks(self):
+        H3C_ClipLoraRouter = self.nodes_mod.H3C_ClipLoraRouter
+        self.assertTrue(self.disk_cache._has_fingerprint(H3C_ClipLoraRouter))
+
+        seam_file = Path(self.tmp) / "h3_seam_continuity_lora_v1.safetensors"
+        seam_file.write_bytes(b"seam-lora-v1" * 16)
+        loras_dir = Path(self.tmp) / "loras"
+        loras_dir.mkdir(parents=True, exist_ok=True)
+        custom_lora = loras_dir / "custom_style.safetensors"
+        custom_lora.write_bytes(b"custom-lora-v1" * 16)
+        clip_only_lora = loras_dir / "clip_only.safetensors"
+        clip_only_lora.write_bytes(b"clip-only-v1" * 16)
+
+        def _fake_get_full_path(folder, filename):
+            if folder == "loras":
+                candidate = loras_dir / filename
+                if candidate.is_file():
+                    return str(candidate)
+            return None
+
+        class _DynPrompt:
+            def __init__(self, nodes_map):
+                self._nodes = nodes_map
+
+            def has_node(self, node_id):
+                return node_id in self._nodes
+
+            def get_node(self, node_id):
+                return self._nodes[node_id]
+
+        def _make_graph(
+            *,
+            seam_lora_strength=0.0,
+            is_changed="OMIT",
+            lora_stack=None,
+            stack_node_tag="stack-a",
+            stack_is_key_ancestor=False,
+            clip_linked=True,
+        ):
+            router_inputs = {
+                "model": ["base", 0],
+                "continuation_model": ["cont", 0],
+                "segment": ["tl", 3],
+                "seam_lora_strength": seam_lora_strength,
+                "seam_lora_scoped": False,
+            }
+            if clip_linked:
+                router_inputs["clip"] = ["clip_node", 0]
+            if lora_stack is not None:
+                router_inputs["lora_stack"] = lora_stack
+            router_node = {
+                "class_type": "H3C_ClipLoraRouter",
+                "inputs": router_inputs,
+            }
+            if is_changed != "OMIT":
+                router_node["is_changed"] = is_changed
+
+            tl_inputs = {}
+            if stack_is_key_ancestor:
+                tl_inputs["aux_stack"] = ["custom_stack", 0]
+
+            return _DynPrompt({
+                "base": {"class_type": "TestModel", "inputs": {"tag": "base"}},
+                "cont": {"class_type": "TestModel", "inputs": {"tag": "cont"}},
+                "clip_node": {"class_type": "TestClip", "inputs": {"tag": "clip"}},
+                "custom_stack": {"class_type": "CustomDynamicLoraStack", "inputs": {"tag": stack_node_tag}},
+                "tl": {"class_type": "TestTimeline", "inputs": tl_inputs},
+                "router": router_node,
+            })
+
+        fresh_segment = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+        cont_segment = types.SimpleNamespace(carried_video="carried", lora_overrides=[])
+
+        def _hash_router(dynprompt, segment, *, stack_output=None):
+            def _outputs(nid):
+                if nid == "tl":
+                    return (None, None, None, [segment])
+                if nid == "custom_stack" and stack_output is not None:
+                    return (stack_output,)
+                return None
+
+            hasher = self.disk_cache.GraphHasher(dynprompt, {("tl", 1): "key0"}, _outputs)
+            return hasher.node("router")
+
+        with (
+            mock.patch.object(
+                self.disk_cache,
+                "node_class",
+                side_effect=lambda name: H3C_ClipLoraRouter if name == "H3C_ClipLoraRouter" else None,
+            ),
+            mock.patch.object(self.continuity_resolution, "seam_lora_path", return_value=seam_file),
+            mock.patch.object(self.disk_cache.folder_paths, "get_full_path", side_effect=_fake_get_full_path, create=True),
+        ):
+            # 1. Fresh clips: identical hash across seam_lora_strength, different is_changed, missing is_changed, and NaN.
+            h_fresh_off = _hash_router(_make_graph(seam_lora_strength=0.0, is_changed=(("seam_lora", "off"), ())), fresh_segment)
+            h_fresh_on = _hash_router(_make_graph(seam_lora_strength=0.8, is_changed=(("seam_lora", "f", "123"), ())), fresh_segment)
+            h_fresh_missing = _hash_router(_make_graph(seam_lora_strength=0.8, is_changed="OMIT"), fresh_segment)
+            h_fresh_nan = _hash_router(_make_graph(seam_lora_strength=0.8, is_changed=float("nan")), fresh_segment)
+            self.assertEqual(h_fresh_off, h_fresh_on)
+            self.assertEqual(h_fresh_off, h_fresh_missing)
+            self.assertEqual(h_fresh_off, h_fresh_nan)
+
+            # 2. Continuing clips: distinct hashes when seam_lora_strength > 0 changes or bundled seam LoRA file changes.
+            h_cont_off = _hash_router(_make_graph(seam_lora_strength=0.0, is_changed=float("nan")), cont_segment)
+            h_cont_a = _hash_router(_make_graph(seam_lora_strength=0.4, is_changed="OMIT"), cont_segment)
+            h_cont_b = _hash_router(_make_graph(seam_lora_strength=0.9, is_changed="OMIT"), cont_segment)
+            self.assertNotEqual(h_cont_off, h_cont_a)
+            self.assertNotEqual(h_cont_a, h_cont_b)
+
+            _touch_with_delta(str(seam_file), b"seam-lora-v2-retrained" * 16)
+            h_cont_a_v2 = _hash_router(_make_graph(seam_lora_strength=0.4, is_changed="OMIT"), cont_segment)
+            self.assertNotEqual(h_cont_a, h_cont_a_v2)
+            self.assertEqual(
+                h_fresh_off,
+                _hash_router(_make_graph(seam_lora_strength=0.8, is_changed=float("nan")), fresh_segment),
+            )
+
+            # 3. Unevaluated opaque/dynamic lora_stack node (not in self.ran) fails closed with Uncacheable
+            #    so users must connect dynamic stacks as a cache key instead of risking silent stale hits.
+            with self.assertRaises(self.disk_cache.Uncacheable):
+                _hash_router(
+                    _make_graph(lora_stack=["custom_stack", 0], stack_node_tag="stack-a", is_changed=float("nan")),
+                    fresh_segment,
+                )
+
+            # 4. Already-evaluated lora_stack link in self.ran (with NaN router is_changed) hashes cleanly and
+            #    invalidates when the referenced LoRA .safetensors file is modified in-place on disk.
+            evaluated_stack = [[("custom_style.safetensors", 0.75, 0.25)]]
+            h_ran_v1 = _hash_router(
+                _make_graph(
+                    lora_stack=["custom_stack", 0],
+                    stack_is_key_ancestor=True,
+                    is_changed=float("nan"),
+                ),
+                fresh_segment,
+                stack_output=evaluated_stack,
+            )
+            _touch_with_delta(str(custom_lora), b"custom-lora-v2-retrained" * 16)
+            h_ran_v2 = _hash_router(
+                _make_graph(
+                    lora_stack=["custom_stack", 0],
+                    stack_is_key_ancestor=True,
+                    is_changed=float("nan"),
+                ),
+                fresh_segment,
+                stack_output=evaluated_stack,
+            )
+            self.assertNotEqual(h_ran_v1, h_ran_v2)
+
+            # 5. Literal lora_stack (including clip-only strength when clip is linked) invalidates on file edit.
+            literal_stack = [("clip_only.safetensors", 0.0, 0.6)]
+            h_lit_v1 = _hash_router(
+                _make_graph(lora_stack=literal_stack, clip_linked=True, is_changed=float("nan")),
+                fresh_segment,
+            )
+            _touch_with_delta(str(clip_only_lora), b"clip-only-v2-retrained" * 16)
+            h_lit_v2 = _hash_router(
+                _make_graph(lora_stack=literal_stack, clip_linked=True, is_changed=float("nan")),
+                fresh_segment,
+            )
+            self.assertNotEqual(h_lit_v1, h_lit_v2)
+
+            # 6. Unevaluated CLIP-only list/dict stacker (not in self.ran, clip linked) statically resolves
+            #    clip-only LoRAs and invalidates when the .safetensors file changes in-place on disk.
+            clip_only_stack_graph = _DynPrompt({
+                "base": {"class_type": "TestModel", "inputs": {"tag": "base"}},
+                "cont": {"class_type": "TestModel", "inputs": {"tag": "cont"}},
+                "clip_node": {"class_type": "TestClip", "inputs": {"tag": "clip"}},
+                "dict_stack": {
+                    "class_type": "PowerLoraLoader",
+                    "inputs": {
+                        "lora_1": {
+                            "name": "clip_only.safetensors",
+                            "active": True,
+                            "strength": 0.0,
+                            "strength_clip": 0.6,
+                        }
+                    },
+                },
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "router": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["base", 0],
+                        "continuation_model": ["cont", 0],
+                        "clip": ["clip_node", 0],
+                        "segment": ["tl", 3],
+                        "lora_stack": ["dict_stack", 0],
+                        "seam_lora_strength": 0.0,
+                        "seam_lora_scoped": False,
+                    },
+                    "is_changed": float("nan"),
+                },
+            })
+            h_clip_stack_v1 = _hash_router(clip_only_stack_graph, fresh_segment)
+            _touch_with_delta(str(clip_only_lora), b"clip-only-v3-retrained" * 16)
+            h_clip_stack_v2 = _hash_router(clip_only_stack_graph, fresh_segment)
+            self.assertNotEqual(h_clip_stack_v1, h_clip_stack_v2)
+
+            # 7. Unevaluated stacker with a linked LoRA filename (StringLiteral -> CR LoRA Stack.lora_name_1)
+            #    cannot be statically fingerprinted and fails closed with Uncacheable.
+            linked_name_stack_graph = _DynPrompt({
+                "base": {"class_type": "TestModel", "inputs": {"tag": "base"}},
+                "clip_node": {"class_type": "TestClip", "inputs": {"tag": "clip"}},
+                "str_lit": {"class_type": "StringLiteral", "inputs": {"text": "custom_style.safetensors"}},
+                "cr_stack": {
+                    "class_type": "CR LoRA Stack",
+                    "inputs": {
+                        "switch_1": "On",
+                        "lora_name_1": ["str_lit", 0],
+                        "model_weight_1": 0.8,
+                        "clip_weight_1": 0.5,
+                    },
+                },
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "router": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["base", 0],
+                        "clip": ["clip_node", 0],
+                        "segment": ["tl", 3],
+                        "lora_stack": ["cr_stack", 0],
+                    },
+                    "is_changed": float("nan"),
+                },
+            })
+            with self.assertRaises(self.disk_cache.Uncacheable):
+                _hash_router(linked_name_stack_graph, fresh_segment)
+
+            # 8. When lora_stack is connected as a cache key (src_id in self.ran) but self.outputs(src_id) is None
+            #    (e.g. execution_list=None or evicted from output_cache), describe_key / GraphHasher inspects
+            #    key_values so in-place .safetensors edits still invalidate the disk cache.
+            key_stack_graph = _DynPrompt({
+                "base": {"class_type": "TestModel", "inputs": {"tag": "base"}},
+                "clip_node": {"class_type": "TestClip", "inputs": {"tag": "clip"}},
+                "custom_stack": {"class_type": "CustomDynamicLoraStack", "inputs": {"tag": "dyn"}},
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "router": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["base", 0],
+                        "clip": ["clip_node", 0],
+                        "segment": ["tl", 3],
+                        "lora_stack": ["custom_stack", 0],
+                    },
+                    "is_changed": float("nan"),
+                },
+                "cache": {
+                    "class_type": "H3C_DiskCache",
+                    "inputs": {
+                        "result": ["router", 0],
+                        "keys.key0": ["tl", 3],
+                        "keys.key1": ["custom_stack", 0],
+                    },
+                },
+            })
+            # GraphHasher with outputs(custom_stack) == None, reading stack from key_values:
+            key_stack_val = [("custom_style.safetensors", 0.75, 0.25)]
+            h_key_v1 = self.disk_cache.GraphHasher(
+                key_stack_graph,
+                {("tl", 3): "key0", ("custom_stack", 0): "key1"},
+                lambda nid: (None, None, None, [fresh_segment]) if nid == "tl" else None,
+                key_values={"key0": fresh_segment, "key1": key_stack_val},
+            ).node("router")
+            _touch_with_delta(str(custom_lora), b"custom-lora-v3-retrained" * 16)
+            h_key_v2 = self.disk_cache.GraphHasher(
+                key_stack_graph,
+                {("tl", 3): "key0", ("custom_stack", 0): "key1"},
+                lambda nid: (None, None, None, [fresh_segment]) if nid == "tl" else None,
+                key_values={"key0": fresh_segment, "key1": key_stack_val},
+            ).node("router")
+            self.assertNotEqual(h_key_v1, h_key_v2)
+
+            # Full describe_key end-to-end with execution_list=None (where _run_outputs returns None for custom_stack
+            # while tl segment is supplied via execution_list or output_cache):
+            class _FakeOutputCache:
+                def get_local(self, nid):
+                    if nid == "tl":
+                        return types.SimpleNamespace(outputs=(None, None, None, [fresh_segment]))
+                    return None
+
+            fake_exec_list = types.SimpleNamespace(output_cache=_FakeOutputCache(), execution_cache={})
+            dk_v1, _ = self.disk_cache.describe_key(
+                key_stack_graph,
+                "cache",
+                "first_pass",
+                {"key0": "seg-token", "key1": key_stack_val},
+                execution_list=fake_exec_list,
+            )
+            _touch_with_delta(str(custom_lora), b"custom-lora-v4-retrained" * 16)
+            dk_v2, _ = self.disk_cache.describe_key(
+                key_stack_graph,
+                "cache",
+                "first_pass",
+                {"key0": "seg-token", "key1": key_stack_val},
+                execution_list=fake_exec_list,
+            )
+            self.assertNotEqual(dk_v1, dk_v2)
+
+            # If src_id in self.ran, outputs(src_id) is None, and key_values lacks it:
+            # opaque stacker fails closed with Uncacheable.
+            with self.assertRaises(self.disk_cache.Uncacheable):
+                self.disk_cache.GraphHasher(
+                    key_stack_graph,
+                    {("tl", 3): "key0", ("custom_stack", 0): "key1"},
+                    lambda nid: (None, None, None, [fresh_segment]) if nid == "tl" else None,
+                    key_values={},
+                ).node("router")
+
+            # 9. Invalid literal seam_lora_strength on continuing clips raises Uncacheable (fresh clips ignore it).
+            for bad_strength in (True, False, float("nan"), float("inf"), "bad"):
+                with self.assertRaises(self.disk_cache.Uncacheable):
+                    _hash_router(_make_graph(seam_lora_strength=bad_strength, is_changed="OMIT"), cont_segment)
+                self.assertEqual(
+                    h_fresh_off,
+                    _hash_router(_make_graph(seam_lora_strength=bad_strength, is_changed="OMIT"), fresh_segment),
+                )
 
     def test_context_av_decode_fingerprint_tracks_vae_calibrator_and_stays_stable_when_off(self):
         H3C_ContextAVDecode = self.continuous_decode.H3C_ContextAVDecode
