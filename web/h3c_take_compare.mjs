@@ -2,7 +2,7 @@
 // Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (F / toggle),
 // with optional Continuity Lead-In Audition ("Pre-roll last 1.0s of Clip N-1"), Audio Solo A / B / Mute, synchronous
 // 1-frame stepping (',' / '.'), inline star rating, 1-click Use Take B, and Send Range [In, Out] to Comp.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dc1eef746715';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {
   isEditableTarget,
