@@ -826,7 +826,7 @@ export function heardAudioSlices(state, index, renderIndex = null) {
       if (parts) {
         winStart = w.start;
       } else if (locked || w.box != null) {
-        const effOffset = box.reverse === true ? (clipDur - w.offset - w.duration) : w.offset;
+        const effOffset = (locked && box.reverse === true) ? (clipDur - w.offset - w.duration) : w.offset;
         winStart = outStart + effOffset - trimInSec;
       } else {
         winStart = shiftAudioStart(w.start);

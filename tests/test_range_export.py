@@ -136,6 +136,7 @@ class SingleTrackRangeSlicingTest(unittest.TestCase):
             [
                 "_prev_segment_for",
                 "_entry_trim_bounds",
+                "_cover_for_box",
                 "ordered_parts",
                 "_slice_parts_to_range",
                 "_leading_movie_frames",
@@ -890,6 +891,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 [
                     "ordered_parts",
                     "_entry_trim_bounds",
+                    "_cover_for_box",
                     "_virtual_parts_for_range",
                     "audio_parts",
                     "_virtual_audio_parts",
@@ -941,6 +943,7 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 [
                     "_prev_segment_for",
                     "_entry_trim_bounds",
+                    "_cover_for_box",
                     "ordered_parts",
                     "_slice_parts_to_range",
                     "_leading_movie_frames",

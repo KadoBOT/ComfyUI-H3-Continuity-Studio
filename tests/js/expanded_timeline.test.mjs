@@ -668,6 +668,31 @@ test('heardAudioSlices includes slowed-clip extended tail audio and inverts trac
   assert.equal(revSlices[0].locked, true);
   assert.ok(Math.abs(revSlices[0].start - 2.5) < 1e-6);
   assert.ok(Math.abs(revSlices[0].end - 3.5) < 1e-6);
+
+  // 3. Tracks-mode reversed clip with unlocked through_bridges: true audio must NOT invert offset
+  const revUnlockedState = model.normalize({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 96, exact: true, reverse: true, prompt: 'Reversed shot' },
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: { filename: 'continuous.wav', subfolder: '', type: 'input' },
+        start: 0.5,
+        source_start: 0,
+        duration: 1.0,
+        in_full_video: true,
+        through_bridges: true,
+      },
+    ],
+  });
+  tracks.enableTracks(revUnlockedState);
+  const revUnlockedSlices = heardAudioSlices(revUnlockedState, 0);
+  assert.equal(revUnlockedSlices.length, 1);
+  assert.equal(revUnlockedSlices[0].locked, false);
+  assert.ok(Math.abs(revUnlockedSlices[0].start - 0.5) < 1e-6);
+  assert.ok(Math.abs(revUnlockedSlices[0].end - 1.5) < 1e-6);
 });
 
 test('cardWidthTier classifies normal (>=196), tight (168..195), and compact (<168)', () => {
