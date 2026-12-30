@@ -6,6 +6,7 @@ import * as tracks from './h3c_tracks.mjs?v=77db09b42719';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import { bindLabeledControl } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
 import { describeContinuityLoraBadge, findContinuityWeight } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
@@ -1089,7 +1090,6 @@ export class BulkInspector {
     this.enabledInput = el('input');
     this.enabledInput.type = 'checkbox';
     this.enabledInput.checked = true;
-    this.enabledInput.setAttribute('aria-label', 'Enable selected clips');
     this.enabledInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       const wantDisabled = !this.enabledInput.checked;
@@ -1101,6 +1101,11 @@ export class BulkInspector {
     const enabledField = el('label', 'h3ct-bulk-field');
     enabledField.title = 'Enable or disable all selected clips non-destructively (shortcut: D)';
     enabledField.append(this.enabledInput, el('span', null, 'Clips enabled'));
+    bindLabeledControl({
+      label: enabledField,
+      control: this.enabledInput,
+      description: enabledField.title,
+    });
 
     contRow.append(memoryField, flfField, enabledField);
     contSec.append(contRow);
