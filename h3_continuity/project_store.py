@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -1831,14 +1832,22 @@ def _evaluate_media_deletion(pid: str, seq: str) -> tuple[str | None, str | None
 
 
 def _is_junction(path: str) -> bool:
-    """Return True if `path` is a Windows NTFS junction (when `os.path.isjunction` is available)."""
+    """Return True if `path` is a Windows NTFS junction."""
     isjunction = getattr(os.path, "isjunction", None)
     if callable(isjunction):
         try:
             return bool(isjunction(path))
         except OSError:
             return True
-    return False
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    mount_point_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    return bool(reparse_tag and reparse_tag == mount_point_tag)
 
 
 def _has_unsafe_descendant(root_dir: str) -> bool:
@@ -1941,6 +1950,25 @@ def _clear_pending_media_deletes(staged_names: list[str] | set[str]) -> None:
         )
 
 
+def _fetch_live_sequences_norm(db) -> set[str]:
+    live_rows = db.execute(
+        """
+        SELECT sequence FROM projects WHERE revision > 0 AND sequence != ''
+        UNION
+        SELECT sequence FROM project_checkpoints WHERE sequence != ''
+        """
+    ).fetchall()
+    live_seqs_norm: set[str] = set()
+    for row in live_rows:
+        seq_val = row["sequence"]
+        if isinstance(seq_val, str) and seq_val.strip():
+            try:
+                live_seqs_norm.add(os.path.normcase(store.validate_name(seq_val)))
+            except ValueError:
+                live_seqs_norm.add(os.path.normcase(seq_val.strip()))
+    return live_seqs_norm
+
+
 def _restore_unconfirmed_staged_dir(
     entry_path: str, entry_name: str, seq_root: str, live_seqs_norm: set[str]
 ) -> bool:
@@ -1952,13 +1980,35 @@ def _restore_unconfirmed_staged_dir(
         orig_seq = store.validate_name(match.group(1))
     except ValueError:
         return False
-    if os.path.normcase(orig_seq) not in live_seqs_norm:
+    orig_seq_norm = os.path.normcase(orig_seq)
+    if orig_seq_norm not in live_seqs_norm:
         return False
     restore_path = os.path.join(seq_root, orig_seq)
     if os.path.normcase(os.path.dirname(os.path.abspath(restore_path))) != os.path.normcase(seq_root):
         return False
+    lock_folder = store.sequence_dir(nodes.sequences_root(), orig_seq)
+    entry_norm = _normalize_staged_path(entry_path)
     try:
-        with nodes.sequence_lock(restore_path):
+        with nodes.sequence_lock(lock_folder), LOCK:
+            if entry_norm in _ACTIVE_STAGED_DELETES:
+                return False
+            try:
+                with studio_db.connect() as db:
+                    pending = db.execute(
+                        "SELECT 1 FROM pending_media_deletes WHERE staged_name = ? LIMIT 1",
+                        (entry_name,),
+                    ).fetchone()
+                    if pending is not None:
+                        return False
+                    if orig_seq_norm not in _fetch_live_sequences_norm(db):
+                        return False
+            except Exception:
+                logger.debug(
+                    "project_store: could not re-verify SQLite state before restoring %r",
+                    entry_path,
+                    exc_info=True,
+                )
+                return False
             if os.path.exists(restore_path) or os.path.islink(restore_path) or not os.path.exists(entry_path):
                 return False
             _rename_with_retry(entry_path, restore_path)
@@ -1995,26 +2045,12 @@ def cleanup_stale_deleting_media(*, exclude: str | None = None) -> int:
     try:
         with studio_db.connect() as db:
             pending_rows = db.execute("SELECT staged_name FROM pending_media_deletes").fetchall()
-            live_rows = db.execute(
-                """
-                SELECT sequence FROM projects WHERE revision > 0 AND sequence != ''
-                UNION
-                SELECT sequence FROM project_checkpoints WHERE sequence != ''
-                """
-            ).fetchall()
+            live_seqs_norm = _fetch_live_sequences_norm(db)
     except Exception:
         logger.debug("project_store: could not query pending_media_deletes for cleanup", exc_info=True)
         return 0
 
     pending_names = {row["staged_name"] for row in pending_rows if isinstance(row["staged_name"], str)}
-    live_seqs_norm: set[str] = set()
-    for row in live_rows:
-        seq_val = row["sequence"]
-        if isinstance(seq_val, str) and seq_val.strip():
-            try:
-                live_seqs_norm.add(os.path.normcase(store.validate_name(seq_val)))
-            except ValueError:
-                live_seqs_norm.add(os.path.normcase(seq_val.strip()))
 
     exclude_norm = _normalize_staged_path(exclude) if exclude else None
     removed = 0

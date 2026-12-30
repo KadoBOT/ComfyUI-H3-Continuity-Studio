@@ -2551,7 +2551,7 @@ class ProjectStoreTest(unittest.TestCase):
     def test_cleanup_stale_deleting_media_skips_nested_symlink(self):
         from h3_continuity import studio_db
 
-        outside_dir = Path(self.temp_dir.name) / "outside_target"
+        outside_dir = self.root / "outside_target"
         outside_dir.mkdir(parents=True, exist_ok=True)
         outside_file = outside_dir / "keep.txt"
         outside_file.write_text("safe", encoding="utf-8")
@@ -2587,16 +2587,18 @@ class ProjectStoreTest(unittest.TestCase):
         )
 
         real_rmtree = shutil.rmtree
-        lock_acquired_during_rmtree = {"ok": False}
+        lock_acquired_during_rmtree = {"seq_lock": False, "store_lock": False}
 
         def _checking_rmtree(path, *args, **kwargs):
             def _probe():
-                acquired = project_store.LOCK.acquire(timeout=1.0)
-                if acquired:
-                    lock_acquired_during_rmtree["ok"] = True
-                    project_store.LOCK.release()
+                with nodes.sequence_lock(folder):
+                    lock_acquired_during_rmtree["seq_lock"] = True
+                    acquired = project_store.LOCK.acquire(timeout=1.0)
+                    if acquired:
+                        lock_acquired_during_rmtree["store_lock"] = True
+                        project_store.LOCK.release()
 
-            t = threading.Thread(target=_probe)
+            t = threading.Thread(target=_probe, daemon=True)
             t.start()
             t.join(timeout=2.0)
             return real_rmtree(path, *args, **kwargs)
@@ -2606,7 +2608,60 @@ class ProjectStoreTest(unittest.TestCase):
 
         self.assertTrue(res["ok"])
         self.assertTrue(res["media_deleted"])
-        self.assertTrue(lock_acquired_during_rmtree["ok"])
+        self.assertTrue(lock_acquired_during_rmtree["seq_lock"])
+        self.assertTrue(lock_acquired_during_rmtree["store_lock"])
+
+    def test_cleanup_does_not_resurrect_concurrent_confirmed_delete_after_snapshot(self):
+        from h3_continuity import studio_db
+
+        folder = self._seq_folder("seq_toctou_race")
+        (Path(folder) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current(
+            "p-toctou-race",
+            title="TOCTOU Race",
+            sequence="seq_toctou_race",
+            timeline=document([box("a", 22)]),
+        )
+
+        real_scandir = os.scandir
+        injected = {"done": False}
+        staged_names: list[str] = []
+
+        def _scandir_with_concurrent_delete(path):
+            if not injected["done"] and os.path.normcase(os.path.realpath(path)) == os.path.normcase(
+                os.path.realpath(str(self.sequences_dir))
+            ):
+                injected["done"] = True
+                # Simulate a concurrent delete_project committing after cleanup's snapshot,
+                # failing rmtree, and untracking the staged folder before scandir sees it.
+                with (
+                    mock.patch("shutil.rmtree", side_effect=OSError("locked file")),
+                    mock.patch.object(project_store, "cleanup_stale_deleting_media", return_value=0),
+                ):
+                    project_store.delete_project("p-toctou-race", delete_media=True)
+                staged_names.extend(
+                    p.name for p in self.sequences_dir.iterdir() if p.name.startswith(".deleting_seq_toctou_race_")
+                )
+            return real_scandir(path)
+
+        with mock.patch("os.scandir", side_effect=_scandir_with_concurrent_delete):
+            removed = project_store.cleanup_stale_deleting_media()
+
+        self.assertEqual(removed, 0)
+        self.assertEqual(len(staged_names), 1)
+        # Confirmed staged folder must NOT be resurrected back to seq_toctou_race.
+        self.assertFalse(os.path.exists(folder))
+        self.assertTrue((self.sequences_dir / staged_names[0]).is_dir())
+        with studio_db.connect() as db:
+            row = db.execute(
+                "SELECT staged_name FROM pending_media_deletes WHERE staged_name = ?",
+                (staged_names[0],),
+            ).fetchone()
+        self.assertIsNotNone(row)
+
+        # A subsequent cleanup run sees the pending_media_deletes row and removes it cleanly.
+        self.assertEqual(project_store.cleanup_stale_deleting_media(), 1)
+        self.assertFalse((self.sequences_dir / staged_names[0]).exists())
 
 
 if __name__ == "__main__":
