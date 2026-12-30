@@ -7,6 +7,8 @@ import math
 import os
 import re
 
+from . import weights_manifest
+
 _log = logging.getLogger(__name__)
 
 GIB = 1024 ** 3
@@ -84,6 +86,7 @@ _KNOWN_LOADERS = frozenset({
     "H3C_PH3ImageStill",
     "H3C_MiniMaxH3ImageStill",
     "H3C_ClipLoraRouter",
+    "H3C_ContinuationModel",
 })
 
 _GPU_EXPLICIT_TYPES = _KNOWN_LOADERS | frozenset({
@@ -729,6 +732,94 @@ def _resolve_lora_stack(prompt: dict, link_val, visited=None) -> tuple[int, str 
     return total, None, visited
 
 
+def _resolve_bundled_seam_lora_size() -> tuple[int | None, str]:
+    filename, weights_path, _entry = weights_manifest.resolve_bundled_weight("seam_lora")
+    try:
+        size = os.path.getsize(weights_path)
+        if size >= 0:
+            return int(size), filename
+    except OSError:
+        pass
+    return _resolve_model_size(filename, ("loras",)), filename
+
+
+def _resolve_seam_lora_bytes(inputs: dict, class_type: str) -> tuple[int, str | None]:
+    raw_strength = inputs.get("seam_lora_strength", 0.0)
+    if raw_strength is None:
+        return 0, None
+    active = False
+    if _is_link(raw_strength) or isinstance(raw_strength, (list, tuple)):
+        active = True
+    elif isinstance(raw_strength, bool):
+        return 0, f"invalid seam_lora_strength on {class_type}"
+    elif isinstance(raw_strength, (int, float)):
+        if not math.isfinite(raw_strength):
+            return 0, f"invalid seam_lora_strength on {class_type}"
+        active = raw_strength > 0
+    elif isinstance(raw_strength, str):
+        try:
+            parsed = float(raw_strength)
+        except ValueError:
+            return 0, f"invalid seam_lora_strength on {class_type}"
+        if not math.isfinite(parsed):
+            return 0, f"invalid seam_lora_strength on {class_type}"
+        active = parsed > 0
+    else:
+        return 0, f"invalid seam_lora_strength on {class_type}"
+
+    if not active:
+        return 0, None
+    size, filename = _resolve_bundled_seam_lora_size()
+    if size is None:
+        return 0, f"unresolved bundled seam lora {filename}"
+    return size, None
+
+
+def _resolve_inline_lora_stack(raw_stack) -> tuple[int, str | None]:
+    """Sum models/loras file sizes for inline LORA_STACK list/tuple entries."""
+    total = 0
+    for item in raw_stack:
+        if isinstance(item, (list, tuple)):
+            if len(item) < 2:
+                return 0, "invalid inline lora_stack entry"
+            name = item[0]
+            if isinstance(name, (list, tuple)):
+                return 0, "linked lora name in inline lora_stack"
+            if not isinstance(name, str) or name.strip() in ("", "None"):
+                continue
+            sm = item[1]
+            sc = item[2] if len(item) >= 3 and item[2] is not None else 0.0
+            if isinstance(sm, (list, tuple)) or isinstance(sc, (list, tuple)):
+                return 0, "linked lora strength in inline lora_stack"
+            if _is_zero(sm) and _is_zero(sc):
+                continue
+            size = _resolve_model_size(name.strip(), ("loras",))
+            if size is None:
+                return 0, f"unresolved lora file {name.strip()}"
+            total += size
+        elif isinstance(item, dict):
+            if item.get("enabled", True) is False or item.get("on", True) is False:
+                continue
+            name = item.get("name") if item.get("name") is not None else item.get("lora")
+            if isinstance(name, (list, tuple)):
+                return 0, "linked lora name in inline lora_stack"
+            if not isinstance(name, str) or name.strip() in ("", "None"):
+                continue
+            sm = item.get("strength_model", item.get("strength", 1.0))
+            sc = item.get("strength_clip", item.get("strengthTwo", 0.0))
+            if isinstance(sm, (list, tuple)) or isinstance(sc, (list, tuple)):
+                return 0, "linked lora strength in inline lora_stack"
+            if _is_zero(sm) and (sc is None or _is_zero(sc)):
+                continue
+            size = _resolve_model_size(name.strip(), ("loras",))
+            if size is None:
+                return 0, f"unresolved lora file {name.strip()}"
+            total += size
+        else:
+            return 0, "invalid inline lora_stack entry"
+    return total, None
+
+
 def _resolve_timeline_lora_overrides(prompt: dict, router_inputs: dict) -> tuple[int, str | None]:
     """Resolve active per-clip lora_overrides from a connected H3C_Timeline segment into bytes."""
     seg_link = router_inputs.get("segment")
@@ -821,12 +912,18 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
         if ct not in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill", "H3C_ClipLoraRouter"):
             continue
         node_inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
-        if isinstance(node_inputs.get("lora_stack"), (list, tuple)):
-            stack_bytes, stack_err, stack_ids = _resolve_lora_stack(prompt, node_inputs["lora_stack"])
+        raw_stack = node_inputs.get("lora_stack")
+        if _is_link(raw_stack):
+            stack_bytes, stack_err, stack_ids = _resolve_lora_stack(prompt, raw_stack)
             if stack_err:
                 return PromptVramEstimate(True, is_video, 0, True, stack_err)
             pre_lora_bytes += stack_bytes
             resolved_stack_nodes.update(stack_ids)
+        elif isinstance(raw_stack, (list, tuple)):
+            inline_bytes, inline_err = _resolve_inline_lora_stack(raw_stack)
+            if inline_err:
+                return PromptVramEstimate(True, is_video, 0, True, inline_err)
+            pre_lora_bytes += inline_bytes
 
     node_id_by_obj = {id(n): nid for nid, n in prompt.items() if isinstance(n, dict)}
 
@@ -939,7 +1036,16 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
             tl_bytes, tl_err = _resolve_timeline_lora_overrides(prompt, inputs)
             if tl_err:
                 return PromptVramEstimate(True, is_video, 0, True, tl_err)
-            lora_stage += tl_bytes
+            seam_bytes, seam_err = _resolve_seam_lora_bytes(inputs, ct)
+            if seam_err:
+                return PromptVramEstimate(True, is_video, 0, True, seam_err)
+            lora_stage += tl_bytes + seam_bytes
+
+        elif ct == "H3C_ContinuationModel":
+            seam_bytes, seam_err = _resolve_seam_lora_bytes(inputs, ct)
+            if seam_err:
+                return PromptVramEstimate(True, is_video, 0, True, seam_err)
+            lora_stage += seam_bytes
 
         elif ct in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill"):
             diff_sz, err = _resolve_filename_input(inputs, "diffusion_model", ("diffusion_models",), ct)

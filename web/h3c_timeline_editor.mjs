@@ -27,7 +27,7 @@ import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=f609b19f0c01';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=09430741bd65';
 import { canInspectSeam } from './h3c_seam_inspector.mjs?v=dbc99739eeca';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=fe0f08f5c794';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=63b54bef884d';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=62cded0fcb19';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=fc4c341449ae';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=64a78397401e';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -44,6 +44,7 @@ import { TimelineIndex } from './h3c_timeline_index.mjs?v=5aec4a5dd53d';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=f650617a6c12';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
+import { describeContinuityLoraBadge, findContinuityWeight, listContinuityLoraSummaries } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import {
   buildLoraChoiceSet,
   createLoraRouterBanner,
@@ -106,7 +107,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=a5ccacae455f';
+} from './h3c_bulk_inspector.mjs?v=0bcb7dfd2ccd';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -637,6 +638,17 @@ const CSS = `
 .h3ct-lora-wire-btn:hover:not(:disabled) { background: #4d8eff; border-color: #8fbcff; filter: none; }
 .h3ct-lora-undo-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
   border: 1px solid rgba(255,255,255,.14); background: rgba(20,23,29,.65); color: #c2c6d6; font-size: 10px; font-weight: 500; }
+.h3ct-weight-badge, .h3ct-lora-weight-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 4px;
+  border: 1px solid #495264; background: #1a1f29; color: #cfd8e4; font-size: 11px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.h3ct-weight-badge[hidden], .h3ct-lora-weight-badge[hidden] { display: none !important; }
+.h3ct-weight-badge.is-verified, .h3ct-lora-weight-badge.is-verified { border-color: #2f6f52; background: #13231c; color: #7cd4a7; }
+.h3ct-weight-badge.is-local, .h3ct-lora-weight-badge.is-local { border-color: #3d6bb8; background: #152238; color: #a8cbff; }
+.h3ct-weight-badge.is-warn, .h3ct-lora-weight-badge.is-warn { border-color: #8a6d3b; background: #241e16; color: #f6ddb0; }
+.h3ct-weight-badge.is-missing, .h3ct-lora-weight-badge.is-missing { border-color: #9e4747; background: #2a1618; color: #f5b8b8; }
+.h3ct-lora-catalog { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px;
+  border: 1px solid #2e3440; border-radius: 6px; background: #12161e; font-size: 11px; color: #b7c0cf; }
+.h3ct-lora-catalog-label { font-weight: 600; color: #cfd8e4; white-space: nowrap; }
+.h3ct-lora-catalog-items { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .h3cx-studio .h3ct-box .h3ct-tile-relink, .h3ct-tile-relink { position: relative; z-index: 3; margin: 2px 0 0 6px; padding: 2px 6px;
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); font-size: 10px; line-height: 14px; }
 .h3ct-clip-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 6px;
@@ -2033,6 +2045,8 @@ export class TimelineEditor {
     this._loraErrorEl.setAttribute('role', 'alert');
     this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
     this._loraMissingEl.setAttribute('aria-live', 'polite');
+    this._loraCatalogEl = el('div', 'h3ct-lora-catalog');
+    this._loraCatalogSig = '';
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
     this._loraAddWrap.append(this._loraAddBtn);
@@ -7701,9 +7715,14 @@ export class TimelineEditor {
     return true;
   }
 
+  continuityWeights() {
+    return typeof this.host?.continuityWeights === 'function' ? this.host.continuityWeights() : null;
+  }
+
   _refreshLoraInspectors() {
     if (this._destroyed) return;
     this.renderClipLorasSection();
+    this.chain?.render?.();
     if (this.selectedIds?.size > 1) this.bulkInspector?.render();
   }
 
@@ -7845,8 +7864,10 @@ export class TimelineEditor {
         scWrap: el('label', 'h3ct-lora-field'),
         scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
         scInput: el('input', 'h3ct-lora-strength'),
+        weightBadge: el('span', 'h3ct-lora-weight-badge'),
         removeBtn: null,
       };
+      item.weightBadge.hidden = true;
       item.toggle.type = 'checkbox';
       item.toggle.title = 'Enable or disable this LoRA override for this clip';
       item.toggle.addEventListener('change', () => {
@@ -7905,7 +7926,7 @@ export class TimelineEditor {
         this.commit();
       });
 
-      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      item.row.append(item.toggle, item.select, item.weightBadge, item.smWrap, item.scWrap, item.removeBtn);
       this._loraRowPool.push(item);
     }
     return this._loraRowPool[index];
@@ -7940,6 +7961,7 @@ export class TimelineEditor {
 
     const choices = this.loraChoices ?? [];
     const choicesLoaded = Array.isArray(this.loraChoices) && !this.loraLoading;
+    const weights = this.continuityWeights();
     const normalizedChoices = buildLoraChoiceSet(choices);
     const missingNames = [];
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
@@ -7966,6 +7988,18 @@ export class TimelineEditor {
       item.select.classList.toggle('is-missing', resolved.isMissing);
       item.optSig = syncLoraSelectOptions(item.select, item.optSig, resolved);
 
+      const matchedWeight = findContinuityWeight(weights, entry.name, { kind: 'dit_lora' });
+      const badgeInfo = describeContinuityLoraBadge(matchedWeight, { isMissingFromLoras: resolved.isMissing });
+      if (badgeInfo) {
+        item.weightBadge.hidden = false;
+        const badgeClass = `h3ct-lora-weight-badge is-${badgeInfo.tone}`;
+        if (item.weightBadge.className !== badgeClass) item.weightBadge.className = badgeClass;
+        setText(item.weightBadge, badgeInfo.label);
+        if (item.weightBadge.title !== badgeInfo.title) item.weightBadge.title = badgeInfo.title;
+      } else {
+        item.weightBadge.hidden = true;
+      }
+
       const desiredSm = String(entry.strength_model ?? 1.0);
       item.smInput.disabled = locked;
       item.smInput.setAttribute('aria-label', `Model strength ${i + 1}`);
@@ -7991,6 +8025,22 @@ export class TimelineEditor {
     if (this.loraLoading) this._loraAddBtn.setAttribute('aria-busy', 'true');
     else this._loraAddBtn.removeAttribute('aria-busy');
     bodyChildren.push(this._loraAddWrap);
+
+    const loraSummaries = listContinuityLoraSummaries(weights);
+    if (loraSummaries.length) {
+      const catSig = loraSummaries.map((s) => `${s.filename}:${s.tone}:${s.label}:${s.title}`).join('\0');
+      if (this._loraCatalogSig !== catSig) {
+        this._loraCatalogSig = catSig;
+        const itemsWrap = el('span', 'h3ct-lora-catalog-items');
+        for (const summary of loraSummaries) {
+          const chip = el('span', `h3ct-lora-weight-badge is-${summary.tone}`, summary.label);
+          chip.title = summary.title;
+          itemsWrap.append(chip);
+        }
+        this._loraCatalogEl.replaceChildren(el('span', 'h3ct-lora-catalog-label', 'Continuity weights:'), itemsWrap);
+      }
+      bodyChildren.push(this._loraCatalogEl);
+    }
 
     const hasRouter = typeof this.host?.hasClipLoraRouter === 'function' ? Boolean(this.host.hasClipLoraRouter()) : null;
     if (hasRouter === true) this.loraRouterNotice = '';
