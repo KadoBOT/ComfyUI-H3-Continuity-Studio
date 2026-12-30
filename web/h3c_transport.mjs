@@ -4,6 +4,7 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=0d882402d846';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -361,9 +362,10 @@ export function formatRangeBadge(range, rangeIn = null, rangeOut = null, fps = F
 }
 
 export class StageTransport {
-  constructor({ fps = FPS } = {}) {
+  constructor({ fps = FPS, shortcutMode = 'single' } = {}) {
     injectStyle();
     this.fps = fps;
+    this.shortcutMode = normalizeShortcutMode(shortcutMode);
     this.frame = null;
     this.totalFrames = null;
     this._editingTimecode = false;
@@ -579,9 +581,10 @@ export class StageTransport {
     rangeGroup.append(this.inButton, this.outButton, this.rangeBadgeEl, this.loopButton);
 
     // 3. Timeline tools & patch actions (+ clean M2 extension slot)
-    this.splitButton = iconBtn('scissors', 'Split clip', 'Split clip at playhead (S)', () => {
+    this.splitButton = iconBtn('scissors', 'Split clip at playhead', 'Split clip at playhead (S)', () => {
       emit('h3c-split', { frame: this.frame ?? 0 });
     }, 'h3c-tr-split');
+    this.setShortcutMode(this.shortcutMode);
     this.branchButton = iconBtn('branch', 'Branch clip', 'Branch new continuation from playhead', () => {
       emit('h3c-branch', { frame: this.frame ?? 0 });
     }, 'h3c-tr-branch');
@@ -772,6 +775,17 @@ export class StageTransport {
     return true;
   }
 
+  setShortcutMode(mode = 'single') {
+    const normalized = normalizeShortcutMode(mode);
+    this.shortcutMode = normalized;
+    setIconLabel(this.revButton, formatLabelWithShortcut('Rewind', 'shuttleBack', normalized));
+    setIconLabel(this.fwdButton, formatLabelWithShortcut('Fast forward', 'shuttleForward', normalized));
+    setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
+    setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
+    setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    return normalized;
+  }
+
   isEditingTimecode() {
     return Boolean(this._editingTimecode);
   }
@@ -842,6 +856,12 @@ export class StageTransport {
     if (Object.hasOwn(state, 'rangeOut')) this.rangeOut = Number.isFinite(state.rangeOut) ? state.rangeOut : null;
     if (Object.hasOwn(state, 'loop')) this.loop = Boolean(state.loop);
     if (Object.hasOwn(state, 'readOnly')) this.readOnly = Boolean(state.readOnly);
+    if (Object.hasOwn(state, 'shortcutMode')) {
+      const nextMode = normalizeShortcutMode(state.shortcutMode);
+      if (nextMode !== this.shortcutMode) {
+        this.setShortcutMode(nextMode);
+      }
+    }
 
     const hasClip = state.hasClip ?? true;
     const hasMedia = state.hasVideo ?? true;

@@ -1,14 +1,14 @@
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=eb52f6e99b0e';
+import * as model from './h3c_timeline_model.mjs?v=63a367caf033';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=c881787187e7';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {freeAudioSlot} from './h3c_voices.mjs?v=c122bc3d821e';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
+import {freeAudioSlot} from './h3c_voices.mjs?v=3833b085768f';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=ecdc9ce4bbaa';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=832874cc7cd9';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=ae9f59d19b05';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -21,7 +21,8 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=3fe355aec838';
+  clearAudioClipKeyframes,
+} from './h3c_audio_mix_overlay.mjs?v=1d483d4aafed';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -563,6 +564,11 @@ export class AudioLanes {
         }
       }
       const segments = recording.box_windows ? windows.map(window=>({...recording,...window})) : [recording];
+      const segSpanStart = segments.length > 0 ? Math.min(...segments.map((s) => Number(s.start) || 0)) : 0;
+      const segSpanEnd = segments.length > 0
+        ? Math.max(...segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
+        : 0;
+      const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
       for(let segIdx = 0; segIdx < segments.length; segIdx += 1) {
       const clip = segments[segIdx];
       const item = node('div', 'h3ct-audio-clip');
@@ -630,10 +636,17 @@ export class AudioLanes {
       const mixHandlePrefix = clip.box
         ? `audio-${clip.box}`
         : (segments.length > 1 ? `audio-${segIdx}` : 'audio');
+      const prevSeg = segIdx > 0 ? segments[segIdx - 1] : null;
+      const prevSegEnd = prevSeg ? (Number(prevSeg.start) || 0) + (Number(prevSeg.duration) || 0) : -Infinity;
+      const touchesPrevSegment = segIdx > 0 && prevSegEnd >= clipStart - 1e-6;
       const mixOverlay = attachAudioMixOverlay({
         clipEl: item,
         recording,
         clipDuration,
+        segmentOffsetSec: Math.max(0, clipStart - segSpanStart),
+        totalDurationSec: totalSpanDuration > 0 ? totalSpanDuration : clipDuration,
+        segmentIndex: segIdx,
+        touchesPrevSegment,
         handleKeyPrefix: mixHandlePrefix,
         isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
         getClip: (s) => this.clips.find(c => c.slot === s),
@@ -647,9 +660,12 @@ export class AudioLanes {
         onNudgeFade: (s, field, deltaSec, maxDuration) => this.nudgeAudioFade(s, field, deltaSec, maxDuration),
       });
       item.append(mixOverlay.svg);
-      const gainText = mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '';
+      const kfCount = mixOverlay.volumeKeyframes?.length ?? 0;
+      const gainText = kfCount > 0
+        ? ` · ${kfCount} kf`
+        : (mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '');
       item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
-      item.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle);
+      item.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const slot = clip.slot;
         const handle = node('div', `h3ct-audio-handle ${edge}`);
@@ -692,7 +708,7 @@ export class AudioLanes {
         item.append(handle);
       }
       item.addEventListener('pointerdown', event => {
-        if (event.target?.closest?.('.h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
+        if (event.altKey || event.target?.closest?.('.h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) return;
         this.drag(event, clip, event.shiftKey ? 'source' : 'move', item);
       });
       selectBtn.addEventListener('click', (event) => {
@@ -701,7 +717,7 @@ export class AudioLanes {
         this.selectAudio(clip.slot, clip.box ?? null);
       });
       item.addEventListener('click', (event) => {
-        if (item._suppressNextAudioClick || event.target?.closest?.('button, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
+        if (item._suppressNextAudioClick || event.target?.closest?.('button, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle, .h3ct-audio-kf-node')) return;
         this.selectAudio(clip.slot, clip.box ?? null);
       });
       selectBtn.addEventListener('keydown', event => {
@@ -757,9 +773,7 @@ export class AudioLanes {
     const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     this.editor.host?.undoStep?.();
-    Object.assign(live, next);
-    if (!Object.hasOwn(next, 'fade_in_sec')) delete live.fade_in_sec;
-    if (!Object.hasOwn(next, 'fade_out_sec')) delete live.fade_out_sec;
+    model.applyAudioClipEdit(live, next);
     this.editor.commit();
     this.editor.host?.undoStep?.();
   }
@@ -885,7 +899,7 @@ export class AudioLanes {
         );
         if (changed) {
           this.editor.host?.undoStep?.();
-          Object.assign(clip, preview);
+          model.applyAudioClipEdit(clip, preview);
           this.editor.commit();
           this.editor.host?.undoStep?.();
         } else if (mutatedStyle) {
@@ -923,7 +937,8 @@ export class AudioLanes {
     const clip = this.clips.find(clip => clip.slot === this.selected) ?? this.clips[0];
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
     const file = this.sourceFile(clip);
-    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced]);
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const signature = JSON.stringify([this.clips, clip?.slot, this.editor.state.boxes.map(b=>[b.id,b.frames]),this.editor.state.bridges,this.auditionBox,file,reference?.replaced,isReadOnly]);
     const typing = this.settingsClip === clip && this.settingsState === this.editor.state
       && this.settings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
     if (typing) { this.renderPlayer(file, clip); return; }
@@ -1022,6 +1037,10 @@ export class AudioLanes {
           if ((Number(clip.fade_in_sec) || 0) + (Number(clip.fade_out_sec) || 0) > clip.duration + 1e-9) {
             model.setAudioClipMix(clip, { fade_in_sec: clip.fade_in_sec ?? 0, fade_out_sec: clip.fade_out_sec ?? 0 });
           }
+          if (Array.isArray(clip.volume_keyframes) && clip.volume_keyframes.length > 0) {
+            const kept = clip.volume_keyframes.filter((kf) => Number(kf?.t_sec) >= -1e-6 && Number(kf?.t_sec) <= clip.duration + 1e-6);
+            model.setAudioClipMix(clip, { volume_keyframes: kept });
+          }
         }
         else clip.start = value;
         input.value = String(Number(Number(clip[key]).toFixed(6)));
@@ -1037,7 +1056,6 @@ export class AudioLanes {
     layer.value = clip.layer ?? 'music'; layer.addEventListener('change', () => { clip.layer = layer.value; this.commitUndoStep(); });
     timing.append(layer); this.settings.append(timing);
     const mixRow = node('div', 'h3ct-row h3ct-audio-mix-row');
-    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
     const clipDur = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
     const mixSpecs = [
       ['gain_db', 'Gain (dB)', model.AUDIO_GAIN_MIN_DB, model.AUDIO_GAIN_MAX_DB, '0.5', Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0],
@@ -1098,6 +1116,18 @@ export class AudioLanes {
     });
     soloField.append(soloInput);
     mixRow.append(muteField, soloField);
+    const kfCount = Array.isArray(clip.volume_keyframes) ? clip.volume_keyframes.length : 0;
+    if (kfCount > 0) {
+      const clearKfsBtn = node('button', 'h3ct-btn', `Clear ${kfCount} kf`);
+      clearKfsBtn.type = 'button';
+      clearKfsBtn.disabled = isReadOnly;
+      clearKfsBtn.title = 'Remove all volume keyframes from this audio clip';
+      clearKfsBtn.setAttribute('aria-label', `Clear ${kfCount} volume keyframes`);
+      clearKfsBtn.addEventListener('click', () => {
+        clearAudioClipKeyframes(this.editor, clip.slot, { onCommit: () => this.commitUndoStep() });
+      });
+      mixRow.append(clearKfsBtn);
+    }
     this.settings.append(mixRow);
     const description = node('textarea', 'h3ct-text'); description.rows = 2;
     description.setAttribute('aria-label', `Audio description for @${clip.slot}`);
