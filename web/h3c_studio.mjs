@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=be41fe8ba224';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=daebe5880f39';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=8bea59ec975e';
-import { addPictures } from './h3c_pictures.mjs?v=35afffaf7eb7';
+import { addBox, clipAudioPitchPreserve, clipReverse, clipSpeed, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, reconcileMarkers, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, snapshotClipPlacements, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=eafe0bdfdcea';
+import { addPictures } from './h3c_pictures.mjs?v=7cfa911beb66';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
-import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=0e24f80b3a28';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=d75ee2e86419';
+import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b7b003628ece';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=79c6ca6ec4f6';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=b69fa0698f8c';
 import {historyShortcut} from './h3c_history.mjs?v=947754f746b9';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -28,13 +28,13 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=93dfba1e25f7';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2164861121d6';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=491565f9388b';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=7d4363e70859';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=f349de88a73b';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
-import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=b0dc949b8419';
+import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=1b6e40e3e051';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=5c6ae867602e';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -1996,12 +1996,12 @@ export class Studio {
       'h3c-tr-menu-item',
     );
     this.grabFrameSaveItem = button(
-      'Save to Stills',
-      'Save the current frame to Pictures / Stills (@image17+)',
+      'Save to Slots',
+      'Save the current frame to Slots (@image17+)',
       () => {
         if (this.grabFrameSaveItem?.disabled) return;
         this.closeGrabFrameMenu();
-        this.grabCurrentFrame({ mode: 'stills' });
+        this.grabCurrentFrame({ mode: 'slots' });
       },
       'h3c-tr-menu-item',
     );
@@ -2010,7 +2010,7 @@ export class Studio {
       id: 'grab-frame',
       label: 'Grab frame',
       icon: 'camera',
-      title: 'Grab current frame as PNG or save to Stills',
+      title: 'Grab current frame as PNG or save to Slots',
       className: 'h3c-tr-grab-frame',
       menu: this.grabFrameMenu,
       menuHost: this.root,
@@ -10146,8 +10146,8 @@ export class Studio {
     if (this.grabFrameSaveItem) {
       this.grabFrameSaveItem.disabled = isReadOnly;
       this.grabFrameSaveItem.title = isReadOnly
-        ? 'Saving to Stills is disabled on read-only timelines'
-        : 'Save the current frame to Pictures / Stills (@image17+)';
+        ? 'Saving to Slots is disabled on read-only timelines'
+        : 'Save the current frame to Slots (@image17+)';
     }
   }
 
@@ -10422,15 +10422,53 @@ export class Studio {
     if (this._canGrabFrame()) {
       const shortcut = this._grabFrameShortcutLabel();
       return shortcut
-        ? `Grab current frame as PNG or save to Stills (${shortcut} to download PNG)`
-        : 'Grab current frame as PNG or save to Stills';
+        ? `Grab current frame as PNG or save to Slots (${shortcut} to download PNG)`
+        : 'Grab current frame as PNG or save to Slots';
     }
     return 'Grab frame unavailable: move playhead onto a rendered clip or load a video first';
   }
 
+  _isDesktopViewport() {
+    const viewportWidth = Number(
+      typeof innerWidth === 'number' && Number.isFinite(innerWidth)
+        ? innerWidth
+        : (globalThis.window?.innerWidth ?? 0),
+    );
+    return viewportWidth >= 900 && !this.mobileMedia?.matches && !this.narrowMedia?.matches;
+  }
+
+  _findSlotCardInSidebar(slot) {
+    if (!slot || !this.library) return null;
+    if (typeof this.library.querySelector === 'function' && /^[a-zA-Z0-9_-]+$/.test(slot)) {
+      const found = this.library.querySelector(`.h3cr-card[data-name="${slot}"]`);
+      if (found) return found;
+    }
+    const stack = [this.library];
+    while (stack.length) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (node.dataset?.name === slot && (node.classList?.contains?.('h3cr-card') || /\bh3cr-card\b/.test(node.className || ''))) {
+        return node;
+      }
+      const children = node.children;
+      if (children?.length) {
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+      }
+    }
+    return null;
+  }
+
+  _revealSavedSlotInSidebar(editor, slot) {
+    if (!this._isDesktopViewport()) return;
+    this.setReferencesVisible(true, { user: false });
+    if (editor?.referencesEl) editor.referencesEl.open = true;
+    const card = this._findSlotCardInSidebar(slot);
+    card?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
   _saveGrabbedFrameToPictures(editor, file, title) {
     if (!editor?.state || !file?.filename) {
-      throw new Error('Could not save grabbed frame to Stills.');
+      throw new Error('Could not save grabbed frame to Slots.');
     }
     const [slot] = addPictures(editor.state, [{ file }]);
     const picture = editor.state.pictures?.find((item) => item.slot === slot);
@@ -10438,6 +10476,8 @@ export class Studio {
     editor.commit?.();
     editor.host?.undoStep?.();
     editor.renderRefmods?.();
+    this.syncCapabilities?.();
+    this._revealSavedSlotInSidebar(editor, slot);
     return slot;
   }
 
@@ -10522,8 +10562,9 @@ export class Studio {
     const host = this.host;
     if (!host || this.root?.hidden) return null;
     const editor = host.editor;
-    if (mode === 'stills' && editor?.readOnly?.length) {
-      this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+    const isSlotsMode = mode === 'slots' || mode === 'stills';
+    if (isSlotsMode && editor?.readOnly?.length) {
+      this._announceGrabStatus('Saving to Slots is unavailable on read-only timelines.', { error: true });
       return null;
     }
     const clipTarget = this._resolveClipGrabTarget();
@@ -10536,18 +10577,18 @@ export class Studio {
     const isStale = () => this._grabFrameToken !== token || this.host !== host || Boolean(this.root?.hidden);
     this._grabFrameBusy = true;
     this.syncTransport?.();
-    this._announceGrabStatus(mode === 'stills' ? 'Saving frame to Stills…' : 'Grabbing frame…', { autoHideMs: 0 });
+    this._announceGrabStatus(isSlotsMode ? 'Saving frame to Slots…' : 'Grabbing frame…', { autoHideMs: 0 });
     try {
       if (clipTarget) {
         const extracted = await this._extractClipFrame(editor, clipTarget.box.id, clipTarget.frame);
         if (isStale()) return null;
-        if (mode === 'stills') {
+        if (isSlotsMode) {
           if (editor?.readOnly?.length) {
-            this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+            this._announceGrabStatus('Saving to Slots is unavailable on read-only timelines.', { error: true });
             return null;
           }
           const slot = this._saveGrabbedFrameToPictures(editor, extracted.file, `Clip ${clipTarget.clipNum} · f${clipTarget.frame}`);
-          this._announceGrabStatus(`Saved Clip ${clipTarget.clipNum} frame f${clipTarget.frame} to Stills (@${slot}).`);
+          this._announceGrabStatus(`Saved Clip ${clipTarget.clipNum} frame f${clipTarget.frame} to Slots (@${slot}).`);
           return { ...extracted.file, slot };
         }
         const url = host.viewUrl?.(extracted.file)
@@ -10562,9 +10603,9 @@ export class Studio {
       const filename = `frame_f${frameNum}.png`;
       const { blob, dataUrl } = await this._captureVideoFramePng(videoEl);
       if (isStale()) return null;
-      if (mode === 'stills') {
+      if (isSlotsMode) {
         if (editor?.readOnly?.length) {
-          this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+          this._announceGrabStatus('Saving to Slots is unavailable on read-only timelines.', { error: true });
           return null;
         }
         const uploadFn = typeof editor?.host?.uploadPicture === 'function'
@@ -10577,26 +10618,26 @@ export class Studio {
                 ? (file) => host.importGuide(file)
                 : null;
         if (!uploadFn) {
-          throw new Error('Saving to Stills is unavailable.');
+          throw new Error('Saving to Slots is unavailable.');
         }
         let uploadBlob = blob;
         if (!uploadBlob && dataUrl && typeof globalThis.fetch === 'function') {
           uploadBlob = await (await globalThis.fetch(dataUrl)).blob();
           if (isStale()) return null;
         }
-        if (!uploadBlob) throw new Error('Could not encode video frame for Stills import.');
+        if (!uploadBlob) throw new Error('Could not encode video frame for Slots import.');
         const fileObj = typeof File === 'function'
           ? new File([uploadBlob], filename, { type: 'image/png' })
           : uploadBlob;
         const uploaded = await uploadFn(fileObj);
         if (isStale()) return null;
         if (editor?.readOnly?.length) {
-          this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+          this._announceGrabStatus('Saving to Slots is unavailable on read-only timelines.', { error: true });
           return null;
         }
         const savedFile = uploaded?.file ?? uploaded;
         const slot = this._saveGrabbedFrameToPictures(editor, savedFile, `Frame f${frameNum}`);
-        this._announceGrabStatus(`Saved frame f${frameNum} to Stills (@${slot}).`);
+        this._announceGrabStatus(`Saved frame f${frameNum} to Slots (@${slot}).`);
         return { ...savedFile, slot };
       }
 
