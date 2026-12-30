@@ -542,6 +542,9 @@ def resolve_delivery_spec(
             loudness_preset = "custom"
         elif preset_norm in LOUDNESS_PRESETS:
             loudness_preset = preset_norm
+        elif preset_norm in ("streaming_-14lufs", "broadcast_-23lufs", "cinema_-27lufs"):
+            # Handled by sequence_mastering.master_audio to avoid double normalization.
+            loudness_preset = "custom" if has_loudness_target else "off"
         else:
             raise ValueError(
                 f"Unknown loudness_preset {raw_loudness_preset!r}; choose one of {', '.join(LOUDNESS_PRESETS)} or 'custom'."

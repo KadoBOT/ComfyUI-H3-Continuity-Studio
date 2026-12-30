@@ -233,3 +233,111 @@ def test_continuing_box_status_matches_when_pin_target_audio_and_carry_audio_bot
         assert is_done4(0, e1_legacy) is False
         assert is_done4(1, e2_legacy) is False
         assert 0 in reasons4 and 1 in reasons4
+
+
+def test_pin_target_audio_asymmetric_and_non_divisible_sample_rates():
+    """pin_target_audio must resolve encoder hop via encode_audio_chunked (not floor division)."""
+    latent, _, a_ticks = _make_av_latent(73, with_continuation_mask=False)
+
+    # 1. Asymmetric Audio VAE: 32 kHz input (hop=800) / 44.1 kHz output (upscale_ratio=1102).
+    class _AsymmetricAudioVAE:
+        audio_sample_rate = 32000
+        audio_sample_rate_output = 44100
+        upscale_ratio = 1102
+
+        def __init__(self):
+            self.input_shapes = []
+
+        def encode(self, wave_b_t_c):
+            self.input_shapes.append(tuple(int(x) for x in wave_b_t_c.shape))
+            b, n, c = wave_b_t_c.shape
+            hop = 800
+            ticks = max(1, n // hop)
+            trimmed = wave_b_t_c[:, : ticks * hop, :].reshape(b, ticks, hop, c)
+            per_tick = trimmed.mean(dim=2).permute(0, 2, 1)
+            return per_tick.unsqueeze(1).expand(b, 32, c, ticks).contiguous()
+
+    asym_vae = _AsymmetricAudioVAE()
+    wave_asym = torch.stack([
+        torch.full((a_ticks * 800,), 0.30, dtype=torch.float32),
+        torch.full((a_ticks * 800,), -0.45, dtype=torch.float32),
+    ], dim=0).unsqueeze(0)
+    pinned_asym = latents.pin_target_audio(latent, {"waveform": wave_asym, "sample_rate": 32000}, asym_vae)
+    _, a_asym = latents.split_h3_latent(pinned_asym, "test")
+    assert asym_vae.input_shapes == [(1, a_ticks * 800, 2)]
+    assert a_asym.shape == (1, 32, 2, a_ticks)
+    assert torch.allclose(a_asym[:, :, 0, :], torch.full((1, 32, a_ticks), 0.30), atol=1e-5)
+    assert torch.allclose(a_asym[:, :, 1, :], torch.full((1, 32, a_ticks), -0.45), atol=1e-5)
+
+    # 2. Non-divisible sample rate: 22070 / 40 = 551.75 -> round=552 (floor division would wrongly give 551).
+    class _NonDivisibleAudioVAE:
+        audio_sample_rate = 22070
+
+        def __init__(self):
+            self.input_shapes = []
+
+        def encode(self, wave_b_t_c):
+            self.input_shapes.append(tuple(int(x) for x in wave_b_t_c.shape))
+            b, n, c = wave_b_t_c.shape
+            hop = 552
+            ticks = max(1, n // hop)
+            trimmed = wave_b_t_c[:, : ticks * hop, :].reshape(b, ticks, hop, c)
+            per_tick = trimmed.mean(dim=2).permute(0, 2, 1)
+            return per_tick.unsqueeze(1).expand(b, 32, c, ticks).contiguous()
+
+    nd_vae = _NonDivisibleAudioVAE()
+    wave_nd = torch.stack([
+        torch.full((a_ticks * 552,), 0.20, dtype=torch.float32),
+        torch.full((a_ticks * 552,), -0.60, dtype=torch.float32),
+    ], dim=0).unsqueeze(0)
+    pinned_nd = latents.pin_target_audio(latent, {"waveform": wave_nd, "sample_rate": 22070}, nd_vae)
+    _, a_nd = latents.split_h3_latent(pinned_nd, "test")
+    assert nd_vae.input_shapes == [(1, a_ticks * 552, 2)]
+    assert a_nd.shape == (1, 32, 2, a_ticks)
+    assert torch.allclose(a_nd[:, :, 0, :], torch.full((1, 32, a_ticks), 0.20), atol=1e-5)
+    assert torch.allclose(a_nd[:, :, 1, :], torch.full((1, 32, a_ticks), -0.60), atol=1e-5)
+
+
+def test_pin_target_audio_long_multi_chunk_waveform_preserves_channels():
+    """Long waveforms (> DEFAULT_CORE_TICKS = 256) encode in multiple overlap-discard chunks with L/R intact."""
+    # 209 frames -> ticks_for_frames(209) = 348 ticks (> 256 DEFAULT_CORE_TICKS)
+    latent, v_tok, a_ticks = _make_av_latent(209, with_continuation_mask=True)
+    assert a_ticks == 348
+
+    class _CountingAudioVAE:
+        audio_sample_rate = 32000
+
+        def __init__(self):
+            self.encode_calls = []
+
+        def encode(self, wave_b_t_c):
+            self.encode_calls.append(tuple(int(x) for x in wave_b_t_c.shape))
+            b, n, c = wave_b_t_c.shape
+            hop = 800
+            ticks = max(1, n // hop)
+            trimmed = wave_b_t_c[:, : ticks * hop, :].reshape(b, ticks, hop, c)
+            per_tick = trimmed.mean(dim=2).permute(0, 2, 1)
+            return per_tick.unsqueeze(1).expand(b, 32, c, ticks).contiguous()
+
+    vae = _CountingAudioVAE()
+    # Per-tick ramp on L (+0.01..+0.99) and distinct negative ramp on R (-0.99..-0.01) to verify chunk assembly.
+    tick_l = torch.linspace(0.05, 0.95, a_ticks, dtype=torch.float32)
+    tick_r = torch.linspace(-0.95, -0.05, a_ticks, dtype=torch.float32)
+    wave = torch.stack([
+        tick_l.repeat_interleave(800),
+        tick_r.repeat_interleave(800),
+    ], dim=0).unsqueeze(0)
+
+    pinned = latents.pin_target_audio(latent, {"waveform": wave, "sample_rate": 32000}, vae)
+    v_out, a_out = latents.split_h3_latent(pinned, "test")
+    v_mask, a_mask = pinned["noise_mask"].tensors
+
+    assert len(vae.encode_calls) >= 2
+    assert v_out.shape[2] == v_tok
+    assert a_out.shape == (1, 32, 2, a_ticks)
+    assert torch.all(v_mask[:, :, :5] == 0.0)
+    assert torch.all(v_mask[:, :, 5:] == 1.0)
+    assert torch.all(a_mask == 0.0)
+    assert torch.allclose(a_out[0, 0, 0, :], tick_l, atol=1e-5)
+    assert torch.allclose(a_out[0, 0, 1, :], tick_r, atol=1e-5)
+

@@ -1327,6 +1327,396 @@ test('onKeydown does not hijack ArrowDown or ArrowUp on <select> or non-search/n
   h.manager.destroy();
 });
 
+test('Studio rememberDisclosures + MutationObserver does not block toggling Project Library folders open and closed', async () => {
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+
+  const storageMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => { storageMap.set(k, String(v)); },
+  };
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    visualViewport: null,
+  };
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+
+  const observers = new Set();
+  globalThis.MutationObserver = class {
+    constructor(cb) {
+      this.cb = cb;
+      this.root = null;
+    }
+    observe(target) {
+      this.root = target;
+      observers.add(this);
+    }
+    disconnect() {
+      observers.delete(this);
+    }
+  };
+
+  const notifyAdded = (parent, addedNodes) => {
+    const clean = addedNodes.filter((n) => n && typeof n === 'object');
+    if (!clean.length) return;
+    queueMicrotask(() => {
+      for (const obs of [...observers]) {
+        if (obs.root && obs.root.contains(parent)) {
+          obs.cb([{type: 'childList', target: parent, addedNodes: clean, removedNodes: []}]);
+        }
+      }
+    });
+  };
+
+  const origCreate = document.createElement.bind(document);
+  const captureMap = new WeakMap();
+  const patchBrowserSemantics = (node) => {
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    Object.defineProperty(node, 'parentElement', {
+      configurable: true,
+      get() {
+        return this.parentNode?.nodeType === 1 ? this.parentNode : null;
+      },
+    });
+    Object.defineProperty(node, 'isConnected', {
+      configurable: true,
+      get() {
+        for (let cur = this; cur; cur = cur.parentNode) {
+          if (cur === document.body || cur === document.head || cur.classList?.contains?.('h3cx-studio')) return true;
+        }
+        return false;
+      },
+    });
+    const baseAdd = node.addEventListener.bind(node);
+    node.addEventListener = (type, fn, options) => {
+      const capture = options === true || Boolean(options?.capture);
+      if (capture) {
+        let byType = captureMap.get(node);
+        if (!byType) { byType = new Map(); captureMap.set(node, byType); }
+        if (!byType.has(type)) byType.set(type, []);
+        byType.get(type).push(fn);
+        return;
+      }
+      baseAdd(type, fn);
+    };
+    const baseAppend = node.append.bind(node);
+    node.append = (...children) => {
+      baseAppend(...children);
+      notifyAdded(node, children);
+    };
+  };
+
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    patchBrowserSemantics(node);
+    return node;
+  };
+
+  const browserClick = (target) => {
+    let defaultPrevented = false;
+    let propagationStopped = false;
+    const path = [];
+    for (let cur = target; cur; cur = cur.parentNode) path.push(cur);
+    const event = {
+      type: 'click',
+      bubbles: true,
+      button: 0,
+      target,
+      get defaultPrevented() { return defaultPrevented; },
+      preventDefault() { defaultPrevented = true; },
+      stopPropagation() { propagationStopped = true; },
+    };
+    for (let i = path.length - 1; i >= 1 && !propagationStopped; i -= 1) {
+      const listeners = captureMap.get(path[i])?.get('click') ?? [];
+      for (const fn of [...listeners]) fn(event);
+    }
+    for (let i = 0; i < path.length && !propagationStopped; i += 1) {
+      const listeners = path[i].listeners?.get('click') ?? [];
+      for (const fn of [...listeners]) fn(event);
+    }
+    if (!defaultPrevented) {
+      const summary = target.closest?.('summary');
+      const details = summary?.parentNode;
+      if (details?.tagName === 'DETAILS') details.open = !details.open;
+    }
+    return event;
+  };
+
+  const waitTick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  try {
+    const {Studio} = await import('../../web/h3c_studio.mjs');
+    const studioInstance = new Studio();
+    const host = {
+      project: null,
+      projectId: 'p1',
+      title: () => 'Stellar Cut',
+      sequenceName: () => 'stellar_cut',
+      editor: {state: {story: {title: 'Stellar Cut'}, boxes: []}, host: {projectAttached: false}},
+      projectStore: {projectId: 'p1', loadProject: async () => ({project: {id: 'p1'}, checkpoints: []})},
+      libraryRequest: async (path) => {
+        await waitTick();
+        const qs = new URLSearchParams(path.split('?')[1] ?? '');
+        const includeProjects = qs.get('include_projects') !== '0';
+        const folder = qs.get('folder') || '';
+        const all = sampleProjects();
+        const filtered = includeProjects
+          ? (folder ? all.filter((p) => (p.folder || 'General') === folder) : all)
+          : [];
+        return {
+          ok: true,
+          projects: filtered,
+          folders: [{name: 'General', count: 2, total: 2}, {name: 'Album', count: 1, total: 1}],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+          default_folder: 'General',
+        };
+      },
+      switchProject: async () => {},
+      handleCurrentProjectRemoved: async () => {},
+      newProject: async () => {},
+    };
+    studioInstance.host = host;
+    studioInstance.refreshProjectTrigger();
+
+    await studioInstance.openLibrary();
+    await waitTick();
+    await flush();
+
+    // 1. Click General folder summary to toggle open
+    const s1 = folderSummaryByName(studioInstance.libraryManager.dialog, 'General');
+    assert.ok(s1, 'General folder summary exists');
+    browserClick(s1);
+    await waitTick();
+    await flush();
+    await waitTick();
+
+    const g1 = folderGroupByName(studioInstance.libraryManager.dialog, 'General');
+    assert.equal(g1?.dataset.expanded, 'true', 'General folder stays expanded after async load and disclosure timers');
+    assert.equal(
+      findAll(g1, (n) => n.classList?.contains?.('h3cl-row')).length,
+      2,
+      'General folder renders its 2 projects while open',
+    );
+
+    // 2. Click General folder toggle again to collapse
+    browserClick(folderSummaryByName(studioInstance.libraryManager.dialog, 'General'));
+    await waitTick();
+    await flush();
+    assert.equal(
+      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.dataset.expanded,
+      'false',
+      'General folder collapses on second click',
+    );
+
+    // 3. Click General folder toggle a third time to expand again
+    browserClick(folderSummaryByName(studioInstance.libraryManager.dialog, 'General'));
+    await waitTick();
+    await flush();
+    await waitTick();
+    assert.equal(
+      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.dataset.expanded,
+      'true',
+      'General folder expands cleanly on third click',
+    );
+
+    // 4. Plain uncontrolled Studio <details> sections still remember their user-toggled state across DOM rebuilds
+    const makePlainDetails = () => {
+      const d = document.createElement('details');
+      d.className = 'h3ct-advanced';
+      const sum = document.createElement('summary');
+      sum.textContent = 'Long continuing chains';
+      d.append(sum);
+      return {d, sum};
+    };
+    const firstPlain = makePlainDetails();
+    firstPlain.d.open = true;
+    studioInstance.pages.project.append(firstPlain.d);
+    await flush();
+    browserClick(firstPlain.sum); // native toggle -> false
+    assert.equal(firstPlain.d.open, false);
+    await waitTick();
+    firstPlain.d.remove();
+
+    const rebuiltPlain = makePlainDetails();
+    rebuiltPlain.d.open = true;
+    studioInstance.pages.project.append(rebuiltPlain.d);
+    await flush();
+    assert.equal(rebuiltPlain.d.open, false, 'plain Studio <details> disclosure choice is still remembered');
+
+    studioInstance.libraryManager.destroy();
+  } finally {
+    observers.clear();
+    document.activeElement = null;
+    document.createElement = origCreate;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+    globalThis.MutationObserver = prevMutationObserver;
+  }
+});
+
+test('Studio Project settings button and Project library trigger toggle open and closed cleanly', async () => {
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevLocalStorage = globalThis.localStorage;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+
+  globalThis.window = {addEventListener() {}, removeEventListener() {}, visualViewport: null};
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.localStorage = {getItem: () => null, setItem() {}};
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  document.addEventListener = () => {};
+  document.removeEventListener = () => {};
+
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    return node;
+  };
+
+  try {
+    const {Studio} = await import('../../web/h3c_studio.mjs');
+    const studioInstance = new Studio();
+    const expandedCalls = [];
+    const host = {
+      project: null,
+      projectId: 'proj-toggle-1',
+      title: () => 'Toggle Demo',
+      sequenceName: () => 'toggle_demo',
+      watch: () => ({running: false, turn: false}),
+      editor: {
+        state: {story: {title: 'Toggle Demo'}, boxes: []},
+        host: {projectAttached: false},
+        box: () => null,
+        renderHint() {},
+        setLaneView() {},
+        flushHiddenViews() {},
+        regions: () => ({}),
+        expandedTimeline: {
+          active: false,
+          setActive(on) { this.active = Boolean(on); expandedCalls.push(Boolean(on)); },
+          setZoom() {},
+          render() {},
+          setLivePreview() {},
+          computeDefaultZoom: () => 1,
+        },
+      },
+      projectStore: {
+        projectId: 'proj-toggle-1',
+        loadProject: async () => ({project: {id: 'proj-toggle-1'}, checkpoints: []}),
+      },
+      libraryRequest: async () => ({
+        ok: true,
+        projects: sampleProjects(),
+        folders: [{name: 'General', count: 2, total: 2}],
+        counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+        default_folder: 'General',
+      }),
+    };
+    studioInstance.host = host;
+    studioInstance.root.hidden = false;
+    studioInstance.refreshProjectTrigger();
+    studioInstance.renderNavigation();
+
+    // 1. Project settings button toggles Project settings focus page on and off (Viewer mode)
+    assert.equal(studioInstance.focusPage, null);
+    assert.equal(studioInstance.projectButton.getAttribute('aria-pressed'), 'false');
+
+    studioInstance.projectButton.click();
+    await flush();
+    assert.equal(studioInstance.focusPage, 'project');
+    assert.equal(studioInstance.projectButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(studioInstance.focus.hidden, false);
+    assert.equal(studioInstance.player.hidden, true);
+
+    studioInstance.projectButton.click();
+    await flush();
+    assert.equal(studioInstance.focusPage, null, 'clicking Project settings while active toggles back to Viewer');
+    assert.equal(studioInstance.projectButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(studioInstance.focus.hidden, true);
+    assert.equal(studioInstance.player.hidden, false);
+
+    // 2. When opened from Expanded Timeline View, toggling Project settings off returns to Expanded Timeline View
+    studioInstance.setTimelineExpanded(true);
+    assert.equal(studioInstance.isTimelineExpanded(), true);
+
+    studioInstance.projectButton.click();
+    await flush();
+    assert.equal(studioInstance.focusPage, 'project');
+    assert.equal(studioInstance.projectButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(studioInstance.isTimelineExpanded(), false);
+
+    studioInstance.projectButton.click();
+    await flush();
+    assert.equal(studioInstance.focusPage, null);
+    assert.equal(studioInstance.projectButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(studioInstance.isTimelineExpanded(), true, 'toggling Project settings off restores Expanded View');
+    studioInstance.setTimelineExpanded(false);
+
+    // 3. Project library trigger (nameEl) and Ctrl/Cmd+K toggle LibraryManager open and closed + sync aria-expanded
+    assert.equal(studioInstance.nameEl.getAttribute('aria-expanded'), 'false');
+    studioInstance.nameEl.click();
+    await flush();
+    assert.equal(studioInstance.libraryManager?.isOpen, true);
+    assert.equal(studioInstance.nameEl.getAttribute('aria-expanded'), 'true');
+
+    // Clicking nameEl again while open toggles it closed
+    studioInstance.nameEl.click();
+    await flush();
+    assert.equal(studioInstance.libraryManager?.isOpen, false);
+    assert.equal(studioInstance.nameEl.getAttribute('aria-expanded'), 'false');
+
+    // Ctrl+K opens, and Ctrl+K inside the open LibraryManager dialog toggles it closed
+    studioInstance.key(keyEvent('k', {ctrlKey: true, target: document.body}));
+    await flush();
+    assert.equal(studioInstance.libraryManager?.isOpen, true);
+    assert.equal(studioInstance.nameEl.getAttribute('aria-expanded'), 'true');
+
+    const closeKey = keyEvent('k', {ctrlKey: true, target: studioInstance.libraryManager.searchInput});
+    studioInstance.libraryManager.dialog.dispatchEvent(closeKey);
+    assert.equal(closeKey.prevented, true);
+    assert.equal(studioInstance.libraryManager.isOpen, false);
+    assert.equal(studioInstance.nameEl.getAttribute('aria-expanded'), 'false');
+
+    studioInstance.libraryManager.destroy();
+  } finally {
+    document.createElement = origCreate;
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+    globalThis.MutationObserver = prevMutationObserver;
+  }
+});
+
 test('overflow menu binds role=menu/menuitem, roving tabIndex, arrow/Home/End navigation, Escape focus restoration, and Tab close', async () => {
   const h = createHarness();
   await h.manager.open();
