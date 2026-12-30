@@ -348,11 +348,26 @@ test('DialoguePanel accepts .json/.srt/.vtt uploads and drag-and-drop and preser
 
 test('VTT parser resists ReDoS, gates <v> speaker on extractSpeakers, unescapes speaker entities, and rejects speaker control tokens', async () => {
   const timedText = await import('../../web/h3c_timed_text.mjs');
-  const t0 = Date.now();
-  const evil = `<v${'.'.repeat(100)}! Hello`;
-  const evilCues = timedText.parseVtt(`WEBVTT\n\n00:00.000 --> 00:01.000\n${evil}\n`);
-  assert.ok(Date.now() - t0 < 200);
-  assert.equal(evilCues.length, 1);
+  for (const payload of [
+    `<v${'.'.repeat(100)}! Hello`,
+    `<v${' '.repeat(50000)}`,
+    `${'<v '.repeat(10000)}Hello`,
+  ]) {
+    const t0 = Date.now();
+    const evilCues = timedText.parseVtt(`WEBVTT\n\n00:00.000 --> 00:01.000\n${payload}\n`);
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(evilCues.length, 1);
+  }
+
+  for (const payload of [
+    `<font${' '.repeat(50000)}`,
+    `${'<font '.repeat(10000)}Hello`,
+  ]) {
+    const t0 = Date.now();
+    const evilCues = timedText.parseSrt(`1\n00:00:00,000 --> 00:00:01,000\n${payload}\n`);
+    assert.ok(Date.now() - t0 < 200);
+    assert.equal(evilCues.length, 1);
+  }
 
   const vttVoice = 'WEBVTT\n\n00:00.000 --> 00:01.000\n<v Tom &amp; Jerry>Hi</v>\n';
   assert.equal(timedText.parseVtt(vttVoice, {extractSpeakers: true})[0].speaker, 'Tom & Jerry');
@@ -360,6 +375,9 @@ test('VTT parser resists ReDoS, gates <v> speaker on extractSpeakers, unescapes 
 
   const nlVoice = timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v Line1\nLine2>Hi\n', {extractSpeakers: true});
   assert.equal(nlVoice[0].speaker, '');
+
+  const leadingNlVoice = timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v\nSpeaker>Hi\n', {extractSpeakers: true});
+  assert.equal(leadingNlVoice[0].speaker, '');
 
   assert.throws(
     () => timedText.parseVtt('WEBVTT\n\n00:00.000 --> 00:01.000\n<v &lt;d&gt;Evil&lt;/d&gt;>Hi</v>\n'),

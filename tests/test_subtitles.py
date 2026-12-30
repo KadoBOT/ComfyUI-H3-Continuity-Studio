@@ -1516,14 +1516,29 @@ class SubtitleImportAndRoundTripTest(unittest.TestCase):
         import time
         from h3_continuity import subtitles
 
-        # ReDoS regression: pathological dot sequence inside <v...> must finish linearly (< 0.2s)
-        evil = "<v" + ("." * 100) + "! Hello"
-        vtt_evil = f"WEBVTT\n\n00:00.000 --> 00:01.000\n{evil}\n"
-        t0 = time.monotonic()
-        cues = subtitles.parse_vtt(vtt_evil)
-        elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 0.2)
-        self.assertEqual(len(cues), 1)
+        # ReDoS regression: pathological dot, unclosed-space, and repeated-tag inputs must finish linearly (< 0.2s)
+        for vtt_payload in (
+            "<v" + ("." * 100) + "! Hello",
+            "<v" + (" " * 50000),
+            ("<v " * 10000) + "Hello",
+        ):
+            vtt_evil = f"WEBVTT\n\n00:00.000 --> 00:01.000\n{vtt_payload}\n"
+            t0 = time.monotonic()
+            cues = subtitles.parse_vtt(vtt_evil)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.2)
+            self.assertEqual(len(cues), 1)
+
+        for srt_payload in (
+            "<font" + (" " * 50000),
+            ("<font " * 10000) + "Hello",
+        ):
+            srt_evil = f"1\n00:00:00,000 --> 00:00:01,000\n{srt_payload}\n"
+            t0 = time.monotonic()
+            cues = subtitles.parse_srt(srt_evil)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.2)
+            self.assertEqual(len(cues), 1)
 
         # Underscore in prefix must NOT extract as speaker (parity with JS [\p{L}\p{N}])
         underscore_cues = subtitles.parse_srt("1\n00:00:00,000 --> 00:00:01,000\nfoo_bar: hello\n")
@@ -1547,6 +1562,10 @@ class SubtitleImportAndRoundTripTest(unittest.TestCase):
         vtt_newline_voice = "WEBVTT\n\n00:00.000 --> 00:01.500\n<v Line1\nLine2>Hello\n"
         nl_cues = subtitles.parse_vtt(vtt_newline_voice, extract_speakers=True)
         self.assertEqual(nl_cues[0]["speaker"], "")
+
+        vtt_leading_nl_voice = "WEBVTT\n\n00:00.000 --> 00:01.500\n<v\nSpeaker>Hello\n"
+        leading_nl_cues = subtitles.parse_vtt(vtt_leading_nl_voice, extract_speakers=True)
+        self.assertEqual(leading_nl_cues[0]["speaker"], "")
 
         with self.assertRaisesRegex(ValueError, "control token"):
             subtitles.parse_vtt("WEBVTT\n\n00:00.000 --> 00:01.000\n<v &lt;d&gt;Evil&lt;/d&gt;>Hello</v>\n")
