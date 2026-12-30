@@ -4,7 +4,15 @@
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=6532e8700428';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+
+import {
+  ensureContinuityPreflightStyle,
+  runContinuityPreflight,
+  applyContinuityAutoFixes,
+  filterStaticPreflightWarnings,
+  createContinuityPreflightPanel,
+} from './h3c_continuity_preflight.mjs?v=90dbfd50891f';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -645,8 +653,17 @@ export function openBatchRenderDialog({
   initialSelectedIds = null,
   mount = typeof document !== 'undefined' ? document.body : null,
   opener = null,
+  timeline = null,
+  state = null,
+  editor = null,
+  context = null,
+  history = null,
+  undoStep = null,
+  commit = null,
+  onAutoFix = null,
 } = {}) {
   ensureStyle();
+  ensureContinuityPreflightStyle();
   const isRerenderAll = mode === 'rerender_all';
   const isSelectedMode = mode === 'selected';
   const includeDone = isRerenderAll || isSelectedMode;
@@ -654,6 +671,15 @@ export function openBatchRenderDialog({
   const order = plan?.order ?? [];
   const boxMeta = plan?.box_meta ?? {};
   const bridgePrevById = new Map((plan?.bridges_meta ?? []).map((b) => [b.id, b.prev_id ?? null]));
+  const hasLiveTimeline = Boolean(editor?.state || state || timeline);
+  const activeTimeline = editor?.state
+    ?? state
+    ?? timeline
+    ?? (plan?.preflight_timeline ? structuredClone(plan.preflight_timeline) : null);
+  const effectiveContext = context ?? editor?.host?.context?.() ?? activeTimeline?.context_frames ?? null;
+  let lastAutoFix = null;
+  let currentPreflight = null;
+  let confirmRender = null;
   const listedItems = [];
   const seenKeys = new Set();
   if (isSelectedMode) {
@@ -723,6 +749,7 @@ export function openBatchRenderDialog({
 
   const titleId = `h3cb-batch-title-${++dialogSeq}`;
   const dialog = el('dialog', 'h3cb-batch-dialog');
+  dialog.tabIndex = -1;
   dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('aria-labelledby', titleId);
   dialog.setAttribute('closedby', 'any');
@@ -772,12 +799,66 @@ export function openBatchRenderDialog({
   }
 
   const body = el('div', 'h3cb-body');
+  const preflightPanel = createContinuityPreflightPanel({
+    onAutoFix: ({includeUpstream}) => {
+      if (!activeTimeline) return;
+      const fixRes = applyContinuityAutoFixes(activeTimeline, {
+        plan,
+        steps: currentResolved.steps,
+        selectedKeys,
+        contextFrames: effectiveContext,
+        includeUpstream,
+        mutateTimeline: hasLiveTimeline,
+        editor,
+        history,
+        undoStep,
+        commit,
+      });
+      if (fixRes.added_keys.length > 0) {
+        for (const key of fixRes.added_keys) {
+          selectedKeys.add(key);
+          if (key.startsWith('box:')) {
+            const boxId = key.slice(4);
+            for (const partnerId of mutualPartnersFor(plan, boxId, resolveOpts)) {
+              selectedKeys.add(`box:${partnerId}`);
+            }
+          }
+        }
+      }
+      if (fixRes.applied.length > 0) {
+        lastAutoFix = fixRes;
+        onAutoFix?.(fixRes);
+      }
+      render();
+      const focusTarget = (!preflightPanel.queueAnywayButton.hidden && !preflightPanel.queueAnywayButton.disabled)
+        ? preflightPanel.queueAnywayButton
+        : (!primaryBtn.disabled ? primaryBtn : preflightPanel.undoButton);
+      focusTarget?.focus?.();
+    },
+    onUndoAutoFix: () => {
+      if (!lastAutoFix) return;
+      lastAutoFix.undo();
+      lastAutoFix = null;
+      render();
+      const focusTarget = (!preflightPanel.autoFixButton.hidden && !preflightPanel.autoFixButton.disabled)
+        ? preflightPanel.autoFixButton
+        : primaryBtn;
+      focusTarget?.focus?.();
+    },
+    onQueueAnyway: () => {
+      confirmRender?.();
+    },
+    onToggleIncludeUpstream: () => {
+      render();
+      preflightPanel.upstreamToggleButton?.focus?.();
+    },
+  });
   const listEl = el('div', 'h3cb-list');
   const extraDepsEl = el('div', 'h3cb-extra-deps');
   extraDepsEl.hidden = true;
   const noticeEl = el('div', 'h3cb-notice');
   noticeEl.hidden = true;
-  body.append(listEl, extraDepsEl, noticeEl);
+  body.append(preflightPanel.root, listEl, extraDepsEl, noticeEl);
 
   const optionsEl = el('div', 'h3cb-options');
   const keepLabel = el('label', 'h3cb-option');
@@ -1053,6 +1134,25 @@ export function openBatchRenderDialog({
     }
     primaryBtn.disabled = steps.length === 0;
 
+    if (activeTimeline) {
+      currentPreflight = runContinuityPreflight(activeTimeline, {
+        plan,
+        steps,
+        selectedKeys,
+        contextFrames: effectiveContext,
+      });
+    } else if (Array.isArray(plan?.preflight_warnings)) {
+      currentPreflight = filterStaticPreflightWarnings(plan.preflight_warnings, steps);
+    } else {
+      currentPreflight = null;
+    }
+    preflightPanel.update({
+      report: currentPreflight,
+      stepsCount: steps.length,
+      lastAutoFix,
+      canMutateTimeline: hasLiveTimeline,
+    });
+
     if (restoreKey) {
       checkboxesByKey.get(restoreKey)?.focus?.();
     }
@@ -1063,13 +1163,75 @@ export function openBatchRenderDialog({
   return new Promise((resolve) => {
     let settled = false;
     let controller = null;
+    const docRef = typeof document !== 'undefined' ? document : null;
+    const winRef = typeof globalThis.window !== 'undefined' && globalThis.window !== docRef
+      ? globalThis.window
+      : null;
+    const hasWinEvents = Boolean(
+      winRef
+      && typeof winRef.addEventListener === 'function'
+      && typeof winRef.removeEventListener === 'function',
+    );
+    const hasDocEvents = Boolean(
+      docRef
+      && typeof docRef.addEventListener === 'function'
+      && typeof docRef.removeEventListener === 'function',
+    );
+    const onCaptureKeyDown = (event) => {
+      if (settled || !dialog.open) return;
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        finish({action: 'cancel'});
+        return;
+      }
+      if (!dialog.contains(event.target)) {
+        const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        if (
+          event.key === ' '
+          || event.key === 'Spacebar'
+          || event.key === 'Backspace'
+          || event.key === 'Delete'
+          || ((event.ctrlKey || event.metaKey) && ['z', 'y', 'k', 's'].includes(keyLower))
+        ) {
+          event.preventDefault?.();
+        }
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        dialog.focus?.({preventScroll: true});
+      }
+    };
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (hasWinEvents) winRef.removeEventListener('keydown', onCaptureKeyDown, true);
+      if (hasDocEvents) docRef.removeEventListener('keydown', onCaptureKeyDown, true);
       announcer.destroy();
       dialog.returnValue = '';
       controller?.close({restoreFocus: true});
       resolve(result);
+    };
+
+    confirmRender = () => {
+      if (primaryBtn.disabled || currentResolved.steps.length === 0) return;
+      const autoFixMeta = lastAutoFix?.applied?.length
+        ? {autoFixed: true, appliedFixes: lastAutoFix.applied}
+        : {};
+      const finalSteps = keepSeeds
+        ? currentResolved.steps.map((step) => (
+            step.kind === 'box' || step.kind === 'layer'
+              ? {...step, keep_seed: true}
+              : {...step}
+          ))
+        : currentResolved.steps;
+      finish({
+        action: 'render',
+        steps: finalSteps,
+        selectedKeys: new Set(selectedKeys),
+        keepSeeds,
+        ...autoFixMeta,
+      });
     };
 
     closeBtn.addEventListener('click', () => finish({action: 'cancel'}));
@@ -1078,23 +1240,11 @@ export function openBatchRenderDialog({
       if (!skipBtn.disabled) finish({action: 'skip_outdated'});
     });
     primaryBtn.addEventListener('click', () => {
-      if (!primaryBtn.disabled) {
-        const finalSteps = keepSeeds
-          ? currentResolved.steps.map((step) => (
-              step.kind === 'box' || step.kind === 'layer'
-                ? {...step, keep_seed: true}
-                : {...step}
-            ))
-          : currentResolved.steps;
-        finish({
-          action: 'render',
-          steps: finalSteps,
-          selectedKeys: new Set(selectedKeys),
-          keepSeeds,
-        });
-      }
+      confirmRender();
     });
 
+    if (hasWinEvents) winRef.addEventListener('keydown', onCaptureKeyDown, true);
+    if (hasDocEvents) docRef.addEventListener('keydown', onCaptureKeyDown, true);
     controller = openAccessibleModalDialog(dialog, {
       mount,
       previousFocus: opener,

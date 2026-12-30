@@ -1,9 +1,9 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=ecce52bf4ab4';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {referenceChip} from './h3c_reference_pictures.mjs?v=45439ae3292b';
+import {referenceChip} from './h3c_reference_pictures.mjs?v=e2908c772d27';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};

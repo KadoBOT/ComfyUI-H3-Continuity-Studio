@@ -7,7 +7,7 @@ Verifies zero `label-content-name-mismatch` violations across:
   plus zero childList mutations during _updatePromptCardTexts()
 - Reference Pictures previewable .h3cp-image-chip elements
 
-Set H3C_SCREENSHOT_DIR=/tmp to capture inspection screenshots.
+Set H3C_SCREENSHOT_DIR to capture inspection screenshots.
 """
 from __future__ import annotations
 
@@ -209,13 +209,17 @@ def audit_wrapped_labeled_controls(page, selector: str = "body") -> list[dict]:
 
 def main() -> None:
     axe = Axe()
-    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE") or "/usr/bin/google-chrome"
+    executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE")
+    if not executable and Path("/usr/bin/google-chrome").is_file():
+        executable = "/usr/bin/google-chrome"
+    launch_kwargs = {
+        "headless": True,
+        "args": ["--no-sandbox", "--disable-gpu"],
+    }
+    if executable:
+        launch_kwargs["executable_path"] = executable
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            executable_path=executable,
-            headless=True,
-            args=["--no-sandbox", "--disable-gpu"],
-        )
+        browser = p.chromium.launch(**launch_kwargs)
 
         # 1. Cast / Reference Preparation audit
         page = browser.new_page(viewport={"width": 1440, "height": 1000})

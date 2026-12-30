@@ -32,6 +32,11 @@ from tools.training.config import (
     resolve_runtime_plan,
     split_checkpoint_spec,
 )
+from tools.training.gates import (
+    DIT_LORA_REGRESSION_METRICS,
+    _check_dit_lora_regression,
+    evaluate_regression_gate,
+)
 
 
 def seed_everything(seed: int = 42) -> None:
@@ -80,6 +85,23 @@ def _download_checkpoint(spec: str, cache_dir: str) -> str:
     os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
     repo_id, filename = split_checkpoint_spec(spec)
     return hf_hub_download(repo_id=repo_id, filename=filename, cache_dir=cache_dir)
+
+
+def _load_frozen_projector(calibrator_path: str | Path | None, device: Any) -> Any:
+    """Load an isolated, frozen ``PhasePhotometricProjector`` for training losses.
+
+    Uses ``use_cache=False`` so moving the projector to ``device`` never mutates
+    the shared CPU singleton in ``h3_continuity.learned_continuity``, and sets
+    ``requires_grad_(False)`` on all parameters so autograd steps never allocate
+    or accumulate projector gradients.
+    """
+    from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
+
+    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path, use_cache=False)
+    projector = projector.to(device).eval()
+    for p in projector.parameters():
+        p.requires_grad_(False)
+    return projector
 
 
 def _compute_sample_weights(
@@ -627,7 +649,6 @@ def train_seam_adapter(
 
     from h3_continuity.learned_continuity import (
         H3SeamTransitionAdapter,
-        load_vae_roundtrip_calibrator,
         save_seam_transition_adapter,
     )
     from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
@@ -675,8 +696,7 @@ def train_seam_adapter(
             "0 verified continuation pairs)."
         )
 
-    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
-    projector = projector.to(device).eval()
+    projector = _load_frozen_projector(calibrator_path, device)
 
     tr = recipe.training
     ev = recipe.evaluation
@@ -838,12 +858,8 @@ def _compute_dit_hf_overshoot_loss(pred_post: Any, target_post: Any) -> Any:
     return F.relu(gx_h - gx_t).mean() + F.relu(gy_h - gy_t).mean()
 
 
-DIT_LORA_REGRESSION_METRICS = (
-    "val_post_seam_x0_mse",
-    "val_cross_seam_velocity_l1",
-    "val_rf_velocity_mse",
-)
 CHECKPOINT_STEP_RE = re.compile(r"^step_(\d+)\.(safetensors|state\.pt)$")
+CHECKPOINT_BEST_STEP_RE = re.compile(r"^best_step_(\d+)\.safetensors$")
 CHECKPOINT_RETENTION_WINDOW = 2
 
 
@@ -975,108 +991,6 @@ def _sanitize_json_value(obj: Any) -> Any:
     return obj
 
 
-def _check_dit_lora_regression(
-    before: dict[str, float | None],
-    after: dict[str, float | None],
-) -> tuple[bool, list[str], float]:
-    """Compare DiT LoRA validation metrics against baseline (all lower-is-better).
-
-    Returns ``(passed, reasons, normalized_score)`` where ``passed`` is True iff all
-    tracked metrics are finite, none regressed above baseline, and at least one metric
-    strictly improved.
-    """
-    reasons: list[str] = []
-    ratios: list[float] = []
-    improved_any = False
-    compared = 0
-    non_finite_seen = False
-
-    for key in DIT_LORA_REGRESSION_METRICS:
-        if key not in before or key not in after:
-            continue
-        b_raw = before[key]
-        a_raw = after[key]
-        b_val = float("nan") if b_raw is None else float(b_raw)
-        a_val = float("nan") if a_raw is None else float(a_raw)
-        compared += 1
-        if not math.isfinite(b_val) or not math.isfinite(a_val):
-            non_finite_seen = True
-            reasons.append(f"{key} non-finite: after={a_val}, before={b_val}")
-            continue
-        if a_val > b_val:
-            reasons.append(f"{key} regressed: after={a_val:.5f} > before={b_val:.5f} (delta={a_val - b_val:+.5f})")
-        elif a_val < b_val:
-            improved_any = True
-        denom = abs(b_val)
-        ratios.append((a_val / denom) if denom > 1e-8 else a_val)
-
-    if compared > 0 and not reasons and not improved_any:
-        reasons.append("no validation metric improved over baseline")
-
-    if non_finite_seen or not ratios:
-        score = float("inf")
-    else:
-        score = float(sum(ratios) / len(ratios))
-        if not math.isfinite(score):
-            score = float("inf")
-    return (len(reasons) == 0), reasons, score
-
-
-def evaluate_regression_gate(
-    metrics: dict[str, Any],
-    *,
-    allow_regression: bool = False,
-    packaging_requested: bool = False,
-) -> dict[str, Any]:
-    """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics."""
-    val_eval_windows = metrics.get("val_eval_windows")
-    if val_eval_windows is not None and int(val_eval_windows) <= 0:
-        reasons = ["no held-out validation windows available to evaluate"]
-        overridden = bool(allow_regression)
-        blocked_packaging = bool(packaging_requested and not allow_regression)
-        return {
-            "checked": True,
-            "passed": False,
-            "allow_regression": bool(allow_regression),
-            "overridden": overridden,
-            "blocked_packaging": blocked_packaging,
-            "reasons": reasons,
-        }
-
-    before: dict[str, float] = {}
-    after: dict[str, float] = {}
-    for key in DIT_LORA_REGRESSION_METRICS:
-        b_key = f"{key}_before"
-        a_key = f"{key}_after"
-        if b_key in metrics and a_key in metrics:
-            b_raw = metrics[b_key]
-            a_raw = metrics[a_key]
-            before[key] = float("nan") if b_raw is None else float(b_raw)
-            after[key] = float("nan") if a_raw is None else float(a_raw)
-
-    if not before:
-        return {
-            "checked": False,
-            "passed": True,
-            "allow_regression": bool(allow_regression),
-            "overridden": False,
-            "blocked_packaging": False,
-            "reasons": [],
-        }
-
-    passed, reasons, _ = _check_dit_lora_regression(before, after)
-    overridden = bool(not passed and allow_regression)
-    blocked_packaging = bool(packaging_requested and not passed and not allow_regression)
-    return {
-        "checked": True,
-        "passed": bool(passed),
-        "allow_regression": bool(allow_regression),
-        "overridden": overridden,
-        "blocked_packaging": blocked_packaging,
-        "reasons": reasons,
-    }
-
-
 def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
     """Return sorted step numbers that have both ``step_NNNN.safetensors`` and ``step_NNNN.state.pt``."""
     if not checkpoints_dir.is_dir():
@@ -1090,11 +1004,15 @@ def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
 
 
 def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
-    """Remove stale step checkpoints, ``latest.json``, and ``best.safetensors`` on a fresh run."""
+    """Remove stale step checkpoints, ``latest.json``, ``best.safetensors``, and ``best_step_*.safetensors`` on a fresh run."""
     if not checkpoints_dir.is_dir():
         return
     for entry in checkpoints_dir.iterdir():
-        if entry.name in ("latest.json", "best.safetensors") or CHECKPOINT_STEP_RE.match(entry.name):
+        if (
+            entry.name in ("latest.json", "best.safetensors")
+            or CHECKPOINT_STEP_RE.match(entry.name)
+            or CHECKPOINT_BEST_STEP_RE.match(entry.name)
+        ):
             try:
                 entry.unlink(missing_ok=True)
             except OSError:
@@ -1120,20 +1038,28 @@ def _prune_step_checkpoints(
     keep_recent: int = CHECKPOINT_RETENTION_WINDOW,
     *,
     current_step: int | None = None,
+    committed_best_step: int | None = None,
 ) -> list[int]:
     """Retain only the ``keep_recent`` most recent complete step checkpoints while preserving ``best.safetensors``.
 
     Orphan half-written step files (missing either ``.safetensors`` or ``.state.pt``) and any
     checkpoint with step ``> current_step`` are removed so they cannot consume retention slots
-    or delete newly saved checkpoints on re-runs or earlier-step resumes.
+    or delete newly saved checkpoints on re-runs or earlier-step resumes. Obsolete versioned
+    ``best_step_*.safetensors`` files are pruned only when ``committed_best_step`` is provided
+    or when their step is ahead of ``current_step``.
     """
     step_files: dict[int, dict[str, Path]] = {}
+    best_step_files: dict[int, Path] = {}
     if checkpoints_dir.is_dir():
         for entry in checkpoints_dir.iterdir():
             m = CHECKPOINT_STEP_RE.match(entry.name)
             if m:
                 step_num = int(m.group(1))
                 step_files.setdefault(step_num, {})[m.group(2)] = entry
+                continue
+            bm = CHECKPOINT_BEST_STEP_RE.match(entry.name)
+            if bm:
+                best_step_files[int(bm.group(1))] = entry
 
     eligible_complete: list[int] = []
     for step_num in sorted(step_files.keys()):
@@ -1158,6 +1084,15 @@ def _prune_step_checkpoints(
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    for best_step_num, best_path in best_step_files.items():
+        is_future_best = current_step is not None and best_step_num > int(current_step)
+        is_obsolete_best = committed_best_step is not None and best_step_num != int(committed_best_step)
+        if is_future_best or is_obsolete_best:
+            try:
+                best_path.unlink(missing_ok=True)
+            except OSError:
+                pass
     return sorted(keep_set)
 
 
@@ -1236,6 +1171,7 @@ def _save_dit_lora_checkpoint(
         checkpoints_dir,
         keep_recent=CHECKPOINT_RETENTION_WINDOW,
         current_step=int(step),
+        committed_best_step=int(best_step) if best_step is not None else None,
     )
     return weights_path, state_path, kept_steps
 
@@ -1307,6 +1243,7 @@ def _load_dit_lora_checkpoint(
     target_blocks: list[int],
     target_projs: list[str],
     rank: int,
+    alpha: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Safely load and validate a DiT LoRA checkpoint using ``weights_only=True``."""
     import torch
@@ -1336,6 +1273,20 @@ def _load_dit_lora_checkpoint(
     ckpt_rank = int(state.get("lora_rank", 0))
     if ckpt_rank != int(rank):
         raise ValueError(f"Checkpoint lora_rank mismatch: checkpoint has {ckpt_rank}, recipe has {rank}")
+    expected_alpha = float(recipe.model.get("lora_alpha", rank)) if alpha is None else float(alpha)
+    raw_ckpt_alpha = state.get("lora_alpha")
+    try:
+        ckpt_alpha = float(raw_ckpt_alpha) if raw_ckpt_alpha is not None else float("nan")
+    except (TypeError, ValueError):
+        ckpt_alpha = float("nan")
+    if not (
+        math.isfinite(ckpt_alpha)
+        and math.isfinite(expected_alpha)
+        and math.isclose(ckpt_alpha, expected_alpha, rel_tol=1e-6, abs_tol=1e-9)
+    ):
+        raise ValueError(
+            f"Checkpoint lora_alpha mismatch: checkpoint has {raw_ckpt_alpha!r}, recipe has {expected_alpha}"
+        )
 
     lora_sd = load_file(str(weights_path), device="cpu")
     validate_comfyui_lora_keys(
@@ -1362,7 +1313,6 @@ def train_dit_lora(
     import torch.nn as nn
     import torch.nn.functional as F
 
-    from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
     from tools.training.evaluate import (
         DIT_LORA_EULER_METRIC_KEYS,
         evaluate_dit_lora_windows,
@@ -1535,8 +1485,7 @@ def train_dit_lora(
         T_max=total_steps,
         eta_min=float(tr.get("min_learning_rate", 2e-5)),
     )
-    projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
-    projector = projector.to(device).eval()
+    projector = _load_frozen_projector(calibrator_path, device)
 
     w_vel = float(tr.get("velocity_loss_weight", 0.35))
     w_photo = float(tr.get("photometric_loss_weight", 0.25))
@@ -1589,6 +1538,7 @@ def train_dit_lora(
             target_blocks=target_blocks,
             target_projs=target_projs,
             rank=rank,
+            alpha=alpha,
         )
         resumed_step = int(ckpt_state.get("step", 0))
         if resumed_step > total_steps:
@@ -1630,14 +1580,14 @@ def train_dit_lora(
         ckpt_eval_geom = ckpt_state.get("eval_geometry")
         if isinstance(ckpt_eval_geom, dict) and ckpt_eval_geom != eval_geometry:
             eval_geom_matches = False
+            eval_history = []
             print(
                 f"[dit_lora] warning: eval geometry changed on resume "
                 f"(checkpoint={ckpt_eval_geom} != current={eval_geometry}); "
-                "discarding prior best checkpoint metrics",
+                "discarding prior best checkpoint metrics and eval history",
                 file=sys.stderr,
                 flush=True,
             )
-        cand_best = w_path.parent / "best.safetensors"
         ckpt_best_step = ckpt_state.get("best_step")
         ckpt_best_metrics = ckpt_state.get("best_metrics")
         ckpt_best_score = ckpt_state.get("best_score")
@@ -1645,21 +1595,34 @@ def train_dit_lora(
         if (
             eval_geom_matches
             and ckpt_best_step is not None
+            and int(ckpt_best_step) <= resumed_step
             and isinstance(ckpt_best_metrics, dict)
             and ckpt_best_score is not None
             and math.isfinite(float(ckpt_best_score))
-            and _verify_best_checkpoint_metadata(
-                cand_best,
-                expected_recipe=recipe.name,
-                expected_best_step=int(ckpt_best_step),
-            )
         ):
-            if cand_best.resolve() != best_ckpt_path.resolve():
-                _atomic_copy_file(cand_best, best_ckpt_path)
-            best_step = int(ckpt_best_step)
-            best_metrics = dict(ckpt_best_metrics)
-            best_score = float(ckpt_best_score)
-            best_restored = True
+            best_step_int = int(ckpt_best_step)
+            restored_best_src: Path | None = None
+            for cand_best in (
+                w_path.parent / f"best_step_{best_step_int:04d}.safetensors",
+                w_path.parent / "best.safetensors",
+            ):
+                if _verify_best_checkpoint_metadata(
+                    cand_best,
+                    expected_recipe=recipe.name,
+                    expected_best_step=best_step_int,
+                ):
+                    restored_best_src = cand_best
+                    break
+            if restored_best_src is not None:
+                dst_best_step_path = checkpoints_dir / f"best_step_{best_step_int:04d}.safetensors"
+                if restored_best_src.resolve() != best_ckpt_path.resolve():
+                    _atomic_copy_file(restored_best_src, best_ckpt_path)
+                if restored_best_src.resolve() != dst_best_step_path.resolve():
+                    _atomic_copy_file(restored_best_src, dst_best_step_path)
+                best_step = best_step_int
+                best_metrics = dict(ckpt_best_metrics)
+                best_score = float(ckpt_best_score)
+                best_restored = True
         if not best_restored:
             best_step = None
             best_metrics = None
@@ -1668,6 +1631,14 @@ def train_dit_lora(
                 best_ckpt_path.unlink(missing_ok=True)
             except OSError:
                 pass
+        if checkpoints_dir.is_dir():
+            for entry in checkpoints_dir.iterdir():
+                bm = CHECKPOINT_BEST_STEP_RE.match(entry.name)
+                if bm and int(bm.group(1)) > resumed_step:
+                    try:
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         saved_steps = _list_complete_step_checkpoints(checkpoints_dir)
         _restore_rng_state(ckpt_state.get("rng_state") or {})
         print(
@@ -1721,11 +1692,13 @@ def train_dit_lora(
             best_score = score
             best_step = int(step_num)
             best_metrics = dict(val_metrics)
+            best_step_path = checkpoints_dir / f"best_step_{int(step_num):04d}.safetensors"
             _atomic_save_safetensors(
                 snap_sd,
-                best_ckpt_path,
+                best_step_path,
                 metadata={**lora_export_metadata, "best_step": str(step_num)},
             )
+            _atomic_copy_file(best_step_path, best_ckpt_path)
             is_new_best = True
         eval_history.append(
             {
@@ -2030,11 +2003,14 @@ def main(argv: list[str] | None = None) -> int:
         packaging_requested=bool(args.package),
     )
 
+    from tools.training.package import sha256_file
+
     results_path = out_dir / f"{recipe.name}_results.json"
     results = _sanitize_json_value(
         {
             "recipe": recipe.name,
             "artifact": str(out_path),
+            "sha256": sha256_file(out_path),
             "dataset": dataset_summary,
             "runtime_plan": dataclasses.asdict(plan),
             "hardware": collect_hardware_telemetry(),
@@ -2048,10 +2024,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if regression_gate["checked"] and not regression_gate["passed"]:
         reason_text = "; ".join(regression_gate["reasons"])
-        if args.package and not allow_regression:
+        if args.package and not regression_gate["overridden"]:
+            override_hint = (
+                " Non-finite metrics cannot be overridden with --allow-regression."
+                if allow_regression
+                else " Pass --allow-regression to override."
+            )
             print(
                 f"Error: validation regression detected for {recipe.name!r}; refusing to package {out_path}: "
-                f"{reason_text}. Pass --allow-regression to override.",
+                f"{reason_text}.{override_hint}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -2059,7 +2040,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(
             f"Warning: validation regression detected for {recipe.name!r}: {reason_text}"
-            + (" (--allow-regression override active)." if allow_regression else "."),
+            + (" (--allow-regression override active)." if regression_gate["overridden"] else "."),
             file=sys.stderr,
             flush=True,
         )
@@ -2067,7 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.package:
         from tools.training.package import package_artifact
 
-        package_artifact(recipe, out_path, metrics=results["metrics"], copy_to_weights_dir=(recipe.storage == "bundled"))
+        package_artifact(recipe, out_path, metrics=results, copy_to_weights_dir=(recipe.storage == "bundled"))
 
     print(json.dumps(results, indent=2, allow_nan=False))
     return 0

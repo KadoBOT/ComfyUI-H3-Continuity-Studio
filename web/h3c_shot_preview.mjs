@@ -2,8 +2,8 @@ import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {
   FPS, isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
   firstClipIndex, lastClipIndex, isLastClip, isLoopClosing, isLoopTrimActive, loopDisallowedReason, playedFrames, renderedFrames,
-} from './h3c_timeline_model.mjs?v=ecce52bf4ab4';
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
+} from './h3c_timeline_model.mjs?v=6bd4ca68a9ef';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';

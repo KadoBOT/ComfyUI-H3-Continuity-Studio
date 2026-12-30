@@ -4,6 +4,7 @@
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindLabeledControl, bindTablist} from './h3c_a11y.mjs?v=6532e8700428';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
@@ -121,6 +122,10 @@ export class PromptPresetsBar {
     this._escapeHandler = null;
     this._escapeTarget = null;
     this._scopeTablist = null;
+    this._focusManager = createModalFocusManager({
+      container: () => this.els?.popover,
+      fallbackFocus: () => (this._opener && this._opener.isConnected !== false && !this._opener.disabled ? this._opener : this.els?.trigger),
+    });
     this.els = this._build();
     this.root = this.els.root;
   }
@@ -158,7 +163,7 @@ export class PromptPresetsBar {
     trigger.append(triggerLabel, triggerChevron);
     trigger.addEventListener('click', () => {
       if (this._open && this._mode === 'browse') {
-        this.close();
+        this.close({restoreFocus: true});
       } else {
         this.open('browse');
       }
@@ -167,7 +172,7 @@ export class PromptPresetsBar {
     const saveBtn = button('Save as preset', () => {
       if (this._isReadOnly()) return;
       if (this._open && this._mode === 'save') {
-        this.close();
+        this.close({restoreFocus: true});
       } else {
         this.open('save');
       }
@@ -181,6 +186,7 @@ export class PromptPresetsBar {
     const popover = el('div', 'h3pf-presets-popover');
     popover.id = popoverId;
     popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-modal', 'true');
     popover.setAttribute('aria-label', 'Prompt presets');
     popover.hidden = true;
     root.addEventListener('keydown', (event) => {
@@ -332,13 +338,6 @@ export class PromptPresetsBar {
     this._escapeTarget = null;
   }
 
-  _focusOpener(opener = this._opener) {
-    const target = (opener && opener.isConnected !== false && !opener.disabled)
-      ? opener
-      : this.els?.trigger;
-    target?.focus?.();
-  }
-
   async refresh({force = false} = {}) {
     if (this._destroyed) return;
     if (!force && this._loading) return;
@@ -385,6 +384,9 @@ export class PromptPresetsBar {
   open(mode = 'browse') {
     if (this._destroyed) return;
     if (mode === 'save' && this._isReadOnly()) return;
+    if (this._focusManager.isActive()) {
+      this._focusManager.deactivate({restoreFocus: false});
+    }
     this._opener = mode === 'save' ? this.els.saveBtn : this.els.trigger;
     this._open = true;
     this._mode = mode;
@@ -409,22 +411,21 @@ export class PromptPresetsBar {
     }
     this.refresh({force: mode === 'browse'});
     this._renderPopover();
-    if (mode === 'save') this.els.titleInput.focus?.();
-    else this.els.searchInput.focus?.();
+    this._focusManager.activate({
+      previousFocus: null,
+      initialFocus: mode === 'save' ? this.els.titleInput : this.els.searchInput,
+    });
   }
 
   close({restoreFocus = false} = {}) {
     const wasOpen = this._open;
-    const opener = this._opener || this.els?.trigger;
     this._open = false;
     this._error = '';
     this._errorKind = null;
     this._saveSession++;
     this._unbindDocumentListeners();
     if (!this._destroyed) this._renderPopover();
-    if (restoreFocus && wasOpen && !this._destroyed) {
-      this._focusOpener(opener);
-    }
+    this._focusManager.deactivate({restoreFocus: Boolean(restoreFocus && wasOpen && !this._destroyed)});
   }
 
   render() {
@@ -518,6 +519,7 @@ export class PromptPresetsBar {
       info.append(titleEl, badgeEl);
 
       const presetId = preset.id;
+      const presetName = String(preset.title ?? '').trim() || 'preset';
       const livePreset = () => this._presets.find(p => p.id === presetId) || preset;
       const actions = el('div', 'h3pf-preset-actions');
       const applyBtn = button('Apply', (event) => {
@@ -525,6 +527,7 @@ export class PromptPresetsBar {
         this.applyPreset(livePreset(), {restoreFocus: viaKeyboard});
       });
       applyBtn.disabled = readOnly;
+      applyBtn.setAttribute('aria-label', `Apply ${presetName}`);
       applyBtn.title = readOnly ? 'Timeline is read-only' : `Apply "${preset.title}" look fields to this clip`;
       actions.append(applyBtn);
 
@@ -536,6 +539,7 @@ export class PromptPresetsBar {
         });
         delBtn.disabled = readOnly || deleting;
         if (deleting) delBtn.setAttribute('aria-busy', 'true');
+        delBtn.setAttribute('aria-label', `${deleting ? 'Deleting…' : 'Delete'} ${presetName}`);
         delBtn.title = readOnly ? 'Timeline is read-only' : `Delete workspace preset "${preset.title}"`;
         actions.append(delBtn);
       }
@@ -585,7 +589,6 @@ export class PromptPresetsBar {
       }
     }
     if (ok) {
-      const opener = this._opener || this.els?.trigger;
       this._lastPresetTitle = preset.title || '';
       this._open = false;
       this._error = '';
@@ -598,9 +601,7 @@ export class PromptPresetsBar {
         this.editor.promptMarks?.render?.();
         this.render();
       }
-      if (restoreFocus && !this._destroyed) {
-        this._focusOpener(opener);
-      }
+      this._focusManager.deactivate({restoreFocus: Boolean(restoreFocus && !this._destroyed)});
     }
     return ok;
   }
@@ -727,6 +728,7 @@ export class PromptPresetsBar {
   destroy() {
     this._destroyed = true;
     this._unbindDocumentListeners();
+    this._focusManager?.deactivate({restoreFocus: false});
     this._scopeTablist?.destroy?.();
     this._scopeTablist = null;
     this._open = false;

@@ -1,17 +1,17 @@
 {
-  "version": "3.0.3",
+  "version": "3.1.0",
   "reference_workflow": {
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
     "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
     "memory_demo_example": "examples/projects/memory_demo.json",
-    "title": "All-26-Nodes Reference Studio Workflow",
-    "summary": "Clean left-to-right ComfyUI graph containing all 26 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
+    "title": "All-29-Nodes Reference Studio Workflow",
+    "summary": "Clean left-to-right ComfyUI graph containing all 29 H3C_* nodes (including Colab-trained H3C_LearnedContinuity & H3C_SeamLatentPolish and H3C_SceneMemoryLoRA), ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
   },
   "stages": [
     {
       "id": "all",
-      "label": "All 26 nodes"
+      "label": "All 29 nodes"
     },
     {
       "id": "core",
@@ -578,6 +578,64 @@
           "advanced": false,
           "lazy": false,
           "note": "The model for continuing boxes. Unconnected: every box uses model."
+        },
+        {
+          "name": "stg_scale",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (0.0 = off, exact pass-through)."
+        },
+        {
+          "name": "stg_mode",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "context_contrast (prefix-continuity contrast), temporal_skip (classic video STG), or hybrid."
+        },
+        {
+          "name": "stg_blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "DiT double_block indices or ranges perturbed during STG (default '28')."
+        },
+        {
+          "name": "stg_start",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Normalized sampling progress where STG starts (default 0.10)."
+        },
+        {
+          "name": "stg_end",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Normalized sampling progress where STG ends (default 0.38)."
+        },
+        {
+          "name": "seam_lora_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes (0.0-2.0)."
+        },
+        {
+          "name": "seam_lora_scoped",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": false,
+          "note": "Apply seam LoRA via quantized-safe seam-window-scoped FP32 sidecar hooks."
         }
       ],
       "outputs": [
@@ -610,8 +668,8 @@
       "display_name": "H3 Clip LoRA Router",
       "module": "h3_continuity/nodes.py",
       "stage": "continuity",
-      "role": "Routes fresh vs. continuing models and applies per-clip LoRA overrides",
-      "description": "Routes fresh vs. continuing models like H3 Continuation Model and applies an optional base LORA_STACK followed by the active clip's per-box LoRA overrides without mutating the shared base model.",
+      "role": "Routes fresh vs. continuing models and applies per-clip LoRA overrides plus optional LORA_STACK and seam LoRA",
+      "description": "Routes fresh vs. continuing models like H3 Continuation Model and applies an optional LORA_STACK followed by the active clip per-box LoRA overrides without mutating the shared base model or CLIP.",
       "inputs": [
         {
           "name": "model",
@@ -687,16 +745,16 @@
         }
       ],
       "upstream": [
-        "UNETLoader / ModelPreviewOverrideKJ (model)",
-        "LoraLoaderModelOnly (continuation_model)",
-        "H3C_Timeline (segment)"
+        "UNETLoader (model)",
+        "H3C_Timeline (segment)",
+        "CLIPLoader (clip)"
       ],
       "downstream": [
         "H3C_ContinuityProtection",
         "BasicGuider"
       ],
-      "when_to_use": "Use when individual clips need per-box LoRA overrides or a dedicated continuation model branch without mutating the shared base model.",
-      "when_to_skip": "Skip if every clip in the sequence shares the same model and static LoRA stack.",
+      "when_to_use": "Use when individual clips need different LoRAs or strengths (configured in Studio Clip LoRAs) or an optional LORA_STACK.",
+      "when_to_skip": "Skip when no clips use per-box lora_overrides or a dynamic LORA_STACK.",
       "guide_url": "../reference/nodes/#h3-clip-lora-router",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -847,6 +905,15 @@
           "lazy": false,
           "default": 0,
           "note": "Skip context windows when segment is connected and segment.frames <= min_frames (0 = skip whenever the clip fits inside one context window)."
+        },
+        {
+          "name": "riflex_extrapolation",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "off",
+          "note": "Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation (off, auto, on) for windows > 362 frames."
         }
       ],
       "outputs": [
@@ -912,6 +979,42 @@
           "lazy": false,
           "default": 0,
           "note": "0 joins through the last saved segment."
+        },
+        {
+          "name": "refine_mode",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "full_chain",
+          "note": "full_chain (unmasked joined latent) or seams_only (raised-cosine partial noise_mask across segment seams only)."
+        },
+        {
+          "name": "seam_denoise",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.45,
+          "note": "Peak partial denoise strength at segment seams in seams_only mode."
+        },
+        {
+          "name": "seam_window_frames",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "56",
+          "note": "H3-phase-aligned seam window span in frames (39 = 12 tokens, 56 = 17 tokens)."
+        },
+        {
+          "name": "refine_audio",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": true,
+          "note": "Include matching 40 Hz raised-cosine audio seam mask in seams_only mode."
         }
       ],
       "outputs": [
@@ -1076,11 +1179,12 @@
           "advanced": false,
           "lazy": false,
           "default": "full",
-          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure.",
+          "note": "'full' (default) aligns 24-channel mean, contrast, and dual-scale HF. 'photometric' anchors only the 3D linear RGB highlight/shadow subspace (leaving 21 geometry/motion channels untouched, auto-gating on scene shifts). 'contrast_only' caps contrast/HF overshoot without pulling exposure. 'wavelet_ot' stabilizes 2-level Haar LL2 midtones [p10..p85] via 3D RGB Sliced-Wasserstein OT, radial corner vignette equalization, and anisotropic HH1 crackle damping.",
           "options": [
             "full",
             "photometric",
-            "contrast_only"
+            "contrast_only",
+            "wavelet_ot"
           ]
         },
         {
@@ -1130,7 +1234,16 @@
             "auto",
             "error"
           ],
-          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (feature_guard, tail_noise_aug, seam_adapter, exact restoration) on multi-window clips (or passes through with a warning on multi-window cut-memory clips with no regions to restore); 'error' raises ValueError."
+          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (full-tensor x0 and visual-memory reference stabilization, feature_guard, tail_noise_aug, seam_adapter, exact restoration; attention_balance skipped) on multi-window clips; 'error' raises ValueError."
+        },
+        {
+          "name": "seam_adapter_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in bundled H3SeamTransitionAdapter post-sampling seam smoother (0.0-1.0)."
         }
       ],
       "outputs": [
@@ -1173,8 +1286,403 @@
         "H3C_SaveSegment (segment)"
       ],
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
-      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, multi-window continuing clips run windowed protection (window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration), and multi-window cut-memory clips without carried/ending/spatial-mask regions pass through cleanly with a warning (preserving disk cache). Skip only if you intentionally disable continuity protection.",
+      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, and multi-window continuing, spatially masked, and cut-memory (strength > 0) clips run windowed protection (full-tensor x0 and visual-memory reference stabilization, window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration; attention_balance skipped). Skip only if you intentionally disable continuity protection.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SceneMemoryLoRA",
+      "display_name": "H3 Scene Memory LoRA",
+      "module": "h3_continuity/scene_lora.py",
+      "stage": "continuity",
+      "role": "Test-time low-rank Rectified-Flow scene memory LoRA bank with multi-scene auto-switching",
+      "description": "Test-time low-rank scene memory adapter (TTT2Reel / Rectified-Flow LoRA bank). Compresses each scene root's clean rendered H3 latent into a tiny rank-r LoRA on mid-deep DiT blocks in 4-8 fast online AdamW steps, caches it under scene_anchors/ as a standard ComfyUI .safetensors LoRA, and automatically switches adapters across multi-scene timelines (Scene A -> Scene B -> Scene A) with zero extra context tokens and O(1) memory.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline or H3 Continue. Drives automatic multi-scene root resolution and LoRA bank switching."
+        },
+        {
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.85,
+          "note": "Scene LoRA inference multiplier (default 0.85; 0.0 returns an unpatched clone with exact identity)."
+        },
+        {
+          "name": "rank",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 4,
+          "note": "Low-rank adapter dimension r in [2..16] (default 4)."
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 6,
+          "note": "Online Rectified-Flow AdamW adaptation steps K on a newly rendered scene root (default 6)."
+        },
+        {
+          "name": "lr",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.002,
+          "note": "Online AdamW learning rate for test-time scene adaptation (default 0.002)."
+        },
+        {
+          "name": "blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "24-44",
+          "note": "Mid-deep H3 DiT transformer block numbers/ranges to adapt (default '24-44')."
+        },
+        {
+          "name": "targets",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "attn",
+          "note": "DiT linear projections to adapt: 'attn' (qkv_proj + out_proj), 'attn_mlp' (+ mlp.fc1/fc2), or 'qkv_only'.",
+          "options": [
+            "attn",
+            "attn_mlp",
+            "qkv_only"
+          ]
+        },
+        {
+          "name": "spatial_crop",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 24,
+          "note": "Latent spatial crop size (in latent cells, multiple of 2) during online TTT for fast O(1)-VRAM adaptation (default 24; 0 = full frame)."
+        },
+        {
+          "name": "lora_path",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Optional path to load a pre-trained ComfyUI .safetensors Scene LoRA directly (leave blank for automatic Timeline scene-bank switching)."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "lora_file",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "H3C_ContinuationModel / UNETLoader (model)",
+        "H3C_Timeline (segment)"
+      ],
+      "downstream": [
+        "H3C_ContinuityProtection / MiniMaxH3SigmaShift / BasicGuider (model)"
+      ],
+      "when_to_use": "Opt-in for 10-50+ clip multi-scene films where returning locations and cast textures need O(1)-VRAM parametric memory across continuations, same-scene cuts, and Scene A -> Scene B -> Scene A returns without growing DiT reference token counts.",
+      "when_to_skip": "Bypass or leave disabled on short 2-3 clip sequences where standard visual memory and H3C_ContinuityProtection already suffice.",
+      "guide_url": "../reference/nodes/#h3-scene-memory-lora",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_LearnedContinuity",
+      "display_name": "H3 Learned Continuity (Colab Weights)",
+      "module": "h3_continuity/learned_continuity.py",
+      "stage": "continuity",
+      "role": "Colab-trained Video VAE round-trip inverse calibrator & seam-scoped H3 DiT continuation LoRA",
+      "description": "Applies Colab-trained MiniMax H3 continuity weights: wraps the Video VAE in CalibratedVAEWrapper (suppressing multi-hop 24-ch round-trip blur, contrast loss, and CIELAB drift on encode) and patches the H3 DiT model with the Rank-4 seam-continuity LoRA (optionally scoped strictly to continuing clips' post-carry seam window).",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "enable_vae_calibrator",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "calibrator_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_vae_roundtrip_calibrator_v1.safetensors",
+          "options": [
+            "h3_vae_roundtrip_calibrator_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_seam_transition_adapter_v1.safetensors"
+          ]
+        },
+        {
+          "name": "calibrator_blend",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 1.0
+        },
+        {
+          "name": "enable_seam_lora",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "lora_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_seam_continuity_lora_v1.safetensors",
+          "options": [
+            "h3_vae_roundtrip_calibrator_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_seam_transition_adapter_v1.safetensors"
+          ]
+        },
+        {
+          "name": "seam_lora_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.65
+        },
+        {
+          "name": "seam_scoped",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "UNETLoader / LoRA stack (model)",
+        "VAELoader (vae, optional)",
+        "H3C_Timeline (segment, optional)"
+      ],
+      "downstream": [
+        "H3C_ContinuationModel / H3C_SceneMemoryLoRA / H3C_ContinuityProtection (model)",
+        "H3C_Timeline (vae)"
+      ],
+      "when_to_use": "Enable on multi-clip continuations and bridge-heavy timelines to suppress Video VAE round-trip blur/drift and smooth post-carry DiT seam transitions while keeping Clip 1 bit-identical (seam_scoped=True).",
+      "when_to_skip": "Optional for single-shot standalone renders with zero continuations or re-encoded guides.",
+      "guide_url": "../reference/nodes/#h3-learned-continuity-colab-weights",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
+      "id": "H3C_SeamLatentPolish",
+      "display_name": "H3 Seam Latent Polish",
+      "module": "h3_continuity/learned_continuity.py",
+      "stage": "continuity",
+      "role": "Post-sampler seam transition adapter, 5-token phase/RTS deflicker, and 40 Hz BigVGAN audio drift stabilizer",
+      "description": "Post-sampler H3 nested (video, audio) latent polisher. Smooths post-guide continuation seams via the Colab-trained H3SeamTransitionAdapter, removes 5-token Phase-0 breathing and exposure drift via zero-phase RTS photometric deflickering, and stabilizes 40 Hz BigVGAN audio latent background/HF drift while keeping all frozen carried tokens and audio ticks bit-exact (carryErr == 0.0).",
+      "inputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "enable_seam_adapter",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "adapter_weights",
+          "type": "COMBO",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": "h3_seam_transition_adapter_v1.safetensors",
+          "options": [
+            "h3_seam_transition_adapter_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+            "h3_vae_roundtrip_calibrator_v1.safetensors"
+          ]
+        },
+        {
+          "name": "seam_adapter_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.6
+        },
+        {
+          "name": "enable_phase_deflicker",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "deflicker_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.35
+        },
+        {
+          "name": "enable_audio_stabilizer",
+          "type": "BOOLEAN",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": true
+        },
+        {
+          "name": "audio_stabilizer_strength",
+          "type": "FLOAT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "info",
+          "type": "STRING",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "SamplerCustomAdvanced (latent)",
+        "H3C_ContinuityProtection / H3C_Timeline (segment, optional)"
+      ],
+      "downstream": [
+        "H3C_DiskCache / H3C_SaveSegment / H3C_ContextAVDecode (latent)"
+      ],
+      "when_to_use": "Insert immediately after the first-pass sampler (before H3C_DiskCache / H3C_SaveSegment) to eliminate post-seam kinematic/exposure kinks, 5-token Phase-0 breathing, and multi-hop 40 Hz BigVGAN hiss inflation.",
+      "when_to_skip": "Optional for single-clip renders that do not chain continuations or long multi-shot sequences.",
+      "guide_url": "../reference/nodes/#h3-seam-latent-polish",
       "is_deprecated": false,
       "is_dev_only": false,
       "is_output_node": false
@@ -1865,6 +2373,15 @@
           "advanced": false,
           "lazy": false,
           "default": 0.0
+        },
+        {
+          "name": "annotations_json",
+          "type": "STRING",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": "",
+          "note": "Optional JSON Stage visual_boxes burned onto returned frames for Vision AI review."
         }
       ],
       "outputs": [
@@ -2015,6 +2532,78 @@
           "lazy": false,
           "default": false,
           "note": "Trim 1 wrap frame on the final scene and apply cyclic loop audio crossfade."
+        },
+        {
+          "name": "container",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "note": "Output container format (auto picks default for selected video codec)."
+        },
+        {
+          "name": "audio_format",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "note": "Output audio codec (auto picks default for selected container)."
+        },
+        {
+          "name": "vae_calibrator_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in bundled H3LatentRoundtripCalibrator pre-decode calibration per stitched scene latent."
+        },
+        {
+          "name": "vae_streaming",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "note": "Video VAE streaming mode: auto, overlap_add, or off."
+        },
+        {
+          "name": "vae_chunk_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 73,
+          "note": "Phase-0-aligned (17m+5) max frames per overlap-add Video VAE decode window."
+        },
+        {
+          "name": "vae_halo_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 17,
+          "note": "Discarded causal warm-up frames before each non-initial Video VAE window."
+        },
+        {
+          "name": "vae_overlap_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 17,
+          "note": "Raised-Cosine (Hann) pixel cross-fade overlap frames between Video VAE windows."
+        },
+        {
+          "name": "seam_continuity",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Phase-matched seam micro-feather and low-frequency chromatic continuity (0.0-1.0)."
         }
       ],
       "outputs": [
@@ -2130,6 +2719,51 @@
             "full_clip",
             "new_frames_only"
           ]
+        },
+        {
+          "name": "vae_calibrator_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration (0.0-1.0)."
+        },
+        {
+          "name": "vae_streaming",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "note": "Video VAE streaming mode: auto, overlap_add, or off."
+        },
+        {
+          "name": "vae_chunk_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 73,
+          "note": "Phase-0-aligned (17m+5) max frames per overlap-add Video VAE decode window."
+        },
+        {
+          "name": "vae_halo_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 17,
+          "note": "Discarded causal warm-up frames before each non-initial Video VAE window."
+        },
+        {
+          "name": "vae_overlap_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 17,
+          "note": "Raised-Cosine (Hann) pixel cross-fade overlap frames between Video VAE windows."
         }
       ],
       "outputs": [
@@ -2203,6 +2837,15 @@
           "advanced": false,
           "lazy": false,
           "note": "Returned as last_frame when there is no previous segment, so segment 1 can use the same wiring."
+        },
+        {
+          "name": "freenoise_window",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0,
+          "note": "Optional FreeNoise base window in 24 fps frames (snapped to 17f H3 5-token cycles; 0 = disabled / exact pass-through)."
         }
       ],
       "outputs": [
@@ -2331,6 +2974,24 @@
             "freeze",
             "guide"
           ]
+        },
+        {
+          "name": "soft_prefix_sigma",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 0.0,
+          "note": "Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save."
+        },
+        {
+          "name": "soft_prefix_tail_tokens",
+          "type": "INT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "default": 3,
+          "note": "Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0."
         }
       ],
       "outputs": [
@@ -2752,7 +3413,7 @@
         "include_finished",
         "skip_failed"
       ],
-      "description": "List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."
+      "description": "List, inspect, pause (graceful after current clip or immediate=True), resume (retrying or with skip_failed=True skipping a failed/interrupted step), or cancel server-side Studio batch renders without requiring a target or local receipt."
     },
     {
       "name": "h3_cancel_job",
@@ -2795,6 +3456,8 @@
       "routes": [
         "POST /h3c/projects/{id}/checkpoints",
         "POST /h3c/projects/{id}/checkpoints/{cid}/restore",
+        "POST /h3c/projects/{id}/checkpoints/{cid}/diff",
+        "POST /h3c/projects/{id}/checkpoints/{cid}/cherry-pick",
         "DELETE /h3c/projects/{id}/checkpoints/{cid}"
       ],
       "read_only": false,
@@ -2807,9 +3470,43 @@
         "name",
         "checkpoint_id",
         "target",
-        "expected_revision"
+        "expected_revision",
+        "selection",
+        "current_timeline",
+        "current_active_takes",
+        "snapshot_active_takes",
+        "context_frames",
+        "save",
+        "client_id"
       ],
-      "description": "Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."
+      "description": "Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), diff against current state, selectively cherry-pick restore (clips/story/cast/bridges), or delete a checkpoint."
+    },
+    {
+      "name": "h3_continuity_identity_matrix",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/identity-matrix"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "target",
+        "expected_revision",
+        "name",
+        "timeline",
+        "settings",
+        "context_frames",
+        "cusum_allowance",
+        "cusum_threshold",
+        "include_recommendations",
+        "apply_anchors",
+        "only_drifted"
+      ],
+      "description": "Compute cross-clip cast & location identity consistency matrix, CUSUM drift change-point onset, and optimal selected/framepack memory anchor recommendations (optionally returning an in-memory patched_timeline when apply_anchors=True without mutating saved project state)."
     },
     {
       "name": "h3_create_project",
@@ -2858,7 +3555,7 @@
       "parameters": [
         "preset_id"
       ],
-      "description": "Delete a saved workspace prompt preset by preset_id."
+      "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
     },
     {
       "name": "h3_download_media",
@@ -2917,7 +3614,7 @@
         "test_fraction",
         "split_seed"
       ],
-      "description": "Export rated or filtered project clips into a training dataset directory with metadata and optional video/overlap assets."
+      "description": "Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Automatically includes missing immediate `carried_from` parent clips as context-only `lineage_parent` records when `include_lineage_parents=True` (default). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."
     },
     {
       "name": "h3_export_interchange",
@@ -2937,6 +3634,7 @@
         "format",
         "output_fps",
         "include_stems",
+        "include_media",
         "start_tc_frames",
         "media_path_mode",
         "in_frame",
@@ -2949,7 +3647,7 @@
         "loudness_preset",
         "loudness_target_lufs"
       ],
-      "description": "Export the active Timeline as an NLE interchange file (FCPXML 1.11 or CMX 3600 EDL) with optional In/Out range slicing, bundled stems, and timecode offsets."
+      "description": "Export an editable NLE timeline interchange file (FCPXML 1.11, CMX 3600 EDL, OpenTimelineIO `otio`, or portable `zip` bundle) with optional In/Out range slicing, bundled media (`include_media`), and stems without re-encoding video."
     },
     {
       "name": "h3_export_stems",
@@ -2976,7 +3674,7 @@
         "in_frame",
         "out_frame"
       ],
-      "description": "Export separate audio stems (generated audio and soundtrack lanes) with optional In/Out range slicing, routing, gain, clip protection, and LUFS loudness normalization options."
+      "description": "Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional In/Out frame range slicing, audio clip protection, and LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."
     },
     {
       "name": "h3_export_subtitles",
@@ -2999,7 +3697,7 @@
         "in_frame",
         "out_frame"
       ],
-      "description": "Export timed dialogue or text lanes as SRT or WebVTT subtitles over the full Timeline or an In/Out frame range."
+      "description": "Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."
     },
     {
       "name": "h3_export_workflow",
@@ -3288,7 +3986,7 @@
         "include_projects",
         "compute_total"
       ],
-      "description": "Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort, or folder/count summary with include_projects=False)."
+      "description": "Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort including disk size, per-project disk_bytes, deduplicated total_disk_bytes, compute_total warm-up, or folder/count summary with include_projects=False)."
     },
     {
       "name": "h3_library_update_meta",
@@ -3340,7 +4038,7 @@
       "idempotent": true,
       "open_world": false,
       "parameters": [],
-      "description": "List available ComfyUI LoRA files so per-clip overrides and H3 Clip LoRA Router can reference exact names."
+      "description": "List installed LoRA files under models/loras and H3 continuity weight manifest status (`continuity_weights`)."
     },
     {
       "name": "h3_list_projects",
@@ -3380,7 +4078,7 @@
         "category",
         "scope"
       ],
-      "description": "List saved workspace prompt presets, optionally filtered by search query, category, or scope."
+      "description": "List workspace-saved and built-in read-only prompt presets with optional search, category, and scope filters."
     },
     {
       "name": "h3_list_refmods",
@@ -3419,22 +4117,6 @@
       "description": "Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), and server_batch (native kind=\"all\" via /h3c/timeline/batch-plan)."
     },
     {
-      "name": "h3_project_export_json",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
-      "routes": [
-        "GET /h3c/projects/{id}/export"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "project_id"
-      ],
-      "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
-    },
-    {
       "name": "h3_project_export_archive",
       "category": "projects",
       "category_label": "Projects & checkpoints",
@@ -3453,22 +4135,20 @@
       "description": "Stream a self-contained `.h3c-archive.zip` project backup (JSON state, sequence media, audio, stills, scene maps) to a workspace path."
     },
     {
-      "name": "h3_project_import_json",
+      "name": "h3_project_export_json",
       "category": "projects",
       "category_label": "Projects & checkpoints",
       "routes": [
-        "POST /h3c/projects/import"
+        "GET /h3c/projects/{id}/export"
       ],
-      "read_only": false,
+      "read_only": true,
       "destructive": false,
-      "idempotent": false,
+      "idempotent": true,
       "open_world": false,
       "parameters": [
-        "archive_json",
-        "timeline_node",
-        "folder"
+        "project_id"
       ],
-      "description": "Import a lightweight `h3c-project-json` archive into a new independent native project (defaults to folder 'General')."
+      "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
     },
     {
       "name": "h3_project_import_archive",
@@ -3487,6 +4167,24 @@
         "folder"
       ],
       "description": "Upload and restore a self-contained `.h3c-archive.zip` backup into a new independent native project."
+    },
+    {
+      "name": "h3_project_import_json",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/import"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "archive_json",
+        "timeline_node",
+        "folder"
+      ],
+      "description": "Import a lightweight `h3c-project-json` archive into a new independent native project (defaults to folder 'General')."
     },
     {
       "name": "h3_project_manage",
@@ -3564,7 +4262,7 @@
         "tags",
         "carry_ms"
       ],
-      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."
+      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview \u2014 save via `h3_timeline_edit` `set_prompt_spec`)."
     },
     {
       "name": "h3_prompt_fields",
@@ -3749,9 +4447,10 @@
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "job"
+        "job",
+        "skip_failed"
       ],
-      "description": "Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."
+      "description": "Resume a paused server batch job (retrying or with skip_failed=True skipping a failed/interrupted step) or reconcile retained evidence for a held job without rerunning failed or uncertain work."
     },
     {
       "name": "h3_save_cast_asset",
@@ -3778,7 +4477,7 @@
         "pictures",
         "voice_clip"
       ],
-      "description": "Create a workspace Cast asset (directly or from a saved project entity with its reference pictures and voice clip) or update an existing workspace asset's metadata."
+      "description": "Create a workspace Cast asset (directly or by copying an entity_id from a saved project target with its reference pictures and voice clip) or update an existing workspace asset's metadata when asset_id is supplied."
     },
     {
       "name": "h3_save_project",
@@ -3819,7 +4518,7 @@
         "description",
         "preset_id"
       ],
-      "description": "Create or update a reusable workspace prompt preset with structured fields, category, and description."
+      "description": "Create a new workspace prompt preset (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
     },
     {
       "name": "h3_scene_map_images",
@@ -4065,7 +4764,7 @@
         "camera",
         "seam_mode"
       ],
-      "description": "Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."
+      "description": "Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit, with optional Stage `visual_boxes` feedback) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."
     },
     {
       "name": "h3_story_run",
@@ -4115,7 +4814,7 @@
         "chunk_media_mode",
         "options"
       ],
-      "description": "Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."
+      "description": "Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `expand`, optional `visual_boxes` (1..8 normalized Stage feedback boxes with `intent` `\"change\"` or `\"keep\"`) attaches rendered clip media annotated with `#N` boxes to the Vision AI using `chunk_media_mode` (`auto`, `video_audio`, `video`, `keyframes`). For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."
     },
     {
       "name": "h3_story_settings_get",
@@ -4208,7 +4907,7 @@
         "bridge",
         "patch"
       ],
-      "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|current), skipping checkpoint-referenced takes."
+      "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|unused|current), skipping checkpoint-referenced takes."
     },
     {
       "name": "h3_takes_list",
@@ -4290,6 +4989,10 @@
         "target",
         "expected_revision",
         "quality",
+        "color_match",
+        "loudness_preset",
+        "declick_seams",
+        "balance_clips",
         "profile",
         "container",
         "video_codec",
@@ -4300,7 +5003,7 @@
         "audio_routing",
         "generated_gain_db",
         "soundtrack_gain_db",
-        "loudness_preset",
+        "audio_clip_protection",
         "loudness_target_lufs",
         "export_stems",
         "stem_format",
@@ -4312,7 +5015,7 @@
         "in_frame",
         "out_frame"
       ],
-      "description": "Trigger on-demand build of a native timeline's draft preview or final blended master full video."
+      "description": "Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, audio clip protection, LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."
     },
     {
       "name": "h3_timeline_edit",
@@ -4323,7 +5026,8 @@
         "POST /h3c/agent/projects/save",
         "POST /h3c/patches/mask-from-boxes",
         "GET /h3c/api/v1/projects/{project_id}",
-        "PUT /h3c/api/v1/projects/{project_id}"
+        "PUT /h3c/api/v1/projects/{project_id}",
+        "POST /h3c/api/v1/projects/{project_id}/clips/{clip_id}/extend"
       ],
       "read_only": false,
       "destructive": false,
@@ -4332,9 +5036,30 @@
       "parameters": [
         "target",
         "expected_revision",
-        "operations"
+        "operations",
+        "ripple_markers"
       ],
-      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, bidirectional generative extend (extend_clip head/tail), non-destructive retiming (retime_box), splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* \u2014 default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+    },
+    {
+      "name": "h3_timeline_export_nle",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export-nle"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "include_media",
+        "output_path"
+      ],
+      "description": "Export a native or managed timeline into FCPXML 1.11 (`fcpxml`), OpenTimelineIO `Timeline.1` (`otio`), CMX 3600 EDL (`edl`), or a portable NLE bundle (`zip`), optionally saving into an allowed local `output_path`."
     },
     {
       "name": "h3_timeline_flatten",
@@ -4416,7 +5141,7 @@
         "subfolder",
         "overwrite"
       ],
-      "description": "Upload local media bytes to managed Timeline API assets, native still importer, or ComfyUI /upload/image."
+      "description": "Upload local media bytes to managed Timeline API assets, native still/mask importers, or ComfyUI /upload/image."
     },
     {
       "name": "h3_view_image",
@@ -4548,6 +5273,7 @@
           "h3_save_project",
           "h3_timeline_edit",
           "h3_timeline_flatten",
+          "h3_timeline_export_nle",
           "h3_extract_frame",
           "h3_story_draft"
         ],
@@ -4880,6 +5606,18 @@
         ],
         "source": "docs/MCP.md"
       },
+      "clip_retiming": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [
+          "h3_timeline_edit",
+          "h3_timeline_build_video",
+          "h3_export_interchange"
+        ],
+        "source": "docs/MCP.md"
+      },
       "delivery_and_stems": {
         "exposure": "tools",
         "skills": [
@@ -4891,9 +5629,46 @@
           "h3_timeline_build_video",
           "h3_export_stems",
           "h3_export_interchange",
+          "h3_timeline_export_nle",
           "h3_export_subtitles"
         ],
         "source": "docs/TIMELINE-FULL-VIDEO.md"
+      },
+      "identity_consistency": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-joins",
+          "h3-continuity-story"
+        ],
+        "tools": [
+          "h3_continuity_identity_matrix"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "cinematography_continuity": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-joins"
+        ],
+        "tools": [],
+        "source": "guide/build/scene-maps.md"
+      },
+      "cutaway_broll": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-video",
+          "h3-continuity-editing"
+        ],
+        "tools": [],
+        "source": "guide/build/video-layers.md"
+      },
+      "pacing_rough_cut": {
+        "exposure": "browser",
+        "skills": [
+          "h3-continuity-editing"
+        ],
+        "tools": [],
+        "source": "guide/build/video-editing.md"
       },
       "audio_clip_mixing": {
         "exposure": "tools",
@@ -4917,6 +5692,19 @@
           "h3_list_prompt_presets",
           "h3_save_prompt_preset",
           "h3_delete_prompt_preset"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "cast_library": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-story"
+        ],
+        "tools": [
+          "h3_list_cast_assets",
+          "h3_save_cast_asset",
+          "h3_delete_cast_asset",
+          "h3_import_cast_assets"
         ],
         "source": "docs/MCP.md"
       },
@@ -4945,7 +5733,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 129
+    "route_count": 134
   },
   "guided": {
     "goals": [
@@ -4997,7 +5785,7 @@
       {
         "id": "long_continuous",
         "title": "Long continuous sequence",
-        "subtitle": "Chain 5–12+ continuing clips or >15 s shots without color burn or contrast drift.",
+        "subtitle": "Chain 5\u201312+ continuing clips or >15 s shots without color burn or contrast drift.",
         "recommended_view": "classic",
         "nodes": [
           "H3C_Timeline",
@@ -5105,7 +5893,7 @@
           "carry_audio": "On",
           "join_mode": "Cut + Video Layers (+ Video / Overlaps switch) or Join Bridge (FLF2VA Insert / In-Place Replace)",
           "memory_mode": "selected (up to 3 pinned moments) or cast + scene",
-          "bridge_mode": "flf2va (37f) or edit (29f) with 1–2 axis Visual Camera Picker + AI Draft Bridge",
+          "bridge_mode": "flf2va (37f) or edit (29f) with 1\u20132 axis Visual Camera Picker + AI Draft Bridge",
           "cache_mode": "use"
         },
         "tools": [
@@ -5185,7 +5973,7 @@
       {
         "id": "ai_automation",
         "title": "AI agent automation",
-        "subtitle": "Drive Studio headlessly via h3c-mcp (80 typed tools) or the Timeline HTTP API.",
+        "subtitle": "Drive Studio headlessly via h3c-mcp (81 typed tools) or the Timeline HTTP API.",
         "recommended_view": "mcp_api",
         "nodes": [
           "H3C_Timeline",
@@ -5359,7 +6147,9 @@
           "H3C_ContinuationModel",
           "H3C_ContextAVDecode",
           "H3C_ExportContinuousLatent",
-          "H3C_SigmasTail"
+          "H3C_SigmasTail",
+          "H3C_LearnedContinuity",
+          "H3C_SeamLatentPolish"
         ],
         "tools": [
           "h3_inspect_nodes",
@@ -5412,7 +6202,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "80 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "81 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",
@@ -5517,8 +6307,18 @@
         "schema_val": "scene_tail",
         "what_h3_sees": "Only the latest 5f moment of the preceding clip in the current scene (no frame-0 anchor, no 22f replay)",
         "new_scene_behavior": "Starts empty on New scene",
-        "speech_rule": "Always compact 5f window — safe around dialogue",
+        "speech_rule": "Always compact 5f window \u2014 safe around dialogue",
         "best_for": "Long continuing/cut chains where character posture or blocking has evolved since clip 1.",
+        "guide_url": "../continuity/visual-memory/"
+      },
+      {
+        "id": "framepack",
+        "name": "FramePack pyramid",
+        "schema_val": "framepack",
+        "what_h3_sees": "O(1) 3-tier pyramid: 1x Phase-0 scene root + top-K H/2 x W/2 landmarks + 1x tail horizon",
+        "new_scene_behavior": "Starts fresh pyramid at new scene root (or re-anchors recurring location)",
+        "speech_rule": "Compact 5f landmark tokens \u2014 safe around dialogue",
+        "best_for": "10-50+ clip multi-angle scenes without Qwen3-VL / Veda reference token blowup.",
         "guide_url": "../continuity/visual-memory/"
       },
       {

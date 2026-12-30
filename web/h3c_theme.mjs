@@ -13,8 +13,12 @@ export const THEME_CSS = `
   --h3c-surface-recessed: #12151b;
   --h3c-surface-hover: #252a33;
   --h3c-surface-elevated: #222630;
+  --h3c-surface-card: #1b1f29;
+  --h3c-surface-overlay: rgba(15, 19, 27, 0.96);
   --h3c-media-bg: #000000;
+  --h3c-media-backdrop: #0b0e14;
   --h3c-overlay-scrim: rgba(13, 15, 20, 0.86);
+  --h3c-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.62);
 
   /* Borders, radii & elevation */
   --h3c-border: #2c313c;
@@ -70,6 +74,23 @@ export const THEME_CSS = `
   --h3c-success-surface: #244838;
   --h3c-success-border: #3d7a5e;
   --h3c-success-text: #9de2be;
+
+  /* Semantic accent, comparison, badge & sparkline tokens */
+  --h3c-accent-surface: #1b283f;
+  --h3c-accent-surface-hover: #243654;
+  --h3c-accent-muted: #8cb7ff;
+  --h3c-badge-b-surface: #352716;
+  --h3c-badge-b-border: #c9923b;
+  --h3c-badge-b-text: #ffd694;
+  --h3c-star-active: #eab308;
+  --h3c-star-hover: #facc15;
+  --h3c-status-ok: #49d68e;
+  --h3c-status-warn: #f2b84b;
+  --h3c-status-danger: #f2645a;
+  --h3c-status-info: #78a9f5;
+  --h3c-purple-surface: #291f3b;
+  --h3c-purple-border: #7d5cb0;
+  --h3c-purple-text: #ddc7ff;
 
   /* Visual memory semantic diagram tokens */
   --h3c-memory-scene: #56cc8a;
@@ -510,6 +531,10 @@ export const THEME_CSS = `
   :root {
     --h3c-border-control: ButtonBorder;
     --h3c-state-active-border: Highlight;
+    --h3c-forced-active-bg: Highlight;
+    --h3c-forced-active-text: HighlightText;
+    --h3c-forced-graphic: CanvasText;
+    --h3c-forced-border: ButtonBorder;
   }
   :is(.h3ct-root, .h3ct-bulk-panel, .h3cx-studio, .h3cx-export-dialog, .h3cb-paste-dialog, .h3csm) input[type="checkbox"],
   :is(.h3c-dialog, [data-h3c-surface]) input[type="checkbox"],

@@ -44,25 +44,31 @@ def tearDownModule() -> None:
 class _FakeTensor:
     """Minimal tensor double for offline stub runs when torch is not installed."""
 
-    def __init__(self, shape, fill: float = 0.25, dtype: str = "float32", device: str = "cpu", tag: str = "raw"):
+    def __init__(self, shape, fill: float = 0.25, dtype: str = "float32", device: str = "cpu", tag: str = "raw", token_values=None):
         self.shape = tuple(shape)
         self.ndim = len(self.shape)
         self.fill = float(fill)
         self.dtype = dtype
         self.device = device
         self.tag = tag
+        if token_values is not None:
+            self.token_values = list(token_values)
+        elif self.ndim == 5:
+            self.token_values = [self.fill] * self.shape[2]
+        else:
+            self.token_values = None
 
     def float(self):
         return self
 
     def cpu(self):
-        return _FakeTensor(self.shape, self.fill, self.dtype, "cpu", self.tag)
+        return _FakeTensor(self.shape, self.fill, self.dtype, "cpu", self.tag, self.token_values)
 
     def detach(self):
         return self
 
     def clone(self):
-        return _FakeTensor(self.shape, self.fill, self.dtype, self.device, self.tag)
+        return _FakeTensor(self.shape, self.fill, self.dtype, self.device, self.tag, self.token_values)
 
     def copy_(self, _src):
         return self
@@ -73,7 +79,7 @@ class _FakeTensor:
     def to(self, *args, **kwargs):
         dev = kwargs.get("device", self.device)
         dt = kwargs.get("dtype", self.dtype)
-        return _FakeTensor(self.shape, self.fill, dt, dev, self.tag)
+        return _FakeTensor(self.shape, self.fill, dt, dev, self.tag, self.token_values)
 
     def clamp(self, *args, **kwargs):
         return self
@@ -123,6 +129,7 @@ class _FakeTensor:
         if not isinstance(item, tuple):
             item = (item,)
         new_shape = list(self.shape)
+        tok_vals = list(self.token_values) if self.token_values is not None else None
         dim = 0
         for part in item:
             if part is Ellipsis:
@@ -131,11 +138,25 @@ class _FakeTensor:
                 break
             if isinstance(part, slice):
                 start, stop, step = part.indices(new_shape[dim])
+                if dim == 2 and tok_vals is not None:
+                    tok_vals = tok_vals[start:stop:step]
                 new_shape[dim] = max(0, (stop - start + (step - 1)) // step)
                 dim += 1
             elif isinstance(part, int):
                 new_shape.pop(dim)
-        return _FakeTensor(tuple(new_shape), self.fill, self.dtype, self.device, self.tag)
+        return _FakeTensor(tuple(new_shape), self.fill, self.dtype, self.device, self.tag, tok_vals if len(new_shape) == 5 else None)
+
+    def __setitem__(self, item, value):
+        if (
+            self.token_values is not None
+            and isinstance(item, tuple)
+            and len(item) >= 3
+            and isinstance(item[2], slice)
+            and isinstance(value, _FakeTensor)
+            and value.token_values is not None
+        ):
+            start, stop, step = item[2].indices(self.shape[2])
+            self.token_values[start:stop:step] = value.token_values[: len(range(start, stop, step))]
 
     def __add__(self, other):
         return _FakeTensor(self.shape, self.fill, self.dtype, self.device, self.tag)
@@ -160,7 +181,12 @@ def _fake_cat(tensors, dim=0):
     first = tensors[0]
     shape = list(first.shape)
     shape[dim] = sum(int(t.shape[dim]) for t in tensors)
-    return _FakeTensor(tuple(shape), first.fill, first.dtype, first.device, first.tag)
+    tok_vals = None
+    if dim == 2 and all(isinstance(t, _FakeTensor) and t.token_values is not None for t in tensors):
+        tok_vals = []
+        for t in tensors:
+            tok_vals.extend(t.token_values)
+    return _FakeTensor(tuple(shape), first.fill, first.dtype, first.device, first.tag, tok_vals)
 
 
 class _StubCalibratedVAEWrapper:
@@ -171,10 +197,39 @@ class _StubCalibratedVAEWrapper:
         self.strength = float(strength)
         self.abs_offset = int(abs_offset)
         self.encode_calls = 0
+        self.calibrate_calls = []
+
+    def calibrate(self, latent, *, abs_offset=None, preserve_prefix_tokens=0, preserve_suffix_tokens=0):
+        off = self.abs_offset if abs_offset is None else int(abs_offset)
+        self.calibrate_calls.append(
+            {
+                "tokens": int(latent.shape[2]) if getattr(latent, "ndim", 0) >= 3 else 0,
+                "abs_offset": off,
+                "strength": self.strength,
+                "preserve_prefix_tokens": int(preserve_prefix_tokens),
+                "preserve_suffix_tokens": int(preserve_suffix_tokens),
+            }
+        )
+        if self.strength == 0.0:
+            return latent
+        start = max(0, int(preserve_prefix_tokens))
+        end = int(latent.shape[2]) - max(0, int(preserve_suffix_tokens))
+        if isinstance(latent, _FakeTensor) and latent.token_values is not None:
+            new_vals = list(latent.token_values)
+            for idx in range(start, max(start, end)):
+                new_vals[idx] = new_vals[idx] + 0.1 * self.strength
+            return _FakeTensor(latent.shape, latent.fill, latent.dtype, latent.device, "calibrated", new_vals)
+        if _HAS_REAL_TORCH:
+            out = latent.clone()
+            if start < end:
+                out[:, :, start:end] = out[:, :, start:end] + 0.1 * self.strength
+            return out
+        return latent
 
     def encode(self, pixels, *args, **kwargs):
         self.encode_calls += 1
-        return self._vae.encode(pixels, *args, **kwargs)
+        encoded = self._vae.encode(pixels, *args, **kwargs)
+        return self.calibrate(encoded)
 
     def decode(self, *args, **kwargs):
         return self._vae.decode(*args, **kwargs)
@@ -341,7 +396,8 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 self.assertIs(captured_exports[-1][0], raw_vae)
                 self.assertEqual(captured_exports[-1][1], 0.0)
 
-                # 2. Timeline strength=0.6 with render_continuous_export NEVER eagerly wraps VAE in execute()
+                # 2. Timeline strength=0.6 with render_continuous_export NEVER eagerly wraps VAE
+                #    and NEVER forwards parsed.vae_calibrator_strength to export (encode-only).
                 tl_cal = json.dumps({
                     "version": 1,
                     "vae_calibrator_strength": 0.6,
@@ -351,18 +407,29 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 timeline_node.H3C_Timeline.execute(vae=raw_vae, name="seq1", timeline=tl_cal)
                 self.assertEqual(len(stub_lc.wrap_calls), 0)
                 self.assertIs(captured_exports[-1][0], raw_vae)
-                self.assertEqual(captured_exports[-1][1], 0.6)
+                self.assertEqual(captured_exports[-1][1], 0.0)
 
-                # 3. Explicit export override 0.0 takes precedence and never loads weights
+                # 3. Explicit deprecated export override is ignored (still forwards 0.0) and logs a warning
                 tl_override = json.dumps({
                     "version": 1,
                     "vae_calibrator_strength": 0.6,
                     "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
-                    "render_continuous_export": {"vae_calibrator_strength": 0.0},
+                    "render_continuous_export": {"vae_calibrator_strength": 0.5},
                 })
-                timeline_node.H3C_Timeline.execute(vae=raw_vae, name="seq1", timeline=tl_override)
+                with self.assertLogs("h3_continuity.timeline_node", level="WARNING") as cm:
+                    timeline_node.H3C_Timeline.execute(vae=raw_vae, name="seq1", timeline=tl_override)
+                self.assertTrue(any("deprecated" in msg.lower() for msg in cm.output))
                 self.assertEqual(len(stub_lc.wrap_calls), 0)
                 self.assertEqual(captured_exports[-1][1], 0.0)
+
+                # Invalid explicit override still raises ValueError
+                tl_bad_override = json.dumps({
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+                    "render_continuous_export": {"vae_calibrator_strength": 1.5},
+                })
+                with self.assertRaises(ValueError):
+                    timeline_node.H3C_Timeline.execute(vae=raw_vae, name="seq1", timeline=tl_bad_override)
 
                 # 4. Pre-wrapped CalibratedVAEWrapper is unwrapped to raw_vae for continuous export
                 pre_wrapped = _StubCalibratedVAEWrapper(raw_vae, strength=0.4)
@@ -642,7 +709,8 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
         self.assertEqual(wrapped.encode_calls, prev_calls + 1)
         self.assertEqual(clip_v.shape[2], timing.tokens_for_frames(5))
 
-        # Call site 6: imported_videos.encode_clip_window() -> chunked_encode.encode_video_file() -> CalibratedVAEWrapper.encode()
+        # Call site 6: imported_videos.encode_clip_window() -> chunked_encode.encode_video_file()
+        # Encodes chunks with raw_vae and applies CalibratedVAEWrapper.calibrate() once on the assembled latent.
         from h3_continuity import chunked_encode
 
         def _fake_iter_picked_rgb_frames(*_args, **_kwargs):
@@ -654,7 +722,9 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 for _ in range(22):
                     yield _FakeTensor((32, 32, 3))
 
-        prev_calls = wrapped.encode_calls
+        prev_wrapped_encode = wrapped.encode_calls
+        prev_raw_encode = raw_vae.encode_calls
+        prev_cal_calls = len(wrapped.calibrate_calls)
         with (
             mock.patch.object(os.path, "isfile", return_value=True),
             mock.patch.object(chunked_encode, "_iter_picked_rgb_frames", side_effect=_fake_iter_picked_rgb_frames),
@@ -679,103 +749,200 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             imp_v, _, grid_f = imported_videos.encode_clip_window(
                 "/tmp", {"video": {"file": "clip.mp4"}}, 0, 22, 32, 32, wrapped, carry_audio=False
             )
-        self.assertEqual(wrapped.encode_calls, prev_calls + 1)
+        self.assertEqual(wrapped.encode_calls, prev_wrapped_encode)
+        self.assertEqual(raw_vae.encode_calls, prev_raw_encode + 1)
+        self.assertEqual(len(wrapped.calibrate_calls), prev_cal_calls + 1)
+        self.assertEqual(wrapped.calibrate_calls[-1]["tokens"], timing.tokens_for_frames(grid_f))
+        self.assertEqual(wrapped.calibrate_calls[-1]["preserve_prefix_tokens"], 0)
         self.assertEqual(imp_v.shape[2], timing.tokens_for_frames(grid_f))
 
-    def test_export_continuous_latent_windowed_calibration_cancel_and_skip_at_zero(self):
+    def test_chunked_encode_multi_chunk_calibrates_assembled_latent_once(self):
+        from h3_continuity import chunked_encode, media, timing
+
+        raw_vae = _make_raw_vae()
+        wrapped = _StubCalibratedVAEWrapper(raw_vae, strength=0.6, abs_offset=0)
+        grid_frames = 90  # 27 tokens; with max_chunk_frames=56 -> 2 chunks
+
+        def _fake_iter_picked_rgb_frames(*_args, **_kwargs):
+            if _HAS_REAL_TORCH:
+                import numpy as real_np
+                for _ in range(grid_frames):
+                    yield real_np.zeros((32, 32, 3), dtype=real_np.float32)
+            else:
+                for _ in range(grid_frames):
+                    yield _FakeTensor((32, 32, 3))
+
+        with (
+            mock.patch.object(os.path, "isfile", return_value=True),
+            mock.patch.object(chunked_encode, "_iter_picked_rgb_frames", side_effect=_fake_iter_picked_rgb_frames),
+            mock.patch.object(media, "_signature", return_value=(32, 32, grid_frames, None, Fraction(24), "sRGB")),
+            mock.patch.object(media, "_source_frames", return_value=grid_frames),
+            mock.patch.object(media, "_picks", return_value=(list(range(grid_frames)), Fraction(0))),
+            mock.patch.object(chunked_encode.torch, "float16", "float16", create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "dtype", type(None), create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "empty", side_effect=lambda shape, **kw: _FakeTensor(shape), create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "from_numpy", side_effect=lambda arr: arr, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "no_grad", side_effect=nullcontext, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "cat", side_effect=_fake_cat, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+        ):
+            assembled, _ = chunked_encode.encode_video_file(
+                "/tmp/multi.mp4",
+                start_frame=0,
+                frame_count=grid_frames,
+                grid_frames=grid_frames,
+                width=32,
+                height=32,
+                vae=wrapped,
+                max_chunk_frames=56,
+            )
+
+        # Raw VAE encodes each chunk; wrapper.encode() is bypassed; calibrate() runs ONCE on assembled latent.
+        self.assertGreaterEqual(raw_vae.encode_calls, 2)
+        self.assertEqual(wrapped.encode_calls, 0)
+        self.assertEqual(len(wrapped.calibrate_calls), 1)
+        self.assertEqual(wrapped.calibrate_calls[0]["tokens"], timing.tokens_for_frames(grid_frames))
+        self.assertEqual(wrapped.calibrate_calls[0]["abs_offset"], 0)
+        self.assertEqual(wrapped.calibrate_calls[0]["preserve_prefix_tokens"], 0)
+        self.assertEqual(assembled.shape[2], timing.tokens_for_frames(grid_frames))
+
+    def test_flatten_splices_base_prefix_and_calibrates_once_with_preserve_prefix_tokens(self):
+        from h3_continuity import chunked_encode, flatten as flatten_mod, timeline as rules, timeline_node, timing
+
+        raw_vae = _make_raw_vae()
+        wrapped = _StubCalibratedVAEWrapper(raw_vae, strength=0.75, abs_offset=0)
+        out_ctx = 22
+        visible = 34
+        grid_frames = 56  # out_ctx + visible = 56 (17*3 + 5)
+        ctx_tokens = timing.tokens_for_frames(out_ctx)  # 7
+        total_tokens = timing.tokens_for_frames(grid_frames)  # 17
+
+        if _HAS_REAL_TORCH:
+            import torch
+            base_video = torch.full((1, 24, total_tokens, 2, 2), 3.0, dtype=torch.float32)
+            encoded_video = torch.full((1, 24, total_tokens, 2, 2), 1.0, dtype=torch.float32)
+            ctx_frames_t = torch.zeros((out_ctx, 32, 32, 3), dtype=torch.float32)
+        else:
+            base_video = _FakeTensor((1, 24, total_tokens, 2, 2), fill=3.0)
+            encoded_video = _FakeTensor((1, 24, total_tokens, 2, 2), fill=1.0)
+            ctx_frames_t = _FakeTensor((out_ctx, 32, 32, 3), fill=0.0)
+
+        seen_encode_vaes = []
+        captured_video_latents = []
+
+        def fake_encode_video_file(*_args, **kwargs):
+            seen_encode_vaes.append(kwargs.get("vae"))
+            return encoded_video.clone(), None
+
+        def fake_nested_tensor(pair):
+            captured_video_latents.append(pair[0])
+            return pair
+
+        parsed = rules.parse(json.dumps({
+            "version": 1,
+            "vae_calibrator_strength": 0.75,
+            "boxes": [{"id": "b1", "frames": 39, "prompt": "A", "seed": 1}],
+        }))
+        base_entry = {"index": 1, "frames": 56, "context_frames": 22, "video": {"file": "seg_0001.mp4"}}
+        stack_entry = {"stem": "stack@b1", "video": {"file": "stack@b1.mp4"}}
+        cont = types.SimpleNamespace(
+            out_ctx=out_ctx,
+            incoming_video_intact=True,
+            incoming_audio_intact=False,
+            carried_from=None,
+            audio_carried_from=None,
+            audio_pin=None,
+            overlap_source=None,
+            overlap_meta=None,
+        )
+        plan = {"visible_frames": visible, "needs_audio_vae": False}
+
+        comfy_nested = types.ModuleType("comfy.nested_tensor")
+        comfy_nested.NestedTensor = fake_nested_tensor
+        comfy_mod = sys.modules.get("comfy")
+        if comfy_mod is None:
+            comfy_mod = types.ModuleType("comfy")
+
+        from contextlib import ExitStack
+
+        patches = [
+            mock.patch.dict(sys.modules, {"comfy": comfy_mod, "comfy.nested_tensor": comfy_nested}),
+            mock.patch.object(comfy_mod, "nested_tensor", comfy_nested, create=True),
+            mock.patch.object(flatten_mod, "build_gpu_flatten_plan", return_value=plan),
+            mock.patch.object(timeline_node.stacks, "_resolve_base_entry", return_value=("/tmp", base_entry)),
+            mock.patch.object(timeline_node.stacks, "_resolve_audio_base_entry", return_value=("/tmp", base_entry)),
+            mock.patch.object(timeline_node.stacks, "_box_trim", return_value=(0, 39, 39)),
+            mock.patch.object(timeline_node.stacks, "_active_patches", return_value=[]),
+            mock.patch.object(timeline_node.stacks, "_box_freeze", return_value=None),
+            mock.patch.object(timeline_node.stacks, "_is_retimed", return_value=False),
+            mock.patch.object(timeline_node.stacks, "_switch", return_value=None),
+            mock.patch.object(timeline_node.stacks, "ensure_clip_stack", return_value=stack_entry),
+            mock.patch.object(flatten_mod, "resolve_flatten_continuity", return_value=cont),
+            mock.patch.object(timeline_node.store, "load_segment_latents", return_value=(base_video, None)),
+            mock.patch.object(timeline_node.H3C_Timeline, "_load_gpu_flatten_context_frames", return_value=ctx_frames_t),
+            mock.patch.object(chunked_encode, "encode_video_file", side_effect=fake_encode_video_file),
+            mock.patch.object(timeline_node.store, "load_waveform", return_value=None),
+            mock.patch.object(timeline_node.continuity, "SequenceRef", side_effect=lambda *a, **k: types.SimpleNamespace()),
+            mock.patch.object(timeline_node.continuity, "SegmentPlan", side_effect=lambda *a, **k: types.SimpleNamespace(timeline={})),
+            mock.patch.object(timeline_node, "_status", return_value={}),
+            mock.patch.object(timeline_node, "ExecutionBlocker", side_effect=lambda x: x),
+            mock.patch.object(timeline_node.io, "NodeOutput", side_effect=lambda *a, **k: (a, k)),
+        ]
+        if not _HAS_REAL_TORCH:
+            torch_mod = sys.modules["torch"]
+            patches.extend([
+                mock.patch.object(torch_mod, "zeros", side_effect=lambda shape, **kw: _FakeTensor(shape), create=True),
+                mock.patch.object(torch_mod, "float32", "float32", create=True),
+            ])
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            timeline_node.H3C_Timeline.flatten(
+                0, parsed, "seq1", "/tmp", {"segments": [base_entry]}, 32, 32, 22, False, "match", 0,
+                clip=object(), vae=wrapped, audio_vae=None, negative=[],
+            )
+
+        # encode_video_file receives raw_vae (never CalibratedVAEWrapper)
+        self.assertEqual(len(seen_encode_vaes), 1)
+        self.assertIs(seen_encode_vaes[0], raw_vae)
+        # CalibratedVAEWrapper.calibrate() called ONCE with preserve_prefix_tokens=ctx_tokens
+        self.assertEqual(len(wrapped.calibrate_calls), 1)
+        self.assertEqual(wrapped.calibrate_calls[0]["tokens"], total_tokens)
+        self.assertEqual(wrapped.calibrate_calls[0]["preserve_prefix_tokens"], ctx_tokens)
+        # Resulting video_latent (first NestedTensor call: samples; second is noise_mask)
+        # preserves [:ctx_tokens] bit-identically to base_video and calibrates [ctx_tokens:]
+        self.assertEqual(len(captured_video_latents), 2)
+        out_v = captured_video_latents[0]
+        if _HAS_REAL_TORCH:
+            import torch
+            self.assertTrue(torch.equal(out_v[:, :, :ctx_tokens], base_video[:, :, :ctx_tokens]))
+            self.assertTrue(torch.allclose(out_v[:, :, ctx_tokens:], encoded_video[:, :, ctx_tokens:] + 0.1 * 0.75))
+        else:
+            self.assertEqual(out_v.token_values[:ctx_tokens], [3.0] * ctx_tokens)
+            self.assertEqual(out_v.token_values[ctx_tokens:], [1.0 + 0.1 * 0.75] * (total_tokens - ctx_tokens))
+
+    def test_export_continuous_latent_ignores_deprecated_calibrator_strength_and_unwraps_vae(self):
         from h3_continuity import continuous_decode, timing
 
         raw_vae = _make_raw_vae(device="cuda:0")
         wrapped_vae = _StubCalibratedVAEWrapper(raw_vae, strength=0.8)
-        # 60 tokens -> spans 3 phase-aligned 25-token windows: [0:26], [24:51], [49:60]
-        scene_video = (
-            __import__("torch").randn((1, 24, 60, 2, 2))
-            if _HAS_REAL_TORCH
-            else _FakeTensor((1, 24, 60, 2, 2), device="cpu", tag="raw_scene")
-        )
-        cal_calls = []
-        cancel_calls = 0
-
-        def fake_calibrator(z, *, abs_offset=0, strength=1.0, preserve_prefix_tokens=0):
-            cal_calls.append((int(z.shape[2]), abs_offset, strength, preserve_prefix_tokens, str(z.device)))
-            if _HAS_REAL_TORCH:
-                return z + 0.1 * strength
-            return _FakeTensor(z.shape, fill=z.fill + 0.1 * strength, device=z.device, tag="calibrated_scene")
-
-        def track_cancel():
-            nonlocal cancel_calls
-            cancel_calls += 1
-
-        # Directly verify windowed calibration boundaries, halo discard, device routing, and cancellation
-        with (
-            mock.patch.object(continuous_decode.torch, "cat", side_effect=_fake_cat, create=True)
-            if not _HAS_REAL_TORCH else nullcontext(),
-            mock.patch.object(continuous_decode.torch, "no_grad", side_effect=nullcontext, create=True)
-            if not _HAS_REAL_TORCH else nullcontext(),
-        ):
-            out_win = continuous_decode._calibrate_scene_video_windowed(
-                scene_video,
-                fake_calibrator,
-                strength=0.45,
-                vae=raw_vae,
-                window_tokens=25,
-                halo_tokens=1,
-                check_cancel=track_cancel,
-            )
-        self.assertEqual(tuple(out_win.shape), (1, 24, 60, 2, 2))
-        self.assertEqual(str(out_win.device), "cpu")
-        self.assertEqual(cancel_calls, 3)
-        self.assertEqual(
-            cal_calls,
-            [
-                (26, 0, 0.45, 0, "cuda:0"),
-                (27, 24, 0.45, 0, "cuda:0"),
-                (11, 49, 0.45, 0, "cuda:0"),
-            ],
-        )
-
-        # Verify cancellation mid-calibration aborts before remaining windows
-        class _Cancelled(RuntimeError):
-            pass
-
-        abort_count = 0
-
-        def cancel_on_second():
-            nonlocal abort_count
-            abort_count += 1
-            if abort_count >= 2:
-                raise _Cancelled("stopped")
-
-        with (
-            mock.patch.object(continuous_decode.torch, "no_grad", side_effect=nullcontext, create=True)
-            if not _HAS_REAL_TORCH else nullcontext(),
-            self.assertRaises(_Cancelled),
-        ):
-            continuous_decode._calibrate_scene_video_windowed(
-                scene_video,
-                fake_calibrator,
-                strength=0.45,
-                vae=raw_vae,
-                window_tokens=25,
-                halo_tokens=1,
-                check_cancel=cancel_on_second,
-            )
-        self.assertEqual(abort_count, 2)
-
-        # Now verify full export_continuous_latent integration (0.0 skips weight load; > 0.0 unwraps & calibrates)
         small_scene = (
             __import__("torch").randn((1, 24, timing.tokens_for_frames(22), 2, 2))
             if _HAS_REAL_TORCH
             else _FakeTensor((1, 24, timing.tokens_for_frames(22), 2, 2), device="cpu", tag="raw_scene")
         )
-        cal_calls.clear()
         seen_iter_args = []
         stub_lc = types.ModuleType("h3_continuity.learned_continuity")
         load_calls = []
 
         def fake_load():
             load_calls.append(True)
-            return None, fake_calibrator
+            raise AssertionError("export_continuous_latent must never load H3LatentRoundtripCalibrator")
 
         stub_lc.load_vae_roundtrip_calibrator = fake_load
 
@@ -815,30 +982,91 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
                 mock.patch.object(continuous_decode.latents, "stitch_scene_latents",
                                   return_value=(small_scene, None, {"crossfaded_seams": 0, "exact_seams": 0})),
                 mock.patch.object(continuous_decode, "iter_video_vae_chunks", side_effect=fake_iter_chunks),
+                mock.patch.object(continuous_decode.delivery, "resolve_delivery_spec", return_value={
+                    "extension": ".mp4", "audio_format": "aac", "crf": 16,
+                    "video_codec": "libx264", "video_bitrate": None, "audio_bitrate": None,
+                }),
                 mock.patch.object(continuous_decode.av, "open", return_value=_FakeContainer()),
                 mock.patch.object(continuous_decode.media, "_add_video_stream", return_value=_FakeVideoStream()),
-                mock.patch.object(continuous_decode.os, "replace", lambda _src, _dst: None),
+                mock.patch.object(continuous_decode.media, "_is_high_bit_depth_pix_fmt", return_value=False),
+                mock.patch.object(continuous_decode.media, "_replace", side_effect=lambda _src, dst: (dst, None)),
             ):
-                # 1. Default strength=0.0 skips loading calibrator weights completely
+                # 1. Default strength=0.0 never loads calibrator and unwraps wrapped_vae
                 continuous_decode.export_continuous_latent(tmp, "seq", wrapped_vae, vae_calibrator_strength=0.0)
                 self.assertEqual(len(load_calls), 0)
-                self.assertEqual(len(cal_calls), 0)
                 self.assertIs(seen_iter_args[-1][0], raw_vae)
                 self.assertIs(seen_iter_args[-1][1], small_scene)
 
-                # 2. strength=0.45 loads calibrator once, unwraps wrapped_vae, and calibrates before chunk decode
-                continuous_decode.export_continuous_latent(tmp, "seq", wrapped_vae, vae_calibrator_strength=0.45)
-                self.assertEqual(len(load_calls), 1)
-                self.assertEqual(len(cal_calls), 1)
-                self.assertEqual(cal_calls[0][1:4], (0, 0.45, 0))
+                # 2. Non-zero strength is a deprecated no-op: logs warning, never loads calibrator,
+                #    unwraps wrapped_vae, and passes identical uncalibrated scene_video to decode
+                with self.assertLogs("h3_continuity.continuous_decode", level="WARNING") as cm:
+                    continuous_decode.export_continuous_latent(tmp, "seq", wrapped_vae, vae_calibrator_strength=0.45)
+                self.assertTrue(any("deprecated" in msg.lower() for msg in cm.output))
+                self.assertEqual(len(load_calls), 0)
                 self.assertIs(seen_iter_args[-1][0], raw_vae)
-                self.assertIsNot(seen_iter_args[-1][1], small_scene)
+                self.assertIs(seen_iter_args[-1][1], small_scene)
 
-                # 3. Invalid strength rejected
+                # 3. Invalid strength still rejected
                 for bad in (-0.1, 1.5, True, float("nan"), float("inf")):
                     with self.subTest(bad=bad):
                         with self.assertRaises(ValueError):
                             continuous_decode.export_continuous_latent(tmp, "seq", raw_vae, vae_calibrator_strength=bad)
+
+    def test_decode_context_av_ignores_deprecated_calibrator_strength(self):
+        from h3_continuity import continuous_decode, timing
+
+        raw_vae = _make_raw_vae()
+        wrapped_vae = _StubCalibratedVAEWrapper(raw_vae, strength=0.8)
+        toks = timing.tokens_for_frames(22)
+        video = (
+            __import__("torch").randn((1, 24, toks, 2, 2))
+            if _HAS_REAL_TORCH
+            else _FakeTensor((1, 24, toks, 2, 2), fill=2.0)
+        )
+        audio = (
+            __import__("torch").zeros((1, 32, 2, timing.ticks_for_frames(22)))
+            if _HAS_REAL_TORCH
+            else _FakeTensor((1, 32, 2, timing.ticks_for_frames(22)))
+        )
+        seen_iter = []
+
+        def fake_iter(vae_arg, z_arg, check_cancel=None, **_kw):
+            seen_iter.append((vae_arg, z_arg))
+            out_chunk = (
+                __import__("torch").zeros((22, 32, 32, 3))
+                if _HAS_REAL_TORCH
+                else _FakeTensor((22, 32, 32, 3))
+            )
+            return "mock", (c for c in (out_chunk,))
+
+        stub_lc = types.ModuleType("h3_continuity.learned_continuity")
+
+        def fail_load():
+            raise AssertionError("decode_context_av must never load H3LatentRoundtripCalibrator")
+
+        stub_lc.load_vae_roundtrip_calibrator = fail_load
+
+        with (
+            mock.patch.dict(sys.modules, {"h3_continuity.learned_continuity": stub_lc}),
+            mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
+            mock.patch.object(continuous_decode.latents, "split_h3_latent", return_value=(video, audio)),
+            mock.patch.object(continuous_decode, "iter_video_vae_chunks", side_effect=fake_iter),
+            mock.patch.object(continuous_decode.torch, "cat", side_effect=_fake_cat, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+        ):
+            continuous_decode.decode_context_av({}, wrapped_vae, vae_calibrator_strength=0.0)
+            with self.assertLogs("h3_continuity.continuous_decode", level="WARNING") as cm:
+                continuous_decode.decode_context_av({}, wrapped_vae, vae_calibrator_strength=1.0)
+            self.assertTrue(any("deprecated" in msg.lower() for msg in cm.output))
+
+        self.assertEqual(len(seen_iter), 2)
+        self.assertIs(seen_iter[0][0], raw_vae)
+        self.assertIs(seen_iter[1][0], raw_vae)
+        if _HAS_REAL_TORCH:
+            import torch
+            self.assertTrue(torch.equal(seen_iter[0][1], seen_iter[1][1]))
+        else:
+            self.assertEqual(seen_iter[0][1].token_values, seen_iter[1][1].token_values)
 
 
 @unittest.skipUnless(_HAS_REAL_TORCH, "Requires real PyTorch")
@@ -910,35 +1138,31 @@ class RealTorchCalibratorBehaviorTests(unittest.TestCase):
         d_wrapped = latents.context_noise_delta(wrapped, video56, context_frames=22, seed=7)
         self.assertTrue(torch.allclose(d_raw, d_wrapped))
 
-    def test_real_calibrator_windowed_export_and_missing_weights_behavior(self):
+    def test_real_calibrator_wrapper_calibrate_prefix_preservation_and_missing_weights(self):
         import torch
-        from h3_continuity import continuous_decode, learned_continuity
+        from h3_continuity import learned_continuity
 
         raw_vae = _make_raw_vae()
         cal = learned_continuity.H3LatentRoundtripCalibrator(hidden_channels=16)
         with torch.no_grad():
             cal.phase_bias.fill_(0.04)
+        wrapped = learned_continuity.CalibratedVAEWrapper(raw_vae, cal, strength=0.75)
 
-        z = torch.randn((1, 24, 55, 2, 2), dtype=torch.float32)
-        out_win = continuous_decode._calibrate_scene_video_windowed(
-            z, cal, strength=0.75, vae=raw_vae, window_tokens=25, halo_tokens=1
-        )
-        self.assertEqual(tuple(out_win.shape), tuple(z.shape))
-        self.assertEqual(out_win.device.type, "cpu")
-        self.assertGreater(float((out_win - z).abs().max()), 1e-3)
+        z = torch.randn((1, 24, 17, 2, 2), dtype=torch.float32)
+        out = wrapped.calibrate(z, preserve_prefix_tokens=7)
+        self.assertEqual(tuple(out.shape), tuple(z.shape))
+        self.assertTrue(torch.equal(out[:, :, :7], z[:, :, :7]))
+        self.assertGreater(float((out[:, :, 7:] - z[:, :, 7:]).abs().max()), 1e-3)
 
-        # Missing weights: FileNotFoundError at strength > 0.0, no-op at 0.0
+        # strength=0.0 is a strict no-op
+        wrapped_zero = learned_continuity.CalibratedVAEWrapper(raw_vae, cal, strength=0.0)
+        self.assertIs(wrapped_zero.calibrate(z), z)
+
+        # Missing weights: FileNotFoundError at strength > 0.0
         with tempfile.TemporaryDirectory() as tmp:
             missing_path = Path(tmp) / "does_not_exist.safetensors"
             with self.assertRaises(FileNotFoundError):
                 learned_continuity.wrap_vae_with_calibrator(raw_vae, strength=0.5, path=missing_path)
-            with mock.patch.object(
-                learned_continuity, "load_vae_roundtrip_calibrator",
-                side_effect=FileNotFoundError("missing"),
-            ):
-                # strength=0.0 in _calibrate_scene_video_windowed is a strict no-op
-                noop = continuous_decode._calibrate_scene_video_windowed(z, cal, strength=0.0, vae=raw_vae)
-                self.assertIs(noop, z)
 
 
 if __name__ == "__main__":
