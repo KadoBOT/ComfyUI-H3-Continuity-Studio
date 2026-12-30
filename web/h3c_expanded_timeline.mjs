@@ -1,18 +1,18 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=cf55be39293a';
-import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import * as model from './h3c_timeline_model.mjs?v=1991cf391125';
+import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
 import {
   applyVideoPitchPreserve,
   clampPlaybackRate,
   createReverseVideoStepper,
   sourceSecondsToTimelineFrame,
-} from './h3c_partial_video.mjs?v=8793d24fb94c';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=cf55be39293a';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=922da9069e59';
+} from './h3c_partial_video.mjs?v=aec9227bca2b';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=1991cf391125';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=96075d27c7b7';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=eda5f2efdc98';
-import { isSubtitleFile } from './h3c_timed_text.mjs?v=9c70ec2f7304';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=cd57d5280f12';
+import { isSubtitleFile } from './h3c_timed_text.mjs?v=3b16a2b89d12';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -23,21 +23,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=9aca4a145abe';
+} from './h3c_audio_mix_overlay.mjs?v=86bf0a5be094';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=3753ccaeb49b';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=95f8352b0625';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=c7d76f48b833';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d201fa7a36f2';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=8faee94ba577';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=623d7a13445c';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=cf55be39293a';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=1991cf391125';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=3534e0ad9c9b';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=1d01a41a7b16';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
 import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge, describeBridgeMode } from './h3c_copy.mjs?v=d89bc6b31170';
 import {
@@ -48,15 +48,15 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=e834c194159b';
+} from './h3c_visual_memory_diagrams.mjs?v=fbb71236353d';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=7c83b5563890';
-import { placeClip } from './h3c_track_editor.mjs?v=b8afc90558b2';
+} from './h3c_timeline_interactions.mjs?v=f1f305f20ecc';
+import { placeClip } from './h3c_track_editor.mjs?v=410c8327f097';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1331,6 +1331,10 @@ const CSS = `
 .h3cet-clip-card:hover { border-color: #55627c; }
 .h3cet-clip-card.is-selected { border-color: #6ea5ff; box-shadow: 0 0 0 1px #6ea5ff; }
 .h3cet-clip-card.is-dimmed { opacity: 0.28; filter: saturate(0.45); }
+.h3cet-clip-card.is-disabled { background: var(--h3c-surface-low, #181c23); border-style: dashed; border-color: var(--h3c-border-control, #6b768c); }
+.h3cet-clip-card.is-disabled .h3cet-clip-head { background: var(--h3c-surface, #1d2027); color: var(--h3c-text-muted, #9ca5b5); }
+.h3cet-clip-card.is-disabled .h3cet-clip-thumb img { filter: grayscale(0.85) brightness(0.46); }
+.h3cet-thumb-badge.is-disabled { color: var(--h3c-text-strong, #f0f3f8); background: var(--h3c-surface-elevated, #222630); border: 1px dashed var(--h3c-border-control, #6b768c); }
 .h3cet-prompt-cell.is-dimmed { opacity: 0.35; }
 .h3cet-clip-card.is-multi-selected:not(.is-selected) { border-color: #6ea5ff; border-style: dashed; }
 .h3cet-clip-card.is-mem-scene { border-color: #56cc8a; }
@@ -2662,6 +2666,19 @@ export class ExpandedTimeline {
 
   selectedBridgeBefore() {
     return this._selectedBridgeBefore ?? null;
+  }
+
+  selectedAudioSlot() {
+    const popKey = this._activePopover?.key;
+    if (typeof popKey === 'string' && popKey.startsWith('audio:')) {
+      return popKey.slice('audio:'.length) || null;
+    }
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && this.root?.contains?.(active)) {
+      const slot = active.dataset?.audioSlot || active.closest?.('[data-audio-slot]')?.dataset?.audioSlot;
+      if (slot) return slot;
+    }
+    return null;
   }
 
   stopInlinePlayback() {
@@ -4348,6 +4365,7 @@ export class ExpandedTimeline {
           it.box.patches?.length ?? 0,
           it.box.trim_in ?? 0, it.box.trim_out ?? null,
           it.box.speed ?? 1, it.box.reverse === true, it.box.audio_pitch_preserve !== false,
+          it.box.disabled === true,
           editor.played ? editor.played(it.index) : it.frames,
           (it.box.layers ?? []).map((l) => {
             const lst = editor.videoStatusOf?.(it.box, l.id) ?? null;
@@ -4439,19 +4457,22 @@ export class ExpandedTimeline {
       col.style.width = `${w}px`;
 
       const card = el('div', 'h3cet-clip-card');
+      const isDisabled = model.clipDisabled(box);
       card.dataset.clipId = box.id;
       card.dataset.clipIndex = String(idx);
+      card.dataset.disabled = isDisabled ? '1' : '0';
       const matchSet = editor.timelineIndex?.getMatchSet?.() ?? null;
       const isDimmed = Boolean(matchSet && !matchSet.has(box.id));
       card.dataset.filterMatch = !matchSet ? '' : (isDimmed ? '0' : '1');
       card.classList.toggle('is-dimmed', isDimmed);
+      card.classList.toggle('is-disabled', isDisabled);
       const selectBtn = el('button', 'h3cet-clip-select');
       selectBtn.type = 'button';
       const selectGroup = bindSelectableGroup({
         container: card,
         selectButton: selectBtn,
-        label: `Clip ${idx + 1}`,
-        buttonLabel: `Select Clip ${idx + 1}`,
+        label: isDisabled ? `Clip ${idx + 1} (disabled)` : `Clip ${idx + 1}`,
+        buttonLabel: isDisabled ? `Select Clip ${idx + 1} (disabled)` : `Select Clip ${idx + 1}`,
         selected: false,
       });
       card.classList.toggle('is-trimmed-left', isTrimmedLeft);
@@ -4521,6 +4542,11 @@ export class ExpandedTimeline {
       }
 
       const tags = el('div', 'h3cet-thumb-tags');
+      if (isDisabled) {
+        const db = el('span', 'h3cet-thumb-badge is-disabled', 'Disabled');
+        db.title = 'Clip is disabled (skipped in playback and delivery; press D to re-enable)';
+        tags.append(db);
+      }
       if (stName === 'next') tags.append(el('span', 'h3cet-thumb-badge is-next', 'Next up'));
       else if (stName === 'outdated') tags.append(el('span', 'h3cet-thumb-badge is-next', 'Outdated'));
       else if (stName === 'missing') tags.append(el('span', 'h3cet-thumb-badge is-warn', 'Missing'));
