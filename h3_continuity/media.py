@@ -634,10 +634,10 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         waves.append(w)
         locals_.append(loc)
 
-    # Resolve shifted cut boundaries and raised-cosine fade widths per boundary.
+    # Resolve shifted cut boundaries and raised-cosine fade spans per boundary.
     cuts = [0] + [orig_starts[i] for i in range(1, n)] + [total]
-    fades = [0] * n
-    shifts = [0] * (n + 1)
+    fade_lefts = [0] * n
+    fade_rights = [0] * n
     for i in range(1, n):
         ca = normalized[i][5]
         if not isinstance(ca, dict):
@@ -665,8 +665,8 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
         shift = resolved["shift_samples"]
         cut_pos = max(cuts[i - 1], min(orig_ends[i], orig_starts[i] + shift))
         cuts[i] = cut_pos
-        shifts[i] = cut_pos - orig_starts[i]
-        fades[i] = resolved["fade_samples"]
+        fade_lefts[i] = resolved["fade_left_samples"]
+        fade_rights[i] = resolved["fade_right_samples"]
 
     def _source_pos_for(idx, out_sample):
         """Signed source sample index in `waves[idx]` corresponding to timeline `out_sample`."""
@@ -674,39 +674,26 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
 
     # Fill each segment's non-overlapping primary span `[cuts[i], cuts[i+1])`.
     real_end = 0
+    tapered_end = -1
     for i in range(n):
         seg_s, seg_e = cuts[i], cuts[i + 1]
         span = max(0, seg_e - seg_s)
         w = waves[i]
         if w is None or w.shape[1] <= 0 or span <= 0:
-            if w is None and crossfade_seconds > 0 and 0 < real_end <= seg_s:
+            if w is None and crossfade_seconds > 0 and 0 < real_end <= seg_s and real_end != tapered_end:
                 _taper_tail(out, real_end, sample_rate)
+                tapered_end = real_end
             continue
         src_start = _source_pos_for(i, seg_s)
-        head_def = min(span, max(0, -src_start))
-        take_head = 0
-        if head_def > 0:
-            take_head = min(head_def, w.shape[1])
-            out[:, seg_s:seg_s + take_head] = w[:, :take_head]
-            if take_head < head_def:
-                _taper_tail(out, seg_s + take_head, sample_rate)
-        main_s = seg_s + head_def
+        pad_left = min(span, max(0, -src_start))
+        main_s = seg_s + pad_left
         main_src = max(0, src_start)
         avail_main = max(0, min(seg_e - main_s, w.shape[1] - main_src))
         if avail_main > 0:
             out[:, main_s:main_s + avail_main] = w[:, main_src:main_src + avail_main]
-        if head_def > 0 and avail_main > 0 and crossfade_seconds > 0:
-            _declick_cut(out, main_s, avail_main, main_s + avail_main, sample_rate)
-        tail_s = main_s + avail_main
-        tail_def = seg_e - tail_s
-        take_tail = 0
-        if tail_def > 0 and shifts[i + 1] > 0:
-            take_tail = min(tail_def, w.shape[1])
-            out[:, tail_s:tail_s + take_tail] = w[:, w.shape[1] - take_tail:w.shape[1]]
-            if crossfade_seconds > 0 and avail_main > 0:
-                _declick_cut(out, tail_s, take_tail, tail_s + take_tail, sample_rate)
-            if take_tail < tail_def:
-                _taper_tail(out, tail_s + take_tail, sample_rate)
+            if main_s + avail_main < seg_e and crossfade_seconds > 0:
+                _taper_tail(out, main_s + avail_main, sample_rate)
+                tapered_end = main_s + avail_main
         # If no custom cut_audio on boundary i, preserve standard continuation crossfade or declick.
         ca = normalized[i][5]
         if i > 0 and not (isinstance(ca, dict) and (int(ca.get("offset_frames") or 0) != 0 or int(ca.get("crossfade_frames") or 0) > 0)):
@@ -722,57 +709,47 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                     )
             elif crossfade_seconds > 0 and real_end >= seg_s:
                 _declick_cut(out, seg_s, span, seg_e, sample_rate)
-        if avail_main > 0 or take_tail > 0:
-            real_end = min(total, tail_s + take_tail)
-        elif take_head > 0:
-            real_end = min(total, seg_s + take_head)
+        if avail_main > 0:
+            real_end = min(total, main_s + avail_main)
 
-    # Apply per-cut raised-cosine crossfades (or declick when crossfade_frames == 0) at shifted/custom boundaries.
+    # Apply per-cut raised-cosine crossfades (or declick when no real overlap exists) at shifted/custom boundaries.
     for i in range(1, n):
         ca = normalized[i][5]
         if not isinstance(ca, dict):
             continue
-        if int(ca.get("offset_frames") or 0) == 0 and int(ca.get("crossfade_frames") or 0) == 0:
+        offset_frames = int(ca.get("offset_frames") or 0)
+        fade_frames = int(ca.get("crossfade_frames") or 0)
+        if offset_frames == 0 and fade_frames == 0:
             continue
         cut_pos = cuts[i]
-        fade_len = fades[i]
         applied_fade = False
-        if fade_len >= 2 and waves[i - 1] is not None and waves[i] is not None:
-            left_cap = max(0, cut_pos - cuts[i - 1])
-            right_cap = max(0, cuts[i + 1] - cut_pos)
-            actual_fade = min(fade_len, left_cap + right_cap, waves[i - 1].shape[1], waves[i].shape[1])
-            if actual_fade >= 2:
-                half_l = actual_fade // 2
-                half_r = actual_fade - half_l
-                fade_l = min(half_l, left_cap)
-                fade_r = min(half_r, right_cap)
-                rem = actual_fade - (fade_l + fade_r)
-                if rem > 0 and fade_l < left_cap:
-                    add = min(rem, left_cap - fade_l)
-                    fade_l += add
-                    rem -= add
-                if rem > 0 and fade_r < right_cap:
-                    add = min(rem, right_cap - fade_r)
-                    fade_r += add
-                c0 = cut_pos - fade_l
-                c1 = cut_pos + fade_r
-                actual_fade = c1 - c0
+        if (fade_lefts[i] + fade_rights[i]) >= 2 and waves[i - 1] is not None and waves[i] is not None:
+            len_a = waves[i - 1].shape[1]
+            len_b = waves[i].shape[1]
+            a_cut = _source_pos_for(i - 1, cut_pos)
+            b_cut = _source_pos_for(i, cut_pos)
+            if 0 <= a_cut <= len_a and 0 <= b_cut <= len_b:
+                avail_l = min(max(0, cut_pos - cuts[i - 1]), a_cut, b_cut)
+                avail_r = min(max(0, cuts[i + 1] - cut_pos), len_a - a_cut, len_b - b_cut)
+                fade_l = min(fade_lefts[i], avail_l)
+                fade_r = min(fade_rights[i], avail_r)
+                actual_fade = fade_l + fade_r
                 if actual_fade >= 2:
+                    c0 = cut_pos - fade_l
+                    c1 = cut_pos + fade_r
                     a_src = _source_pos_for(i - 1, c0)
                     b_src = _source_pos_for(i, c0)
-                    a_start = max(0, min(a_src, waves[i - 1].shape[1] - actual_fade))
-                    b_start = max(0, min(b_src, waves[i].shape[1] - actual_fade))
-                    a_slice = waves[i - 1][:, a_start:a_start + actual_fade]
-                    b_slice = waves[i][:, b_start:b_start + actual_fade]
+                    a_slice = waves[i - 1][:, a_src:a_src + actual_fade]
+                    b_slice = waves[i][:, b_src:b_src + actual_fade]
                     t = (torch.arange(actual_fade, dtype=torch.float32) + 0.5) / actual_fade
                     w_in = 0.5 * (1.0 - torch.cos(math.pi * t))
                     w_out = 1.0 - w_in
                     out[:, c0:c1] = a_slice * w_out + b_slice * w_in
                     applied_fade = True
-        if not applied_fade and crossfade_seconds > 0 and waves[i - 1] is not None and waves[i] is not None:
+        if not applied_fade and (crossfade_seconds > 0 or fade_frames > 0) and waves[i - 1] is not None and waves[i] is not None:
             _declick_cut(out, cut_pos, cuts[i + 1] - cut_pos, cuts[i + 1], sample_rate)
 
-    if crossfade_seconds > 0 and 0 < real_end < total:
+    if crossfade_seconds > 0 and 0 < real_end < total and real_end != tapered_end:
         _taper_tail(out, real_end, sample_rate)
     return out, sample_rate
 

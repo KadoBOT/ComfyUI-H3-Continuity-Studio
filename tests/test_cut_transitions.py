@@ -278,7 +278,7 @@ class CutTransitionsMathTests(unittest.TestCase):
         self.assertEqual(cut_transitions.transition_span(12, 0, 48), (0, 0))
 
     def test_resolve_audio_cut_bounds_and_handle_usage(self):
-        # J-cut (-12f): shifts boundary 12f earlier into clip A, consuming B's pre-roll handle first
+        # J-cut (-12f) with 24f head handle: shifts 12f earlier, symmetric 6f crossfade uses remaining 12f left & 12f right
         spec = cut_transitions.resolve_audio_cut(
             offset_frames=-12,
             crossfade_frames=6,
@@ -291,9 +291,43 @@ class CutTransitionsMathTests(unittest.TestCase):
         )
         self.assertEqual(spec["shift_samples"], -12000)
         self.assertEqual(spec["fade_samples"], 6000)
+        self.assertEqual(spec["fade_left_samples"], 3000)
+        self.assertEqual(spec["fade_right_samples"], 3000)
         self.assertEqual(spec["used_handle_samples"], 12000)
 
-        # L-cut (+12f): shifts boundary 12f later into clip B
+        # J-cut (-12f) with partial 6f head handle: shift clamps to -6f, crossfade shifts asymmetrically to right overlap
+        spec_j_partial = cut_transitions.resolve_audio_cut(
+            offset_frames=-12,
+            crossfade_frames=6,
+            prev_visible_samples=48000,
+            curr_visible_samples=48000,
+            prev_tail_handle_samples=0,
+            curr_head_handle_samples=6000,
+            sample_rate=24000,
+            fps=24.0,
+        )
+        self.assertEqual(spec_j_partial["shift_samples"], -6000)
+        self.assertEqual(spec_j_partial["used_handle_samples"], 6000)
+        self.assertEqual(spec_j_partial["fade_samples"], 6000)
+        self.assertEqual(spec_j_partial["fade_left_samples"], 0)
+        self.assertEqual(spec_j_partial["fade_right_samples"], 6000)
+
+        # J-cut (-12f) with zero head handle: shift clamps to 0 and no fake crossfade overlap exists
+        spec_j_zero = cut_transitions.resolve_audio_cut(
+            offset_frames=-12,
+            crossfade_frames=6,
+            prev_visible_samples=48000,
+            curr_visible_samples=48000,
+            prev_tail_handle_samples=0,
+            curr_head_handle_samples=0,
+            sample_rate=24000,
+            fps=24.0,
+        )
+        self.assertEqual(spec_j_zero["shift_samples"], 0)
+        self.assertEqual(spec_j_zero["used_handle_samples"], 0)
+        self.assertEqual(spec_j_zero["fade_samples"], 0)
+
+        # L-cut (+12f) with 24f tail handle: shifts 12f later into clip B
         spec_l = cut_transitions.resolve_audio_cut(
             offset_frames=12,
             crossfade_frames=8,
@@ -306,9 +340,55 @@ class CutTransitionsMathTests(unittest.TestCase):
         )
         self.assertEqual(spec_l["shift_samples"], 12000)
         self.assertEqual(spec_l["fade_samples"], 8000)
+        self.assertEqual(spec_l["fade_left_samples"], 4000)
+        self.assertEqual(spec_l["fade_right_samples"], 4000)
         self.assertEqual(spec_l["used_handle_samples"], 12000)
 
-        # Untrimmed cut (zero handles on both sides) resolves crossfade against real visible spans
+        # L-cut (+12f) with zero tail handle: shift clamps to 0
+        spec_l_zero = cut_transitions.resolve_audio_cut(
+            offset_frames=12,
+            crossfade_frames=8,
+            prev_visible_samples=48000,
+            curr_visible_samples=48000,
+            prev_tail_handle_samples=0,
+            curr_head_handle_samples=0,
+            sample_rate=24000,
+            fps=24.0,
+        )
+        self.assertEqual(spec_l_zero["shift_samples"], 0)
+        self.assertEqual(spec_l_zero["used_handle_samples"], 0)
+        self.assertEqual(spec_l_zero["fade_samples"], 0)
+
+        # Single-side handle crossfades borrow asymmetrically onto whichever side has handles
+        spec_left_only = cut_transitions.resolve_audio_cut(
+            offset_frames=0,
+            crossfade_frames=6,
+            prev_visible_samples=48000,
+            curr_visible_samples=48000,
+            prev_tail_handle_samples=0,
+            curr_head_handle_samples=6000,
+            sample_rate=24000,
+            fps=24.0,
+        )
+        self.assertEqual(spec_left_only["fade_samples"], 6000)
+        self.assertEqual(spec_left_only["fade_left_samples"], 6000)
+        self.assertEqual(spec_left_only["fade_right_samples"], 0)
+
+        spec_right_only = cut_transitions.resolve_audio_cut(
+            offset_frames=0,
+            crossfade_frames=6,
+            prev_visible_samples=48000,
+            curr_visible_samples=48000,
+            prev_tail_handle_samples=6000,
+            curr_head_handle_samples=0,
+            sample_rate=24000,
+            fps=24.0,
+        )
+        self.assertEqual(spec_right_only["fade_samples"], 6000)
+        self.assertEqual(spec_right_only["fade_left_samples"], 0)
+        self.assertEqual(spec_right_only["fade_right_samples"], 6000)
+
+        # Untrimmed cut (zero handles on both sides) has zero real overlap -> 0 crossfade samples
         spec_zero = cut_transitions.resolve_audio_cut(
             offset_frames=0,
             crossfade_frames=6,
@@ -320,24 +400,24 @@ class CutTransitionsMathTests(unittest.TestCase):
             fps=24.0,
         )
         self.assertEqual(spec_zero["shift_samples"], 0)
-        self.assertEqual(spec_zero["fade_samples"], 6000)
-        self.assertEqual(spec_zero["fade_left_samples"], 3000)
-        self.assertEqual(spec_zero["fade_right_samples"], 3000)
+        self.assertEqual(spec_zero["fade_samples"], 0)
+        self.assertEqual(spec_zero["fade_left_samples"], 0)
+        self.assertEqual(spec_zero["fade_right_samples"], 0)
 
-        # Short untrimmed clips bound crossfade width to the shortest available waveform length
+        # Short clips with handles bound crossfade width to visible spans on each side
         spec_short = cut_transitions.resolve_audio_cut(
             offset_frames=0,
             crossfade_frames=6,
             prev_visible_samples=1000,
             curr_visible_samples=800,
-            prev_tail_handle_samples=0,
-            curr_head_handle_samples=0,
+            prev_tail_handle_samples=4000,
+            curr_head_handle_samples=4000,
             sample_rate=24000,
             fps=24.0,
         )
-        self.assertEqual(spec_short["fade_samples"], 800)
-        self.assertEqual(spec_short["fade_left_samples"], 400)
-        self.assertEqual(spec_short["fade_right_samples"], 400)
+        self.assertEqual(spec_short["fade_samples"], 1800)
+        self.assertEqual(spec_short["fade_left_samples"], 1000)
+        self.assertEqual(spec_short["fade_right_samples"], 800)
 
         # Raised cosine weights sum to 1.0
         w_out, w_in = cut_transitions.raised_cosine_weights(8)
@@ -450,13 +530,14 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
 
         sr = 24000
         orig_start_b = sr * 2  # 48 frames at 24 fps
-        # Distinct monotonic ramps so any sample shift immediately fails lip-sync assertions
+        # Distinct monotonic ramps so any sample shift or duplication immediately fails lip-sync assertions
         a_base = torch.linspace(0.1, 0.4, sr * 2, dtype=torch.float32).repeat(2, 1)
         a_with_tail = torch.linspace(0.1, 0.55, sr * 3, dtype=torch.float32).repeat(2, 1)
         b_no_handle = torch.linspace(-0.2, -0.8, sr * 2, dtype=torch.float32).repeat(2, 1)
+        b_partial_handle = torch.linspace(-0.1, -0.8, int(sr * 2.25), dtype=torch.float32).repeat(2, 1)
         b_with_handle = torch.linspace(-0.05, -0.8, sr * 3, dtype=torch.float32).repeat(2, 1)
 
-        # 1) J-cut (-12f) WITH head handle (24f = 1.0s): boundary shifts to 1.5s, orig_starts[1] stays synced to b[:, locals_[1]]
+        # 1) J-cut (-12f) WITH full head handle (24f = 1.0s): boundary shifts to 1.5s, orig_starts[1] stays synced to b[:, locals_[1]]
         out, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -470,7 +551,19 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         self.assertAlmostEqual(float(out[0, orig_start_b]), float(b_with_handle[0, sr]), places=5)
         self.assertAlmostEqual(float(out[0, -1]), float(b_with_handle[0, -1]), places=5)
 
-        # 2) J-cut (-12f) with ZERO head handle: audibly shifts boundary to 1.5s without silence or length drift
+        # 2) J-cut (-12f) WITH partial head handle (6f = 0.25s): clamps shift to -6f (1.75s) with zero duplication
+        out_partial_j, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (54, 6, b_partial_handle, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_partial_j.shape, (2, sr * 4))
+        self.assertTrue(torch.allclose(out_partial_j[:, : int(1.75 * sr)], a_base[:, : int(1.75 * sr)], atol=1e-6))
+        self.assertTrue(torch.allclose(out_partial_j[:, int(1.75 * sr) :], b_partial_handle, atol=1e-6))
+
+        # 3) J-cut (-12f) with ZERO head handle: clamps shift to 0 (no duplicated head audio, exact lip-sync)
         out_zero_j, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -479,16 +572,10 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_j.shape, (2, sr * 4))
-        # Before J-cut at 1.25s -> still clip A (> 0)
-        self.assertAlmostEqual(float(out_zero_j[0, int(1.25 * sr)]), float(a_base[0, int(1.25 * sr)]), places=5)
-        # After J-cut at 1.75s (before visual cut at 2.0s) -> already clip B (< 0, real source samples)
-        self.assertAlmostEqual(float(out_zero_j[0, int(1.75 * sr)]), float(b_no_handle[0, int(0.25 * sr)]), places=5)
-        # At visual cut and end -> non-silent real clip B samples
-        self.assertAlmostEqual(float(out_zero_j[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
-        self.assertAlmostEqual(float(out_zero_j[0, -1]), float(b_no_handle[0, -1]), places=5)
-        self.assertGreater(float(out_zero_j.abs().min()), 0.05)
+        self.assertTrue(torch.allclose(out_zero_j[:, :orig_start_b], a_base, atol=1e-6))
+        self.assertTrue(torch.allclose(out_zero_j[:, orig_start_b:], b_no_handle, atol=1e-6))
 
-        # 3) J-cut (-12f) with ZERO head handle AND crossfade (6f): shifts to 1.5s and crossfades with zero silence
+        # 4) J-cut (-12f) with ZERO head handle AND crossfade (6f): clamps shift/fade to 0 and declicks without replay
         out_zero_j_xf, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -497,13 +584,13 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_j_xf.shape, (2, sr * 4))
-        # Before crossfade window (1.25s < 1.375s) -> clip A
-        self.assertAlmostEqual(float(out_zero_j_xf[0, int(1.25 * sr)]), float(a_base[0, int(1.25 * sr)]), places=5)
-        # After crossfade window (1.75s > 1.625s) -> clip B
-        self.assertAlmostEqual(float(out_zero_j_xf[0, int(1.75 * sr)]), float(b_no_handle[0, int(0.25 * sr)]), places=5)
-        self.assertAlmostEqual(float(out_zero_j_xf[0, -1]), float(b_no_handle[0, -1]), places=5)
+        declick_pad = round(0.003 * sr) + 2
+        self.assertTrue(torch.allclose(out_zero_j_xf[:, : orig_start_b - declick_pad], a_base[:, : orig_start_b - declick_pad], atol=1e-6))
+        self.assertTrue(torch.allclose(out_zero_j_xf[:, orig_start_b + declick_pad :], b_no_handle[:, declick_pad:], atol=1e-6))
+        step_jump = abs(float(out_zero_j_xf[0, orig_start_b]) - float(out_zero_j_xf[0, orig_start_b - 1]))
+        self.assertLess(step_jump, 0.01)
 
-        # 4) L-cut (+12f) WITH tail handle (24f = 1.0s): A trails to 2.5s, B enters in sync at 2.5s
+        # 5) L-cut (+12f) WITH tail handle (24f = 1.0s): A trails to 2.5s, B enters in sync at 2.5s
         out_l, _ = media.assemble_audio(
             [
                 (48, 0, a_with_tail, sr, None, None),
@@ -516,7 +603,7 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         self.assertAlmostEqual(float(out_l[0, int(2.5 * sr)]), float(b_no_handle[0, int(0.5 * sr)]), places=5)
         self.assertAlmostEqual(float(out_l[0, -1]), float(b_no_handle[0, -1]), places=5)
 
-        # 5) L-cut (+12f) with ZERO tail handle: audibly trails clip A to 2.5s without silence and keeps B synced at 2.5s
+        # 6) L-cut (+12f) with ZERO tail handle: clamps shift to 0 (no duplicated tail audio, exact lip-sync)
         out_zero_l, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -525,12 +612,28 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_l.shape, (2, sr * 4))
-        # At 2.25s (after visual cut 2.0s, before L-cut 2.5s) -> still clip A (> 0, real trailing samples)
-        self.assertGreater(float(out_zero_l[0, int(2.25 * sr)]), 0.3)
-        # At 2.5s -> clip B enters in sync at 0.5s
-        self.assertAlmostEqual(float(out_zero_l[0, int(2.5 * sr)]), float(b_no_handle[0, int(0.5 * sr)]), places=5)
-        self.assertAlmostEqual(float(out_zero_l[0, -1]), float(b_no_handle[0, -1]), places=5)
-        self.assertGreater(float(out_zero_l.abs().min()), 0.05)
+        self.assertTrue(torch.allclose(out_zero_l[:, :orig_start_b], a_base, atol=1e-6))
+        self.assertTrue(torch.allclose(out_zero_l[:, orig_start_b:], b_no_handle, atol=1e-6))
+
+        # 7) Asymmetric single-side handle crossfade (B has 6f head handle, A has 0 tail handle):
+        #    crossfade shifts entirely onto [orig_start_b - 6000, orig_start_b) with zero replay and smooth boundaries
+        out_asym, _ = media.assemble_audio(
+            [
+                (48, 0, a_base, sr, None, None),
+                (54, 6, b_partial_handle, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        self.assertEqual(out_asym.shape, (2, sr * 4))
+        c0 = orig_start_b - 6000
+        self.assertTrue(torch.allclose(out_asym[:, :c0], a_base[:, :c0], atol=1e-6))
+        self.assertTrue(torch.allclose(out_asym[:, orig_start_b:], b_partial_handle[:, 6000:], atol=1e-6))
+        # Boundary continuity at c0 and orig_start_b (no step click from offset clamping)
+        self.assertLess(abs(float(out_asym[0, c0]) - float(out_asym[0, c0 - 1])), 1e-3)
+        self.assertLess(abs(float(out_asym[0, orig_start_b]) - float(out_asym[0, orig_start_b - 1])), 1e-3)
+        # Midpoint of asymmetric fade blends aligned samples a_base[c0 + 3000] and b_partial_handle[3000]
+        mid_expected = 0.5 * (float(a_base[0, c0 + 3000]) + float(b_partial_handle[0, 3000]))
+        self.assertAlmostEqual(float(out_asym[0, c0 + 3000]), mid_expected, places=3)
 
     def test_assemble_entry_audio_with_cut_audio_and_trim_handle(self):
         try:
@@ -605,6 +708,7 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
 
     def test_assemble_audio_untrimmed_crossfade_avoids_dip_and_declicks(self):
         try:
+            import math
             import torch
             from h3_continuity import media
         except ImportError:
@@ -612,7 +716,9 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
 
         sr = 24000
         orig_start_b = sr * 2
-        # Same-polarity constant signal with zero handles: must NOT dip by 6.02 dB into zero-padded silence
+        declick_half = round(0.003 * sr)
+
+        # 1) Same-polarity constant signal with zero handles: must NOT dip into zero-padded silence
         a_pos = torch.ones((2, sr * 2), dtype=torch.float32)
         b_pos = torch.ones((2, sr * 2), dtype=torch.float32)
         out_same, _ = media.assemble_audio(
@@ -625,35 +731,54 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         window = out_same[0, orig_start_b - 4000 : orig_start_b + 4000]
         self.assertGreater(float(window.min()), 0.999)
 
-        # Monotonic non-dipping amplitude ramp (0.4 -> 0.8) across full 6-frame crossfade with zero handles
-        a_lo = torch.full((2, sr * 2), 0.4, dtype=torch.float32)
-        b_hi = torch.full((2, sr * 2), 0.8, dtype=torch.float32)
-        out_mono, _ = media.assemble_audio(
+        # 2) Monotonic ramp signals with zero handles: no sample replay/time shift, exact lip-sync outside +/-3ms declick
+        a_ramp = torch.linspace(0.1, 0.4, sr * 2, dtype=torch.float32).repeat(2, 1)
+        b_ramp = torch.linspace(0.8, 0.95, sr * 2, dtype=torch.float32).repeat(2, 1)
+        out_ramp, _ = media.assemble_audio(
             [
-                (48, 0, a_lo, sr, None, None),
-                (48, 0, b_hi, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
+                (48, 0, a_ramp, sr, None, None),
+                (48, 0, b_ramp, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
             ],
             crossfade_seconds=0.0,
         )
-        fade_win = out_mono[0, orig_start_b - 3000 : orig_start_b + 3000]
-        self.assertGreaterEqual(float(fade_win.min()), 0.4 - 1e-6)
-        self.assertLessEqual(float(fade_win.max()), 0.8 + 1e-6)
-        self.assertTrue(bool((fade_win[1:] >= fade_win[:-1] - 1e-6).all()))
-        self.assertAlmostEqual(float(out_mono[0, orig_start_b]), 0.6, places=2)
+        self.assertTrue(torch.allclose(out_ramp[:, : orig_start_b - declick_half], a_ramp[:, : orig_start_b - declick_half], atol=1e-6))
+        self.assertTrue(torch.allclose(out_ramp[:, orig_start_b + declick_half :], b_ramp[:, declick_half:], atol=1e-6))
+        ramp_win = out_ramp[0, orig_start_b - declick_half : orig_start_b + declick_half]
+        self.assertGreaterEqual(float(ramp_win.min()), 0.39)
+        self.assertLessEqual(float(ramp_win.max()), 0.81)
+        self.assertLess(abs(float(out_ramp[0, orig_start_b]) - float(out_ramp[0, orig_start_b - 1])), 0.01)
 
-        # Opposite-polarity full-scale signals with zero handles: smooth raised-cosine crossfade across 6000 samples
-        b_neg = -torch.ones((2, sr * 2), dtype=torch.float32)
-        out_opp, _ = media.assemble_audio(
+        # 3) Opposite-phase sine waves with zero handles: declicks smoothly at cut without replaying audio at c0/c1
+        t = torch.arange(sr * 2, dtype=torch.float32) / sr
+        a_sine = torch.sin(2.0 * math.pi * 220.0 * t + 0.5).repeat(2, 1)
+        b_sine = (-torch.sin(2.0 * math.pi * 330.0 * t + 1.2)).repeat(2, 1)
+        out_sine, _ = media.assemble_audio(
             [
-                (48, 0, a_pos, sr, None, None),
-                (48, 0, b_neg, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
+                (48, 0, a_sine, sr, None, None),
+                (48, 0, b_sine, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
             ],
             crossfade_seconds=0.0,
         )
-        step_jump = abs(float(out_opp[0, orig_start_b]) - float(out_opp[0, orig_start_b - 1]))
-        self.assertLess(step_jump, 0.01)
-        opp_win = out_opp[0, orig_start_b - 3000 : orig_start_b + 3000]
-        self.assertTrue(bool((opp_win[1:] <= opp_win[:-1] + 1e-6).all()))
+        self.assertTrue(torch.allclose(out_sine[:, : orig_start_b - declick_half], a_sine[:, : orig_start_b - declick_half], atol=1e-6))
+        self.assertTrue(torch.allclose(out_sine[:, orig_start_b + declick_half :], b_sine[:, declick_half:], atol=1e-6))
+        # No boundary clicks at cut or at former c0/c1 (+/-3000) positions
+        for pos in (orig_start_b - 3000, orig_start_b, orig_start_b + 3000):
+            self.assertLess(abs(float(out_sine[0, pos]) - float(out_sine[0, pos - 1])), 0.1)
+
+        # 4) Short decoded waveform: overlap clamps safely to actual waveform length and deficit tapers cleanly
+        a_short = torch.ones((2, sr * 2 - 4000), dtype=torch.float32)
+        b_with_handle = torch.full((2, int(sr * 2.25)), 0.5, dtype=torch.float32)
+        out_short, _ = media.assemble_audio(
+            [
+                (48, 0, a_short, sr, None, None),
+                (54, 6, b_with_handle, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
+            ],
+            crossfade_seconds=0.01,
+        )
+        self.assertEqual(out_short.shape, (2, sr * 4))
+        # Tapered end of short clip A before silence gap should approach 0 (no abrupt click into zero-padding)
+        self.assertLess(abs(float(out_short[0, sr * 2 - 4001])), 0.05)
+        self.assertAlmostEqual(float(out_short[0, sr * 2 - 3999]), 0.0, places=5)
 
     def test_build_full_video_mixed_fps_resamples_trim_handles(self):
         try:
@@ -1121,9 +1246,8 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         from unittest import mock
 
         sr = 24000
-        # Clip B has 12 visible frames (orig_starts[1]=2.0s, orig_ends[1]=2.5s) and a -12f J-cut (seg_s=1.5s),
-        # while Clip C has a -12f J-cut (seg_e=2.0s == orig_starts[1]), so B's entire span [1.5s, 2.0s) is head_def.
-        # B's waveform is only 2000 samples (< head_def=12000), so take_head=2000 < head_def and avail_main=0.
+        # Clip B has 12 visible frames (orig_starts[1]=2.0s=48000, orig_ends[1]=2.5s=60000) and zero head handle,
+        # so its -12f J-cut clamps to 0. B's waveform is only 2000 samples (< 12000), leaving [50000, 60000) silent.
         a = torch.full((2, sr * 2), 0.5, dtype=torch.float32)
         b_short = torch.full((2, 2000), 0.8, dtype=torch.float32)
         c = torch.full((2, sr * 2), -0.6, dtype=torch.float32)
@@ -1135,11 +1259,11 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         out, out_sr = media.assemble_audio(parts, crossfade_seconds=0.0)
         self.assertEqual(out_sr, sr)
         self.assertEqual(out.shape, (2, int(4.5 * sr)))
-        # B wrote 2000 samples at [36000, 38000), then [38000, 48000) stays silent (unfilled head_def gap).
-        self.assertGreater(float(out[0, 36500]), 0.7)
-        self.assertEqual(float(out[0, 38000:48000].abs().max()), 0.0)
+        # B wrote 2000 samples at [48000, 50000), then [50000, 60000) stays silent (short-waveform deficit).
+        self.assertGreater(float(out[0, 48500]), 0.7)
+        self.assertEqual(float(out[0, 50000:60000].abs().max()), 0.0)
 
-        # When Clip C is silent (None), real_end must be seg_s + take_head (38000), not seg_e (48000).
+        # When Clip C is silent (None), real_end must be seg_s + avail_main (50000), not seg_e (60000).
         parts_silent_next = [
             (48, 0, a, sr, None, None),
             (12, 0, b_short, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
@@ -1155,10 +1279,10 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         with mock.patch.object(media, "_taper_tail", side_effect=_spy_taper):
             out_silent_next, _ = media.assemble_audio(parts_silent_next, crossfade_seconds=0.01)
         self.assertEqual(out_silent_next.shape, (2, int(4.5 * sr)))
-        self.assertEqual(float(out_silent_next[0, 38000:].abs().max()), 0.0)
-        self.assertLess(abs(float(out_silent_next[0, 37999])), 0.1)
+        self.assertEqual(float(out_silent_next[0, 50000:].abs().max()), 0.0)
+        self.assertLess(abs(float(out_silent_next[0, 49999])), 0.1)
         self.assertTrue(taper_ends)
-        self.assertTrue(all(end == 38000 for end in taper_ends), f"unexpected taper ends: {taper_ends}")
+        self.assertTrue(all(end == 50000 for end in taper_ends), f"unexpected taper ends: {taper_ends}")
 
 
 if __name__ == "__main__":
