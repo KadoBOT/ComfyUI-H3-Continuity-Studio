@@ -742,6 +742,65 @@ export class ProjectStoreClient {
     return this._request(`/${encodeURIComponent(pid)}/export`);
   }
 
+  archiveExportUrl(id = this.projectId, {includeArchivedTakes = false} = {}) {
+    const pid = this._requireProjectId(id);
+    const qs = `include_archived_takes=${includeArchivedTakes ? '1' : '0'}`;
+    return `${this._baseUrl}/${encodeURIComponent(pid)}/export-archive?${qs}`;
+  }
+
+  async exportArchive(id = this.projectId, {includeArchivedTakes = false} = {}) {
+    const pid = this._requireProjectId(id);
+    const url = this.archiveExportUrl(pid, {includeArchivedTakes});
+    const preflightUrl = `${url}&preflight=1`;
+    let response;
+    try {
+      response = await this._fetch(preflightUrl, {method: 'GET'});
+    } catch (cause) {
+      const err = new Error(cause?.message || 'Network error');
+      err.isNetworkError = true;
+      throw err;
+    }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
+    if (!response.ok) {
+      const err = new Error(data?.error || `HTTP ${response.status}`);
+      err.status = response.status;
+      if (data?.error_code) err.error_code = data.error_code;
+      throw err;
+    }
+    const filename = (typeof data?.filename === 'string' && data.filename.trim())
+      ? data.filename.trim()
+      : `${pid}.h3c-archive.zip`;
+    return {url, filename};
+  }
+
+  async importArchive(file, {folder = null} = {}) {
+    if (!file) throw new Error('Archive file is required.');
+    const form = new FormData();
+    form.append('archive', file, file.name || 'project.h3c-archive.zip');
+    if (typeof folder === 'string' && folder.trim()) {
+      form.append('folder', folder.trim());
+    }
+    let response;
+    try {
+      response = await this._fetch(`${this._baseUrl}/import-archive`, {
+        method: 'POST',
+        body: form,
+      });
+    } catch (cause) {
+      const err = new Error(cause?.message || 'Network error');
+      err.isNetworkError = true;
+      throw err;
+    }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
+    if (!response.ok) {
+      const err = new Error(data?.error || `HTTP ${response.status}`);
+      err.status = response.status;
+      if (data?.error_code) err.error_code = data.error_code;
+      throw err;
+    }
+    return data;
+  }
+
   async exportDataset(options = {}) {
     const {projectId, projectIds, folder, ...body} = options || {};
     if (Array.isArray(projectIds) || (typeof folder === 'string' && folder.trim())) {

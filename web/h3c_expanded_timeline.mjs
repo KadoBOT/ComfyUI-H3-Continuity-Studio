@@ -1140,8 +1140,9 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
-const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_WIDTH = 1320;
 const COMPACT_BAR_TAKES_WIDTH = 1400;
+const COMPACT_OVERFLOW_HYSTERESIS = 16;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
@@ -1963,6 +1964,8 @@ export class ExpandedTimeline {
     this._lastVpHeight = 0;
     this._lastSpanCount = 0;
     this._lastCompactBar = false;
+    this._compactOverflowWidth = 0;
+    this._compactOverflowKey = '';
     this._ctxMoreMenuItems = null;
     this.onAutoZoomCheck = null;
 
@@ -2490,8 +2493,16 @@ export class ExpandedTimeline {
     if (w > 0) this._lastVpWidth = w;
     const h = this.root.clientHeight || this.viewportEl.clientHeight || 0;
     if (h > 0) this._lastVpHeight = h;
-    if (this.editor?.state && this._isCompactControlBar() !== this._lastCompactBar) {
-      this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
+    if (this.editor?.state) {
+      const activeBox = this._activeBox();
+      const selIdx = this._activeClipIndex();
+      const hasSel = Boolean(activeBox && selIdx != null);
+      if (
+        this._isCompactControlBar() !== this._lastCompactBar
+        || (!this._lastCompactBar && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth)
+      ) {
+        this._renderControlBar(this.editor.state, selIdx, activeBox);
+      }
     }
     if (this._spans) {
       this.render({ zoomOnly: true });
@@ -3629,8 +3640,13 @@ export class ExpandedTimeline {
 
   _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
     const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
-    const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
-    return w > 0 && w < threshold;
+    if (w > 0 && this._compactOverflowWidth > 0 && w > this._compactOverflowWidth) {
+      this._compactOverflowWidth = 0;
+      this._compactOverflowKey = '';
+    }
+    const baseThreshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
+    const threshold = Math.max(baseThreshold, this._compactOverflowWidth || 0);
+    return w > 0 && w <= threshold;
   }
 
   _secondaryBarSpecs() {
@@ -3763,7 +3779,25 @@ export class ExpandedTimeline {
     const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
     const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
     const hasTakes = takes.length > 1;
-    const compact = this._isCompactControlBar(hasTakes);
+    let selIndices = [];
+    let multiCount = 0;
+    let tagText = '';
+    if (hasSel) {
+      const selIds = editor.selectedIds ?? new Set();
+      selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
+      multiCount = selIndices.length > 1 ? selIndices.length : 0;
+      tagText = multiCount
+        ? `${multiCount} clips`
+        : layer
+          ? `Clip ${selIdx + 1} · ${videosOf(state, selIdx).find((v) => v.id === layer.id)?.label ?? layer.id}`
+          : `Clip ${selIdx + 1}`;
+    }
+    const overflowKey = hasSel ? `${tagText}|${multiCount}|${hasTakes ? takes.length : 0}` : '';
+    if (!hasSel || (this._compactOverflowKey && this._compactOverflowKey !== overflowKey)) {
+      this._compactOverflowWidth = 0;
+      this._compactOverflowKey = '';
+    }
+    let compact = this._isCompactControlBar(hasTakes);
     this._lastCompactBar = compact;
     this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
@@ -3792,14 +3826,6 @@ export class ExpandedTimeline {
     this._ctxTakeGroup.hidden = true;
 
     if (hasSel) {
-      const selIds = editor.selectedIds ?? new Set();
-      const selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
-      const multiCount = selIndices.length > 1 ? selIndices.length : 0;
-      const tagText = multiCount
-        ? `${multiCount} clips`
-        : layer
-          ? `Clip ${selIdx + 1} · ${videosOf(state, selIdx).find((v) => v.id === layer.id)?.label ?? layer.id}`
-          : `Clip ${selIdx + 1}`;
       setText(this._ctxClipTag, tagText);
       const minIdx = multiCount ? Math.min(...selIndices) : selIdx;
       const maxIdx = multiCount ? Math.max(...selIndices) : selIdx;
@@ -3840,6 +3866,16 @@ export class ExpandedTimeline {
 
     this._ctxAddClipBtn.disabled = readOnly;
 
+    if (!compact && hasSel && this.controlBar?.clientWidth > 0 && this.controlBar.scrollWidth > this.controlBar.clientWidth) {
+      this._compactOverflowWidth = this.controlBar.scrollWidth + COMPACT_OVERFLOW_HYSTERESIS;
+      this._compactOverflowKey = overflowKey;
+      compact = true;
+      this._lastCompactBar = true;
+      this.controlBar.classList.toggle('is-compact', true);
+      for (const node of secondaryInlineBtns) node.hidden = true;
+      this._ctxMoreBtn.hidden = false;
+    }
+
     if (this._activePopover?.key === 'ctx-more') {
       if (!hasSel || !compact) {
         this._closeSubPopover({ restoreFocus: false });
@@ -3852,6 +3888,8 @@ export class ExpandedTimeline {
       const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
         .find((btn) => btn && !btn.hidden && !btn.disabled);
       nextFocus?.focus?.();
+    } else if (focusOnMoreBtn && !this._ctxMoreBtn.hidden && typeof document !== 'undefined' && document.activeElement !== this._ctxMoreBtn) {
+      this._ctxMoreBtn.focus?.();
     } else if (focusOnSecondaryInline && activeEl.hidden) {
       const nextFocus = [this._ctxMoreBtn, this._ctxEditBtn, this._ctxAddClipBtn]
         .find((btn) => btn && !btn.hidden && !btn.disabled);
@@ -4209,7 +4247,7 @@ export class ExpandedTimeline {
     replaceChanged(this.rulerMarkerLayer, markerNodes, (node) => node.dataset?.rk ?? '');
 
     // 3. Pooled Ruler Ticks — 0 childList adds/removes on zoom after initial high-water mark!
-    const totalSec = Math.ceil(spans.totalFrames / model.FPS);
+    const totalSec = Math.floor(spans.totalFrames / model.FPS);
     const pxPerSec = spans.totalFrames > 0 ? layout.contentW / (spans.totalFrames / model.FPS) : 40;
     const step = pxPerSec >= 75 ? 1 : pxPerSec >= 34 ? 2 : pxPerSec >= 18 ? 4 : 8;
     let used = 0;
