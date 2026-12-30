@@ -1545,11 +1545,12 @@ test('overflow menu closes on outside click without stealing focus and cleans up
   assert.equal(h.manager._activeMenuHandle, null);
   assert.equal(row2().querySelector('.h3cl-menu'), null, 'duplicateProject detaches menu before request resolves');
   assert.equal(triggerDuringDup.getAttribute('aria-expanded'), 'false');
-  assert.equal(document.activeElement, triggerDuringDup, 'duplicateProject restores focus to .h3cl-more-btn during in-flight request');
+  assert.equal(document.activeElement, h.manager.dialog, 'duplicateProject parks focus on dialog while .h3cl-more-btn is disabled during in-flight request');
   pendingResolve();
   pendingResolve = null;
   await dupPromise;
   await flush();
+  assert.equal(document.activeElement, moreBtn2(), 'duplicateProject restores focus to .h3cl-more-btn after in-flight request resolves');
 
   failMutation = true;
   moreBtn2().click();
@@ -2235,7 +2236,11 @@ async function withRealBrowserFocusSemantics(fn) {
   const disabledMap = new WeakMap();
   FakeElementProto.focus = function () {
     if (this.disabled || this.hidden || this.isConnected === false) return;
+    const changed = document.activeElement !== this;
     document.activeElement = this;
+    if (changed) {
+      this.dispatchEvent({type: 'focusin', bubbles: true, target: this});
+    }
   };
   Object.defineProperty(FakeElementProto, 'isConnected', {
     configurable: true,
@@ -2311,7 +2316,7 @@ test('overflow menu actions preserve real-browser focus restoration, guard busy 
     assert.equal(moreBtnBefore.getAttribute('aria-busy'), 'true', 'moreBtn reflects aria-busy while action runs');
     assert.equal(moreBtnBefore.disabled, true);
     assert.equal(moreBtnBefore.textContent, '', 'icon-only moreBtn must not be clobbered with busyLabel');
-    assert.equal(document.activeElement, document.body, 'disabling moreBtn blurs focus to document.body in real browsers');
+    assert.equal(document.activeElement, h.manager.dialog, 'focus parks on dialog instead of dropping to document.body while busy');
 
     deferAction();
     await flush();
@@ -2663,6 +2668,168 @@ test('folder collapse clears aria-busy, folder retry shows Loading…, rename Es
 
     h.manager.destroy();
   });
+});
+
+test('+ New project parks focus on dialog during mutationLock, restores on error, and skips restoration if focus moved or dialog closed', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let resolveCreate = null;
+    let shouldFail = true;
+    const h = createHarness({
+      createProject: async () => {
+        await new Promise((resolve) => { resolveCreate = resolve; });
+        if (shouldFail) throw new Error('Create failed');
+      },
+    });
+
+    await h.manager.open();
+    assert.equal(h.manager.dialog.tabIndex, -1, 'dialog is programmatically focusable');
+
+    // 1. Failure path: focus parks on dialog while busy, then restores to + New project
+    h.manager.newProjectButton.focus();
+    assert.equal(document.activeElement, h.manager.newProjectButton);
+    h.manager.newProjectButton.click();
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(h.manager.newProjectButton.disabled, true);
+    assert.equal(document.activeElement, h.manager.dialog, 'focus stays parked on dialog while + New project is disabled');
+
+    resolveCreate();
+    await flush();
+    assert.equal(h.manager.mutationLock.busy, false);
+    assert.equal(h.manager.newProjectButton.disabled, false);
+    assert.equal(document.activeElement, h.manager.newProjectButton, 'focus restores to + New project after failure');
+
+    // 2. User moves focus to searchInput while busy -> lock release does not steal focus back
+    h.manager.newProjectButton.click();
+    assert.equal(document.activeElement, h.manager.dialog);
+    h.manager.searchInput.focus();
+    assert.equal(document.activeElement, h.manager.searchInput);
+    resolveCreate();
+    await flush();
+    assert.equal(document.activeElement, h.manager.searchInput, 'lock release skips restoration when user moved focus elsewhere');
+
+    // 3. Success path: dialog closes cleanly and lock release does not re-focus dialog control
+    shouldFail = false;
+    h.manager.newProjectButton.focus();
+    h.manager.newProjectButton.click();
+    assert.equal(document.activeElement, h.manager.dialog);
+    resolveCreate();
+    await flush();
+    assert.equal(h.manager.isOpen, false);
+    assert.notEqual(document.activeElement, h.manager.newProjectButton);
+
+    h.manager.destroy();
+  });
+});
+
+test('confirmBar parks focus on confirmBar during mutationLock and restores to confirm button on error or opener on close', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let resolveDelete = null;
+    let shouldFail = true;
+    const h = createHarness({
+      folders: [
+        {name: 'General', count: 1, total: 1},
+        {name: 'Album', count: 0, total: 0},
+      ],
+      request: async (path) => {
+        if (path === '/h3c/library/folders') {
+          await new Promise((resolve) => { resolveDelete = resolve; });
+          if (shouldFail) throw new Error('Folder delete failed');
+        }
+        return undefined;
+      },
+    });
+
+    await h.manager.open();
+    const deleteAlbumBtn = buttonNamed(folderHeaderByName(h.manager.dialog, 'Album'), 'Delete');
+    deleteAlbumBtn.focus();
+    deleteAlbumBtn.click();
+
+    const confirmFolderBtn = buttonNamed(h.manager.confirmBar, 'Delete folder');
+    confirmFolderBtn.focus();
+    assert.equal(document.activeElement, confirmFolderBtn);
+
+    // 1. Failure keeps confirmBar open: focus parks on confirmBar while busy, restores to confirmFolderBtn
+    confirmFolderBtn.click();
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(confirmFolderBtn.disabled, true);
+    assert.equal(document.activeElement, h.manager.confirmBar, 'focus parks on confirmBar (not inert dialog sibling) while busy');
+
+    resolveDelete();
+    await flush();
+    assert.equal(h.manager.mutationLock.busy, false);
+    assert.equal(h.manager.confirmBar.hidden, false);
+    assert.equal(confirmFolderBtn.disabled, false);
+    assert.equal(document.activeElement, confirmFolderBtn, 'focus restores to confirm button after failed delete');
+
+    // 2. Success closes confirmBar: focus parks on confirmBar while busy, then confirmFocus.deactivate restores fallback
+    shouldFail = false;
+    h.setFolders([{name: 'General', count: 1, total: 1}]);
+    confirmFolderBtn.click();
+    assert.equal(document.activeElement, h.manager.confirmBar);
+    resolveDelete();
+    await flush();
+    assert.equal(h.manager.confirmBar.hidden, true);
+    assert.equal(document.activeElement, h.manager.searchInput);
+
+    h.manager.destroy();
+  });
+});
+
+test('persistent polite live region announces project and folder loading states and clears when loading finishes', async () => {
+  const pending = [];
+  const h = createHarness({
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        await new Promise((resolve) => pending.push(resolve));
+      }
+      return undefined;
+    },
+  });
+
+  const politeRegion = h.manager.dialog.querySelector('[data-h3c-live="polite"]');
+  assert.ok(politeRegion, 'persistent polite live region is mounted inside dialog');
+  assert.equal(politeRegion.getAttribute('role'), 'status');
+  assert.equal(politeRegion.getAttribute('aria-live'), 'polite');
+  assert.equal(politeRegion.getAttribute('aria-atomic'), 'true');
+  assert.equal(politeRegion.textContent, '');
+
+  // 1. Initial open() in folder-first mode announces "Loading projects…"
+  const openPromise = h.manager.open();
+  assert.equal(politeRegion.textContent, 'Loading projects…');
+
+  pending.shift()();
+  await openPromise;
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears once initial projects finish loading');
+
+  // 2. Expanding a folder announces "Loading General projects…" and clears on settle
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  assert.equal(politeRegion.textContent, 'Loading General projects…');
+
+  pending.shift()();
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears once folder projects finish loading');
+
+  // 3. Flat list mode (search query) announces "Loading projects…" and clears on settle
+  h.manager.query = 'Stellar';
+  h.manager.projects = [];
+  const searchPromise = h.manager.refresh();
+  assert.equal(politeRegion.textContent, 'Loading projects…');
+
+  pending.shift()();
+  await searchPromise;
+  await flush();
+  assert.equal(politeRegion.textContent, '', 'live region clears once search results finish loading');
+
+  // 4. Closing while loading clears live region; destroy() removes live region nodes
+  h.manager.projects = [];
+  h.manager.refresh();
+  assert.equal(politeRegion.textContent, 'Loading projects…');
+  h.manager.close();
+  assert.equal(politeRegion.textContent, '', 'close() clears live region text');
+
+  h.manager.destroy();
+  assert.equal(h.manager.dialog.querySelector('[data-h3c-live="polite"]'), null, 'destroy() removes live region');
 });
 
 
