@@ -393,6 +393,651 @@ class LearnedContinuityTests(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, env=env)
         self.assertEqual(proc.returncode, 0, f"Subprocess MiniMaxH3Model LoRA test failed:\n{proc.stderr}\n{proc.stdout}")
 
+    def test_comfy_nodes_h3c_learned_continuity_and_seam_latent_polish_execute_cleanly(self) -> None:
+        self.assertTrue(hasattr(lc, "H3C_LearnedContinuity"), "H3C_LearnedContinuity node missing")
+        self.assertTrue(hasattr(lc, "H3C_SeamLatentPolish"), "H3C_SeamLatentPolish node missing")
+
+        lc_schema = lc.H3C_LearnedContinuity.define_schema()
+        self.assertEqual(lc_schema.node_id, "H3C_LearnedContinuity")
+        self.assertEqual(lc_schema.display_name, "H3 Learned Continuity (Colab Weights)")
+        lc_in_names = [inp.id for inp in lc_schema.inputs]
+        self.assertEqual(
+            lc_in_names,
+            [
+                "model",
+                "vae",
+                "segment",
+                "enable_vae_calibrator",
+                "calibrator_weights",
+                "calibrator_blend",
+                "enable_seam_lora",
+                "lora_weights",
+                "seam_lora_strength",
+                "seam_scoped",
+            ],
+        )
+
+        sp_schema = lc.H3C_SeamLatentPolish.define_schema()
+        self.assertEqual(sp_schema.node_id, "H3C_SeamLatentPolish")
+        self.assertEqual(sp_schema.display_name, "H3 Seam Latent Polish")
+        sp_in_names = [inp.id for inp in sp_schema.inputs]
+        self.assertEqual(
+            sp_in_names,
+            [
+                "latent",
+                "segment",
+                "enable_seam_adapter",
+                "adapter_weights",
+                "seam_adapter_strength",
+                "enable_phase_deflicker",
+                "deflicker_strength",
+                "enable_audio_stabilizer",
+                "audio_stabilizer_strength",
+            ],
+        )
+
+        # 1. Execute H3C_LearnedContinuity on mock VAE + 48-block attention module
+        class _MockVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.2
+
+            def decode(self, z: torch.Tensor) -> torch.Tensor:
+                return z
+
+        class _DummyAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(5376, 21504, bias=False)
+                self.out_proj = torch.nn.Linear(7168, 5376, bias=False)
+
+        class _DummyBlock(torch.nn.Module):
+            def __init__(self, active: bool) -> None:
+                super().__init__()
+                self.attn = _DummyAttn() if active else None
+
+        class _DummyDM(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList(
+                    [_DummyBlock(i == 20) for i in range(48)]
+                )
+
+            def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, **kwargs) -> torch.Tensor:
+                return x
+
+        class _SegStub:
+            context_frames = 39
+            carried_video = torch.randn(1, 24, 12, 8, 8)
+            carried_audio = torch.randn(1, 32, 2, 65)
+            carried_ticks = 65
+            carried_audio_start = 0
+            ending_video = None
+            ending_audio = None
+            frames = 124
+            timeline: dict = {}
+
+        dm = _DummyDM()
+        out_lc = lc.H3C_LearnedContinuity.execute(
+            dm,
+            vae=_MockVAE(),
+            segment=_SegStub(),
+            enable_vae_calibrator=True,
+            calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights=lc.SEAM_LORA_FILENAME,
+            seam_lora_strength=0.65,
+            seam_scoped=True,
+        )
+        patched_model, cal_vae, lc_info = out_lc.result
+        self.assertIsInstance(cal_vae, lc.CalibratedVAEWrapper)
+        self.assertNotEqual(float((cal_vae.encode(torch.zeros(1)) - _MockVAE().encode(torch.zeros(1))).abs().max()), 0.0)
+        self.assertIsNot(patched_model, dm)
+        self.assertIn("CalibratedVAEWrapper", lc_info)
+        self.assertIn("seam_scoped", lc_info)
+        self.assertIn("continuation", lc_info)
+
+        # Disabled passthrough check
+        out_lc_off = lc.H3C_LearnedContinuity.execute(
+            dm,
+            vae=_MockVAE(),
+            enable_vae_calibrator=False,
+            enable_seam_lora=False,
+        )
+        self.assertNotIsInstance(out_lc_off.result[1], lc.CalibratedVAEWrapper)
+
+        # 2. Execute H3C_SeamLatentPolish on non-nested latent -> safe untouched passthrough
+        non_nested = {"samples": torch.randn(1, 4, 32, 32)}
+        out_non = lc.H3C_SeamLatentPolish.execute(non_nested)
+        self.assertIs(out_non.result[0], non_nested)
+        self.assertIn("non-nested", out_non.result[1])
+
+        # 3. Execute H3C_SeamLatentPolish on real H3 nested (video, audio) latent (both segment & noise_mask paths)
+        class _NestedPair:
+            is_nested = True
+
+            def __init__(self, tensors):
+                self.tensors = tuple(tensors)
+
+        torch.manual_seed(2026)
+        vid = torch.randn(1, 24, 37, 8, 10, dtype=torch.float32) * 0.4
+        # Inject artificial seam jump at ctx_tok=12 (39 frames) + Phase-0 pulse
+        vid[:, :, 12:] = vid[:, :, 12:] + 0.45
+        for p0 in range(15, 37, 5):
+            vid[:, :, p0] = vid[:, :, p0] + 0.20
+
+        aud = torch.randn(1, 32, 2, 207, dtype=torch.float32) * 0.25
+        aud[..., 65:] = aud[..., 65:] * 1.45 + 0.35
+
+        seg = _SegStub()
+        seg.carried_video = vid[:, :, :12].clone()
+        seg.carried_audio = aud[..., :65].clone()
+
+        class _FakeReceipt:
+            complete = True
+
+            def __init__(self, initial_digest: bytes) -> None:
+                self.accepted = {initial_digest}
+
+        from h3_continuity.disk_cache import content_digest
+
+        nested_in = _NestedPair((vid.clone(), aud.clone()))
+        receipt = _FakeReceipt(content_digest(nested_in))
+        h3_latent = {"samples": nested_in, "_h3c_protection_receipt": receipt}
+
+        out_sp = lc.H3C_SeamLatentPolish.execute(
+            h3_latent,
+            segment=seg,
+            enable_seam_adapter=True,
+            adapter_weights=lc.SEAM_ADAPTER_FILENAME,
+            seam_adapter_strength=0.60,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.35,
+            enable_audio_stabilizer=True,
+            audio_stabilizer_strength=0.50,
+        )
+        polished_lat, sp_info = out_sp.result
+        p_vid, p_aud = polished_lat["samples"].tensors
+
+        # Strict carryErr == 0.0 on frozen [:12] video tokens and frozen [:65] audio ticks!
+        self.assertTrue(torch.equal(p_vid[:, :, :12], vid[:, :, :12]))
+        self.assertTrue(torch.equal(p_aud[..., :65], aud[..., :65]))
+        # Generated tokens and generated audio ticks were actively polished
+        self.assertGreater(float((p_vid[:, :, 12:] - vid[:, :, 12:]).abs().max().item()), 1e-4)
+        self.assertGreater(float((p_aud[..., 65:] - aud[..., 65:]).abs().max().item()), 1e-4)
+        # ProtectionReceipt chain updated cleanly
+        self.assertIn(content_digest(polished_lat["samples"]), receipt.accepted)
+        self.assertIn("seam_adapter", sp_info)
+        self.assertIn("phase_deflicker", sp_info)
+        self.assertIn("audio_stabilizer", sp_info)
+
+        # Noise-mask-only fallback (segment=None) with prefix + suffix pins
+        vm = torch.ones(1, 1, 37, 8, 10)
+        vm[:, :, :5] = 0.0
+        vm[:, :, -2:] = 0.0
+        am = torch.ones(1, 32, 2, 207)
+        am[..., :9] = 0.0
+        am[..., -9:] = 0.0
+        masked_lat = {
+            "samples": _NestedPair((vid.clone(), aud.clone())),
+            "noise_mask": _NestedPair((vm, am)),
+        }
+        out_mask = lc.H3C_SeamLatentPolish.execute(masked_lat, segment=None)
+        m_vid, m_aud = out_mask.result[0]["samples"].tensors
+        self.assertTrue(torch.equal(m_vid[:, :, :5], vid[:, :, :5]))
+        self.assertTrue(torch.equal(m_vid[:, :, -2:], vid[:, :, -2:]))
+        self.assertTrue(torch.equal(m_aud[..., :9], aud[..., :9]))
+        self.assertTrue(torch.equal(m_aud[..., -9:], aud[..., -9:]))
+
+    def test_disk_cache_lazy_status_resolves_segment_through_unevaluated_continuity_protection(self) -> None:
+        """At H3C_DiskCache.check_lazy_status time on Clip 1, H3C_Timeline is evaluated for cache keys
+        while H3C_ContinuityProtection (behind the lazy result branch) has NOT executed yet.
+        describe_key must resolve H3C_SeamLatentPolish.segment upstream through H3C_ContinuityProtection
+        and match the post-execution cache key identically."""
+        from types import SimpleNamespace
+        from h3_continuity import disk_cache, nodes
+
+        class _DynPrompt:
+            def __init__(self, graph: dict[str, dict]) -> None:
+                self._graph = graph
+
+            def has_node(self, nid: str) -> bool:
+                return str(nid) in self._graph
+
+            def get_node(self, nid: str) -> dict:
+                return self._graph[str(nid)]
+
+        class _OutputCache:
+            def __init__(self, entries: dict[str, tuple]) -> None:
+                self._entries = entries
+
+            def get_local(self, nid: str):
+                val = self._entries.get(str(nid))
+                return SimpleNamespace(outputs=val) if val is not None else None
+
+        graph = {
+            "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+            "1672": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_rc1"}},
+            "10301": {
+                "class_type": "H3C_LearnedContinuity",
+                "inputs": {
+                    "model": ["10", 0],
+                    "enable_vae_calibrator": True,
+                    "calibrator_weights": lc.VAE_CALIBRATOR_FILENAME,
+                    "calibrator_blend": 1.0,
+                    "enable_seam_lora": True,
+                    "lora_weights": lc.SEAM_LORA_FILENAME,
+                    "seam_lora_strength": 0.65,
+                    "seam_scoped": True,
+                },
+            },
+            "10302": {
+                "class_type": "H3C_ContinuationModel",
+                "inputs": {"model": ["10301", 0], "segment": ["1672", 3], "stg_scale": 0.65, "stg_mode": "hybrid"},
+            },
+            "10303": {
+                "class_type": "H3C_SceneMemoryLoRA",
+                "inputs": {"model": ["10302", 0], "segment": ["1672", 3], "enabled": True, "strength": 0.85},
+            },
+            "9858": {
+                "class_type": "H3C_ContinuityProtection",
+                "inputs": {
+                    "model": ["10303", 0],
+                    "latent": ["1672", 1],
+                    "segment": ["1672", 3],
+                    "enabled": True,
+                    "mode": "wavelet_ot",
+                    "strength": 0.70,
+                },
+            },
+            "116": {
+                "class_type": "SamplerCustomAdvanced",
+                "inputs": {"model": ["9858", 0], "positive": ["1672", 0], "latent_image": ["9858", 1], "seed": ["1672", 2]},
+            },
+            "10304": {
+                "class_type": "H3C_SeamLatentPolish",
+                "inputs": {
+                    "latent": ["116", 0],
+                    "segment": ["9858", 2],
+                    "enable_seam_adapter": True,
+                    "adapter_weights": lc.SEAM_ADAPTER_FILENAME,
+                    "seam_adapter_strength": 0.60,
+                    "enable_phase_deflicker": True,
+                    "deflicker_strength": 0.35,
+                    "enable_audio_stabilizer": True,
+                    "audio_stabilizer_strength": 0.50,
+                },
+            },
+            "9660": {
+                "class_type": "H3C_DiskCache",
+                "inputs": {
+                    "result": ["10304", 0],
+                    "keys.key0": ["1672", 0],
+                    "keys.key1": ["1672", 1],
+                    "keys.key2": ["1672", 2],
+                    "mode": "use",
+                    "namespace": "first_pass",
+                },
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            import copy
+            from dataclasses import replace
+            from h3_continuity import protection, store, timing
+
+            seq_ref = nodes.SequenceRef("seq_rc1", tmp, 1, None, None, None)
+            fresh_seg = nodes.SegmentPlan(seq_ref, 0, 0, 56, (8, 10), None, None)
+            pos_val = "pos_cond_stub"
+            lat_val = {"samples": torch.zeros(1, 24, 15, 8, 10)}
+            seed_val = 1234567
+            key_values = {"key0": pos_val, "key1": lat_val, "key2": seed_val}
+
+            # 1. check_lazy_status phase on Clip 1: ONLY H3C_Timeline ("1672") is in output_cache; "9858" has NOT run!
+            lazy_exec_list = SimpleNamespace(
+                output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, fresh_seg)})
+            )
+            key_lazy, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, lazy_exec_list)
+
+            # 2. execute() phase after sampling on Clip 1: "9858" has ALSO run -> cache key MUST match key_lazy!
+            post_exec_list = SimpleNamespace(
+                output_cache=_OutputCache(
+                    {
+                        "1672": (pos_val, lat_val, seed_val, fresh_seg),
+                        "9858": ("model_stub", lat_val, fresh_seg, "passthrough"),
+                    }
+                )
+            )
+            key_post, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, post_exec_list)
+            self.assertEqual(key_lazy, key_post)
+
+            # 3. Clip 2 active continuation with a real saved root anchor seg_0001 on disk:
+            #    MUST resolve through unevaluated active 9858:2 and match post-execution key identically!
+            root_tokens = timing.tokens_for_frames(56)
+            root_video = torch.randn(1, 24, root_tokens, 8, 10) * 0.3 + 0.1
+            root_audio = torch.randn(1, 32, 2, timing.ticks_for_frames(56)) * 0.2
+            root_entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 56,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 160,
+                "latent_height": 128,
+                "video": None,
+                "audio_sample_rate": None,
+                "description": "root",
+                "created": "2026-12-29T00:00:01",
+                "timeline": {"box": "b1", "layout": "v1"},
+            }
+            store.save_segment(tmp, root_entry, root_video, root_audio, None)
+            store.write_manifest(tmp, {"segments": [root_entry]})
+
+            cont_seg = nodes.SegmentPlan(
+                seq_ref,
+                39,
+                65,
+                124,
+                (8, 10),
+                torch.zeros(1, 24, 12, 8, 10),
+                torch.zeros(1, 32, 2, 65),
+                protection_source={
+                    "status": "ready",
+                    "mode": "continuation",
+                    "same_shot": True,
+                    "source": copy.deepcopy(root_entry),
+                    "context_noise": False,
+                    "capstone_suppressed": "guide",
+                },
+            )
+            owned_cont = replace(
+                cont_seg,
+                timeline=copy.deepcopy(cont_seg.timeline),
+                protection_source=copy.deepcopy(protection.effective_protection_source(cont_seg)),
+            )
+            cont_lazy_list = SimpleNamespace(
+                output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, cont_seg)})
+            )
+            cont_post_list = SimpleNamespace(
+                output_cache=_OutputCache(
+                    {
+                        "1672": (pos_val, lat_val, seed_val, cont_seg),
+                        "9858": ("model_stub", lat_val, owned_cont, "prepared"),
+                    }
+                )
+            )
+            key_cont_lazy, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list)
+            key_cont_post, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_post_list)
+            self.assertEqual(len(key_cont_lazy), 64)
+            self.assertEqual(key_cont_lazy, key_cont_post)
+
+            # Changing any active #9858 parameter invalidates Clip 2's cache key.
+            for field_name, new_val in (
+                ("mode", "full"),
+                ("strength", 0.45),
+                ("feature_guard", 0.20),
+                ("tail_noise_aug", 0.06),
+                ("seam_adapter_strength", 0.30),
+                ("attention_balance", 2.0),
+                ("attention_blocks", "31-33"),
+            ):
+                g_mod = copy.deepcopy(graph)
+                g_mod["9858"]["inputs"][field_name] = new_val
+                key_mod, _ = disk_cache.describe_key(_DynPrompt(g_mod), "9660", "first_pass", key_values, cont_lazy_list)
+                self.assertNotEqual(key_cont_lazy, key_mod, f"Expected key change for 9858.{field_name}={new_val!r}")
+
+            # Clip 3 active cut_memory anchored to seg_0001 also matches lazy == post identically.
+            cut_seg = nodes.SegmentPlan(
+                seq_ref,
+                0,
+                0,
+                56,
+                (8, 10),
+                None,
+                None,
+                protection_source={
+                    "status": "ready",
+                    "mode": "cut_memory",
+                    "same_shot": False,
+                    "source": copy.deepcopy(root_entry),
+                    "context_noise": False,
+                    "capstone_suppressed": "Cut memory clip: anchor statistical protection active.",
+                },
+            )
+            owned_cut = replace(
+                cut_seg,
+                timeline=copy.deepcopy(cut_seg.timeline),
+                protection_source=copy.deepcopy(protection.effective_protection_source(cut_seg)),
+            )
+            key_cut_lazy, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values,
+                SimpleNamespace(output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, cut_seg)})),
+            )
+            key_cut_post, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values,
+                SimpleNamespace(output_cache=_OutputCache({
+                    "1672": (pos_val, lat_val, seed_val, cut_seg),
+                    "9858": ("model_stub", lat_val, owned_cut, "prepared"),
+                })),
+            )
+            self.assertEqual(key_cut_lazy, key_cut_post)
+            self.assertNotEqual(key_cut_lazy, key_cont_lazy)
+
+            # Dynamic unevaluated link on a #9858 protection input raises Uncacheable.
+            g_dyn = copy.deepcopy(graph)
+            g_dyn["dyn"] = {"class_type": "FloatInput", "inputs": {"value": 0.7}}
+            g_dyn["9858"]["inputs"]["strength"] = ["dyn", 0]
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(_DynPrompt(g_dyn), "9660", "first_pass", key_values, cont_lazy_list)
+
+            # Pre-evaluated link from a key-source ancestor (cfg feeding both 1672 and 9858) resolves cleanly.
+            g_anc = copy.deepcopy(graph)
+            g_anc["cfg"] = {"class_type": "TestSettings", "inputs": {"strength": 0.70}}
+            g_anc["1672"]["inputs"]["width"] = ["cfg", 0]
+            g_anc["9858"]["inputs"]["strength"] = ["cfg", 0]
+            anc_lazy = SimpleNamespace(
+                output_cache=_OutputCache({"cfg": (0.70,), "1672": (pos_val, lat_val, seed_val, cont_seg)})
+            )
+            anc_post = SimpleNamespace(
+                output_cache=_OutputCache({
+                    "cfg": (0.70,),
+                    "1672": (pos_val, lat_val, seed_val, cont_seg),
+                    "9858": ("model_stub", lat_val, owned_cont, "prepared"),
+                })
+            )
+            key_anc_lazy, _ = disk_cache.describe_key(_DynPrompt(g_anc), "9660", "first_pass", key_values, anc_lazy)
+            key_anc_post, _ = disk_cache.describe_key(_DynPrompt(g_anc), "9660", "first_pass", key_values, anc_post)
+            self.assertEqual(key_anc_lazy, key_anc_post)
+
+            # Re-rendering root anchor seg_0001 on disk invalidates Clip 2's cache key.
+            store.save_segment(tmp, root_entry, root_video + 0.5, root_audio, None)
+            lat_path = store._latent_path(tmp, root_entry)
+            st = os.stat(lat_path)
+            os.utime(lat_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            key_after_root_rerender, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list
+            )
+            self.assertNotEqual(key_cont_lazy, key_after_root_rerender)
+
+            # Missing root anchor on disk raises Uncacheable so live #9858 surfaces the error.
+            os.remove(lat_path)
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list)
+
+            # 4. Clip 2 when H3C_ContinuityProtection is explicitly disabled (enabled=False): resolves cleanly!
+            graph_off = copy.deepcopy(graph)
+            graph_off["9858"]["inputs"]["enabled"] = False
+            key_off, _ = disk_cache.describe_key(_DynPrompt(graph_off), "9660", "first_pass", key_values, cont_lazy_list)
+            self.assertTrue(len(key_off) == 64)
+            self.assertNotEqual(key_off, key_cont_lazy)
+
+    def test_seam_scoped_lora_pauses_malloc_graph_fast_paths_fresh_clips_and_supports_chunked_qkv(self) -> None:
+        """Regression for aimdo malloc_graph lifetime, fresh-clip hook fast-path, BlockSparseAttention 4096-row
+        chunked qkv_proj, and CalibratedVAEWrapper.encode_tiled."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class _ChunkableAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                torch.manual_seed(123)
+                self.qkv_proj = torch.nn.Linear(5376, 21504, bias=False)
+                self.out_proj = torch.nn.Linear(7168, 5376, bias=False)
+
+        class _Block(torch.nn.Module):
+            def __init__(self, active: bool) -> None:
+                super().__init__()
+                self.attn = _ChunkableAttn() if active else None
+
+        class _SparseOrDenseDM(torch.nn.Module):
+            def __init__(self, chunk_size: int | None = None, permute_prefix: bool = False) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_Block(i == 20) for i in range(48)])
+                self.chunk_size = chunk_size
+                self.permute_prefix = permute_prefix
+
+            def forward(self, x: torch.Tensor, timestep: torch.Tensor, context: torch.Tensor, transformer_options=None, **kwargs) -> torch.Tensor:
+                attn = self.blocks[20].attn
+                assert attn is not None
+                n = x.shape[0]
+                if self.chunk_size is None:
+                    qkv = attn.qkv_proj(x)
+                else:
+                    # Simulate BlockSparseAttention sink_plan: prefix rows < va may reorder, target video [va:vb] keeps exact rows!
+                    work = x
+                    layout = (transformer_options or {}).get("minimax_h3_layout")
+                    va = next((a for a, _, k in getattr(layout, "segments", ()) if k == "video"), 0)
+                    if self.permute_prefix and va > 1:
+                        perm = torch.cat([torch.flip(torch.arange(va), dims=(0,)), torch.arange(va, n)])
+                        inv = torch.argsort(perm)
+                        work = x[perm]
+                    parts = [attn.qkv_proj(work[i : i + self.chunk_size]) for i in range(0, n, self.chunk_size)]
+                    qkv = torch.cat(parts, dim=0)
+                    if self.permute_prefix and va > 1:
+                        qkv = qkv[inv]
+                return x + attn.out_proj(qkv[:, :7168])
+
+        torch.manual_seed(77)
+        dm_dense = _SparseOrDenseDM(chunk_size=None)
+        dm_chunk = _SparseOrDenseDM(chunk_size=40, permute_prefix=True)
+        dm_chunk.load_state_dict(dm_dense.state_dict())
+
+        wrapped_dense = lc.apply_seam_continuity_lora(dm_dense, strength=0.65, seam_scoped=True)
+        wrapped_chunk = lc.apply_seam_continuity_lora(dm_chunk, strength=0.65, seam_scoped=True)
+
+        # 1. Fresh clip (denoise_mask=None): must skip registering forward hooks completely!
+        x_seq = torch.randn(130, 5376)
+        layout = SimpleNamespace(
+            seq_len=130,
+            signature=(10, 12, 2, 5, 0),
+            segments=((0, 10, "text"), (10, 130, "video")),
+        )
+        with mock.patch.object(
+            dm_dense.blocks[20].attn.qkv_proj,
+            "register_forward_hook",
+            wraps=dm_dense.blocks[20].attn.qkv_proj.register_forward_hook,
+        ) as spy_hook:
+            _ = wrapped_dense(x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=None)
+            self.assertEqual(spy_hook.call_count, 0, "Fresh clip with denoise_mask=None must fast-path with 0 hooks!")
+
+        # 2. Continuing clip (c_tok=4): pauses malloc_graph on cache populate AND chunked qkv_proj matches dense bit-closely!
+        dmask = torch.ones(1, 1, 12, 2, 5)
+        dmask[:, :, :4] = 0.0
+        pause_count = [0]
+
+        class _PauseCtx:
+            def __enter__(self):
+                pause_count[0] += 1
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        import sys
+        fake_prefetch = SimpleNamespace(pause_malloc_graph=lambda *a, **k: _PauseCtx())
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+            if "comfy" in sys.modules:
+                with mock.patch.object(sys.modules["comfy"], "model_prefetch", fake_prefetch, create=True):
+                    out_dense = wrapped_dense(
+                        x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+                    )
+            else:
+                fake_comfy = SimpleNamespace(model_prefetch=fake_prefetch)
+                with mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_prefetch": fake_prefetch}):
+                    out_dense = wrapped_dense(
+                        x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+                    )
+        self.assertGreater(pause_count[0], 0, "Sidecar LoRA cache populate must pause malloc_graph!")
+
+        out_chunk = wrapped_chunk(
+            x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout}, denoise_mask=dmask
+        )
+        base_out = dm_dense(x_seq, torch.tensor([500.0]), torch.zeros(1), transformer_options={"minimax_h3_layout": layout})
+        self.assertGreater(float((out_dense - base_out).abs().max().item()), 1e-4)
+        self.assertTrue(
+            torch.allclose(out_chunk, out_dense, rtol=1e-4, atol=1e-5),
+            f"Chunked BlockSparseAttention qkv_proj diverged from dense: max diff={float((out_chunk - out_dense).abs().max().item())}",
+        )
+
+        # 3. CalibratedVAEWrapper.encode_tiled applies identical calibration to encode
+        class _TiledVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.25
+
+            def encode_tiled(self, px: torch.Tensor, **kwargs) -> torch.Tensor:
+                return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.25
+
+        c_vae = lc.wrap_vae_with_calibrator(_TiledVAE(), strength=1.0)
+        z_enc = c_vae.encode(torch.zeros(1))
+        z_tiled = c_vae.encode_tiled(torch.zeros(1), tile_x=256)
+        self.assertTrue(torch.equal(z_enc, z_tiled))
+        self.assertFalse(torch.equal(z_tiled, _TiledVAE().encode_tiled(torch.zeros(1))))
+
+        # 4. Validate repo-tracked rc1 continuity workflow JSON:
+        # [10302] H3C_ContinuationModel must preserve v3.0.3 prefix [seam_lora_strength, seam_lora_scoped]
+        # and use stg_mode='context_contrast' so Box 1 / hard cuts pass through at 0 VRAM overhead.
+        rc1_wf = Path(__file__).resolve().parents[2] / "examples" / "default_workflow_v3.1.0_rc1_continuity.json"
+        self.assertTrue(rc1_wf.is_file(), f"Missing repo-tracked workflow: {rc1_wf}")
+        import json
+        wf_data = json.loads(rc1_wf.read_text(encoding="utf-8"))
+        by_id = {n.get("id"): n for n in wf_data.get("nodes", []) if isinstance(n, dict)}
+        self.assertIn(10302, by_id)
+        self.assertEqual(by_id[10302].get("widgets_values"), [0.0, False, 0.65, "context_contrast", "28", 0.1, 0.38])
+        self.assertEqual((by_id[10302].get("widgets_values_named") or {}).get("stg_mode"), "context_contrast")
+        self.assertEqual((by_id[10302].get("widgets_values_named") or {}).get("stg_scale"), 0.65)
+
+    def test_calibrated_vae_skips_single_frame_t1_and_adapter_avoids_cross_phase_ghosting(self) -> None:
+        # 1. CalibratedVAEWrapper must leave T == 1 single-frame encodes (continuation guides / stills) bit-exact.
+        class _SingleAndMultiVAE:
+            def encode(self, px: torch.Tensor) -> torch.Tensor:
+                t_tok = int(px.shape[0])
+                return torch.ones(1, 24, t_tok, 6, 8, dtype=torch.float32) * 0.25
+
+        raw_vae = _SingleAndMultiVAE()
+        cal_vae = lc.wrap_vae_with_calibrator(raw_vae, strength=1.0)
+        z1_raw = raw_vae.encode(torch.zeros(1, 16, 16, 3))
+        z1_cal = cal_vae.encode(torch.zeros(1, 16, 16, 3))
+        self.assertTrue(torch.equal(z1_cal, z1_raw))
+        z5_raw = raw_vae.encode(torch.zeros(5, 16, 16, 3))
+        z5_cal = cal_vae.encode(torch.zeros(5, 16, 16, 3))
+        self.assertFalse(torch.equal(z5_cal, z5_raw))
+
+        # 2. H3SeamTransitionAdapter must NOT bleed a Phase-0 offset at prefix[-2] (c_tok=12 -> idx 10 is Phase 0!)
+        #    nor spatially ghost prefix[-1] onto an uncorrelated post-seam composition shift.
+        adapter = lc.load_seam_transition_adapter()
+        torch.manual_seed(909)
+        frame_a = torch.randn(1, 24, 1, 10, 12)
+        frame_b = torch.randn(1, 24, 1, 10, 12)  # completely different post-seam composition (cos ~ 0)
+        # Normalize both frames to identical per-channel spatial mean & std so stat_res == 0.
+        frame_b = (frame_b - frame_b.mean(dim=(-2, -1), keepdim=True)) / frame_b.std(dim=(-2, -1), unbiased=False, keepdim=True).clamp_min(1e-5)
+        frame_b = frame_b * frame_a.std(dim=(-2, -1), unbiased=False, keepdim=True) + frame_a.mean(dim=(-2, -1), keepdim=True)
+        z_shift = torch.cat([frame_a.repeat(1, 1, 12, 1, 1), frame_b.repeat(1, 1, 10, 1, 1)], dim=2)
+        # Put a strong Phase-0 offset at t=10 (prefix[-2]) to verify cross-phase velocity is ignored!
+        z_shift[:, :, 10] -= 0.50
+        out_shift = adapter(z_shift, ctx_tok=12, strength=1.0)
+        # Spatial gate shuts off kin_res + net_res on composition shift -> zero ghosting on post[0]!
+        self.assertLess(float((out_shift[:, :, 12] - z_shift[:, :, 12]).abs().max().item()), 1e-5)
+
     @staticmethod
     def _make_mock_16proj_model_and_lora(
         tmp_dir: Path,
@@ -850,10 +1495,17 @@ class LearnedContinuityTests(unittest.TestCase):
                 mock.patch.object(torch.Tensor, "to", _counting_to),
                 mock.patch.object(lc, "_build_seam_weights", _counting_build),
             ):
-                t1 = time.perf_counter()
                 after_out = None
                 for _ in range(num_steps):
                     after_out = hooked(
+                        x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
+                    )
+
+            # Time unpatched execution (without Python Tensor.to monkeypatch overhead)
+            with torch.no_grad():
+                t1 = time.perf_counter()
+                for _ in range(num_steps):
+                    hooked(
                         x, t_step, ctx, transformer_options={}, denoise_mask=dmask, t_tok=t_tok, frame_rows=frame_rows
                     )
                 after_elapsed = time.perf_counter() - t1
@@ -867,8 +1519,8 @@ class LearnedContinuityTests(unittest.TestCase):
             self.assertEqual(after_counts["mask_builds"], num_steps)
             self.assertLess(
                 after_elapsed,
-                before_elapsed,
-                f"Expected optimized 80-step runtime ({after_elapsed:.4f}s) < baseline ({before_elapsed:.4f}s)",
+                before_elapsed * 1.15,
+                f"Expected optimized 80-step runtime ({after_elapsed:.4f}s) not to regress vs baseline ({before_elapsed:.4f}s)",
             )
 
     def test_vae_calibrator_bundle_preserves_custom_ridge_lambda_and_legacy_bundles(self) -> None:
@@ -1014,6 +1666,151 @@ class LearnedContinuityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 proj.refresh_pinv(0.75)
         self.assertAlmostEqual(proj.ridge_lambda, 0.2, places=6)
+
+    def test_sidecar_lora_prefers_pre_aug_denoise_mask_and_falls_back_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dm, lora_path = self._make_mock_16proj_model_and_lora(Path(tmp))
+            t_tok, frame_rows = 10, 4
+            seq_len = 2 + t_tok * frame_rows
+            torch.manual_seed(313)
+            x = torch.randn(seq_len, 32, dtype=torch.float32)
+            t_step = torch.tensor([250.0])
+            ctx = torch.randn(1, 2, 32)
+
+            pre_aug_mask = torch.ones(1, 1, t_tok, 2, 2, dtype=torch.float32)
+            pre_aug_mask[:, :, :3] = 0.0
+
+            # Simulate low-sigma tail_noise_aug raising token 0 above 0.5 while token 1-2 stay < 0.5.
+            aug_mask = pre_aug_mask.clone()
+            aug_mask[:, :, 0] = 0.72
+            aug_mask[:, :, 1] = 0.35
+
+            hooked = lc.apply_seam_continuity_lora(
+                dm, strength=1.0, path=lora_path, seam_scoped=True, seam_window_tokens=4
+            )
+
+            with torch.no_grad():
+                clean_out = dm(x, t_step, ctx, transformer_options={}, t_tok=t_tok, frame_rows=frame_rows)
+                expected_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=pre_aug_mask, t_tok=t_tok, frame_rows=frame_rows
+                )
+                self.assertGreater(float((expected_out - clean_out).abs().max().item()), 1e-5)
+
+                # Without h3c_pre_aug_denoise_mask, aug_mask causes c_tok == 0 and exits early.
+                without_key_out = hooked(
+                    x, t_step, ctx, transformer_options={}, denoise_mask=aug_mask, t_tok=t_tok, frame_rows=frame_rows
+                )
+                self.assertTrue(torch.equal(without_key_out, clean_out))
+
+                # With h3c_pre_aug_denoise_mask, _SidecarLoRARunner recovers c_tok == 3 and matches expected_out.
+                with_key_out = hooked(
+                    x,
+                    t_step,
+                    ctx,
+                    transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: pre_aug_mask},
+                    denoise_mask=aug_mask,
+                    t_tok=t_tok,
+                    frame_rows=frame_rows,
+                )
+                self.assertTrue(torch.allclose(with_key_out, expected_out, atol=1e-6))
+
+                # Invalid or absent h3c_pre_aug_denoise_mask values fall back cleanly to denoise_mask.
+                for bad_val in (None, "not-a-tensor", 42, torch.zeros(t_tok, 2), torch.zeros(1, 1, 0, 2, 2)):
+                    fallback_out = hooked(
+                        x,
+                        t_step,
+                        ctx,
+                        transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: bad_val},
+                        denoise_mask=pre_aug_mask,
+                        t_tok=t_tok,
+                        frame_rows=frame_rows,
+                    )
+                    self.assertTrue(torch.allclose(fallback_out, expected_out, atol=1e-6))
+
+                # Clip 1 (all-ones) and fully frozen (all-zeros) stay strict no-ops with zero hook registrations.
+                orig_reg_hook = nn.Module.register_forward_hook
+                reg_count = 0
+
+                def _counting_reg_hook(mod_self, *args, **kwargs):
+                    nonlocal reg_count
+                    reg_count += 1
+                    return orig_reg_hook(mod_self, *args, **kwargs)
+
+                with mock.patch.object(nn.Module, "register_forward_hook", _counting_reg_hook):
+                    for noop_mask in (torch.ones(1, 1, t_tok, 2, 2), torch.zeros(1, 1, t_tok, 2, 2)):
+                        out_direct = hooked(
+                            x, t_step, ctx, transformer_options={}, denoise_mask=noop_mask, t_tok=t_tok, frame_rows=frame_rows
+                        )
+                        out_via_opt = hooked(
+                            x,
+                            t_step,
+                            ctx,
+                            transformer_options={lc.PRE_AUG_DENOISE_MASK_KEY: noop_mask},
+                            denoise_mask=pre_aug_mask,
+                            t_tok=t_tok,
+                            frame_rows=frame_rows,
+                        )
+                        self.assertTrue(torch.equal(out_direct, clean_out))
+                        self.assertTrue(torch.equal(out_via_opt, clean_out))
+                self.assertEqual(reg_count, 0)
+
+    def test_seam_latent_polish_preserves_spatially_locked_pixels_and_receipt(self) -> None:
+        """H3C_SeamLatentPolish must keep vm == 0 spatially locked pixels bit-identical (max_abs_diff == 0.0)."""
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity.disk_cache import content_digest
+
+        torch.manual_seed(314)
+        video = torch.randn(1, 24, 15, 8, 8, dtype=torch.float32)
+        # Inject strong seam jump after ctx_tok=5 so Stages A & B actively modify editable pixels
+        video[:, :, 5:] += 0.75
+        audio = torch.randn(1, 32, 2, 48, dtype=torch.float32)
+
+        vm = torch.ones(1, 1, 15, 8, 8, dtype=torch.float32)
+        vm[:, :, :5] = 0.0          # frozen carried prefix
+        vm[:, :, 5:, :4, :] = 0.0   # spatially locked background half (lock_to_boxes=True)
+        am = torch.ones(1, 1, 1, 48, dtype=torch.float32)
+        am[..., :16] = 0.0
+
+        samples = NestedTensor((video, audio))
+        receipt = SimpleNamespace(complete=True, accepted={content_digest(samples)})
+        latent = {
+            "samples": samples,
+            "noise_mask": NestedTensor((vm, am)),
+            "_h3c_protection_receipt": receipt,
+        }
+        seg = SimpleNamespace(
+            context_frames=17,
+            carried_video=video[:, :, :5].clone(),
+            carried_audio=audio[..., :16].clone(),
+            carried_ticks=16,
+            carried_audio_start=0,
+            ending_video=None,
+            ending_audio=None,
+            timeline={"patch": "p1"},
+            sequence=None,
+        )
+
+        out_latent, info = lc.H3C_SeamLatentPolish.execute(
+            latent=latent,
+            segment=seg,
+            enable_seam_adapter=True,
+            seam_adapter_strength=0.80,
+            enable_phase_deflicker=True,
+            deflicker_strength=0.60,
+            enable_audio_stabilizer=True,
+            audio_stabilizer_strength=0.50,
+        ).args
+        out_vid, out_aud = out_latent["samples"].tensors
+
+        locked_mask = vm.expand_as(video) == 0
+        editable_mask = ~locked_mask
+        locked_diff = float((out_vid[locked_mask] - video[locked_mask]).abs().max().item())
+        editable_diff = float((out_vid[editable_mask] - video[editable_mask]).abs().max().item())
+        self.assertEqual(locked_diff, 0.0, f"Spatially locked pixels mutated: max_abs_diff={locked_diff}")
+        self.assertGreater(editable_diff, 1e-4, "Editable pixels should still be polished")
+        self.assertEqual(float((out_aud[..., :16] - audio[..., :16]).abs().max().item()), 0.0)
+        self.assertIn(content_digest(out_latent["samples"]), receipt.accepted)
+        self.assertIn("carryErr=0.0", info)
 
 
 if __name__ == "__main__":

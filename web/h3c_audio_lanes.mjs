@@ -1,14 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=d3f095203e2d';
-import * as model from './h3c_timeline_model.mjs?v=1991cf391125';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=3b16a2b89d12';
+import * as tracks from './h3c_tracks.mjs?v=c3926265854d';
+import * as model from './h3c_timeline_model.mjs?v=6d0731c048c3';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=42e1feea10fa';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=0884afa960e5';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=063dd2395c90';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f1f305f20ecc';
+import {freeAudioSlot} from './h3c_voices.mjs?v=414c432a80ec';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=33138d456517';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=2b83b1dc4104';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1d5cb1f2e990';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -22,7 +24,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=86bf0a5be094';
+} from './h3c_audio_mix_overlay.mjs?v=4b6f5529e8d0';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -248,6 +250,7 @@ export class AudioLanes {
     this.beatButton.disabled = !!this.findingBeats;
     const found = this.beatMessages.get(clip?.slot);
     setText(this.beatMessage, found?.url === this.sourceUrl(clip) ? found?.text ?? '' : '');
+    (this.beatEdit ??= new BeatEditControls(this)).render(clip);
   }
 
   // Draws the waveforms decoded since the lanes were drawn (those of `url`, or every one), with their beats.
@@ -344,11 +347,17 @@ export class AudioLanes {
 
   renderText() {
     const state = this.editor.state, value = this.text;
+    if (!this.transcriptPanel) {
+      this.transcriptPanel = new TranscriptPanel(this.editor, {getClips: () => this.clips});
+      this.textSummary = this.transcriptPanel.root;
+    }
     this.textSettings.hidden = !value;
     this.textSelect.hidden = !value;
     const signature = JSON.stringify([value, this.clips]);
     const sameState = this.textState === state && this.textValue === value;
-    const typing = sameState && this.textSettings.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
+    const activeEl = document.activeElement;
+    const typing = sameState && this.textSettings.contains(activeEl)
+      && (activeEl.tagName === 'TEXTAREA' || this.transcriptPanel.root.contains(activeEl));
     if ((!sameState || this.textKey !== signature) && !typing) {
       this.textKey = signature; this.textState = state; this.textValue = value;
       this.textSettings.replaceChildren(node('summary', null, 'Timed text · SRT / WebVTT / Whisper JSON'), button('Remove text', () => {
@@ -366,7 +375,7 @@ export class AudioLanes {
               try {
                 if (key === 'sync_audio') this.syncText(value,input.checked); else value.enabled = input.checked;
                 this.commitUndoStep();
-              }catch(error){input.checked=value[key];this.textMessage.textContent=error.message;this.textSummary.textContent=error.message;}
+              }catch(error){input.checked=value[key];this.textMessage.textContent=error.message;this.transcriptPanel.showError(error.message);}
             });
             field.append(input); row.append(field);
           }
@@ -409,21 +418,7 @@ export class AudioLanes {
       }
       this.textSettings.append(this.textSummary);
     }
-    if (!value) { setText(this.textSummary, ''); return; }
-    try {
-      validateTimedText(value);
-      const clock = textClock(value, this.clips);
-      if (!clock.resolved) { setText(this.textSummary, `@${value.audio_slot} lane is missing. Select a lane or turn sync off.`); return; }
-      if (!value.enabled) { setText(this.textSummary, 'Timed text is disabled.'); return; }
-      const index = this.editor.selected, box = state.boxes[index];
-      const start = tracks.startFrame(state,state.boxes[index]?.id) / model.FPS;
-      const window = projectTimedText(value, this.clips, start, box?.frames ?? model.totalFrames(state),
-        box && !model.isFresh(state, index) ? this.editor.host.context() : 0, model.resolvedAudio(state));
-      setText(this.textSummary, (clock.box_windows?'Audio follows clips':`Movie ${clock.start} s · source ${clock.source_start}–${clock.source_start + clock.duration} s`)
-        + `\nClip ${index + 1} source ${window.source_windows?.map(w=>`${w.source_start}–${w.source_end}`).join(', ') || `${window.source_start ?? '—'}–${window.source_end ?? '—'}`} s · replay ${window.replay_end_ms} ms`
-        + `${window.direction ? `\nDirection: ${window.direction}` : ''}`
-        + (window.cues.length ? window.cues.map(cue => `\n${cue.start_ms}–${cue.end_ms} ms${cue.continuing ? ' · continuing' : ''}${cue.replay_only ? ' · replay only' : ''}\n${cue.text}`).join('') : '\nNo active phrases in this clip.'));
-    } catch (error) { setText(this.textSummary, error.message); }
+    this.transcriptPanel.render(value, this.clips);
   }
 
   async addFile(file) {
@@ -1020,7 +1015,7 @@ export class AudioLanes {
       `Played through its bridges, this recording ends ${(reads-sourceDuration).toFixed(2)} s before its last clip does; the rest is silent.`));
     const beats = node('div', 'h3ct-row');
     beats.append(this.beatButton, this.snapField, this.beatMessage);
-    this.settings.append(beats);
+    this.settings.append(beats, this.beatEdit.root);
     const timing = node('div', 'h3ct-row');
     for (const [key, label] of [['start', 'Video start (s)'], ['source_start', 'Source in (s)'], ['duration', 'Length (s)']]) {
       const field = node('label', 'h3ct-field', label);

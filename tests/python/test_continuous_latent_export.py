@@ -1159,7 +1159,7 @@ class ContinuousLatentExportTest(unittest.TestCase):
 
     def test_export_continuous_latent_opens_aac_with_decoded_wave_sr_and_resamples_later_scenes(self):
         from unittest import mock
-        from h3_continuity import audio_halo, continuous_decode
+        from h3_continuity import audio_halo, continuous_decode, vae_streaming_fusion
 
         class _NoRateAttrAudioVAE:
             """Audio VAE with no rate attributes so _resolve_sample_rate falls back to 32000 Hz."""
@@ -1208,7 +1208,8 @@ class ContinuousLatentExportTest(unittest.TestCase):
             vae = _MockTemporalVAE()
             audio_vae = _NoRateAttrAudioVAE()
 
-            with mock.patch.object(audio_halo, "decode_audio_halo", side_effect=_fake_decode_halo):
+            with mock.patch.object(audio_halo, "decode_audio_halo", side_effect=_fake_decode_halo), \
+                    mock.patch.object(vae_streaming_fusion, "decode_audio_halo_streaming", side_effect=_fake_decode_halo):
                 out_path, _ = continuous_decode.export_continuous_latent(
                     folder, "nondefault_sr", vae, audio_vae=audio_vae, output_suffix="_44k", loop_trim=True
                 )
@@ -1743,13 +1744,25 @@ class ContinuousLatentExportTest(unittest.TestCase):
             self.assertEqual(pf_seg2["warnings"], ["speed", "reverse"])
             self.assertTrue(any("speed" in n and "reverse" in n for n in pf_seg2["notes"]))
 
-            # 6. export_continuous_latent() emits speed and reverse in its transparency notes
+            # 6. export_continuous_latent() fails closed by default and emits speed/reverse notes with allow_ignored_edits=True
+            with self.assertRaises(ValueError) as ctx:
+                continuous_decode.export_continuous_latent(
+                    folder,
+                    "retime_seq",
+                    _MockTemporalVAE(),
+                    audio_vae=_StubAudioVAE(),
+                    timeline=json.dumps(tl_scoped),
+                )
+            self.assertIn("speed", str(ctx.exception))
+            self.assertIn("reverse", str(ctx.exception))
+
             out_path, summary = continuous_decode.export_continuous_latent(
                 folder,
                 "retime_seq",
                 _MockTemporalVAE(),
                 audio_vae=_StubAudioVAE(),
                 timeline=json.dumps(tl_scoped),
+                allow_ignored_edits=True,
             )
             self.assertTrue(os.path.isfile(out_path))
             self.assertIn("speed", summary)

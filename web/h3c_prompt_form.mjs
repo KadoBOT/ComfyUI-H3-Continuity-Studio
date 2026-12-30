@@ -1,12 +1,13 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {MentionLayer} from './h3c_mentions.mjs?v=4265acd95616';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=95f8352b0625';
+import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
+import {MentionLayer} from './h3c_mentions.mjs?v=4a85d6616306';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=fc9f0e3e4d77';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=b80ad8edb442';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=c7d76f48b833';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=77a734bb0fd0';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=a3acdf79935d';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=3c30fe437997';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
@@ -105,7 +106,7 @@ export class PromptFormPanel {
     this.advanced=false;this.advancedPins=new Map();this.advancedKept=new Map();this.customRelationships=new Set();
     this.effectSlots=new Map();this.actionSlots=new Map();this.assist=new FieldAssistController(this);this._aiStatusRequested=false;
     this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;this._suppressAcFocusKey=null;
-    this._conversionNotice=null;this._warningsEl=null;this._warningsSig='';
+    this._conversionNotice=null;this._warningsEl=null;this._warningsSig='';this._presenceEl=null;
     this._shell=null;this._panelKey=null;this._pooling=false;this._lastCues=[];this._currentKeys=[];
   }
   _isStructured(video=this.editor.video?.()) {
@@ -165,7 +166,12 @@ export class PromptFormPanel {
     const allowedContext=[this.editor.state?.prompt??'',this.editor.state?.bible?.style??''].filter(Boolean).join('\n');
     return lintPromptSpec(spec,{allowedContext,sharedPrompt:this.editor.state?.prompt??''});
   }
+  _syncPresenceBar() {
+    if(!this._presenceEl)return;
+    renderContinuityPresenceBar(this._presenceEl,this.editor,{boxIndex:this.editor.selected??0,layerId:this.editor.pickedLayer?.()?.id??null,onMutated:()=>{if(this.source!==(this.editor.video?.()?.prompt??''))this.render();else this._syncWarningsBar();}});
+  }
   _syncWarningsBar(preNormalizedSpec=null) {
+    this._syncPresenceBar();
     if(!this._warningsEl)return;
     const video=this.editor.video?.();
     if(!this._isStructured(video)){
@@ -444,6 +450,7 @@ export class PromptFormPanel {
     const noticeDismiss=button('Dismiss',()=>{this._conversionNotice=null;this.render();});
     noticeEl.append(noticeText,noticeDismiss);
 
+    this._presenceEl=el('div','h3cp-mount');
     const advPeekEl=el('div','h3pf-notice h3pf-adv-peek');
     advPeekEl.hidden=true;
     const advPeekText=el('span',null,'Advanced is off — previewing hidden fields (edits will not compile until enabled).');
@@ -454,7 +461,6 @@ export class PromptFormPanel {
       this.render();
     });
     advPeekEl.append(advPeekText,advPeekEnableBtn,advPeekCloseBtn);
-
     this._warningsEl=el('div','h3pf-warnings');
     this._warningsEl.setAttribute('aria-label','Prompt warnings');
     this._warningsEl.hidden=true;
@@ -464,7 +470,7 @@ export class PromptFormPanel {
 
     const panel=el('div');panel.setAttribute('role','tabpanel');
 
-    this.root.replaceChildren(legend,triggerNotice,legacyBanner,noticeEl,advPeekEl,this._warningsEl,this.note,this.discardButton,panel);
+    this.root.replaceChildren(legend,triggerNotice,legacyBanner,noticeEl,advPeekEl,this._presenceEl,this._warningsEl,this.note,this.discardButton,panel);
     if(typeof globalThis.ResizeObserver==='function') {
       this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
       this._tabsResizeObserver.observe(tabs);
@@ -644,7 +650,7 @@ export class PromptFormPanel {
       if(this.editor.applyPrompt(source,next,{structural:structural||index==null||value===null||removedCue})===false){video.dialogue=prevDialogue;throw new Error('This prompt is read-only or changed.');}
       this.source=next;this.drafts.delete(key);this.message='';
       if(index==null||value===null||removedCue){this.newRows=this.newRows.filter(r=>r.key!==key);this.render();}
-      else {const note=this.note; if(note)setText(note,'');}
+      else {const note=this.note; if(note)setText(note,''); this._syncPresenceBar();}
     } catch(error){this.drafts.set(key,{value,source});this.draftMessage(error.message);}
   }
   draftMessage(message) {
@@ -1092,6 +1098,7 @@ export class PromptFormPanel {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return;
     if(!this.canLeave())return;
+    this.source=video.prompt;
     const specMode=this._usesSpecMode(video);
     const currentCues=this._shotCameraCues(section,shot);
     let initialSelection=null;
@@ -2734,7 +2741,7 @@ export class PromptFormPanel {
     if(showLegacy)rootChildren.push(legacyBanner);
     if(showNotice)rootChildren.push(noticeEl);
     if(isAdvancedPeek)rootChildren.push(advPeekEl);
-    rootChildren.push(this._warningsEl,this.note);
+    rootChildren.push(this._presenceEl,this._warningsEl,this.note);
     if(hasDrafts)rootChildren.push(this.discardButton);
     rootChildren.push(panel);
     syncChildren(this.root,rootChildren);

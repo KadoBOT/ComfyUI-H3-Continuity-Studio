@@ -424,11 +424,11 @@ def evaluate_seam_adapter(
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
     pairs_all = list(cont_pairs or [])
-    eval_pairs = [p for p in pairs_all if p.get("split") == "test"] + [
-        p for p in pairs_all if p.get("split") != "test" and "noguide" in str(p.get("seq", ""))
-    ]
-    if not eval_pairs:
+    eval_pairs = [p for p in pairs_all if p.get("split") == "test"]
+    used_train_pair_fallback = False
+    if not eval_pairs and pairs_all:
         eval_pairs = pairs_all
+        used_train_pair_fallback = True
 
     real_pop_before: list[float] = []
     real_pop_after: list[float] = []
@@ -475,6 +475,7 @@ def evaluate_seam_adapter(
     if details_out is not None:
         details_out["clips_evaluated"] = len(test_long)
         details_out["real_pairs_evaluated"] = real_pairs_evaluated
+        details_out["used_train_pair_fallback"] = used_train_pair_fallback
 
     return {
         "max_carry_err": max_carry_err,
@@ -624,13 +625,19 @@ def _load_eval_splits(
         path,
         recipe=recipe,
     )
+    used_train_clips_fallback = (not test_clips) and bool(train_clips)
     selected_clips = test_clips if test_clips else train_clips
     test_latents = [c["video"] for c in selected_clips]
     cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    used_train_pairs_fallback = False
     if not cont_pairs:
         cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
+        used_train_pairs_fallback = bool(cont_pairs)
 
-    return test_latents, cont_pairs, dict(dataset_summary)
+    summary = dict(dataset_summary)
+    summary["used_train_clips_fallback"] = used_train_clips_fallback
+    summary["used_train_pairs_fallback"] = used_train_pairs_fallback
+    return test_latents, cont_pairs, summary
 
 
 class _LoRALinearEvalSidecar(nn.Module):
@@ -953,8 +960,12 @@ def evaluate_dit_lora_dataset(
             "val_cross_seam_velocity_l1_after": after["val_cross_seam_velocity_l1"],
         }
 
+        from tools.training.package import sha256_file
+
         result: dict[str, Any] = {
+            "recipe": recipe.name,
             "kind": "dit_lora",
+            "sha256": sha256_file(artifact_path),
             "dataset": str(dataset_path),
             "dataset_meta": ds_meta,
             "runtime_plan": dataclasses.asdict(resolved_plan),
@@ -1042,14 +1053,21 @@ def evaluate_vae_calibrator_dataset(
         details_out=details,
     )
 
+    from tools.training.package import sha256_file
+
+    used_train_split_fallback = bool(ds_meta.get("used_train_clips_fallback", False))
+
     return {
+        "recipe": recipe.name,
         "kind": "vae_calibrator",
+        "sha256": sha256_file(artifact_path),
         "dataset": str(dataset_path),
         "dataset_meta": ds_meta,
         "runtime_plan": dataclasses.asdict(resolved_plan),
         "evaluation_config": {
             "eval_hops": list(eval_hops),
             "max_eval_clips": max_eval_clips,
+            "used_train_split_fallback": used_train_split_fallback,
         },
         "clips_evaluated": details.get("clips_evaluated", 0),
         "stage_a1": details.get("stage_a1"),
@@ -1113,8 +1131,18 @@ def evaluate_seam_adapter_dataset(
         details_out=details,
     )
 
+    from tools.training.package import sha256_file
+
+    used_train_split_fallback = bool(
+        ds_meta.get("used_train_clips_fallback", False)
+        or ds_meta.get("used_train_pairs_fallback", False)
+        or details.get("used_train_pair_fallback", False)
+    )
+
     return {
+        "recipe": recipe.name,
         "kind": "seam_adapter",
+        "sha256": sha256_file(artifact_path),
         "dataset": str(dataset_path),
         "dataset_meta": ds_meta,
         "runtime_plan": dataclasses.asdict(resolved_plan),
@@ -1122,6 +1150,7 @@ def evaluate_seam_adapter_dataset(
             "max_eval_clips": max_eval_clips,
             "max_real_pairs": max_real_pairs,
             "window_tokens": window_tokens,
+            "used_train_split_fallback": used_train_split_fallback,
         },
         "clips_evaluated": details.get("clips_evaluated", 0),
         "real_pairs_evaluated": details.get("real_pairs_evaluated", 0),
@@ -1308,6 +1337,7 @@ def evaluate_artifact(
     thresholds: dict[str, float | None] | None = None,
     regression_thresholds: dict[str, float | None] | None = None,
     allow_missing: bool = False,
+    allow_regression: bool | None = None,
     runtime_overrides: dict[str, Any] | None = None,
     plan: Any | None = None,
     dit: Any | None = None,
@@ -1330,8 +1360,12 @@ def evaluate_artifact(
     report = evaluate_artifact_cpu_invariants(recipe_path, artifact_path)
     dataset_report: dict[str, Any] | None = None
     benchmark_report: dict[str, Any] | None = None
+    regression_gate_ok = True
 
     if dataset_path is not None:
+        from tools.training.config import load_recipe
+        from tools.training.gates import evaluate_regression_gate
+
         dataset_report = evaluate_artifact_dataset(
             recipe_path,
             artifact_path,
@@ -1344,9 +1378,25 @@ def evaluate_artifact(
             dit_checkpoint=dit_checkpoint,
             vae_checkpoint=vae_checkpoint,
         )
+        recipe = load_recipe(recipe_path)
+        effective_allow_regression = (
+            bool(recipe.evaluation.get("allow_regression", False))
+            if allow_regression is None
+            else bool(allow_regression)
+        )
+        eval_cfg = dataset_report.get("evaluation_config") or {}
+        used_train_split_fallback = bool(eval_cfg.get("used_train_split_fallback", False))
+        raw_summary = dataset_report.get("summary") or {}
+        regression_gate = evaluate_regression_gate(
+            raw_summary,
+            allow_regression=effective_allow_regression,
+            used_train_split_fallback=used_train_split_fallback,
+        )
         report["dataset"] = str(dataset_path)
         report["dataset_evaluation"] = dataset_report
-        report["metrics"] = dict(dataset_report.get("summary") or {})
+        report["metrics"] = dict(raw_summary)
+        report["regression_gate"] = regression_gate
+        regression_gate_ok = bool(regression_gate["passed"] or regression_gate["overridden"])
 
     gates_passed = True
     if sequence_dir is not None:
@@ -1366,7 +1416,7 @@ def evaluate_artifact(
         dataset_report=dataset_report,
         benchmark_report=benchmark_report,
     )
-    report["passed"] = bool(report.get("invariants_passed", True) and gates_passed)
+    report["passed"] = bool(report.get("invariants_passed", True) and gates_passed and regression_gate_ok)
     return report
 
 
@@ -1395,6 +1445,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ds_group.add_argument("--dit-checkpoint", help="Optional local path to MiniMax H3 DiT .safetensors checkpoint")
     ds_group.add_argument("--vae-checkpoint", help="Optional local path to MiniMax H3 Video VAE .safetensors checkpoint")
+    ds_group.add_argument(
+        "--allow-regression",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override recipe.evaluation.allow_regression (--allow-regression / --no-allow-regression); non-finite metrics cannot be overridden",
+    )
 
     seq_group = parser.add_argument_group("Sequence temporal benchmark & threshold gates")
     seq_group.add_argument("--sequence", help="Optional saved sequence folder (manifest.json) to benchmark read-only")
@@ -1431,6 +1487,7 @@ def main(argv: list[str] | None = None) -> int:
         thresholds=thresholds,
         regression_thresholds=regression_thresholds,
         allow_missing=allow_missing,
+        allow_regression=args.allow_regression,
         runtime_overrides={
             "hf_cache_dir": args.hf_cache,
             "target": args.target,
@@ -1441,7 +1498,9 @@ def main(argv: list[str] | None = None) -> int:
         dit_checkpoint=args.dit_checkpoint,
         vae_checkpoint=args.vae_checkpoint,
     )
-    text = json.dumps(report, indent=2)
+    from tools.training.gates import sanitize_json_value
+
+    text = json.dumps(sanitize_json_value(report), indent=2, allow_nan=False)
     if args.output:
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)

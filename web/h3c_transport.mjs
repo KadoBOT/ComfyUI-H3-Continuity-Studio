@@ -4,7 +4,8 @@
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c164546';
-import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=b1fcb79dedc4';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=04b766394e8f';
+import { formatLabelWithShortcut, normalizeShortcutMode } from './h3c_shortcuts.mjs?v=170573f7fdcc';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -132,7 +133,7 @@ const CSS = `
 .h3cx-studio .h3c-transport .h3c-meter-clip, .h3c-transport .h3c-meter-clip {
   min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 1px 5px;
   font: 700 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em;
-  background: #1b2029; border: 1px solid #303847; color: #7e8a9c; border-radius: 3px; cursor: pointer; }
+  background: #1b2029; border: 1px solid var(--h3c-border-control, #6b768c); color: #7e8a9c; border-radius: 3px; cursor: pointer; }
 .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped, .h3c-transport .h3c-meter-clip.is-clipped {
   background: #b92b27; border-color: #ff6b6b; color: #ffffff; }
 .h3cx-studio .h3c-transport .h3c-meter-clip:hover:not(:disabled), .h3c-transport .h3c-meter-clip:hover:not(:disabled) {
@@ -142,6 +143,7 @@ const CSS = `
 @media (max-width: 899px) {
   .h3cx-studio .h3c-transport, .h3c-transport {
     flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+    gap: 4px 6px; padding: 3px 6px; margin-bottom: 4px;
   }
   .h3cx-studio .h3c-transport .h3c-tr-group, .h3c-transport .h3c-tr-group,
   .h3cx-studio .h3c-transport .h3c-tr-extra, .h3c-transport .h3c-tr-extra {
@@ -188,6 +190,43 @@ const CSS = `
 @media (pointer: coarse) {
   .h3cx-studio .h3c-transport .h3c-tr-range-clear, .h3c-transport .h3c-tr-range-clear {
     min-width: var(--h3c-target-coarse, 44px); min-height: var(--h3c-target-coarse, 44px);
+  }
+}
+@media (forced-colors: active) {
+  .h3c-meter {
+    border-color: var(--h3c-forced-border, var(--h3c-border-control, ButtonBorder));
+  }
+  .h3c-meter-track {
+    box-sizing: border-box;
+    height: 7px;
+    background: Canvas;
+    border: 1px solid var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3c-meter-peak-bar {
+    forced-color-adjust: none;
+    opacity: 1;
+    background: var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3c-meter-rms-bar {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-active-bg, Highlight);
+  }
+  .h3c-meter-hold {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-graphic, CanvasText);
+  }
+  .h3cx-studio .h3c-transport .h3c-meter-clip,
+  .h3c-transport .h3c-meter-clip {
+    border: 1px solid var(--h3c-forced-border, var(--h3c-border-control, ButtonBorder));
+  }
+  .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped,
+  .h3c-transport .h3c-meter-clip.is-clipped,
+  .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled),
+  .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled) {
+    forced-color-adjust: none;
+    background: var(--h3c-forced-active-bg, Highlight);
+    border: 2px solid var(--h3c-state-active-border, Highlight);
+    color: var(--h3c-forced-active-text, HighlightText);
   }
 }
 `;
@@ -382,7 +421,7 @@ export class StageTransport {
     };
 
     // 1. Playback & frame-stepping controls
-    this.revButton = iconBtn('rewind', 'Rewind (J)', 'Rewind (J)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
+    this.revButton = iconBtn('rewind', 'Rewind (J)', 'Rewind shuttle (J · K to pause)', () => emit('h3c-transport-shuttle', { dir: -1 }), 'h3c-tr-rev');
     this.revSpeedEl = el('span', 'h3c-tr-speed', '');
     this.revSpeedEl.hidden = true;
     this.revButton.append(this.revSpeedEl);
@@ -391,7 +430,7 @@ export class StageTransport {
     this.stepBackButton = iconBtn(
       'stepBack',
       'Previous frame',
-      'Previous frame (← · Shift+← −17f)',
+      'Previous frame (, or ← · < or Shift+← −17f)',
       () => emit('h3c-transport-step', { frames: -1 }),
       'h3c-tr-step-back',
     );
@@ -408,12 +447,12 @@ export class StageTransport {
     this.stepFwdButton = iconBtn(
       'stepFwd',
       'Next frame',
-      'Next frame (→ · Shift+→ +17f)',
+      'Next frame (. or → · > or Shift+→ +17f)',
       () => emit('h3c-transport-step', { frames: 1 }),
       'h3c-tr-step-fwd',
     );
 
-    this.fwdButton = iconBtn('fastForward', 'Fast forward (L)', 'Fast forward (L)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
+    this.fwdButton = iconBtn('fastForward', 'Fast forward (L)', 'Fast forward shuttle (L · K to pause)', () => emit('h3c-transport-shuttle', { dir: 1 }), 'h3c-tr-fwd');
     this.fwdSpeedEl = el('span', 'h3c-tr-speed', '');
     this.fwdSpeedEl.hidden = true;
     this.fwdButton.append(this.fwdSpeedEl);
@@ -579,6 +618,33 @@ export class StageTransport {
     actionsGroup.append(this.splitButton, this.branchButton, this.freezeButton, this.toolsSlot, toolSep, this.editChunkButton, this.extraActionsSlot);
 
     root.append(playbackGroup, meterGroup, rangeGroup, actionsGroup);
+
+    this.hasClip = true;
+    this.hasVideo = true;
+    this.frameCapture = new FrameCaptureController({ transport: this, fps: this.fps });
+    this.frameCaptureButton = this.registerAction({
+      id: 'frame-capture',
+      label: 'Capture',
+      icon: 'camera',
+      title: this._captureTooltip(true),
+      className: 'h3c-tr-frame-capture',
+      event: 'h3c-frame-capture-open',
+      onClick: (_detail, ev) => this.frameCapture.toggle(ev?.currentTarget ?? this.frameCaptureButton),
+      isEnabled: (snap) => Boolean(snap.hasVideo),
+      getTitle: (snap) => this._captureTooltip(Boolean(snap.hasVideo)),
+    });
+    this.frameCaptureButton.setAttribute('aria-haspopup', 'dialog');
+    this.frameCaptureButton.setAttribute('aria-expanded', 'false');
+  }
+
+  _captureTooltip(hasVideo) {
+    if (!hasVideo) {
+      return 'Capture unavailable: render a clip or load a video first';
+    }
+    const mode = this.shortcutMode ?? 'single';
+    if (mode === 'off') return 'Capture current frame as PNG, save to Slots, pin to Cast, or Match Frame';
+    if (mode === 'modifier') return 'Capture frame or Match Frame (Alt+Shift+F · Alt+Shift+G PNG · Alt+Shift+R Match)';
+    return 'Capture frame or Match Frame (F · Shift+G PNG · Shift+F Match)';
   }
 
   setAudioMeterAvailable(available) {
@@ -688,6 +754,8 @@ export class StageTransport {
       rangeOut: this.rangeOut,
       loop: this.loop,
       readOnly: this.readOnly,
+      hasClip: this.hasClip,
+      hasVideo: this.hasVideo,
     };
   }
 
@@ -746,6 +814,9 @@ export class StageTransport {
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    if (this.frameCaptureButton) {
+      this.frameCaptureButton.title = this._captureTooltip(Boolean(this.hasVideo));
+    }
     return normalized;
   }
 
@@ -828,6 +899,8 @@ export class StageTransport {
 
     const hasClip = state.hasClip ?? true;
     const hasMedia = state.hasVideo ?? true;
+    this.hasClip = Boolean(hasClip);
+    this.hasVideo = Boolean(hasMedia);
     const locked = this.readOnly;
 
     setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
@@ -885,5 +958,6 @@ export class StageTransport {
       button.disabled = typeof isEnabled === 'function' ? !isEnabled(snap) : (locked || !hasClip);
       if (typeof getTitle === 'function') button.title = getTitle(snap);
     }
+    this.frameCapture?.sync();
   }
 }
