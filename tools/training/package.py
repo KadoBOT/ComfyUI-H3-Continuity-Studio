@@ -15,6 +15,7 @@ from typing import Any
 
 from tools.training import MANIFEST_PATH, REPO_ROOT, WEIGHTS_DIR
 from tools.training.config import MAX_BUNDLED_BYTES, TrainingRecipe, load_recipe
+from tools.training.gates import evaluate_regression_gate, find_non_finite_metrics
 
 COMFY_LORA_KEY_RE = re.compile(
     r"^diffusion_model\.blocks\.(\d+)\.attn\.([A-Za-z0-9_]+)\.(lora_down\.weight|lora_up\.weight|alpha)$"
@@ -262,6 +263,67 @@ def extract_metrics_payload(
                     raise ValueError(
                         "Refusing to package: evaluation report sequence benchmark gates failed "
                         f"(passed={gates.get('passed')!r})"
+                    )
+            gate_overridden = False
+            if "regression_gate" in payload:
+                gate = payload["regression_gate"]
+                if not isinstance(gate, dict):
+                    raise ValueError(
+                        "Refusing to package: evaluation report 'regression_gate' must be a JSON object "
+                        f"(got {type(gate).__name__})"
+                    )
+                if gate.get("checked") is True and gate.get("passed") is not True and gate.get("overridden") is not True:
+                    reasons = gate.get("reasons")
+                    reason_detail = (
+                        f": {'; '.join(str(r) for r in reasons)}"
+                        if isinstance(reasons, list) and reasons
+                        else ""
+                    )
+                    raise ValueError(
+                        "Refusing to package: evaluation report failed regression gate "
+                        f"(passed={gate.get('passed')!r}, overridden={gate.get('overridden')!r}){reason_detail}"
+                    )
+                gate_overridden = gate.get("overridden") is True
+            if "dataset_evaluation" in payload:
+                ds_eval = payload["dataset_evaluation"]
+                if not isinstance(ds_eval, dict):
+                    raise ValueError(
+                        "Refusing to package: evaluation report 'dataset_evaluation' must be a JSON object "
+                        f"(got {type(ds_eval).__name__})"
+                    )
+                raw_summary = ds_eval.get("summary")
+                if raw_summary is not None and not isinstance(raw_summary, dict):
+                    raise ValueError(
+                        "Refusing to package: evaluation report 'dataset_evaluation.summary' must be a JSON object "
+                        f"(got {type(raw_summary).__name__})"
+                    )
+                eval_cfg = ds_eval.get("evaluation_config")
+                if eval_cfg is not None and not isinstance(eval_cfg, dict):
+                    raise ValueError(
+                        "Refusing to package: evaluation report 'dataset_evaluation.evaluation_config' must be a JSON object "
+                        f"(got {type(eval_cfg).__name__})"
+                    )
+                summary_dict = raw_summary or {}
+                non_finite_keys = find_non_finite_metrics(summary_dict)
+                if non_finite_keys:
+                    details = "; ".join(f"{k}={summary_dict[k]}" for k in non_finite_keys)
+                    raise ValueError(
+                        "Refusing to package: evaluation report dataset_evaluation.summary contains "
+                        f"non-finite values: {details}"
+                    )
+                used_fallback = bool((eval_cfg or {}).get("used_train_split_fallback", False))
+                recomputed_gate = evaluate_regression_gate(
+                    summary_dict,
+                    allow_regression=gate_overridden,
+                    packaging_requested=True,
+                    used_train_split_fallback=used_fallback,
+                )
+                if recomputed_gate["checked"] and not (recomputed_gate["passed"] or recomputed_gate["overridden"]):
+                    reasons = recomputed_gate.get("reasons") or []
+                    reason_detail = f": {'; '.join(str(r) for r in reasons)}" if reasons else ""
+                    raise ValueError(
+                        "Refusing to package: evaluation report failed dataset regression gate"
+                        f"{reason_detail}"
                     )
             if "metrics" in payload and "manifest_metrics" not in payload:
                 raise ValueError(

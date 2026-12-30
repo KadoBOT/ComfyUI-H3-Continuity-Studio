@@ -6813,6 +6813,429 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertIn("failed regression gate", pkg_stderr.getvalue())
             self.assertFalse(manifest_path.exists())
 
+    def test_shared_regression_gate_module_parity_across_train_evaluate_package(self) -> None:
+        from tools.training import gates as gates_mod
+
+        self.assertIs(train_mod.DIT_LORA_REGRESSION_METRICS, gates_mod.DIT_LORA_REGRESSION_METRICS)
+        self.assertIs(train_mod._check_dit_lora_regression, gates_mod._check_dit_lora_regression)
+        self.assertIs(train_mod.evaluate_regression_gate, gates_mod.evaluate_regression_gate)
+
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        cases = [
+            (
+                "improved",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                },
+                False,
+                True,
+            ),
+            (
+                "regressed",
+                {
+                    "val_post_seam_x0_mse_before": 0.10,
+                    "val_post_seam_x0_mse_after": 5.00,
+                    "val_cross_seam_velocity_l1_before": 0.20,
+                    "val_cross_seam_velocity_l1_after": 0.15,
+                    "val_rf_velocity_mse_before": 0.30,
+                    "val_rf_velocity_mse_after": 0.25,
+                },
+                False,
+                False,
+            ),
+            (
+                "zero_improvement",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.40,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.25,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.50,
+                },
+                False,
+                False,
+            ),
+            (
+                "non_finite_extra",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                    "val_euler_x0_mse_after": float("nan"),
+                },
+                False,
+                False,
+            ),
+            (
+                "train_split_fallback",
+                {
+                    "val_post_seam_x0_mse_before": 0.40,
+                    "val_post_seam_x0_mse_after": 0.30,
+                    "val_cross_seam_velocity_l1_before": 0.25,
+                    "val_cross_seam_velocity_l1_after": 0.20,
+                    "val_rf_velocity_mse_before": 0.50,
+                    "val_rf_velocity_mse_after": 0.45,
+                },
+                True,
+                False,
+            ),
+        ]
+
+        for label, summary, fallback, expected_passed in cases:
+            with self.subTest(case=label):
+                train_gate = train_mod.evaluate_regression_gate(
+                    summary,
+                    used_train_split_fallback=fallback,
+                )
+                fake_ds_report = {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/fake_ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "windows_evaluated": 2,
+                    "summary": dict(summary),
+                }
+                with mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=fake_ds_report):
+                    eval_report = train_eval.evaluate_artifact(
+                        recipe_path,
+                        artifact_path,
+                        dataset_path="/tmp/fake_ds.pt",
+                    )
+                self.assertEqual(train_gate["passed"], expected_passed)
+                self.assertEqual(eval_report["regression_gate"], train_gate)
+                self.assertEqual(eval_report["passed"], expected_passed)
+
+    def test_evaluate_artifact_enforces_regression_gate_and_allow_regression(self) -> None:
+        import contextlib
+
+        recipe_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        artifact_path = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        improved_summary = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed_summary = {
+            **improved_summary,
+            "val_post_seam_x0_mse_before": 0.10,
+            "val_post_seam_x0_mse_after": 5.00,
+        }
+        non_finite_summary = {
+            **improved_summary,
+            "val_euler_x0_mse_after": float("nan"),
+            "val_euler_hf_grad_ratio_after": float("inf"),
+        }
+
+        def _make_ds_report(summary: dict[str, object], *, fallback: bool = False) -> dict[str, object]:
+            return {
+                "kind": "dit_lora",
+                "dataset": "/tmp/ds.pt",
+                "evaluation_config": {"used_train_split_fallback": fallback},
+                "windows_evaluated": 2,
+                "summary": dict(summary),
+            }
+
+        # 1. Passing held-out evaluation -> exit 0, passed=True
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(improved_summary)),
+        ):
+            rc_ok = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_ok, 0)
+
+        # 2. Regressed metrics -> exit 1, passed=False
+        buf_reg = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_reg),
+            mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(regressed_summary)),
+        ):
+            rc_reg = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_reg, 1)
+        rep_reg = json.loads(buf_reg.getvalue())
+        self.assertFalse(rep_reg["passed"])
+        self.assertFalse(rep_reg["regression_gate"]["passed"])
+        self.assertFalse(rep_reg["regression_gate"]["overridden"])
+        self.assertTrue(any("regressed" in r for r in rep_reg["regression_gate"]["reasons"]))
+
+        # 3. Non-finite summary values -> exit 1, passed=False, manifest_metrics strictly finite RFC 8259
+        with mock.patch.object(
+            train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(non_finite_summary)
+        ):
+            rep_nan = train_eval.evaluate_artifact(recipe_path, artifact_path, dataset_path="/tmp/ds.pt")
+        self.assertFalse(rep_nan["passed"])
+        self.assertFalse(rep_nan["regression_gate"]["passed"])
+        self.assertTrue(any("non-finite" in r for r in rep_nan["regression_gate"]["reasons"]))
+        self.assertNotIn("val_euler_x0_mse_after", rep_nan["manifest_metrics"])
+        self.assertNotIn("val_euler_hf_grad_ratio_after", rep_nan["manifest_metrics"])
+        json.dumps(rep_nan["manifest_metrics"], allow_nan=False)
+
+        # 4. Train-split fallback -> exit 1, passed=False, clear fallback reason
+        buf_fb = io.StringIO()
+        with (
+            contextlib.redirect_stdout(buf_fb),
+            mock.patch.object(
+                train_eval,
+                "evaluate_artifact_dataset",
+                return_value=_make_ds_report(improved_summary, fallback=True),
+            ),
+        ):
+            rc_fb = train_eval.main(
+                ["--config", str(recipe_path), "--artifact", str(artifact_path), "--dataset", "/tmp/ds.pt"]
+            )
+        self.assertEqual(rc_fb, 1)
+        rep_fb = json.loads(buf_fb.getvalue())
+        self.assertFalse(rep_fb["passed"])
+        self.assertFalse(rep_fb["regression_gate"]["passed"])
+        self.assertTrue(any("training split" in r for r in rep_fb["regression_gate"]["reasons"]))
+
+        # 5. --allow-regression CLI override allows regressed & fallback evaluations to pass with exit 0
+        for label, ds_rep in (
+            ("regressed_override", _make_ds_report(regressed_summary)),
+            ("fallback_override", _make_ds_report(improved_summary, fallback=True)),
+        ):
+            with self.subTest(case=label):
+                buf_ov = io.StringIO()
+                with (
+                    contextlib.redirect_stdout(buf_ov),
+                    mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=ds_rep),
+                ):
+                    rc_ov = train_eval.main(
+                        [
+                            "--config",
+                            str(recipe_path),
+                            "--artifact",
+                            str(artifact_path),
+                            "--dataset",
+                            "/tmp/ds.pt",
+                            "--allow-regression",
+                        ]
+                    )
+                self.assertEqual(rc_ov, 0)
+                rep_ov = json.loads(buf_ov.getvalue())
+                self.assertTrue(rep_ov["passed"])
+                self.assertFalse(rep_ov["regression_gate"]["passed"])
+                self.assertTrue(rep_ov["regression_gate"]["allow_regression"])
+                self.assertTrue(rep_ov["regression_gate"]["overridden"])
+
+        # 6. recipe.evaluation.allow_regression=True also enables override without CLI flag
+        raw_cfg = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+        raw_cfg.setdefault("evaluation", {})["allow_regression"] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            override_cfg_path = Path(tmp) / "allow_reg.yaml"
+            override_cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            with mock.patch.object(
+                train_eval, "evaluate_artifact_dataset", return_value=_make_ds_report(regressed_summary)
+            ):
+                rep_cfg_ov = train_eval.evaluate_artifact(
+                    override_cfg_path,
+                    artifact_path,
+                    dataset_path="/tmp/ds.pt",
+                )
+            self.assertTrue(rep_cfg_ov["passed"])
+            self.assertFalse(rep_cfg_ov["regression_gate"]["passed"])
+            self.assertTrue(rep_cfg_ov["regression_gate"]["overridden"])
+
+    def test_package_extract_metrics_payload_enforces_eval_report_dataset_and_regression_gate(self) -> None:
+        import contextlib
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        improved_summary = {
+            "val_post_seam_x0_mse_before": 0.40,
+            "val_post_seam_x0_mse_after": 0.25,
+            "val_cross_seam_velocity_l1_before": 0.30,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.50,
+            "val_rf_velocity_mse_after": 0.35,
+        }
+        regressed_summary = {
+            "val_post_seam_x0_mse_before": 0.10,
+            "val_post_seam_x0_mse_after": 5.00,
+            "val_cross_seam_velocity_l1_before": 0.20,
+            "val_cross_seam_velocity_l1_after": 0.20,
+            "val_rf_velocity_mse_before": 0.30,
+            "val_rf_velocity_mse_after": 0.30,
+        }
+
+        def _eval_report(
+            *,
+            summary: dict[str, object],
+            fallback: bool = False,
+            manifest_metrics: dict[str, object] | None = None,
+            regression_gate: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            rep: dict[str, object] = {
+                "recipe": recipe.name,
+                "kind": recipe.kind,
+                "sha256": artifact_sha,
+                "invariants_passed": True,
+                "passed": True,
+                "dataset_evaluation": {
+                    "kind": "dit_lora",
+                    "dataset": "/tmp/ds.pt",
+                    "evaluation_config": {"used_train_split_fallback": fallback},
+                    "windows_evaluated": 2,
+                    "summary": dict(summary),
+                },
+                "manifest_metrics": dict(
+                    manifest_metrics
+                    if manifest_metrics is not None
+                    else {k: v for k, v in summary.items() if isinstance(v, (int, float)) and math.isfinite(v)}
+                ),
+            }
+            if regression_gate is not None:
+                rep["regression_gate"] = regression_gate
+            return rep
+
+        # 1. Exact commit f9425294 probe: 50x regression + train-split fallback + stripped NaN/Inf + passed=True
+        probe_report = _eval_report(
+            summary={**regressed_summary, "val_euler_x0_mse_after": float("nan"), "val_extra_inf": float("inf")},
+            fallback=True,
+        )
+        with self.assertRaisesRegex(ValueError, "non-finite|regression gate"):
+            train_pkg.extract_metrics_payload(
+                probe_report,
+                expected_recipe=recipe.name,
+                expected_sha256=artifact_sha,
+            )
+
+        # 2. Individual fail-closed cases on evaluation reports
+        bad_cases = [
+            ("regressed_no_gate", _eval_report(summary=regressed_summary), "regression gate"),
+            (
+                "regressed_forged_passed_gate",
+                _eval_report(
+                    summary=regressed_summary,
+                    regression_gate={"checked": True, "passed": True, "overridden": False, "reasons": []},
+                ),
+                "regression gate",
+            ),
+            (
+                "failed_gate_not_overridden",
+                _eval_report(
+                    summary=improved_summary,
+                    regression_gate={"checked": True, "passed": False, "overridden": False, "reasons": ["failed"]},
+                ),
+                "failed regression gate",
+            ),
+            (
+                "fallback_without_override",
+                _eval_report(summary=improved_summary, fallback=True),
+                "training split",
+            ),
+            (
+                "non_finite_without_override",
+                _eval_report(summary={**improved_summary, "val_euler_x0_mse_after": float("nan")}),
+                "non-finite",
+            ),
+            (
+                "non_finite_even_with_override",
+                _eval_report(
+                    summary={**improved_summary, "val_euler_x0_mse_after": float("inf")},
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["non-finite"]},
+                ),
+                "non-finite",
+            ),
+            (
+                "malformed_regression_gate",
+                {**_eval_report(summary=improved_summary), "regression_gate": "passed"},
+                "regression_gate.*JSON object",
+            ),
+            (
+                "malformed_dataset_evaluation",
+                {**_eval_report(summary=improved_summary), "dataset_evaluation": "ok"},
+                "dataset_evaluation.*JSON object",
+            ),
+        ]
+        for label, bad_payload, pattern in bad_cases:
+            with self.subTest(case=label):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    train_pkg.extract_metrics_payload(
+                        bad_payload,
+                        expected_recipe=recipe.name,
+                        expected_sha256=artifact_sha,
+                    )
+
+        # 3. Passing report and explicitly overridden finite regressed/fallback reports succeed
+        for label, ok_payload in (
+            (
+                "improved_passed",
+                _eval_report(
+                    summary=improved_summary,
+                    regression_gate={"checked": True, "passed": True, "overridden": False, "reasons": []},
+                ),
+            ),
+            (
+                "regressed_overridden",
+                _eval_report(
+                    summary=regressed_summary,
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
+                ),
+            ),
+            (
+                "fallback_overridden",
+                _eval_report(
+                    summary=improved_summary,
+                    fallback=True,
+                    regression_gate={"checked": True, "passed": False, "overridden": True, "reasons": ["fallback"]},
+                ),
+            ),
+        ):
+            with self.subTest(case=label):
+                extracted = train_pkg.extract_metrics_payload(
+                    ok_payload,
+                    expected_recipe=recipe.name,
+                    expected_sha256=artifact_sha,
+                )
+                self.assertEqual(extracted, ok_payload["manifest_metrics"])
+
+        # 4. End-to-end package CLI rejects regressed fallback evaluation report without touching manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            manifest_path = tmp_dir / "manifest.json"
+            report_json = tmp_dir / "eval_probe.json"
+            report_json.write_text(
+                json.dumps(_eval_report(summary=regressed_summary, fallback=True)),
+                encoding="utf-8",
+            )
+            pkg_stderr = io.StringIO()
+            with contextlib.redirect_stderr(pkg_stderr):
+                rc = train_pkg.main(
+                    [
+                        "--config",
+                        str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                        "--artifact",
+                        str(artifact),
+                        "--metrics-json",
+                        str(report_json),
+                        "--manifest",
+                        str(manifest_path),
+                    ]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("regression gate", pkg_stderr.getvalue())
+            self.assertFalse(manifest_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
