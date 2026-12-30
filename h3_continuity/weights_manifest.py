@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -17,6 +18,11 @@ MANIFEST_FILENAME = "manifest.json"
 SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
 SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
 VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
+
+SHA256_HEX_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
+VALID_EXTERNAL_STATUS = frozenset({"published", "unpublished"})
+_SHA256_CHUNK_SIZE = 1024 * 1024
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 _KIND_ALIASES: dict[str, str] = {
     "seam_lora": "dit_lora",
@@ -37,6 +43,246 @@ _MANIFEST_CACHE_LOCK = threading.Lock()
 _MANIFEST_CACHE: OrderedDict[tuple[str, int, int, int, int], dict[str, Any]] = OrderedDict()
 
 _UNSET = object()
+
+
+def _sha256_stream(handle: Any) -> str:
+    """Stream an open binary file handle in 1 MiB chunks and return its lowercase hex SHA-256."""
+    digest = hashlib.sha256()
+    while True:
+        chunk = handle.read(_SHA256_CHUNK_SIZE)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """Return True if ``path`` is a symlink or Windows NTFS junction/reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def sha256_file(path: str | os.PathLike[str], *, use_cache: bool = False) -> str:
+    """Compute hex SHA-256 digest of ``path`` using 1 MiB streaming chunks.
+
+    Performs a fresh uncached disk read by default (for CLI and packaging integrity tools).
+    Pass ``use_cache=True`` to delegate to :func:`file_sha256` and reuse its 5-tuple stat cache.
+    """
+    if use_cache:
+        return file_sha256(path)
+    with Path(path).open("rb") as fh:
+        return _sha256_stream(fh)
+
+
+def verify_bundled_weight_entry(
+    filename: str,
+    entry: dict[str, Any],
+    *,
+    weights_dir: str | Path,
+    resolved_weights_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Verify a bundled weight file against its manifest entry (symlink/junction, containment, size, SHA-256)."""
+    if not isinstance(filename, str) or not filename.strip():
+        raise ValueError(f"Bundled artifact filename must be a non-empty relative path, got {filename!r}")
+    rel_fp = Path(filename)
+    if (
+        rel_fp.is_absolute()
+        or filename.startswith(("/", "\\"))
+        or bool(rel_fp.drive)
+        or (len(filename) >= 2 and filename[1] == ":" and filename[0].isalpha())
+    ):
+        raise ValueError(f"Bundled artifact filename must be relative, got {filename!r}")
+
+    w_dir = Path(weights_dir)
+    fp = w_dir / rel_fp
+
+    # Reject symlinks and Windows NTFS junctions on intermediate parents and leaf before is_file()
+    cur = w_dir
+    for part in rel_fp.parts:
+        if part in ("", ".", ".."):
+            cur = cur / part
+            continue
+        cur = cur / part
+        if _is_link_or_junction(cur):
+            raise ValueError(f"Bundled artifact must not be a symlink or junction: {cur}")
+    if rel_fp.parts and rel_fp.parts[-1] not in (".", "..") and _is_link_or_junction(fp):
+        raise ValueError(f"Bundled artifact must not be a symlink or junction: {fp}")
+
+    # Always canonicalize both root and candidate (even when weights_dir does not exist)
+    # before is_file() so traversal/escape raises ValueError rather than FileNotFoundError.
+    root_for_canonical = resolved_weights_dir if resolved_weights_dir is not None else w_dir
+    canon_root = os.path.normcase(os.path.realpath(root_for_canonical))
+    canon_fp = os.path.normcase(os.path.realpath(fp))
+    try:
+        contained = os.path.commonpath([canon_root, canon_fp]) == canon_root
+    except ValueError:
+        contained = False
+    if not contained:
+        raise ValueError(f"Bundled artifact escapes weights_dir: {fp}")
+
+    if not fp.is_file():
+        raise FileNotFoundError(f"Bundled artifact missing on disk: {fp}")
+
+    actual_size = fp.stat().st_size
+    expected_size = entry.get("size_bytes")
+    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size < 0:
+        raise ValueError(f"Invalid size_bytes for bundled artifact {filename!r}: {expected_size!r}")
+    if actual_size != expected_size:
+        raise ValueError(f"Size mismatch for {filename}: expected {expected_size}, got {actual_size}")
+
+    expected_sha = entry.get("sha256")
+    if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
+        raise ValueError(f"Invalid sha256 for bundled artifact {filename!r}: {expected_sha!r}")
+    actual_sha = sha256_file(fp)
+    if actual_sha.lower() != expected_sha.lower():
+        raise ValueError(f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual_sha}")
+
+    return {
+        "ok": True,
+        "filename": filename,
+        "storage": "bundled",
+        "status": "verified",
+        "size_bytes": actual_size,
+        "sha256": actual_sha,
+        "path": str(fp),
+    }
+
+
+def verify_external_weight_entry(
+    filename: str,
+    entry: dict[str, Any],
+    *,
+    local_path: str | Path | None = None,
+    external_dir: str | Path | None = None,
+    recipe_rel: str | None = None,
+    allow_unpublished: bool = False,
+    strict_external: bool = False,
+    default_unpublished: bool = False,
+    require_manifest_hash_for_local: bool = False,
+    raise_on_missing_published: bool = False,
+) -> dict[str, Any]:
+    """Verify an external weight manifest entry and optional local file, returning a structured status record."""
+    raw_status = entry.get("external_status")
+    ext_status = (raw_status or "unpublished") if default_unpublished and raw_status is None else raw_status
+    if ext_status not in VALID_EXTERNAL_STATUS:
+        raise ValueError(f"Unknown external_status {ext_status!r} for external artifact {filename!r}")
+
+    expected_size = entry.get("size_bytes")
+    expected_sha = entry.get("sha256")
+    download_url = entry.get("download_url")
+
+    if ext_status == "published":
+        if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+            raise ValueError(
+                f"Published external artifact {filename!r} requires positive integer size_bytes, got {expected_size!r}"
+            )
+        if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
+            raise ValueError(
+                f"Published external artifact {filename!r} requires 64-char hex sha256, got {expected_sha!r}"
+            )
+        if not isinstance(download_url, str) or not download_url.strip():
+            raise ValueError(f"Published external artifact {filename!r} requires a non-empty download_url")
+    elif strict_external:
+        raise ValueError(f"External artifact {filename!r} is unpublished (strict external verification enabled)")
+
+    resolved_local = Path(local_path) if local_path is not None else None
+    if resolved_local is not None and not resolved_local.is_file():
+        resolved_local = None
+
+    local_verified = False
+    ok = True
+    remediation: str | None = None
+    status: str
+
+    if resolved_local is not None:
+        has_expected_sha = isinstance(expected_sha, str) and bool(expected_sha.strip())
+        if require_manifest_hash_for_local or has_expected_sha:
+            if require_manifest_hash_for_local or expected_size is not None:
+                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                    raise ValueError(
+                        f"Local external artifact {filename!r} cannot be verified: manifest size_bytes is missing"
+                    )
+                actual_size = resolved_local.stat().st_size
+                if actual_size != expected_size:
+                    raise ValueError(
+                        f"Size mismatch for external artifact {filename}: expected {expected_size}, got {actual_size}"
+                    )
+            if not isinstance(expected_sha, str) or not SHA256_HEX_RE.match(expected_sha):
+                raise ValueError(
+                    f"Local external artifact {filename!r} cannot be verified: manifest sha256 is missing or invalid"
+                )
+            actual_sha = sha256_file(resolved_local)
+            if actual_sha.lower() != expected_sha.lower():
+                raise ValueError(
+                    f"SHA-256 mismatch for external artifact {filename}: expected {expected_sha}, got {actual_sha}"
+                )
+            local_verified = True
+            status = "verified_local"
+        else:
+            if resolved_local.stat().st_size <= 0:
+                raise ValueError(f"Local external weight {filename!r} is empty at {resolved_local}")
+            status = "local_unhashed"
+    elif ext_status == "published":
+        if external_dir is not None:
+            missing_fp = Path(external_dir) / filename
+            if raise_on_missing_published:
+                raise FileNotFoundError(
+                    f"Published external artifact {filename!r} missing from external_dir: {missing_fp}"
+                )
+            status = "missing_published"
+            ok = False
+            remediation = (
+                f"Published external weight {filename!r} was not found in --external-dir {external_dir}. "
+                f"Download it from {download_url} and place it at {missing_fp}."
+            )
+        else:
+            status = "published_metadata_only"
+    else:
+        recipe_hint = recipe_rel or entry.get("recipe") or "configs/training/"
+        remediation = (
+            f"External weight {filename!r} is unpublished and was not found locally. "
+            f"Train or package it from {recipe_hint} and pass --external-dir <dir> "
+            "(or pass --allow-unpublished-external for metadata-only checks)."
+        )
+        if allow_unpublished:
+            status = "unpublished_allowed"
+        else:
+            status = "missing_unpublished"
+            ok = False
+
+    record: dict[str, Any] = {
+        "ok": ok,
+        "filename": filename,
+        "storage": "external",
+        "external_status": ext_status,
+        "local_verified": local_verified,
+        "status": status,
+    }
+    if recipe_rel is not None:
+        record["recipe"] = recipe_rel
+    if download_url:
+        record["download_url"] = download_url
+    if resolved_local is not None:
+        record["local_path"] = str(resolved_local)
+    if remediation is not None:
+        record["remediation"] = remediation
+    return record
 
 
 def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | None, int | None, int | None]:
@@ -60,29 +306,50 @@ def clear_caches() -> None:
         _MANIFEST_CACHE.clear()
 
 
+def _stat_matches_open_file(
+    before_key: tuple[str, int, int, int, int],
+    after_key: tuple[str, int, int, int, int],
+    fst: os.stat_result,
+    st_after: os.stat_result,
+) -> bool:
+    """Confirm the open file descriptor still matches ``st_after`` without relying on ``fstat().st_ctime_ns``.
+
+    On Windows (Python 3.12+), ``os.stat()`` and ``os.fstat()`` can disagree on ``st_ctime_ns``
+    (ChangeTime vs CreationTime), so cache keys are built consistently from ``os.stat()`` while
+    ``os.fstat()``'s ``st_size``/``st_mtime_ns``/``st_ino`` guard against TOCTOU replacement.
+    """
+    if fst.st_size != st_after.st_size or fst.st_mtime_ns != st_after.st_mtime_ns:
+        return False
+    if fst.st_ino and st_after.st_ino:
+        return fst.st_ino == st_after.st_ino
+    return before_key == after_key
+
+
 def file_sha256(path: str | os.PathLike[str]) -> str:
     """Compute and cache the SHA-256 hex digest for ``path`` keyed by a 5-tuple stat signature."""
     src = Path(path)
     realpath = os.path.realpath(src)
-    st = src.stat()
+    st = os.stat(realpath)
     cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _SHA256_CACHE_LOCK:
         cached = _SHA256_CACHE.get(cache_key)
         if cached is not None:
             _SHA256_CACHE.move_to_end(cache_key)
             return cached
-    digest = hashlib.sha256()
-    with src.open("rb") as handle:
+    with open(realpath, "rb") as handle:
         fst = os.fstat(handle.fileno())
-        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    result = digest.hexdigest()
-    with _SHA256_CACHE_LOCK:
-        _SHA256_CACHE[insert_key] = result
-        _SHA256_CACHE.move_to_end(insert_key)
-        while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
-            _SHA256_CACHE.popitem(last=False)
+        result = _sha256_stream(handle)
+    try:
+        st_after = os.stat(realpath)
+    except OSError:
+        return result
+    insert_key = (realpath, st_after.st_mtime_ns, st_after.st_ctime_ns, st_after.st_size, st_after.st_ino)
+    if _stat_matches_open_file(cache_key, insert_key, fst, st_after):
+        with _SHA256_CACHE_LOCK:
+            _SHA256_CACHE[insert_key] = result
+            _SHA256_CACHE.move_to_end(insert_key)
+            while len(_SHA256_CACHE) > _SHA256_CACHE_MAX_ENTRIES:
+                _SHA256_CACHE.popitem(last=False)
     return result
 
 
@@ -109,24 +376,29 @@ def _load_manifest_cached(manifest_path: Path) -> dict[str, Any]:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"H3 weights manifest not found at {manifest_path}")
     realpath = os.path.realpath(manifest_path)
-    st = manifest_path.stat()
+    st = os.stat(realpath)
     cache_key = (realpath, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     with _MANIFEST_CACHE_LOCK:
         cached = _MANIFEST_CACHE.get(cache_key)
         if cached is not None:
             _MANIFEST_CACHE.move_to_end(cache_key)
             return cached
-    with manifest_path.open("r", encoding="utf-8") as handle:
+    with open(realpath, "r", encoding="utf-8") as handle:
         fst = os.fstat(handle.fileno())
-        insert_key = (realpath, fst.st_mtime_ns, fst.st_ctime_ns, fst.st_size, fst.st_ino)
         parsed = json.loads(handle.read())
     if not isinstance(parsed, dict):
         raise ValueError(f"H3 weights manifest at {manifest_path} must be a JSON object")
-    with _MANIFEST_CACHE_LOCK:
-        _MANIFEST_CACHE[insert_key] = parsed
-        _MANIFEST_CACHE.move_to_end(insert_key)
-        while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
-            _MANIFEST_CACHE.popitem(last=False)
+    try:
+        st_after = os.stat(realpath)
+    except OSError:
+        return parsed
+    insert_key = (realpath, st_after.st_mtime_ns, st_after.st_ctime_ns, st_after.st_size, st_after.st_ino)
+    if _stat_matches_open_file(cache_key, insert_key, fst, st_after):
+        with _MANIFEST_CACHE_LOCK:
+            _MANIFEST_CACHE[insert_key] = parsed
+            _MANIFEST_CACHE.move_to_end(insert_key)
+            while len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX_ENTRIES:
+                _MANIFEST_CACHE.popitem(last=False)
     return parsed
 
 

@@ -870,5 +870,437 @@ class RenderScenePortableDefaultsTest(unittest.TestCase):
             render_scene.resolve_sequences_root(None, "src_proj", env={})
 
 
+class SmokeGateAndManifestParityTest(unittest.TestCase):
+    def test_cli_parses_gate_and_regression_gate_without_numpy(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s2_baseline.json"
+        buf = io.StringIO()
+        with mock.patch.object(smoke, "_load_benchmark_module", return_value=None), contextlib.redirect_stdout(buf):
+            rc = smoke.main([
+                "--check-weights",
+                "--spec", str(spec_path),
+                "--gate", "max_delta_e=10",
+                "--regression-gate", "max_delta_e=1.5",
+                "--min-ssim", "0.9",
+            ])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+
+    def test_cli_rejects_non_finite_gate_thresholds_without_numpy(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s2_baseline.json"
+        for bad_args in (
+            ["--max-delta-e", "nan"],
+            ["--max-delta-e", "inf"],
+            ["--gate", "max_delta_e=nan"],
+            ["--regression-gate", "max_delta_e=-inf"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                err = io.StringIO()
+                with mock.patch.object(smoke, "_load_benchmark_module", return_value=None), \
+                        contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    smoke.main(["--check-weights", "--spec", str(spec_path), *bad_args])
+                self.assertNotEqual(ctx.exception.code, 0)
+                self.assertIn("finite", err.getvalue().lower())
+
+    def test_bundled_weight_checks_case_insensitive_sha_size_and_symlink(self):
+        from h3_continuity import weights_manifest
+
+        here = Path(__file__).resolve().parents[1]
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+        fname = "h3_seam_continuity_lora_v1.safetensors"
+        spec = {"scene": SCENE, "arms": {"a": {"lora": fname}}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            payload = b"synthetic-bundled-weight-bytes"
+            weight_fp = tmp_dir / fname
+            weight_fp.write_bytes(payload)
+            digest_upper = weights_manifest.sha256_file(weight_fp).upper()
+
+            # Uppercase SHA-256 and exact size_bytes succeed
+            m_upper = json.loads(json.dumps(base_manifest))
+            m_upper["artifacts"][fname]["sha256"] = digest_upper
+            m_upper["artifacts"][fname]["size_bytes"] = len(payload)
+            mp = tmp_dir / "manifest.json"
+            mp.write_text(json.dumps(m_upper), encoding="utf-8")
+            report = smoke.validate_spec_weights(spec, manifest_path=mp, root=here)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["weights"][0]["status"], "verified")
+
+            # size_bytes mismatch fails with ValueError
+            m_bad_size = json.loads(json.dumps(m_upper))
+            m_bad_size["artifacts"][fname]["size_bytes"] = len(payload) + 1
+            mp_bad_size = tmp_dir / "manifest_bad_size.json"
+            mp_bad_size.write_text(json.dumps(m_bad_size), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Size mismatch"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_bad_size, root=here)
+
+            # Symlinked bundled weight is rejected with ValueError (skip symlink creation on hosts without privilege)
+            outside = tmp_dir / "outside_target.safetensors"
+            outside.write_bytes(payload)
+            sym_dir = tmp_dir / "sym_weights"
+            sym_dir.mkdir()
+            try:
+                (sym_dir / fname).symlink_to(outside)
+            except OSError:
+                pass
+            else:
+                mp_sym = sym_dir / "manifest.json"
+                mp_sym.write_text(json.dumps(m_upper), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    smoke.validate_spec_weights(spec, manifest_path=mp_sym, root=here)
+
+    def test_bundled_weight_containment_and_mocked_symlink_junction_rejection(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from h3_continuity import weights_manifest
+
+        payload = b"synthetic-bundled-weight-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            outside = tmp_dir / "outside.safetensors"
+            outside.write_bytes(payload)
+            entry = {
+                "size_bytes": len(payload),
+                "sha256": weights_manifest.sha256_file(outside),
+            }
+
+            # Empty and absolute filenames are rejected before is_file()
+            for bad_name in ("", "   ", str(outside), "/abs/weight.safetensors", "C:\\abs\\weight.safetensors"):
+                with self.subTest(bad_name=bad_name):
+                    with self.assertRaises(ValueError):
+                        weights_manifest.verify_bundled_weight_entry(bad_name, entry, weights_dir=tmp_dir / "w")
+
+            # Traversal via ../ escapes existing weights_dir with ValueError (not FileNotFoundError)
+            existing_w = tmp_dir / "existing_weights"
+            existing_w.mkdir()
+            with self.assertRaisesRegex(ValueError, "escapes weights_dir"):
+                weights_manifest.verify_bundled_weight_entry("../outside.safetensors", entry, weights_dir=existing_w)
+
+            # Traversal via ../ escapes nonexistent weights_dir with ValueError (even when target exists outside)
+            nonexistent_w = tmp_dir / "nonexistent_weights"
+            with self.assertRaisesRegex(ValueError, "escapes weights_dir"):
+                weights_manifest.verify_bundled_weight_entry("../outside.safetensors", entry, weights_dir=nonexistent_w)
+
+            # Non-escaping missing file in nonexistent weights_dir still raises FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                weights_manifest.verify_bundled_weight_entry("missing.safetensors", entry, weights_dir=nonexistent_w)
+
+            # Cross-drive os.path.commonpath ValueError raises ValueError("escapes weights_dir")
+            with mock.patch("os.path.commonpath", side_effect=ValueError("Paths don't have the same drive")):
+                with self.assertRaisesRegex(ValueError, "escapes weights_dir"):
+                    weights_manifest.verify_bundled_weight_entry("valid.safetensors", entry, weights_dir=existing_w)
+
+            # Non-privileged mocked symlink/junction rejection on leaf and intermediate directory
+            nested_dir = existing_w / "sub"
+            nested_dir.mkdir()
+            nested_file = nested_dir / "model.safetensors"
+            nested_file.write_bytes(payload)
+
+            with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == nested_file):
+                with self.assertRaisesRegex(ValueError, "symlink or junction"):
+                    weights_manifest.verify_bundled_weight_entry("sub/model.safetensors", entry, weights_dir=existing_w)
+
+            # Windows NTFS junction / reparse point (st_file_attributes & 0x400) on intermediate directory
+            real_lstat = os.lstat
+
+            def fake_lstat(p):
+                real_st = real_lstat(p)
+                if Path(p) == nested_dir:
+                    return SimpleNamespace(
+                        st_mode=real_st.st_mode,
+                        st_file_attributes=0x400,
+                        st_reparse_tag=0,
+                    )
+                return real_st
+
+            with mock.patch("os.lstat", side_effect=fake_lstat):
+                with self.assertRaisesRegex(ValueError, "symlink or junction"):
+                    weights_manifest.verify_bundled_weight_entry("sub/model.safetensors", entry, weights_dir=existing_w)
+
+    def test_sha256_file_caching_semantics_and_strict_hex_regex(self):
+        import hashlib
+        from types import SimpleNamespace
+        from unittest import mock
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        valid_hex = "a" * 64
+        self.assertIsNotNone(weights_manifest.SHA256_HEX_RE.match(valid_hex))
+        self.assertIsNone(weights_manifest.SHA256_HEX_RE.match(valid_hex + "\n"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fp = Path(tmp) / "artifact.safetensors"
+            fp.write_bytes(b"hello-world")
+            expected = hashlib.sha256(b"hello-world").hexdigest()
+
+            real_sha256 = hashlib.sha256
+            with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy:
+                # Default sha256_file is uncached (fresh disk read each call)
+                self.assertEqual(weights_manifest.sha256_file(fp), expected)
+                self.assertEqual(weights_manifest.sha256_file(fp), expected)
+                self.assertEqual(spy.call_count, 2)
+
+                # sha256_file(use_cache=True) delegates to file_sha256 and caches
+                self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                self.assertEqual(spy.call_count, 3)
+
+            # Simulate Windows Python 3.12+ where os.fstat().st_ctime_ns differs from os.stat().st_ctime_ns:
+            # both file_sha256 and _load_manifest_cached must still hit their caches on the second call.
+            weights_manifest.clear_caches()
+            real_fstat = os.fstat
+
+            def windows_like_fstat(fd):
+                fst = real_fstat(fd)
+                return SimpleNamespace(
+                    st_mtime_ns=fst.st_mtime_ns,
+                    st_ctime_ns=fst.st_ctime_ns - 5_000_000_000,
+                    st_size=fst.st_size,
+                    st_ino=fst.st_ino,
+                )
+
+            manifest_fp = Path(tmp) / "manifest.json"
+            manifest_fp.write_text(json.dumps({"manifest_version": 1, "artifacts": {}}), encoding="utf-8")
+            with mock.patch("os.fstat", side_effect=windows_like_fstat):
+                with mock.patch.object(weights_manifest.hashlib, "sha256", wraps=real_sha256) as spy_win:
+                    self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                    self.assertEqual(weights_manifest.sha256_file(fp, use_cache=True), expected)
+                    self.assertEqual(spy_win.call_count, 1)
+
+                with mock.patch.object(weights_manifest.json, "loads", wraps=json.loads) as spy_json:
+                    self.assertEqual(weights_manifest.load_weights_manifest(manifest_fp)["manifest_version"], 1)
+                    self.assertEqual(weights_manifest.load_weights_manifest(manifest_fp)["manifest_version"], 1)
+                    self.assertEqual(spy_json.call_count, 1)
+
+            # TOCTOU guard: if fstat reports a different inode/size than post-read stat, skip caching
+            weights_manifest.clear_caches()
+
+            def raced_fstat(fd):
+                fst = real_fstat(fd)
+                return SimpleNamespace(
+                    st_mtime_ns=fst.st_mtime_ns,
+                    st_ctime_ns=fst.st_ctime_ns,
+                    st_size=fst.st_size + 1,
+                    st_ino=fst.st_ino,
+                )
+
+            with mock.patch("os.fstat", side_effect=raced_fstat):
+                self.assertEqual(weights_manifest.file_sha256(fp), expected)
+                self.assertEqual(len(weights_manifest._SHA256_CACHE), 0)
+
+    def test_pure_stdlib_ast_import_guardrail(self):
+        import ast
+
+        here = Path(__file__).resolve().parents[1]
+        forbidden = {"numpy", "torch", "yaml", "safetensors"}
+        targets = (
+            here / "h3_continuity" / "weights_manifest.py",
+            here / "h3_continuity" / "benchmark_gates.py",
+            here / "tools" / "smoke.py",
+        )
+        for path in targets:
+            with self.subTest(path=str(path.relative_to(here))):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertNotIn(alias.name.split(".")[0], forbidden)
+                    elif isinstance(node, ast.ImportFrom):
+                        mod = (node.module or "").split(".")[0]
+                        self.assertNotIn(mod, forbidden)
+
+    def test_external_weight_statuses_and_missing_published_fail_closed(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from h3_continuity import weights_manifest
+
+        here = Path(__file__).resolve().parents[1]
+        env_without_comfy = {k: v for k, v in os.environ.items() if k != "COMFY_ROOT"}
+        fname = "h3_antiburn_universal_v1.safetensors"
+        spec = {"scene": SCENE, "arms": {"a": {"lora": fname}}}
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env_without_comfy, clear=True):
+            tmp_dir = Path(tmp)
+            ext_dir = tmp_dir / "ext_present"
+            ext_dir.mkdir()
+            empty_ext_dir = tmp_dir / "ext_empty"
+            empty_ext_dir.mkdir()
+            ext_file = ext_dir / fname
+            ext_file.write_bytes(b"published-external-lora-payload")
+            ext_sha = weights_manifest.sha256_file(ext_file).upper()
+
+            pub_manifest = json.loads(json.dumps(base_manifest))
+            pub_manifest["artifacts"][fname].update({
+                "external_status": "published",
+                "size_bytes": ext_file.stat().st_size,
+                "sha256": ext_sha,
+                "download_url": "https://example.com/h3_antiburn_universal_v1.safetensors",
+            })
+            mp_pub = tmp_dir / "manifest_pub.json"
+            mp_pub.write_text(json.dumps(pub_manifest), encoding="utf-8")
+
+            # Present published external weight -> ok=True, status='verified_local', local_verified=True
+            rep_ok = smoke.validate_spec_weights(spec, manifest_path=mp_pub, root=here, external_dir=ext_dir)
+            self.assertTrue(rep_ok["ok"])
+            self.assertEqual(rep_ok["weights"][0]["status"], "verified_local")
+            self.assertTrue(rep_ok["weights"][0]["local_verified"])
+
+            # Metadata-only (no external_dir) -> ok=True, status='published_metadata_only', local_verified=False
+            rep_meta = smoke.validate_spec_weights(spec, manifest_path=mp_pub, root=here)
+            self.assertTrue(rep_meta["ok"])
+            self.assertEqual(rep_meta["weights"][0]["status"], "published_metadata_only")
+            self.assertFalse(rep_meta["weights"][0]["local_verified"])
+
+            # Missing published external weight with --external-dir -> ok=False, status='missing_published'
+            rep_missing = smoke.validate_spec_weights(
+                spec, manifest_path=mp_pub, root=here, external_dir=empty_ext_dir
+            )
+            self.assertFalse(rep_missing["ok"])
+            self.assertEqual(rep_missing["weights"][0]["status"], "missing_published")
+            self.assertFalse(rep_missing["weights"][0]["local_verified"])
+            self.assertIn("remediation", rep_missing["weights"][0])
+            self.assertTrue(rep_missing.get("errors"))
+
+            # Shared helper with raise_on_missing_published=True matches package.py FileNotFoundError contract
+            with self.assertRaises(FileNotFoundError) as ctx_pkg:
+                weights_manifest.verify_external_weight_entry(
+                    fname,
+                    pub_manifest["artifacts"][fname],
+                    local_path=None,
+                    external_dir=empty_ext_dir,
+                    require_manifest_hash_for_local=True,
+                    raise_on_missing_published=True,
+                )
+            self.assertIn("missing from external_dir", str(ctx_pkg.exception))
+
+            # Unpublished local unhashed file sets non-empty status
+            mp_unpub = tmp_dir / "manifest_unpub.json"
+            mp_unpub.write_text(json.dumps(base_manifest), encoding="utf-8")
+            rep_unpub_local = smoke.validate_spec_weights(
+                spec, manifest_path=mp_unpub, root=here, external_dir=ext_dir
+            )
+            self.assertTrue(rep_unpub_local["ok"])
+            self.assertTrue(rep_unpub_local["weights"][0]["status"])
+            self.assertFalse(rep_unpub_local["weights"][0]["local_verified"])
+
+            # CLI exit code is 1 when published external weight is missing from --external-dir
+            spec_path = tmp_dir / "pub_spec.json"
+            spec_path.write_text(json.dumps(spec), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(smoke, "MANIFEST_PATH", mp_pub), contextlib.redirect_stdout(buf):
+                rc = smoke.main(["--check-weights", "--spec", str(spec_path), "--external-dir", str(empty_ext_dir)])
+            self.assertEqual(rc, 1)
+            cli_payload = json.loads(buf.getvalue())
+            self.assertFalse(cli_payload["ok"])
+            self.assertEqual(cli_payload["weights"][0]["status"], "missing_published")
+
+    def test_extract_typed_weight_references_scans_arm_boxes_lora_overrides(self):
+        inline_scene = {
+            "timeline": {
+                "boxes": [
+                    {
+                        "id": "s1",
+                        "lora_overrides": [
+                            {"name": "inline_scene_lora.SAFETENSORS", "strength_model": 0.5, "enabled": True},
+                            {"name": "disabled_inline_scene_lora.safetensors", "strength_model": 0.5, "enabled": False},
+                        ],
+                    }
+                ]
+            }
+        }
+        spec = {
+            "scene": inline_scene,
+            "arms": {
+                "clip_override_arm": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [
+                                {"name": "loras/clip_style_a.safetensors", "strength_model": 0.6, "enabled": True},
+                                {"name": "disabled_external_lora.safetensors", "strength_model": 0.9, "enabled": False},
+                                {"name": "None", "strength_model": 0.5},
+                                {"lora_name": "sub\\clip_style_b.SAFETENSORS", "strength_model": 0.4},
+                            ]
+                        },
+                        "b2": {
+                            "lora_overrides": ["direct_string_lora.safetensors"],
+                        },
+                    }
+                }
+            },
+            "matrix": {
+                "base_arm": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [
+                                {"name": "matrix_box_lora.safetensors", "strength_model": 0.7}
+                            ]
+                        }
+                    }
+                },
+                "checkpoints": ["minimax-h3/base_ckpt.SAFETENSORS"],
+            },
+        }
+        typed = smoke.extract_typed_weight_references(spec)
+        self.assertEqual(
+            typed["managed"],
+            [
+                "clip_style_a.safetensors",
+                "clip_style_b.SAFETENSORS",
+                "direct_string_lora.safetensors",
+                "inline_scene_lora.SAFETENSORS",
+                "matrix_box_lora.safetensors",
+            ],
+        )
+        self.assertEqual(typed["base_checkpoint"], ["base_ckpt.SAFETENSORS"])
+
+        # Disabled external/unregistered LoRA override does not fail validate_spec_weights
+        disabled_only_spec = {
+            "scene": SCENE,
+            "arms": {
+                "a": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [
+                                {"name": "unregistered_disabled_lora.safetensors", "strength_model": 0.8, "enabled": False}
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+        self.assertEqual(smoke.validate_spec_weights(disabled_only_spec), {"ok": True, "weights": []})
+
+        # validate_spec_weights rejects enabled unregistered LoRA inside arm["boxes"][*]["lora_overrides"]
+        bad_spec = {
+            "scene": SCENE,
+            "arms": {
+                "a": {
+                    "boxes": {
+                        "b1": {
+                            "lora_overrides": [{"name": "unregistered_box_lora.safetensors", "strength_model": 0.8}]
+                        }
+                    }
+                }
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "unregistered_box_lora.safetensors"):
+            smoke.validate_spec_weights(bad_spec)
+
+
 if __name__ == "__main__":
     unittest.main()
