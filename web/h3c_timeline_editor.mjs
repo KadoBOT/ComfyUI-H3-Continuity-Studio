@@ -21,7 +21,7 @@ import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=195b876e2e44';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=24c7af10bcfc';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=165bdf2b5f5f';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=9d9d8af6de3c';
-import { CastPage } from './h3c_cast.mjs?v=0cc0d99ea8dc';
+import { CastPage } from './h3c_cast.mjs?v=ce503cfe0ce1';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=3e506147af42';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=c3c27694fff3';
@@ -36,7 +36,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=1852e8da331d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=695e46f7a195';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=fd8aca3599ca';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cb4a3d831e7e';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=020bcdce5e3d';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=bd8932b015bf';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
