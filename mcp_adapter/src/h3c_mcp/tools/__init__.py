@@ -2,6 +2,7 @@
 from typing import Any
 
 from ..context import JobHandle, Target, VideoSelection, managed_view
+from .cast_library import CastLibraryTools
 from .host import HostTools
 from .jobs import JobTools
 from .library import LibraryTools
@@ -23,6 +24,7 @@ TOOL_GROUPS: tuple[type[ToolGroup], ...] = (
     TakesTools,
     StoryTools,
     PresetTools,
+    CastLibraryTools,
     StillsTools,
     JobTools,
 )
