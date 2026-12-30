@@ -67,6 +67,7 @@ CLIP_LORAS_FEATURE = "clip-loras-1"
 AUDIO_MIX_FEATURE = "audio-mix-1"
 AUDIO_GAIN_MIN_DB = -60.0
 AUDIO_GAIN_MAX_DB = 24.0
+AUDIO_VOLUME_KEYFRAMES_MAX = 256
 MIN_CLIP_SPEED = 0.25
 MAX_CLIP_SPEED = 4.0
 DEFAULT_CLIP_SPEED = 1.0
@@ -78,16 +79,18 @@ REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, a
 
 
 def has_audio_mix(clip):
-    """Whether an audio_clips entry uses any non-default per-clip gain, fade, mute, or solo setting."""
+    """Whether an audio_clips entry uses any non-default per-clip gain, fade, keyframe, mute, or solo setting."""
     if not isinstance(clip, dict):
         return False
     gain_db = clip.get("gain_db", 0.0)
     fade_in = clip.get("fade_in_sec", 0.0)
     fade_out = clip.get("fade_out_sec", 0.0)
+    kfs = clip.get("volume_keyframes")
     return (
         (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
         or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
         or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or (isinstance(kfs, list) and len(kfs) > 0)
         or clip.get("muted") is True
         or clip.get("solo") is True
     )
@@ -480,6 +483,28 @@ def parse(text):
                 raise _error("audio clip fade_out_sec must be nonnegative")
         if fade_in_sec + fade_out_sec > float(clip["duration"]) + 1e-6:
             raise _error("audio clip fade_in_sec + fade_out_sec must not exceed duration")
+        if "volume_keyframes" in clip:
+            kfs = clip["volume_keyframes"]
+            if not isinstance(kfs, list):
+                raise _error("audio clip volume_keyframes must be a list")
+            if len(kfs) > AUDIO_VOLUME_KEYFRAMES_MAX:
+                raise _error(f"audio clip volume_keyframes supports at most {AUDIO_VOLUME_KEYFRAMES_MAX} keyframes")
+            clip_dur = float(clip["duration"])
+            prev_t = None
+            for kf in kfs:
+                if not isinstance(kf, dict):
+                    raise _error("audio clip volume_keyframes entries must be objects")
+                t_sec = float(_number(kf.get("t_sec"), "audio clip volume_keyframes t_sec"))
+                if t_sec < 0.0 or t_sec > clip_dur + 1e-6:
+                    raise _error("audio clip volume_keyframes t_sec must be within [0, duration]")
+                if prev_t is not None and t_sec < prev_t - 1e-9:
+                    raise _error("audio clip volume_keyframes must be sorted by t_sec")
+                kf_gain = float(_number(kf.get("gain_db"), "audio clip volume_keyframes gain_db"))
+                if kf_gain < AUDIO_GAIN_MIN_DB or kf_gain > AUDIO_GAIN_MAX_DB:
+                    raise _error(
+                        f"audio clip volume_keyframes gain_db must be between {AUDIO_GAIN_MIN_DB:g} and +{AUDIO_GAIN_MAX_DB:g} dB"
+                    )
+                prev_t = t_sec
         if "muted" in clip and type(clip["muted"]) is not bool:
             raise _error("audio clip muted must be true or false")
         if "solo" in clip and type(clip["solo"]) is not bool:

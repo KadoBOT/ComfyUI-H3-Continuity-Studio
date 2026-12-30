@@ -39,6 +39,12 @@
     "H3C_ContextAVDecode"
   ],
   "routes": {
+    "DELETE /h3c/cast-assets/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delete_cast_asset"
+      ]
+    },
     "DELETE /h3c/projects/{id}": {
       "status": "mcp_covered",
       "tools": [
@@ -134,6 +140,11 @@
         "h3_export_workflow"
       ]
     },
+    "GET /h3c/diagnostics/bundle": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Browser-triggered redacted support diagnostics download for Studio Help dialog and error recovery toast."
+    },
     "GET /h3c/library/projects": {
       "status": "mcp_covered",
       "tools": [
@@ -164,6 +175,17 @@
         "h3_get_project",
         "h3_render_video"
       ]
+    },
+    "GET /h3c/cast-assets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_cast_assets"
+      ]
+    },
+    "GET /h3c/cast-assets/{id}/media/{filename}": {
+      "status": "ui_only",
+      "tools": [],
+      "reason": "Serves binary workspace Cast asset thumbnail and audio media directly to the Studio UI browser."
     },
     "GET /h3c/prompt-presets": {
       "status": "mcp_covered",
@@ -455,6 +477,18 @@
       "status": "mcp_covered",
       "tools": [
         "h3_prompt_assist"
+      ]
+    },
+    "POST /h3c/cast-assets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_cast_asset"
+      ]
+    },
+    "POST /h3c/cast-assets/import": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_import_cast_assets"
       ]
     },
     "POST /h3c/prompt-presets": {
@@ -767,6 +801,12 @@
       "tools": [
         "h3_save_project",
         "h3_timeline_edit"
+      ]
+    },
+    "PUT /h3c/cast-assets/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_cast_asset"
       ]
     },
     "PUT /h3c/prompt-presets/{id}": {
@@ -1248,6 +1288,19 @@
         "h3_list_prompt_presets",
         "h3_save_prompt_preset",
         "h3_delete_prompt_preset"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "cast_library": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-story"
+      ],
+      "tools": [
+        "h3_list_cast_assets",
+        "h3_save_cast_asset",
+        "h3_delete_cast_asset",
+        "h3_import_cast_assets"
       ],
       "source": "docs/MCP.md"
     },

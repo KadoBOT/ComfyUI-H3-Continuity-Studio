@@ -20,7 +20,9 @@ from aiohttp import web
 
 from . import (
     audio_tracks,
+    cast_library,
     dataset_export,
+    diagnostics,
     field_assist,
     imported_videos,
     library_service,
@@ -237,6 +239,10 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+CAST_ASSETS_ROUTE = "/h3c/cast-assets"
+CAST_ASSET_ITEM_ROUTE = "/h3c/cast-assets/{id}"
+CAST_ASSET_IMPORT_ROUTE = "/h3c/cast-assets/import"
+CAST_ASSET_MEDIA_ROUTE = "/h3c/cast-assets/{id}/media/{filename}"
 MASK_FROM_BOXES_ROUTE = "/h3c/patches/mask-from-boxes"
 
 
@@ -2307,6 +2313,165 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def diagnostics_bundle(request):
+    """Return a redacted JSON diagnostics bundle as a downloadable attachment."""
+    try:
+        project_id = (request.query.get("project_id") or "").strip() or None
+        bundle = await _run(_FAST_EXECUTOR, diagnostics.collect_diagnostics_bundle, project_id)
+        filename = diagnostics.format_diagnostics_filename(bundle.get("generated_at"))
+        payload = json.dumps(bundle, indent=2, ensure_ascii=False).encode("utf-8")
+        return web.Response(
+            body=payload,
+            content_type="application/json",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+    except Exception as error:
+        return web.json_response(
+            {"ok": False, "error": diagnostics.redact_text(f"{type(error).__name__}: {error}")},
+            status=500,
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+async def cast_assets_list(request):
+    try:
+        q = request.query.get("q", "")
+        kind = request.query.get("kind", "")
+        tag = request.query.get("tag", "")
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.list_assets(q=q, kind=kind, tag=tag),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_list")
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_create(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.create_asset(
+                name=body.get("name"),
+                kind=body.get("kind"),
+                description=body.get("description"),
+                voice=body.get("voice"),
+                tags=body.get("tags"),
+                pictures=body.get("pictures"),
+                voice_clip=body.get("voice_clip"),
+                timeline=body.get("timeline"),
+                entity_id=body.get("entity_id"),
+                source_project_id=body.get("source_project_id", ""),
+                asset_id=body.get("id"),
+            ),
+        )
+        return web.json_response(result, status=201)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_create")
+    except FileExistsError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_update(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.update_asset(
+                asset_id,
+                name=body.get("name") if "name" in body else None,
+                kind=body.get("kind") if "kind" in body else None,
+                description=body.get("description") if "description" in body else None,
+                voice=body.get("voice") if "voice" in body else None,
+                tags=body.get("tags") if "tags" in body else None,
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_update")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_delete(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        result = await _run(_FAST_EXECUTOR, lambda: cast_library.delete_asset(asset_id))
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_delete")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_import(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        asset_ids = body.get("asset_ids")
+        if asset_ids is None and body.get("asset_id"):
+            asset_ids = [body.get("asset_id")]
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: cast_library.import_assets(
+                asset_ids=asset_ids,
+                timeline=body.get("timeline"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="cast_assets_import")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def cast_assets_media(request):
+    try:
+        asset_id = request.match_info.get("id", "")
+        filename = request.match_info.get("filename", "")
+        content_type = cast_library.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        found = await _run(_FAST_EXECUTOR, lambda: cast_library.resolve_asset_media_path(asset_id, filename))
+        if found:
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
+    except (ValueError, OSError):
+        pass
+    raise web.HTTPNotFound()
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -2317,7 +2482,9 @@ def register():
     if instance is None:
         return False
     routes = instance.routes
+    diagnostics.install_log_handler()
     story_writer.WRITER_JOBS.updated = lambda job: instance.send_sync("h3c-story", {"job": job.id}, getattr(job, "client", None) or None)
+    routes.get("/h3c/diagnostics/bundle")(diagnostics_bundle)
     routes.post(STATUS_ROUTE)(timeline_status)
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
@@ -2390,6 +2557,12 @@ def register():
     routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
     routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
     routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
+    routes.get(CAST_ASSETS_ROUTE)(cast_assets_list)
+    routes.post(CAST_ASSETS_ROUTE)(cast_assets_create)
+    routes.post(CAST_ASSET_IMPORT_ROUTE)(cast_assets_import)
+    routes.put(CAST_ASSET_ITEM_ROUTE)(cast_assets_update)
+    routes.delete(CAST_ASSET_ITEM_ROUTE)(cast_assets_delete)
+    routes.get(CAST_ASSET_MEDIA_ROUTE)(cast_assets_media)
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
