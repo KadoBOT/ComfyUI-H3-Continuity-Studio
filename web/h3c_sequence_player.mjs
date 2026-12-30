@@ -4,10 +4,12 @@ import {
   FPS,
   visibleFrames,
   isLoopTrimActive,
+  clipAudioPitchPreserve,
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
 } from './h3c_timeline_model.mjs?v=117124c967c0';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=e284d763dbdc';
 import * as tracks from './h3c_tracks.mjs?v=0510228c7c38';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -998,6 +1000,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
         ? box.speed
         : 1.0;
       const rev = !box.freeze && box.reverse === true;
+      const pitchPreserve = (!stacked && !box.freeze) ? clipAudioPitchPreserve(box) : true;
       const spanOffset = piece.start - placement.start;
       let srcStart;
       let srcEnd;
@@ -1047,6 +1050,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
       };
       if (!stacked && spd !== 1.0) seg.playbackRate = spd;
       if (!stacked && rev) seg.reverse = true;
+      if (!stacked && !box.freeze && !pitchPreserve) seg.audioPitchPreserve = false;
       segments.push(seg);
       segmentMeta.push({
         isFirstSpan: spanOffset === 0 && seenCount === 0,
@@ -1254,7 +1258,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     keyParts.push(
       `${s.id}|${s.kind}|${s.url ?? ''}|${Math.round(s.sourceStartSec * 10000)}|${Math.round(s.sourceEndSec * 10000)}|`
       + `${Math.round(s.outputStartSec * 10000)}|${Math.round(s.outputEndSec * 10000)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
-      + `${Math.round((Number(s.playbackRate) || 1) * 10000)}|${s.reverse ? 1 : 0}`,
+      + `${Math.round((Number(s.playbackRate) || 1) * 10000)}|${s.reverse ? 1 : 0}|${s.audioPitchPreserve === false ? 0 : 1}`,
     );
   }
   keyParts.push('||');
@@ -2145,6 +2149,7 @@ export class SequencePlayer {
     const standbyRate = clamp(this._playbackRate * this._segRate(ctx.standbySeg), 0.0625, 16);
     if (standby) {
       standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, ctx.standbySeg?.audioPitchPreserve !== false);
       const sameUrl = standby.getAttribute('src') === ctx.standbySeg.url;
       const sameRole = this._standbyMeta?.index === ctx.standbyIndex && this._standbyMeta?.role === roleTag;
       if (!sameUrl) {
@@ -2276,8 +2281,14 @@ export class SequencePlayer {
     if (this._masterGain) {
       this._setGainValue(this._masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
     }
-    if (active) active.playbackRate = activeRate;
-    if (standby) standby.playbackRate = standbyRate;
+    if (active) {
+      active.playbackRate = activeRate;
+      applyVideoPitchPreserve(active, activeSeg?.audioPitchPreserve !== false);
+    }
+    if (standby) {
+      standby.playbackRate = standbyRate;
+      applyVideoPitchPreserve(standby, standbySeg?.audioPitchPreserve !== false);
+    }
     if (applyTransitionGains) {
       const ctx = this._activeCutTransitionContext(this._outputTime, this._activeIndex);
       const standbyAtEof = Boolean(ctx && this._transitionSourceState(ctx.standbySeg, this._outputTime).atEof);
@@ -2499,6 +2510,7 @@ export class SequencePlayer {
     standby.pause?.();
     standby.muted = true;
     standby.preload = 'auto';
+    applyVideoPitchPreserve(standby, nextSeg.audioPitchPreserve !== false);
     this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
     if (standby.getAttribute('src') === nextSeg.url) {
       safeSetCurrentTime(standby, nextInitialSource);
@@ -3084,6 +3096,7 @@ export class SequencePlayer {
           this._maybePreloadStandby();
         }
       }
+      this._applyAudioSettings();
       this._syncAudio(false);
       this._applyAudioMixAt(this._outputTime, {reschedule: true});
       this._syncControls();
