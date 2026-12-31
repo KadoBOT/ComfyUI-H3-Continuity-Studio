@@ -1,13 +1,20 @@
-// Synchronized A/B dual-video stage player supporting Split Wipe and Side by Side modes.
+// Synchronized A/B dual-video stage player supporting Split Wipe, Side-by-side, and Rapid A/B Flip modes,
+// arbitrary Take A/B candidate selection, continuity Lead-in audition, and [In, Out] range loop support.
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
+import { seedValue } from './h3c_project.mjs?v=e208a8947e2d';
+import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
 export const COMPARE_FPS = 24;
+export const COMPARE_LAYOUTS = Object.freeze(['wipe', 'side-by-side', 'flip']);
+export const DEFAULT_LEAD_IN_SEC = 1.0;
+const END_EPSILON_SEC = 0.012;
 const WIPE_STEP = 2;
 const WIPE_TOOLBAR_STEP = 5;
 const WIPE_BIG_STEP = 10;
@@ -62,6 +69,26 @@ const CSS = `
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane-left { order: 1; }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane-right { order: 2; }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-divider { display: none !important; }
+.h3ccmp-root[data-layout="flip"] .h3ccmp-stage { cursor: pointer; }
+.h3ccmp-root[data-layout="flip"] .h3ccmp-pane {
+  position: absolute; inset: 0; clip-path: none;
+}
+.h3ccmp-root[data-layout="flip"] .h3ccmp-divider { display: none !important; }
+.h3ccmp-root[data-layout="flip"] .h3ccmp-tag { max-width: calc(100% - 16px); left: 8px; right: auto; }
+.h3ccmp-lead-wrap {
+  position: absolute; inset: 0; z-index: 3;
+  background: var(--h3c-media-bg); pointer-events: none;
+}
+.h3ccmp-lead-video {
+  display: block; width: 100%; height: 100%;
+  object-fit: contain; background: var(--h3c-media-bg);
+}
+.h3ccmp-lead-tag {
+  position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 5;
+  padding: 2px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: var(--h3c-warning-surface); border: 1px solid var(--h3c-warning-border);
+  color: var(--h3c-warning-text); white-space: nowrap; pointer-events: none;
+}
 .h3ccmp-tag {
   position: absolute; top: 8px; z-index: 4; max-width: calc(50% - 16px);
   padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;
@@ -78,7 +105,7 @@ const CSS = `
 .h3ccmp-divider {
   position: absolute; top: 0; bottom: 0; left: var(--h3ccmp-wipe); z-index: 5;
   width: 24px; transform: translateX(-50%); cursor: col-resize; touch-action: none;
-  display: flex; align-items: center; justify-content: center; outline: none;
+  display: flex; align-items: center; justify-content: center;
 }
 .h3ccmp-divider::before {
   content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
@@ -155,14 +182,53 @@ const CSS = `
   font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .h3ccmp-time-duration { color: var(--h3c-text-muted); order: 4; }
+.h3ccmp-scrubber-wrap {
+  position: relative; flex: 1 1 auto; min-width: 60px; order: 3;
+  display: flex; align-items: center; min-height: 20px;
+}
+.h3ccmp-range-fill {
+  position: absolute; top: 6px; bottom: 6px; border-radius: 3px;
+  background: var(--h3c-accent-surface-hover); border: 1px solid var(--h3b-accent-line);
+  pointer-events: none; z-index: 1;
+}
+.h3ccmp-cut-tick {
+  position: absolute; top: 1px; bottom: 1px; width: 2px; transform: translateX(-1px);
+  background: var(--h3c-warning-accent); z-index: 2; pointer-events: none;
+}
+.h3ccmp-cut-label {
+  position: absolute; top: -8px; left: 4px;
+  font: 700 9px/1 ui-monospace, SFMono-Regular, monospace;
+  color: var(--h3c-warning-text); letter-spacing: 0.04em; white-space: nowrap;
+}
 .h3ccmp-scrubber {
-  flex: 1 1 auto; min-width: 60px; width: 100%; height: 18px; margin: 0; order: 3;
+  position: relative; z-index: 3; flex: 1 1 auto; min-width: 60px; width: 100%; height: 18px; margin: 0;
   accent-color: var(--h3b-accent); cursor: pointer;
 }
 .h3ccmp-scrubber:focus-visible {
   outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; border-radius: 3px;
 }
 .h3ccmp-scrubber:disabled { opacity: 0.45; cursor: default; }
+.h3ccmp-pickers {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0;
+}
+.h3ccmp-select {
+  min-width: 110px; max-width: 190px; min-height: var(--h3c-target-min, 24px); height: 24px;
+  padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--h3c-border-control, var(--h3c-border));
+  background: var(--h3c-surface-recessed); color: var(--h3c-text);
+  font: 500 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color-scheme: dark; cursor: pointer;
+}
+.h3ccmp-select:hover:not(:disabled) {
+  border-color: var(--h3c-border-strong, var(--h3c-border)); color: var(--h3c-text-strong);
+}
+.h3ccmp-select:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: var(--h3c-focus-offset);
+}
+.h3ccmp-controls .h3ccmp-lead-in[aria-pressed="true"],
+.h3cx-studio .h3ccmp-controls .h3ccmp-lead-in:not([role=tab])[aria-pressed="true"] {
+  background: var(--h3c-success-surface); border-color: var(--h3c-success-border); color: var(--h3c-success-text);
+}
 .h3ccmp-controls {
   flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
   padding: 5px 8px; background: var(--h3c-surface-low);
@@ -224,7 +290,9 @@ const CSS = `
   .h3ccmp-time-current { order: 1; }
   .h3ccmp-time-sep { display: inline; order: 2; font-size: 10px; }
   .h3ccmp-time-duration { order: 3; }
-  .h3ccmp-scrubber { order: 3; flex: 1 0 100%; width: 100%; height: 28px; }
+  .h3ccmp-scrubber-wrap { order: 3; flex: 1 0 100%; width: 100%; }
+  .h3ccmp-scrubber { height: 28px; }
+  .h3ccmp-select { min-height: 36px; height: 36px; font-size: 12px; border-radius: 8px; }
   .h3ccmp-controls {
     flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
     scrollbar-width: none; gap: 6px; padding: 6px 8px;
@@ -282,6 +350,341 @@ function clampToDuration(time, duration) {
 
 const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, '0');
 
+const whenStamp = (created) => (typeof created === 'string' && created.length >= 16
+  ? `${created.slice(5, 10)} ${created.slice(11, 16)}`
+  : String(created || 'unknown time'));
+
+const seedLabel = (seed) => (seedValue(seed) !== undefined ? `seed ${seed}` : 'no seed');
+
+function formatClock(sec, fps = COMPARE_FPS) {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : COMPARE_FPS;
+  const frames = Math.max(0, Math.round((Number(sec) || 0) * rate));
+  const totalSec = Math.floor(frames / rate);
+  const mm = pad2(Math.floor(totalSec / 60));
+  const ss = pad2(totalSec % 60);
+  const ff = pad2(frames % Math.round(rate));
+  return `${mm}:${ss}.${ff}`;
+}
+
+export function resolveTakeViewUrl(file, viewUrl = null) {
+  if (!file) return '';
+  if (typeof file === 'string') return file;
+  if (typeof viewUrl === 'function') {
+    const resolved = viewUrl(file);
+    if (resolved) return resolved;
+  }
+  if (file.download_url) return String(file.download_url);
+  if (file.url) return String(file.url);
+  if (!file.filename) return '';
+  const params = new URLSearchParams({
+    filename: file.filename,
+    subfolder: file.subfolder ?? '',
+    type: file.type ?? 'output',
+    ...(file.v != null ? { v: String(file.v) } : {}),
+  });
+  return `/view?${params.toString()}`;
+}
+
+export function describeCandidate(candidate, { compact = false, slot = '', index = -1 } = {}) {
+  if (!candidate) return '';
+  const { take, isActive } = candidate;
+  const slotPrefix = slot ? `${slot.toUpperCase()}: ` : '';
+  if (compact) {
+    const base = isActive ? 'Active' : (index > 0 ? `Take ${index + 1}` : 'Saved');
+    const seed = seedValue(take?.seed);
+    const detail = take?.imported
+      ? (take.source_name || 'Imported')
+      : (seed !== undefined ? `${seed}` : whenStamp(take?.created));
+    const tag = take?.tag ? ` · ${take.tag}` : '';
+    return `${slotPrefix}${base} (${detail})${tag}`;
+  }
+  const prefix = isActive ? 'Active' : 'Saved';
+  const origin = take?.imported
+    ? (take.source_name ? `Imported (${take.source_name})` : 'Imported')
+    : `${whenStamp(take?.created)} · ${seedLabel(take?.seed)}`;
+  const rating = Number(take?.rating) > 0 ? ` · ${'★'.repeat(take.rating)}` : '';
+  const tag = take?.tag ? ` · ${take.tag}` : '';
+  const fit = !isActive && take?.usable === false ? ' · [Unusable]' : '';
+  return `${slotPrefix}${prefix} · ${origin}${rating}${tag}${fit}`;
+}
+
+function resolveActiveFallbackVideo(section, kind, boxId, patchId) {
+  const editor = section?.panel?.editor;
+  if (!editor) return null;
+  if (kind === 'bridge') {
+    const bst = (boxId && editor.bridgeStatusOf?.(boxId))
+      ?? editor.status?.bridges?.find?.((item) => item?.box === boxId)
+      ?? null;
+    if (!bst || bst.status === 'missing') return null;
+    return bst.video?.file ?? (bst.video?.filename ? bst.video : null);
+  }
+  const box = editor.state?.boxes?.find?.((item) => item?.id === boxId) ?? editor.box?.() ?? null;
+  const st = (box && editor.statusOf?.(box))
+    ?? editor.status?.boxes?.find?.((item) => item?.id === boxId)
+    ?? null;
+  if (!st || st.status === 'missing') return null;
+  if (kind === 'patch') {
+    const pst = st.patches?.find?.((item) => item?.id === patchId) ?? null;
+    return pst?.video?.file ?? (pst?.video?.filename ? pst.video : null);
+  }
+  return st.video?.file ?? (st.video?.filename ? st.video : null);
+}
+
+/**
+ * Returns all playable take candidates ({ key, isActive, take, video, url, usable, why })
+ * for a Clip (`box`), Bridge (`bridge`), or Patch (`patch`) TakesPanel section.
+ */
+export function resolveSectionCandidates(section, part = null) {
+  const panel = section?.panel;
+  const editor = panel?.editor;
+  const kind = section?.kind ?? (section?.patch ? 'patch' : section?.bridge ? 'bridge' : 'box');
+  const boxId = panel?.list?.box ?? panel?.patchTarget?.boxId ?? editor?.box?.()?.id ?? null;
+  const patchId = kind === 'patch' ? (panel?.list?.patch ?? panel?.patchTarget?.patchId ?? null) : null;
+  const resolvedPart = part ?? (
+    kind === 'patch'
+      ? panel?.list?.found?.patch
+      : kind === 'bridge'
+        ? panel?.list?.found?.bridge
+        : panel?.list?.found?.box
+  );
+  if (!resolvedPart || resolvedPart.error) return [];
+
+  const viewUrl = typeof editor?.host?.viewUrl === 'function'
+    ? (file) => editor.host.viewUrl(file)
+    : null;
+  const out = [];
+
+  if (resolvedPart.in_use) {
+    const activeVideo = resolvedPart.in_use.video ?? resolveActiveFallbackVideo(section, kind, boxId, patchId);
+    const activeUrl = resolveTakeViewUrl(activeVideo, viewUrl);
+    if (activeUrl) {
+      out.push({
+        key: `active:${resolvedPart.in_use.created ?? 'current'}`,
+        isActive: true,
+        take: resolvedPart.in_use,
+        video: activeVideo,
+        url: activeUrl,
+        usable: true,
+        why: '',
+      });
+    }
+  }
+
+  const takes = Array.isArray(resolvedPart.takes) ? resolvedPart.takes : [];
+  for (let i = 0; i < takes.length; i += 1) {
+    const take = takes[i];
+    if (!take) continue;
+    const url = resolveTakeViewUrl(take.video, viewUrl);
+    if (!url) continue;
+    out.push({
+      key: take.folder ? `saved:${take.folder}` : `saved:${take.created ?? i}:${i}`,
+      isActive: false,
+      take,
+      video: take.video,
+      url,
+      usable: take.usable !== false,
+      why: take.why ?? '',
+    });
+  }
+  return out;
+}
+
+export function canCompareTakes(section, part = null) {
+  if (!part && !section?.panel?.list?.found) return false;
+  if (part?.error) return false;
+  return resolveSectionCandidates(section, part).length >= 2;
+}
+
+export function pickDefaultPair(candidates, preferredTakeB = null) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return { indexA: 0, indexB: 0 };
+  if (candidates.length === 1) return { indexA: 0, indexB: 0 };
+
+  const indexA = 0;
+  if (preferredTakeB) {
+    const matchIdx = candidates.findIndex((c, idx) => idx !== indexA && (
+      c.take === preferredTakeB
+      || (preferredTakeB.folder && c.take?.folder === preferredTakeB.folder)
+      || (!c.isActive && preferredTakeB.created && c.take?.created === preferredTakeB.created)
+    ));
+    if (matchIdx >= 0) return { indexA, indexB: matchIdx };
+  }
+
+  let bestIdx = -1;
+  let bestScore = -Infinity;
+  for (let i = 0; i < candidates.length; i += 1) {
+    if (i === indexA) continue;
+    const c = candidates[i];
+    const usableBonus = c.usable ? 1000 : 0;
+    const ratingBonus = (Number(c.take?.rating) || 0) * 10;
+    const recencyBonus = Math.max(0, 50 - i);
+    const score = usableBonus + ratingBonus + recencyBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return { indexA, indexB: bestIdx >= 0 ? bestIdx : 1 };
+}
+
+function extractStatusMedia(entry, { preferStack = true } = {}) {
+  if (!entry || typeof entry !== 'object' || entry.status === 'missing') return null;
+  const stackFile = entry.stack?.file ?? (entry.stack?.filename ? entry.stack : null);
+  const videoFile = entry.video?.file ?? (entry.video?.filename ? entry.video : null);
+  if (preferStack && stackFile) {
+    return {
+      file: stackFile,
+      stacked: true,
+      fps: Number(entry.stack?.fps || entry.video?.fps) || model.FPS,
+      frames: Number(entry.stack?.frames) || 0,
+    };
+  }
+  if (videoFile) {
+    return {
+      file: videoFile,
+      stacked: false,
+      fps: Number(entry.video?.fps) || model.FPS,
+      frames: Number(entry.video?.frames) || 0,
+    };
+  }
+  if (stackFile) {
+    return {
+      file: stackFile,
+      stacked: true,
+      fps: Number(entry.stack?.fps) || model.FPS,
+      frames: Number(entry.stack?.frames) || 0,
+    };
+  }
+  return null;
+}
+
+/**
+ * Resolves the 1.0s preceding-clip continuity lead-in window for Clip takes, Bridge takes, and Patch takes.
+ * Accepts either a TakesPanel `section` or a plain target `{ kind, boxId, patchId }`.
+ */
+export function resolvePrecedingLeadIn(editor, sectionOrTarget, { leadInSec = DEFAULT_LEAD_IN_SEC } = {}) {
+  const state = editor?.state;
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  const panel = sectionOrTarget?.panel;
+  const kind = sectionOrTarget?.kind ?? (sectionOrTarget?.patch ? 'patch' : sectionOrTarget?.bridge ? 'bridge' : 'box');
+  const boxId = sectionOrTarget?.boxId ?? panel?.list?.box ?? panel?.patchTarget?.boxId ?? editor?.box?.()?.id ?? null;
+  const boxIndex = boxes.findIndex((b) => b?.id === boxId);
+  if (boxIndex < 0) {
+    return { available: false, reason: 'Clip not found in Timeline.' };
+  }
+
+  const viewUrl = typeof editor?.host?.viewUrl === 'function'
+    ? (file) => editor.host.viewUrl(file)
+    : null;
+  const statusForIndex = (idx) => {
+    const b = boxes[idx];
+    if (!b) return null;
+    const statusBoxes = Array.isArray(editor?.status?.boxes) ? editor.status.boxes : [];
+    const positional = statusBoxes[idx];
+    return editor?.statusOf?.(b)
+      ?? statusBoxes.find((item) => item?.id === b.id)
+      ?? (positional && (!positional.id || positional.id === b.id) ? positional : null)
+      ?? null;
+  };
+  const windowSec = Math.max(0.1, Number(leadInSec) || DEFAULT_LEAD_IN_SEC);
+
+  // Mid-clip patch: lead-in comes from the 1.0s of the same clip immediately preceding patch.in_frame.
+  if (kind === 'patch') {
+    const patchId = sectionOrTarget?.patchId ?? panel?.list?.patch ?? panel?.patchTarget?.patchId ?? null;
+    const curBox = boxes[boxIndex];
+    const patch = curBox?.patches?.find?.((p) => p?.id === patchId) ?? null;
+    const patchIn = Number.isInteger(patch?.in_frame) ? patch.in_frame : 0;
+    const curTrimIn = Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0 ? curBox.trim_in : 0;
+    if (patchIn > curTrimIn) {
+      const curMedia = extractStatusMedia(statusForIndex(boxIndex), { preferStack: false });
+      const curUrl = curMedia ? resolveTakeViewUrl(curMedia.file, viewUrl) : '';
+      if (curMedia && curUrl) {
+        const fps = curMedia.fps || model.FPS;
+        const endSec = patchIn / fps;
+        const startSec = Math.max(curTrimIn / fps, endSec - windowSec);
+        const durationSec = Math.max(0, endSec - startSec);
+        if (durationSec > 1e-4) {
+          return {
+            available: true,
+            sourceKind: 'same_clip_prefix',
+            clipNumber: boxIndex + 1,
+            boxId: curBox.id,
+            url: curUrl,
+            startSec,
+            endSec,
+            durationSec,
+            fps,
+            takeEntryFrame: 0,
+            label: `Pre-roll Clip ${boxIndex + 1} (${durationSec.toFixed(1)}s)`,
+            reason: '',
+          };
+        }
+      }
+    }
+  }
+
+  let prevIndex = null;
+  if (tracks.enabled(state)) {
+    prevIndex = tracks.previousIndex(state, boxIndex, false, (item, i) => model.visibleFrames(state, i));
+    if (prevIndex == null && boxIndex > 0) prevIndex = boxIndex - 1;
+  } else {
+    prevIndex = boxIndex > 0 ? boxIndex - 1 : null;
+  }
+  if (prevIndex == null || prevIndex < 0 || !boxes[prevIndex]) {
+    return { available: false, reason: 'No preceding clip before Clip 1.' };
+  }
+
+  const prevBox = boxes[prevIndex];
+  const prevMedia = extractStatusMedia(statusForIndex(prevIndex), { preferStack: true });
+  const prevUrl = prevMedia ? resolveTakeViewUrl(prevMedia.file, viewUrl) : '';
+  if (!prevMedia || !prevUrl) {
+    return {
+      available: false,
+      clipNumber: prevIndex + 1,
+      reason: `Clip ${prevIndex + 1} has no rendered video yet.`,
+    };
+  }
+
+  const fps = prevMedia.fps || model.FPS;
+  const rendered = model.renderedFrames(state, prevIndex) || prevMedia.frames || Math.round(windowSec * fps);
+  const visible = model.visibleFrames(state, prevIndex) || rendered;
+  const trimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
+  const endFrames = prevMedia.stacked
+    ? (prevMedia.frames > 0 ? prevMedia.frames : visible)
+    : (trimIn + visible);
+  const minFrames = prevMedia.stacked ? 0 : trimIn;
+  const endSec = Math.max(0, endFrames / fps);
+  const minSec = Math.max(0, minFrames / fps);
+  const startSec = Math.max(minSec, endSec - windowSec);
+  const durationSec = Math.max(0, endSec - startSec);
+  if (durationSec <= 1e-4) {
+    return {
+      available: false,
+      clipNumber: prevIndex + 1,
+      reason: `Clip ${prevIndex + 1} has zero visible duration.`,
+    };
+  }
+
+  const curBox = boxes[boxIndex];
+  const takeEntryFrame = kind === 'box' && Number.isInteger(curBox?.trim_in) && curBox.trim_in > 0
+    ? curBox.trim_in
+    : 0;
+
+  return {
+    available: true,
+    sourceKind: 'preceding_clip',
+    clipNumber: prevIndex + 1,
+    boxId: prevBox.id,
+    url: prevUrl,
+    startSec,
+    endSec,
+    durationSec,
+    fps,
+    takeEntryFrame,
+    label: `Pre-roll Clip ${prevIndex + 1} (${durationSec.toFixed(1)}s)`,
+    reason: '',
+  };
+}
+
 export function formatCompareTimecode(seconds, fps = COMPARE_FPS) {
   if (!Number.isFinite(seconds) || seconds < 0) return '--:--.-- · f--';
   const rate = Number.isFinite(fps) && fps > 0 ? fps : COMPARE_FPS;
@@ -291,6 +694,12 @@ export function formatCompareTimecode(seconds, fps = COMPARE_FPS) {
   const ss = pad2(totalSec % 60);
   const ff = pad2(frame % rate);
   return `${mm}:${ss}.${ff} · f${frame}`;
+}
+
+function normalizeLayout(layout) {
+  if (layout === 'side-by-side' || layout === 'side') return 'side-by-side';
+  if (layout === 'flip') return 'flip';
+  return 'wipe';
 }
 
 export class ComparePlayer {
@@ -305,6 +714,12 @@ export class ComparePlayer {
     swapped = false,
     canUseB = true,
     useBTitle = 'Promote Take B to active take',
+    candidates = null,
+    indexA = 0,
+    indexB = 1,
+    leadIn = null,
+    leadInEnabled = false,
+    range = null,
     dataset = {},
     onTimeChange = null,
     onStateChange = null,
@@ -315,6 +730,8 @@ export class ComparePlayer {
     onAudioChange = null,
     onSwapChange = null,
     onWipeChange = null,
+    onCandidatesChange = null,
+    onLeadInChange = null,
   } = {}) {
     ensureStyle();
     this._onTimeChange = onTimeChange;
@@ -326,17 +743,28 @@ export class ComparePlayer {
     this._onAudioChange = onAudioChange;
     this._onSwapChange = onSwapChange;
     this._onWipeChange = onWipeChange;
+    this._onCandidatesChange = onCandidatesChange;
+    this._onLeadInChange = onLeadInChange;
 
     this._destroyed = false;
     this._rafId = null;
     this._loop = false;
     this._playbackRate = 1;
-    this._layout = layout === 'side-by-side' ? 'side-by-side' : 'wipe';
+    this._layout = normalizeLayout(layout);
+    this._flipSide = 'a';
     this._wipe = clamp(wipe, 0, 100);
     this._audioSource = ['a', 'b', 'mute'].includes(audioSource) ? audioSource : 'a';
     this._swapped = Boolean(swapped);
     this._labelA = labelA || 'A · Active';
     this._labelB = labelB || 'B · Saved';
+    this._candidates = Array.isArray(candidates) ? candidates.slice() : [];
+    this._indexA = Number.isInteger(indexA) ? indexA : 0;
+    this._indexB = Number.isInteger(indexB) ? indexB : (this._candidates.length > 1 ? 1 : 0);
+    this._leadIn = leadIn && typeof leadIn === 'object' ? { ...leadIn } : { available: false, reason: 'No preceding clip available.' };
+    this._leadInEnabled = Boolean(leadInEnabled && this._leadIn.available);
+    this._inLeadInPhase = this._leadInActive();
+    this._leadCursorSec = 0;
+    this._range = range && typeof range === 'object' ? { ...range } : null;
     this._pendingTimeA = null;
     this._pendingTimeB = null;
     this._dragging = false;
@@ -364,11 +792,23 @@ export class ComparePlayer {
     this.videoA = this._createVideo('a');
     this.videoB = this._createVideo('b');
 
+    this.leadWrapA = el('div', 'h3ccmp-lead-wrap h3ccmp-lead-wrap-a');
+    this.leadWrapA.hidden = true;
+    this.leadVideoA = this._createLeadVideo('a');
+    this.leadTagA = el('span', 'h3ccmp-lead-tag');
+    this.leadWrapA.append(this.leadVideoA, this.leadTagA);
+
+    this.leadWrapB = el('div', 'h3ccmp-lead-wrap h3ccmp-lead-wrap-b');
+    this.leadWrapB.hidden = true;
+    this.leadVideoB = this._createLeadVideo('b');
+    this.leadTagB = el('span', 'h3ccmp-lead-tag');
+    this.leadWrapB.append(this.leadVideoB, this.leadTagB);
+
     this.tagA = el('span', 'h3ccmp-tag h3ccmp-tag-a', this._labelA);
     this.tagB = el('span', 'h3ccmp-tag h3ccmp-tag-b', this._labelB);
 
-    this.paneA.append(this.videoA, this.tagA);
-    this.paneB.append(this.videoB, this.tagB);
+    this.paneA.append(this.videoA, this.leadWrapA, this.tagA);
+    this.paneB.append(this.videoB, this.leadWrapB, this.tagB);
 
     // Keyboard-accessible split-wipe divider (role="slider")
     this.divider = el('div', 'h3ccmp-divider');
@@ -413,6 +853,12 @@ export class ComparePlayer {
     this.timeCurrentEl = el('span', 'h3ccmp-time h3ccmp-time-current', formatCompareTimecode(0));
     this.timeSepEl = el('span', 'h3ccmp-time-sep', '/');
     this.timeSepEl.setAttribute('aria-hidden', 'true');
+    const scrubberWrap = this.scrubberWrap = el('div', 'h3ccmp-scrubber-wrap');
+    this.rangeFillEl = el('div', 'h3ccmp-range-fill');
+    this.rangeFillEl.hidden = true;
+    this.cutTickEl = el('div', 'h3ccmp-cut-tick');
+    this.cutTickEl.hidden = true;
+    this.cutTickEl.append(el('span', 'h3ccmp-cut-label', 'CUT'));
     this.scrubber = el('input', 'h3ccmp-scrubber');
     this.scrubber.type = 'range';
     this.scrubber.min = '0';
@@ -423,9 +869,10 @@ export class ComparePlayer {
     this.scrubber.setAttribute('aria-label', 'Seek comparison playback');
     this.scrubber.setAttribute('aria-valuetext', formatCompareTimecode(0));
     this.scrubber.dataset.playbackScrubber = 'true';
+    scrubberWrap.append(this.rangeFillEl, this.cutTickEl, this.scrubber);
     this.timeDurationEl = el('span', 'h3ccmp-time h3ccmp-time-duration', formatCompareTimecode(NaN));
     this.timeGroup.append(this.timeCurrentEl, this.timeSepEl, this.timeDurationEl);
-    scrubberBar.append(playbackGroup, this.timeGroup, this.scrubber);
+    scrubberBar.append(playbackGroup, this.timeGroup, scrubberWrap);
     this._bindScrubber();
 
     // Bottom comparison control bar
@@ -436,9 +883,10 @@ export class ComparePlayer {
     const layoutGroup = el('div', 'h3ccmp-group');
     layoutGroup.setAttribute('role', 'group');
     layoutGroup.setAttribute('aria-label', 'Comparison layout');
-    this.wipeButton = makeBtn('Wipe', 'Split-wipe overlay with draggable divider', () => this.setLayout('wipe'), 'h3ccmp-layout-wipe');
-    this.sideBySideButton = makeBtn('Side by Side', 'Equal-width side-by-side comparison', () => this.setLayout('side-by-side'), 'h3ccmp-layout-sbs');
-    layoutGroup.append(this.wipeButton, this.sideBySideButton);
+    this.wipeButton = makeBtn('Wipe', 'Split-wipe overlay with draggable divider (2)', () => this.setLayout('wipe'), 'h3ccmp-layout-wipe');
+    this.sideBySideButton = makeBtn('Side-by-side', 'Equal-width side-by-side comparison (1)', () => this.setLayout('side-by-side'), 'h3ccmp-layout-sbs');
+    this.flipButton = makeBtn('Flip', 'Full-frame Rapid A/B Flip — click stage or press F to toggle (3)', () => this.setLayout('flip'), 'h3ccmp-layout-flip');
+    layoutGroup.append(this.wipeButton, this.sideBySideButton, this.flipButton);
 
     const wipeGroup = this.wipeGroup = el('div', 'h3ccmp-group h3ccmp-wipe-group');
     wipeGroup.setAttribute('role', 'group');
@@ -458,7 +906,29 @@ export class ComparePlayer {
       this.wipeStepRightButton,
     );
 
-    this.swapButton = makeBtn('Swap A/B', 'Swap left and right takes', () => this.toggleSwap(), 'h3ccmp-swap');
+    // Arbitrary Take A / Take B candidate pickers
+    const pickersGroup = this.pickersGroup = el('div', 'h3ccmp-pickers');
+    this.selectA = el('select', 'h3ccmp-select h3ccmp-select-a');
+    this.selectA.setAttribute('aria-label', 'Take A');
+    this.selectA.title = 'Choose Take A candidate';
+    this.selectB = el('select', 'h3ccmp-select h3ccmp-select-b');
+    this.selectB.setAttribute('aria-label', 'Take B');
+    this.selectB.title = 'Choose Take B candidate';
+    this._onSelectAChange = () => {
+      const idx = Number(this.selectA.value);
+      if (Number.isInteger(idx)) this.setTakeA(idx);
+    };
+    this._onSelectBChange = () => {
+      const idx = Number(this.selectB.value);
+      if (Number.isInteger(idx)) this.setTakeB(idx);
+    };
+    this.selectA.addEventListener('change', this._onSelectAChange);
+    this.selectB.addEventListener('change', this._onSelectBChange);
+    pickersGroup.append(this.selectA, this.selectB);
+
+    this.leadInButton = makeBtn('Lead-in', 'Pre-roll preceding clip before the cut (P)', () => this.toggleLeadIn(), 'h3ccmp-lead-in');
+
+    this.swapButton = makeBtn('Swap A/B', 'Swap left and right takes (S)', () => this.toggleSwap(), 'h3ccmp-swap');
 
     const audioGroup = el('div', 'h3ccmp-group');
     audioGroup.setAttribute('role', 'group');
@@ -466,7 +936,7 @@ export class ComparePlayer {
     audioGroup.append(el('span', 'h3ccmp-group-label', 'Audio'));
     this.audioAButton = makeBtn('A', 'Audition Take A audio', () => this.setAudioSource('a'), 'h3ccmp-audio-a');
     this.audioBButton = makeBtn('B', 'Audition Take B audio', () => this.setAudioSource('b'), 'h3ccmp-audio-b');
-    this.audioMuteButton = makeBtn('Mute', 'Mute both takes', () => this.setAudioSource('mute'), 'h3ccmp-audio-mute');
+    this.audioMuteButton = makeBtn('Mute', 'Mute both takes (M)', () => this.setAudioSource('mute'), 'h3ccmp-audio-mute');
     audioGroup.append(this.audioAButton, this.audioBButton, this.audioMuteButton);
 
     const spacer = el('span', 'h3ccmp-spacer');
@@ -476,9 +946,9 @@ export class ComparePlayer {
     }, 'h3ccmp-use-b');
     this._applyUseBButton();
 
-    this.exitButton = makeBtn('Exit', 'Exit A/B comparison', () => this._onExit?.(), 'h3ccmp-exit');
+    this.exitButton = makeBtn('Exit', 'Exit A/B comparison (Esc)', () => this._onExit?.(), 'h3ccmp-exit');
 
-    controls.append(layoutGroup, wipeGroup, this.swapButton, audioGroup, spacer, this.useBButton, this.exitButton);
+    controls.append(layoutGroup, wipeGroup, pickersGroup, this.leadInButton, audioGroup, this.swapButton, spacer, this.useBButton, this.exitButton);
     root.append(stage, scrubberBar, controls);
 
     this._bindVideoEvents();
@@ -486,7 +956,13 @@ export class ComparePlayer {
     this._applyWipe();
     this._applyLayout();
     this._applyAudio();
-    this.updateSources({ srcA, srcB, labelA: this._labelA, labelB: this._labelB, canUseB, useBTitle, dataset, preserveTime: false });
+    this._syncCandidatePickers();
+    this._syncLeadInControls();
+    this.updateSources({
+      srcA, srcB, labelA: this._labelA, labelB: this._labelB,
+      canUseB, useBTitle, candidates: this._candidates, indexA: this._indexA, indexB: this._indexB,
+      leadIn: this._leadIn, range: this._range, dataset, preserveTime: false,
+    });
     this._syncPlayButton();
     this._syncScrubber(0);
   }
@@ -497,6 +973,16 @@ export class ComparePlayer {
     video.playsInline = true;
     video.controls = false;
     video.dataset.compareSlot = slot;
+    return video;
+  }
+
+  _createLeadVideo(slot) {
+    const video = el('video', `h3ccmp-lead-video h3ccmp-lead-video-${slot}`);
+    video.preload = 'auto';
+    video.playsInline = true;
+    video.controls = false;
+    video.muted = true;
+    video.dataset.compareLeadSlot = slot;
     return video;
   }
 
@@ -542,18 +1028,19 @@ export class ComparePlayer {
       this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.currentTime);
     };
     const onTimeA = () => {
-      if (this._destroyed) return;
-      this._syncScrubber(this.currentTime);
+      if (this._destroyed || this._inLeadInPhase) return;
+      const cur = this.virtualTime;
+      this._syncScrubber(cur);
       this._onTimeChange?.(this.currentTime);
     };
     const onPlayA = () => {
-      if (this._destroyed) return;
+      if (this._destroyed || this._inLeadInPhase) return;
       this._startSyncLoop();
       this._syncPlayButton();
       this._onStateChange?.();
     };
     const onPauseA = () => {
-      if (this._destroyed) return;
+      if (this._destroyed || this._inLeadInPhase) return;
       this._stopSyncLoop();
       if (!this.videoB.paused) this.videoB.pause?.();
       this._syncFollower({ force: true });
@@ -561,10 +1048,11 @@ export class ComparePlayer {
       this._onStateChange?.();
     };
     const onEndedA = () => {
-      if (this._destroyed) return;
+      if (this._destroyed || this._inLeadInPhase) return;
       this._stopSyncLoop();
       if (this._loop) {
-        this.seek(0);
+        const bounds = this._loopBoundsSec();
+        this.seekVirtual(bounds.startSec);
         this.play();
         return;
       }
@@ -585,7 +1073,35 @@ export class ComparePlayer {
       this._playbackRate = rate;
       this._applyVideoRate(this.videoA, rate);
       this._applyVideoRate(this.videoB, rate);
+      this._applyVideoRate(this.leadVideoA, rate);
+      this._applyVideoRate(this.leadVideoB, rate);
       this._onStateChange?.();
+    };
+    const onLeadMeta = (video) => () => {
+      if (this._destroyed) return;
+      this._applyVideoRate(video, this._playbackRate);
+      if (this._leadInActive() && this._inLeadInPhase) {
+        const leadTime = clamp(this._leadIn.startSec + this._leadCursorSec, this._leadIn.startSec, this._leadIn.endSec);
+        try { video.currentTime = leadTime; } catch {}
+        this._applyAudio();
+      }
+      this._syncScrubber(this.virtualTime);
+    };
+    const onLeadTimeA = () => {
+      if (this._destroyed || !this._inLeadInPhase || !this._leadInActive()) return;
+      const t = Number(this.leadVideoA.currentTime) || 0;
+      if (t >= this._leadIn.endSec - END_EPSILON_SEC) {
+        this._enterTakePhaseFromLeadIn();
+        return;
+      }
+      this._leadCursorSec = clamp(t - this._leadIn.startSec, 0, this._seamSec());
+      this._syncLeadOverlay();
+      this._syncScrubber(this._leadCursorSec);
+      this._onTimeChange?.(this.currentTime);
+    };
+    const onLeadEndedA = () => {
+      if (this._destroyed || !this._inLeadInPhase || !this._leadInActive()) return;
+      this._enterTakePhaseFromLeadIn();
     };
 
     this._listeners = [
@@ -601,6 +1117,10 @@ export class ComparePlayer {
       [this.videoA, 'ratechange', onRateA],
       [this.videoB, 'loadedmetadata', onMetaB],
       [this.videoB, 'durationchange', onMetaB],
+      [this.leadVideoA, 'loadedmetadata', onLeadMeta(this.leadVideoA)],
+      [this.leadVideoB, 'loadedmetadata', onLeadMeta(this.leadVideoB)],
+      [this.leadVideoA, 'timeupdate', onLeadTimeA],
+      [this.leadVideoA, 'ended', onLeadEndedA],
     ];
     for (const [node, type, fn] of this._listeners) node.addEventListener(type, fn);
   }
@@ -624,7 +1144,7 @@ export class ComparePlayer {
       const target = Number(this.scrubber.value);
       if (!Number.isFinite(target)) return;
       this._lastScrubSeekTime = target;
-      this.seek(target, { fromScrubber: true });
+      this.seekVirtual(target, { fromScrubber: true });
     };
     const onChange = () => {
       if (this._destroyed) return;
@@ -635,7 +1155,7 @@ export class ComparePlayer {
         return;
       }
       this._lastScrubSeekTime = null;
-      this.seek(target, { fromScrubber: true });
+      this.seekVirtual(target, { fromScrubber: true });
     };
     const onKeyDown = (event) => {
       if (this._destroyed) return;
@@ -644,17 +1164,18 @@ export class ComparePlayer {
       if (!(dur > 0)) return;
       const key = event.key;
       const step = event.shiftKey ? SCRUB_BIG_STEP : SCRUB_FRAME_STEP;
+      const cur = this.virtualTime;
       let target = null;
-      if (key === 'ArrowRight' || key === 'ArrowUp') target = clamp(this.currentTime + step, 0, dur);
-      else if (key === 'ArrowLeft' || key === 'ArrowDown') target = clamp(this.currentTime - step, 0, dur);
-      else if (key === 'PageUp') target = clamp(this.currentTime + SCRUB_BIG_STEP, 0, dur);
-      else if (key === 'PageDown') target = clamp(this.currentTime - SCRUB_BIG_STEP, 0, dur);
+      if (key === 'ArrowRight' || key === 'ArrowUp') target = clamp(cur + step, 0, dur);
+      else if (key === 'ArrowLeft' || key === 'ArrowDown') target = clamp(cur - step, 0, dur);
+      else if (key === 'PageUp') target = clamp(cur + SCRUB_BIG_STEP, 0, dur);
+      else if (key === 'PageDown') target = clamp(cur - SCRUB_BIG_STEP, 0, dur);
       else if (key === 'Home') target = 0;
       else if (key === 'End') target = dur;
       if (target == null) return;
       event.preventDefault?.();
       event.stopPropagation?.();
-      this.seek(target);
+      this.seekVirtual(target);
     };
     const win = this.scrubber.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
     this._scrubberListeners = [
@@ -672,12 +1193,44 @@ export class ComparePlayer {
     for (const [node, type, fn] of this._scrubberListeners) node.addEventListener(type, fn);
   }
 
-  _scrubberDuration() {
+  _leadInActive() {
+    return Boolean(this._leadInEnabled && this._leadIn?.available && this._leadIn.durationSec > 0);
+  }
+
+  _seamSec() {
+    return this._leadInActive() ? this._leadIn.durationSec : 0;
+  }
+
+  _takeEntrySec() {
+    if (!this._leadInActive()) return 0;
+    const fps = this._leadIn?.fps || COMPARE_FPS;
+    return Math.max(0, (Number(this._leadIn?.takeEntryFrame) || 0) / fps);
+  }
+
+  _rawTakeDuration() {
     const durA = this.videoA?.duration;
     if (Number.isFinite(durA) && durA > 0) return durA;
     const durB = this.videoB?.duration;
     if (Number.isFinite(durB) && durB > 0) return durB;
     return 0;
+  }
+
+  _scrubberDuration() {
+    const raw = this._rawTakeDuration();
+    if (!this._leadInActive()) return raw;
+    const takeSpan = raw > 0 ? Math.max(SCRUB_FRAME_STEP, raw - this._takeEntrySec()) : 0;
+    return this._seamSec() + takeSpan;
+  }
+
+  _loopBoundsSec() {
+    const total = this._scrubberDuration();
+    if (!this._leadInActive() && this._range && Number.isFinite(this._range.inFrame) && Number.isFinite(this._range.outFrame) && this._range.outFrame > this._range.inFrame && total > 0) {
+      const fps = Number.isFinite(this._range.fps) && this._range.fps > 0 ? this._range.fps : COMPARE_FPS;
+      const lo = clamp(this._range.inFrame / fps, 0, total);
+      const hi = clamp(this._range.outFrame / fps, lo + SCRUB_FRAME_STEP, total);
+      return { startSec: lo, endSec: hi, isSubRange: true };
+    }
+    return { startSec: 0, endSec: total, isSubRange: false };
   }
 
   _syncPlayButton() {
@@ -692,7 +1245,7 @@ export class ComparePlayer {
     });
   }
 
-  _syncScrubber(time = this.currentTime, { fromScrubber = false } = {}) {
+  _syncScrubber(time = this.virtualTime, { fromScrubber = false } = {}) {
     if (!this.scrubber) return;
     const dur = this._scrubberDuration();
     const hasDuration = dur > 0;
@@ -708,11 +1261,39 @@ export class ComparePlayer {
     const displayTime = (this._scrubbing && !fromScrubber && Number.isFinite(rawScrub))
       ? (dur > 0 ? clamp(rawScrub, 0, dur) : Math.max(0, rawScrub))
       : safeTime;
-    const curText = formatCompareTimecode(displayTime);
+    const seam = this._seamSec();
+    const curText = (this._leadInActive() && this._inLeadInPhase)
+      ? `PRE −${formatClock(Math.max(0, seam - displayTime), this._leadIn?.fps || COMPARE_FPS)} · Clip ${this._leadIn.clipNumber}`
+      : formatCompareTimecode(this._leadInActive() ? this._takeEntrySec() + Math.max(0, displayTime - seam) : displayTime);
     const durText = dur > 0 ? formatCompareTimecode(dur) : formatCompareTimecode(NaN);
     setText(this.timeCurrentEl, curText);
     setText(this.timeDurationEl, durText);
     this.scrubber.setAttribute('aria-valuetext', dur > 0 ? `${curText} of ${durText}` : curText);
+
+    if (this.cutTickEl) {
+      if (this._leadInActive() && dur > 0) {
+        this.cutTickEl.hidden = false;
+        if (this.cutTickEl.style) this.cutTickEl.style.left = `${((seam / dur) * 100).toFixed(2)}%`;
+      } else {
+        this.cutTickEl.hidden = true;
+      }
+    }
+    if (this.rangeFillEl) {
+      const r = this._range;
+      if (r && Number.isFinite(r.inFrame) && Number.isFinite(r.outFrame) && r.outFrame > r.inFrame && dur > 0) {
+        const fps = Number.isFinite(r.fps) && r.fps > 0 ? r.fps : COMPARE_FPS;
+        const entrySec = this._takeEntrySec();
+        const startVirtual = clamp(seam + (r.inFrame / fps) - entrySec, seam, dur);
+        const endVirtual = clamp(seam + (r.outFrame / fps) - entrySec, startVirtual, dur);
+        this.rangeFillEl.hidden = !(endVirtual > startVirtual);
+        if (this.rangeFillEl.style) {
+          this.rangeFillEl.style.left = `${((startVirtual / dur) * 100).toFixed(2)}%`;
+          this.rangeFillEl.style.width = `${(((endVirtual - startVirtual) / dur) * 100).toFixed(2)}%`;
+        }
+      } else {
+        this.rangeFillEl.hidden = true;
+      }
+    }
   }
 
   _applyUseBButton() {
@@ -776,8 +1357,12 @@ export class ComparePlayer {
         this._suppressStageClickUntil = 0;
         if (suppressed) return;
       }
-      if (this._layout !== 'wipe') return;
       if (event.button != null && event.button !== 0) return;
+      if (this._layout === 'flip') {
+        this.flipAB();
+        return;
+      }
+      if (this._layout !== 'wipe') return;
       if (event.target && (event.target === this.divider || this.divider.contains?.(event.target))) return;
       if (!Number.isFinite(event.clientX)) return;
       updateFromClientX(event.clientX);
@@ -843,16 +1428,114 @@ export class ComparePlayer {
   _applyLayout() {
     this.root.dataset.layout = this._layout;
     const isWipe = this._layout === 'wipe';
-    this.divider.hidden = !isWipe;
+    const isSide = this._layout === 'side-by-side';
+    const isFlip = this._layout === 'flip';
+    const inLead = this._leadInActive() && this._inLeadInPhase;
+    this.divider.hidden = !isWipe || inLead;
     if (this.wipeGroup) this.wipeGroup.hidden = !isWipe;
     this.wipeButton.setAttribute('aria-pressed', String(isWipe));
-    this.sideBySideButton.setAttribute('aria-pressed', String(!isWipe));
+    this.sideBySideButton.setAttribute('aria-pressed', String(isSide));
+    if (this.flipButton) this.flipButton.setAttribute('aria-pressed', String(isFlip));
+    if (isFlip) {
+      if (inLead) {
+        this.paneA.hidden = false;
+        this.paneB.hidden = true;
+      } else {
+        this.paneA.hidden = this._flipSide !== 'a';
+        this.paneB.hidden = this._flipSide !== 'b';
+      }
+    } else {
+      this.paneA.hidden = false;
+      this.paneB.hidden = false;
+    }
+    this._syncTags();
+    this._syncLeadOverlay();
+  }
+
+  _syncTags() {
+    const suffix = this._layout === 'flip' ? ' (F to flip)' : '';
+    setText(this.tagA, `${this._labelA}${suffix}`);
+    setText(this.tagB, `${this._labelB}${suffix}`);
+  }
+
+  _syncLeadOverlay() {
+    const showLeadA = this._leadInActive() && this._inLeadInPhase;
+    const showLeadB = showLeadA && this._layout === 'side-by-side';
+    if (this.leadWrapA) this.leadWrapA.hidden = !showLeadA;
+    if (this.leadWrapB) this.leadWrapB.hidden = !showLeadB;
+    if (showLeadA) {
+      const rem = Math.max(0, this._seamSec() - this._leadCursorSec);
+      const tagText = `Lead-in: Clip ${this._leadIn.clipNumber} (−${rem.toFixed(2)}s to cut)`;
+      setText(this.leadTagA, tagText);
+      setText(this.leadTagB, tagText);
+    }
+  }
+
+  _syncLeadInControls() {
+    if (!this.leadInButton) return;
+    const available = Boolean(this._leadIn?.available);
+    this.leadInButton.disabled = !available;
+    this.leadInButton.setAttribute('aria-pressed', String(this._leadInActive()));
+    this.leadInButton.title = available
+      ? `Play last ${(this._leadIn.durationSec ?? DEFAULT_LEAD_IN_SEC).toFixed(1)}s of Clip ${this._leadIn.clipNumber} into both takes across the cut (P)`
+      : (this._leadIn?.reason || 'No preceding clip available for lead-in');
+  }
+
+  _syncLeadInSources() {
+    const leadUrl = this._leadInActive() ? (this._leadIn.url || '') : '';
+    for (const lv of [this.leadVideoA, this.leadVideoB]) {
+      if (!lv) continue;
+      const cur = lv.getAttribute('src') || '';
+      if (leadUrl) {
+        if (cur !== leadUrl) lv.src = leadUrl;
+      } else if (cur) {
+        try { lv.pause?.(); } catch {}
+        try { lv.removeAttribute?.('src'); } catch {}
+        try { lv.load?.(); } catch {}
+      }
+    }
+  }
+
+  _syncCandidatePickers() {
+    if (!this.pickersGroup || !this.selectA || !this.selectB) return;
+    const hasPickers = this._candidates.length >= 2;
+    this.pickersGroup.hidden = !hasPickers;
+    if (!hasPickers) return;
+    const syncSelect = (selectEl, slot, selectedIdx) => {
+      const sig = this._candidates.map((c, idx) => `${c.key ?? idx}:${describeCandidate(c, { compact: true, slot, index: idx })}`).join('|');
+      if (selectEl._optionsSig !== sig) {
+        selectEl._optionsSig = sig;
+        const opts = this._candidates.map((c, idx) => {
+          const opt = el('option', null, describeCandidate(c, { compact: true, slot, index: idx }));
+          opt.value = String(idx);
+          return opt;
+        });
+        selectEl.replaceChildren(...opts);
+      }
+      selectEl.value = String(clamp(selectedIdx, 0, this._candidates.length - 1));
+    };
+    syncSelect(this.selectA, 'a', this._indexA);
+    syncSelect(this.selectB, 'b', this._indexB);
   }
 
   _applyAudio() {
     // Never allow both videos to be unmuted simultaneously.
-    this.videoA.muted = this._audioSource !== 'a';
-    this.videoB.muted = this._audioSource !== 'b';
+    if (this._audioSource === 'mute') {
+      this.videoA.muted = true;
+      this.videoB.muted = true;
+      if (this.leadVideoA) this.leadVideoA.muted = true;
+      if (this.leadVideoB) this.leadVideoB.muted = true;
+    } else if (this._leadInActive() && this._inLeadInPhase) {
+      this.videoA.muted = true;
+      this.videoB.muted = true;
+      if (this.leadVideoA) this.leadVideoA.muted = false;
+      if (this.leadVideoB) this.leadVideoB.muted = true;
+    } else {
+      if (this.leadVideoA) this.leadVideoA.muted = true;
+      if (this.leadVideoB) this.leadVideoB.muted = true;
+      this.videoA.muted = this._audioSource !== 'a';
+      this.videoB.muted = this._audioSource !== 'b';
+    }
     this.audioAButton.setAttribute('aria-pressed', String(this._audioSource === 'a'));
     this.audioBButton.setAttribute('aria-pressed', String(this._audioSource === 'b'));
     this.audioMuteButton.setAttribute('aria-pressed', String(this._audioSource === 'mute'));
@@ -883,11 +1566,61 @@ export class ComparePlayer {
     return false;
   }
 
+  _enterTakePhaseFromLeadIn() {
+    if (this._destroyed) return;
+    const wasPlaying = !this.paused;
+    this._inLeadInPhase = false;
+    this._leadCursorSec = this._seamSec();
+    this.leadVideoA?.pause?.();
+    this.leadVideoB?.pause?.();
+    const entrySec = this._takeEntrySec();
+    if ((this.videoA.readyState ?? 1) >= 1 || this.videoA.readyState === undefined) {
+      this.videoA.currentTime = clampToDuration(entrySec, this.videoA.duration);
+    } else {
+      this._pendingTimeA = entrySec;
+    }
+    if ((this.videoB.readyState ?? 1) >= 1 || this.videoB.readyState === undefined) {
+      this.videoB.currentTime = clampToDuration(entrySec, this.videoB.duration);
+    } else {
+      this._pendingTimeB = entrySec;
+    }
+    this._applyLayout();
+    this._applyAudio();
+    if (wasPlaying) {
+      this.videoA.play?.()?.catch?.(() => {});
+      this.videoB.play?.()?.catch?.(() => {});
+      this._startSyncLoop();
+    }
+    this._syncScrubber(this.virtualTime);
+    this._onTimeChange?.(this.currentTime);
+  }
+
   _startSyncLoop() {
     if (this._destroyed || this._rafId != null || typeof requestAnimationFrame !== 'function') return;
     const tick = () => {
       this._rafId = null;
-      if (this._destroyed || this.videoA.paused || !this.root.isConnected) return;
+      if (this._destroyed || this.paused || !this.root.isConnected) return;
+      if (this._leadInActive() && this._inLeadInPhase) {
+        const t = Number(this.leadVideoA.currentTime) || 0;
+        if (this._layout === 'side-by-side' && this.leadVideoB) {
+          const curB = Number(this.leadVideoB.currentTime) || 0;
+          if (Math.abs(curB - t) > DRIFT_THRESHOLD_SEC) {
+            try { this.leadVideoB.currentTime = t; } catch {}
+          }
+          if (this.leadVideoB.paused) this.leadVideoB.play?.()?.catch?.(() => {});
+        }
+        if (t >= this._leadIn.endSec - END_EPSILON_SEC || this.leadVideoA.ended) {
+          this._enterTakePhaseFromLeadIn();
+          if (!this.paused) this._rafId = requestAnimationFrame(tick);
+          return;
+        }
+        this._leadCursorSec = clamp(t - this._leadIn.startSec, 0, this._seamSec());
+        this._syncLeadOverlay();
+        this._syncScrubber(this._leadCursorSec);
+        this._onTimeChange?.(this.currentTime);
+        this._rafId = requestAnimationFrame(tick);
+        return;
+      }
       const masterTime = Number(this.videoA.currentTime) || 0;
       const durB = this.videoB.duration;
       const bPastEnd = Number.isFinite(durB) && durB >= 0 && masterTime >= durB;
@@ -900,8 +1633,18 @@ export class ComparePlayer {
         this._syncFollower({ force: false });
         if (this.videoB.paused) this.videoB.play?.()?.catch?.(() => {});
       }
-      this._syncScrubber(masterTime);
-      this._onTimeChange?.(masterTime);
+      const bounds = this._loopBoundsSec();
+      if (bounds.isSubRange && this.virtualTime >= bounds.endSec - END_EPSILON_SEC) {
+        if (this._loop) {
+          this.seekVirtual(bounds.startSec);
+        } else {
+          this.pause();
+          this.seekVirtual(bounds.endSec);
+          return;
+        }
+      }
+      this._syncScrubber(this.virtualTime);
+      this._onTimeChange?.(this.currentTime);
       this._rafId = requestAnimationFrame(tick);
     };
     this._rafId = requestAnimationFrame(tick);
@@ -914,16 +1657,29 @@ export class ComparePlayer {
     this._rafId = null;
   }
 
-  updateSources({ srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset, preserveTime = true } = {}) {
+  updateSources({
+    srcA, srcB, labelA, labelB, canUseB, useBTitle,
+    candidates, indexA, indexB, leadIn, range, dataset, preserveTime = true,
+  } = {}) {
     if (this._destroyed) return;
     if (dataset) Object.assign(this.dataset, { view: 'compare', ...dataset });
-    if (labelA != null) {
-      this._labelA = labelA;
-      setText(this.tagA, labelA);
+    if (labelA != null) this._labelA = labelA;
+    if (labelB != null) this._labelB = labelB;
+    if (labelA != null || labelB != null) this._syncTags();
+    if (Array.isArray(candidates)) this._candidates = candidates.slice();
+    if (Number.isInteger(indexA)) this._indexA = indexA;
+    if (Number.isInteger(indexB)) this._indexB = indexB;
+    if (leadIn !== undefined) {
+      this._leadIn = leadIn && typeof leadIn === 'object'
+        ? { ...leadIn }
+        : { available: false, reason: 'No preceding clip available.' };
+      if (!this._leadIn.available) {
+        this._leadInEnabled = false;
+        this._inLeadInPhase = false;
+      }
     }
-    if (labelB != null) {
-      this._labelB = labelB;
-      setText(this.tagB, labelB);
+    if (range !== undefined) {
+      this._range = range && typeof range === 'object' ? { ...range } : null;
     }
     const prevSrcA = this.videoA.getAttribute('src') || '';
     const prevSrcB = this.videoB.getAttribute('src') || '';
@@ -950,6 +1706,8 @@ export class ComparePlayer {
         this._stopSyncLoop();
         this.videoA?.pause?.();
         if (!this.videoB.paused) this.videoB.pause?.();
+        if (!this.leadVideoA?.paused) this.leadVideoA?.pause?.();
+        if (!this.leadVideoB?.paused) this.leadVideoB?.pause?.();
       }
       if (shouldPreserve) {
         this._pendingTimeA = priorTime;
@@ -989,19 +1747,158 @@ export class ComparePlayer {
       }
     }
 
+    this._syncCandidatePickers();
+    this._syncLeadInControls();
+    this._syncLeadInSources();
+    this._applyLayout();
     this._applyAudio();
     this._syncPlayButton();
     if (srcAChanged && wasPlayingA) this._onStateChange?.();
-    this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.currentTime);
+    this._syncScrubber(this._pendingTimeA != null ? this._pendingTimeA : this.virtualTime);
   }
 
   get layout() { return this._layout; }
   setLayout(layout) {
-    const next = layout === 'side-by-side' ? 'side-by-side' : 'wipe';
+    const next = normalizeLayout(layout);
     if (this._layout === next) return;
     this._layout = next;
+    if (!this.paused && this._inLeadInPhase && this._leadInActive()) {
+      if (next === 'side-by-side' && this.leadVideoB) {
+        try { this.leadVideoB.currentTime = Number(this.leadVideoA.currentTime) || this._leadIn.startSec; } catch {}
+        this.leadVideoB.play?.()?.catch?.(() => {});
+      } else {
+        this.leadVideoB?.pause?.();
+      }
+    }
     this._applyLayout();
     this._onLayoutChange?.(next);
+  }
+
+  get flipSide() { return this._flipSide; }
+  setFlipSide(side) {
+    const next = side === 'b' ? 'b' : 'a';
+    this._flipSide = next;
+    this._applyLayout();
+  }
+
+  flipAB() {
+    if (this._layout !== 'flip') {
+      this._layout = 'flip';
+      this._flipSide = 'b';
+      this._applyLayout();
+      this._onLayoutChange?.('flip');
+      return;
+    }
+    this._flipSide = this._flipSide === 'a' ? 'b' : 'a';
+    this._applyLayout();
+  }
+
+  get candidates() { return this._candidates; }
+  get indexA() { return this._indexA; }
+  get indexB() { return this._indexB; }
+
+  _resolveCandidateIndex(keyOrIndex) {
+    if (typeof keyOrIndex === 'number' && Number.isInteger(keyOrIndex)) {
+      return keyOrIndex >= 0 && keyOrIndex < this._candidates.length ? keyOrIndex : -1;
+    }
+    return this._candidates.findIndex((c) => c.key === keyOrIndex || c.take?.folder === keyOrIndex || c.take?.created === keyOrIndex);
+  }
+
+  _applyCandidateSelection(nextA, nextB) {
+    if (this._destroyed) return;
+    this._indexA = nextA;
+    this._indexB = nextB;
+    const candA = this._candidates[nextA] ?? null;
+    const candB = this._candidates[nextB] ?? null;
+    if (candA && candB) {
+      const labelA = `A · ${describeCandidate(candA, { compact: true, index: nextA })}`;
+      const labelB = `B · ${describeCandidate(candB, { compact: true, index: nextB })}`;
+      const canUseB = !candB.isActive && candB.usable !== false;
+      const useBTitle = candB.isActive
+        ? 'Take B is already the active take'
+        : candB.usable === false
+          ? `Can’t be used: ${candB.why || 'incompatible take'}`
+          : 'Promote Take B to be the active take';
+      this.updateSources({
+        srcA: candA.url,
+        srcB: candB.url,
+        labelA,
+        labelB,
+        canUseB,
+        useBTitle,
+        indexA: nextA,
+        indexB: nextB,
+        preserveTime: true,
+      });
+    } else {
+      this._syncCandidatePickers();
+    }
+    this._onCandidatesChange?.({
+      indexA: this._indexA,
+      indexB: this._indexB,
+      takeA: candA,
+      takeB: candB,
+    });
+  }
+
+  setTakeA(keyOrIndex) {
+    const idx = this._resolveCandidateIndex(keyOrIndex);
+    if (idx < 0 || idx === this._indexA) return;
+    const nextB = (idx === this._indexB && this._candidates.length >= 2) ? this._indexA : this._indexB;
+    this._applyCandidateSelection(idx, nextB);
+  }
+
+  setTakeB(keyOrIndex) {
+    const idx = this._resolveCandidateIndex(keyOrIndex);
+    if (idx < 0 || idx === this._indexB) return;
+    const nextA = (idx === this._indexA && this._candidates.length >= 2) ? this._indexB : this._indexA;
+    this._applyCandidateSelection(nextA, idx);
+  }
+
+  get leadIn() { return this._leadIn; }
+  get leadInEnabled() { return this._leadInEnabled; }
+  get inLeadInPhase() { return Boolean(this._leadInActive() && this._inLeadInPhase); }
+
+  setLeadInConfig(leadIn) {
+    if (this._destroyed) return;
+    this._leadIn = leadIn && typeof leadIn === 'object'
+      ? { ...leadIn }
+      : { available: false, reason: 'No preceding clip available.' };
+    if (!this._leadIn.available) {
+      this._leadInEnabled = false;
+      this._inLeadInPhase = false;
+    }
+    this._syncLeadInControls();
+    this._syncLeadInSources();
+    this._applyLayout();
+    this._applyAudio();
+    this._syncScrubber(this.virtualTime);
+  }
+
+  setLeadIn(enabled) {
+    if (this._destroyed) return;
+    const next = Boolean(enabled && this._leadIn?.available);
+    if (next === this._leadInEnabled) return;
+    const wasPlaying = !this.paused;
+    this.pause();
+    this._leadInEnabled = next;
+    this._syncLeadInControls();
+    this._syncLeadInSources();
+    this.seekVirtual(0);
+    if (wasPlaying) this.play();
+    this._onLeadInChange?.(next);
+  }
+
+  toggleLeadIn() {
+    if (!this._leadIn?.available) return;
+    this.setLeadIn(!this._leadInEnabled);
+  }
+
+  get range() { return this._range; }
+  setRange(range) {
+    if (this._destroyed) return;
+    this._range = range && typeof range === 'object' ? { ...range } : null;
+    this._syncScrubber(this.virtualTime);
   }
 
   get wipe() { return this._wipe; }
@@ -1032,6 +1929,9 @@ export class ComparePlayer {
 
   // Media adapter interface compatible with StageTransport and Studio
   get paused() {
+    if (this._leadInActive() && this._inLeadInPhase) {
+      return this.leadVideoA ? Boolean(this.leadVideoA.paused) : true;
+    }
     return this.videoA ? Boolean(this.videoA.paused) : true;
   }
 
@@ -1039,7 +1939,17 @@ export class ComparePlayer {
     return this.videoA?.duration ?? NaN;
   }
 
+  get virtualTime() {
+    if (!this._leadInActive()) return Number(this.videoA?.currentTime) || 0;
+    if (this._inLeadInPhase) return clamp(this._leadCursorSec, 0, this._seamSec());
+    const takeTime = Number(this.videoA?.currentTime) || 0;
+    return this._seamSec() + Math.max(0, takeTime - this._takeEntrySec());
+  }
+
   get currentTime() {
+    if (this._leadInActive() && this._inLeadInPhase) {
+      return this._takeEntrySec();
+    }
     return Number(this.videoA?.currentTime) || 0;
   }
 
@@ -1056,6 +1966,8 @@ export class ComparePlayer {
     this._playbackRate = next;
     this._applyVideoRate(this.videoA, next);
     this._applyVideoRate(this.videoB, next);
+    this._applyVideoRate(this.leadVideoA, next);
+    this._applyVideoRate(this.leadVideoB, next);
   }
 
   get loop() {
@@ -1069,9 +1981,74 @@ export class ComparePlayer {
     if (this.videoB) this.videoB.loop = false;
   }
 
+  seekVirtual(virtualTime, { fromScrubber = false } = {}) {
+    if (this._destroyed) return;
+    if (!this._leadInActive()) {
+      this.seek(virtualTime, { fromScrubber });
+      return;
+    }
+    if (!fromScrubber) this._lastScrubSeekTime = null;
+    const total = this._scrubberDuration();
+    const target = total > 0 ? clamp(virtualTime, 0, total) : Math.max(0, Number(virtualTime) || 0);
+    const seam = this._seamSec();
+    const entrySec = this._takeEntrySec();
+    const wasPlaying = !this.paused;
+
+    if (target < seam - 1e-5) {
+      this._inLeadInPhase = true;
+      this._leadCursorSec = target;
+      const leadTime = clamp(this._leadIn.startSec + target, this._leadIn.startSec, this._leadIn.endSec);
+      this.videoA?.pause?.();
+      this.videoB?.pause?.();
+      if ((this.videoA.readyState ?? 1) >= 1 || this.videoA.readyState === undefined) {
+        this._pendingTimeA = null;
+        this.videoA.currentTime = clampToDuration(entrySec, this.videoA.duration);
+      } else {
+        this._pendingTimeA = entrySec;
+      }
+      if ((this.videoB.readyState ?? 1) >= 1 || this.videoB.readyState === undefined) {
+        this._pendingTimeB = null;
+        this.videoB.currentTime = clampToDuration(entrySec, this.videoB.duration);
+      } else {
+        this._pendingTimeB = entrySec;
+      }
+      if (this.leadVideoA) try { this.leadVideoA.currentTime = leadTime; } catch {}
+      if (this.leadVideoB) try { this.leadVideoB.currentTime = leadTime; } catch {}
+      this._applyLayout();
+      this._applyAudio();
+      if (wasPlaying) {
+        this.leadVideoA?.play?.()?.catch?.(() => {});
+        if (this._layout === 'side-by-side') this.leadVideoB?.play?.()?.catch?.(() => {});
+      }
+      this._syncScrubber(target, { fromScrubber });
+      this._onTimeChange?.(this.currentTime);
+      return;
+    }
+
+    this._inLeadInPhase = false;
+    this._leadCursorSec = seam;
+    this.leadVideoA?.pause?.();
+    this.leadVideoB?.pause?.();
+    const takeSec = entrySec + Math.max(0, target - seam);
+    this._applyLayout();
+    this._applyAudio();
+    this.seek(takeSec, { fromScrubber });
+    if (wasPlaying) {
+      this.videoA?.play?.()?.catch?.(() => {});
+      this.videoB?.play?.()?.catch?.(() => {});
+    }
+  }
+
   seek(time, { fromScrubber = false } = {}) {
     if (this._destroyed) return;
     if (!fromScrubber) this._lastScrubSeekTime = null;
+    if (this._leadInActive() && this._inLeadInPhase) {
+      this._inLeadInPhase = false;
+      this.leadVideoA?.pause?.();
+      this.leadVideoB?.pause?.();
+      this._applyLayout();
+      this._applyAudio();
+    }
     const safe = Number.isFinite(time) ? Math.max(0, time) : 0;
     const targetA = clampToDuration(safe, this.videoA.duration);
     const targetB = clampToDuration(targetA, this.videoB.duration);
@@ -1090,7 +2067,10 @@ export class ComparePlayer {
       this._pendingTimeB = targetB;
     }
 
-    this._syncScrubber(targetA, { fromScrubber });
+    const scrubPos = this._leadInActive()
+      ? this._seamSec() + Math.max(0, targetA - this._takeEntrySec())
+      : targetA;
+    this._syncScrubber(scrubPos, { fromScrubber });
     this._onTimeChange?.(targetA);
   }
 
@@ -1111,17 +2091,53 @@ export class ComparePlayer {
     if (!(dur > 0)) return;
     this._onStep?.(n);
     if (!this.paused) this.pause();
-    const base = this._pendingTimeA != null ? this._pendingTimeA : this.currentTime;
+    const base = this._leadInActive()
+      ? this.virtualTime
+      : (this._pendingTimeA != null ? this._pendingTimeA : this.currentTime);
     const raw = Math.max(0, base + (n / COMPARE_FPS));
     const target = clamp(raw, 0, dur);
-    this.seek(target);
+    this.seekVirtual(target);
   }
 
   play() {
     if (this._destroyed) return Promise.resolve();
-    this._applyAudio();
     this._applyVideoRate(this.videoA, this._playbackRate);
     this._applyVideoRate(this.videoB, this._playbackRate);
+    this._applyVideoRate(this.leadVideoA, this._playbackRate);
+    this._applyVideoRate(this.leadVideoB, this._playbackRate);
+
+    const bounds = this._loopBoundsSec();
+    if (bounds.isSubRange && (this.virtualTime >= bounds.endSec - END_EPSILON_SEC || this.virtualTime < bounds.startSec - END_EPSILON_SEC)) {
+      this.seekVirtual(bounds.startSec);
+    }
+
+    if (this._leadInActive() && this._inLeadInPhase) {
+      this.videoA?.pause?.();
+      this.videoB?.pause?.();
+      const leadTime = clamp(this._leadIn.startSec + this._leadCursorSec, this._leadIn.startSec, this._leadIn.endSec);
+      if (this.leadVideoA) try { this.leadVideoA.currentTime = leadTime; } catch {}
+      if (this.leadVideoB) try { this.leadVideoB.currentTime = leadTime; } catch {}
+      this._applyLayout();
+      this._applyAudio();
+      const pLead = this.leadVideoA?.play?.();
+      if (this._layout === 'side-by-side') this.leadVideoB?.play?.()?.catch?.(() => {});
+      else this.leadVideoB?.pause?.();
+      this._startSyncLoop();
+      this._syncPlayButton();
+      this._onStateChange?.();
+      if (pLead && typeof pLead.then === 'function') {
+        return Promise.resolve(pLead).catch(() => {
+          if (this._destroyed) return;
+          this._stopSyncLoop();
+          this.leadVideoB?.pause?.();
+          this._syncPlayButton();
+          this._onStateChange?.();
+        });
+      }
+      return Promise.resolve();
+    }
+
+    this._applyAudio();
     this._syncFollower({ force: true });
     const masterTime = Number(this.videoA.currentTime) || 0;
     const durB = this.videoB.duration;
@@ -1149,17 +2165,19 @@ export class ComparePlayer {
     this._stopSyncLoop();
     this.videoA?.pause?.();
     this.videoB?.pause?.();
-    this._syncFollower({ force: true });
+    this.leadVideoA?.pause?.();
+    this.leadVideoB?.pause?.();
+    if (!this._inLeadInPhase) this._syncFollower({ force: true });
     this._syncPlayButton();
     this._onStateChange?.();
   }
 
-  // Releases both <video> elements so Windows never holds file locks during take move/delete.
+  // Releases all <video> elements so Windows never holds file locks during take move/delete.
   release() {
     this._stopSyncLoop();
     this._pendingTimeA = null;
     this._pendingTimeB = null;
-    for (const video of [this.videoA, this.videoB]) {
+    for (const video of [this.videoA, this.videoB, this.leadVideoA, this.leadVideoB]) {
       if (!video) continue;
       try { video.pause?.(); } catch {}
       try { video.removeAttribute?.('src'); } catch {}
@@ -1176,6 +2194,8 @@ export class ComparePlayer {
     this._lastScrubSeekTime = null;
     this._suppressStageClickUntil = 0;
     this.release();
+    if (this.selectA && this._onSelectAChange) this.selectA.removeEventListener('change', this._onSelectAChange);
+    if (this.selectB && this._onSelectBChange) this.selectB.removeEventListener('change', this._onSelectBChange);
     for (const [node, type, fn] of this._listeners ?? []) {
       node?.removeEventListener?.(type, fn);
     }
