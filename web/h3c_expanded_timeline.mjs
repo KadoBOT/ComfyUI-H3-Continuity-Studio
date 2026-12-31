@@ -11,9 +11,10 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6f800b646033';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d94c8c2c207a';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e1ee4fa80f18';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=77d90c37269b';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=8aefd58eab35';
 import {
+  addAudioClipKeyframeAtPlayhead,
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
   commitAudioMixEdit,
@@ -23,7 +24,7 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=446b3b21107a';
+} from './h3c_audio_mix_overlay.mjs?v=eee17e5d28ff';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=31d1eed92e92';
@@ -1466,10 +1467,10 @@ const CSS = `
 .h3cet-calm-mem.mem-cast { border-color: rgba(180,142,240,0.6); color: #dfc8ff; background: rgba(180,142,240,0.16); }
 .h3cet-calm-mem.mem-selected { border-color: rgba(142,224,104,0.6); color: #c8f7b5; background: rgba(142,224,104,0.14); }
 .h3cet-audio-row { display: flex; min-height: 60px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
-.h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 5px; gap: 5px; }
-.h3cet-audio-lane-head { width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; }
+.h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 3px; gap: 5px; }
+.h3cet-audio-lane-head { position: relative; width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: space-between; gap: 0; box-sizing: border-box; }
 .h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { color: #8f9ead; }
-.h3cet-audio-rail-slot { font-size: 10px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.h3cet-audio-rail-slot { font-size: 9.5px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 26px); }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
@@ -1498,6 +1499,10 @@ const CSS = `
 .h3cet-root .h3ct-audio-lane-btn:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-mute.is-active { background: #b83b3b; border-color: #f08a8a; color: #fff; }
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-solo.is-active { background: #c28e1c; border-color: #ffd166; color: #111; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add { background: rgba(245, 158, 11, 0.18); border-color: #f59e0b; color: #ffd166; font-size: 9.5px; letter-spacing: -0.04em; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add:hover:not(:disabled) { background: rgba(245, 158, 11, 0.32); border-color: #ffd166; color: #fff3c4; }
+.h3cet-root .h3ct-audio-lane-btn:disabled { opacity: 0.42; cursor: default; }
+.h3cet-audio-lane-head .h3ct-audio-lane-btn.h3ct-audio-kf-add { position: absolute; top: 0; right: 0; }
 .h3cet-root .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3cet-root .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3cet-root .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: 0.92; }
@@ -1509,6 +1514,7 @@ const CSS = `
 .h3cet-root .h3ct-audio-kf-node { position: absolute; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translate(-50%, -50%); cursor: move; pointer-events: auto; touch-action: none; background: transparent; z-index: 6; }
 .h3cet-root .h3ct-audio-kf-node::after { content: ''; position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); background: #ffd166; border: 2px solid #101218; box-shadow: 0 0 0 1px rgba(255, 209, 102, 0.5); pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
 .h3cet-root .h3ct-audio-kf-node:hover::after, .h3cet-root .h3ct-audio-kf-node:active::after { background: #fff3c4; transform: translate(-50%, -50%) scale(1.22); }
+.h3cet-root .h3ct-audio-kf-node.is-highlight::after { background: #fff3c4; box-shadow: 0 0 0 3px rgba(255, 209, 102, 0.55); transform: translate(-50%, -50%) scale(1.28); }
 .h3cet-root .h3ct-audio-fade-handle { position: absolute; top: 0; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); cursor: ew-resize; z-index: 5; touch-action: none; background: transparent; }
 .h3cet-root .h3ct-audio-fade-handle::after { content: ''; position: absolute; top: 2px; width: 8px; height: 8px; border-radius: 2px; background: #ffd166; border: 1px solid #101218; pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
 .h3cet-root .h3ct-audio-fade-handle.fade-in::after { left: 2px; }
@@ -6797,9 +6803,38 @@ export class ExpandedTimeline {
           muted: m.clip.muted === true,
           solo: m.clip.solo === true,
           disabled: readOnlyAudio,
+          keyframeCount: Array.isArray(m.clip.volume_keyframes) ? m.clip.volume_keyframes.length : 0,
           handleKeyPrefix: 'expanded-audio',
           onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
           onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
+          onAddKeyframe: (slot) => {
+            const playheadFrame = this._playheadFrame ?? editorRef?.playheadFrame ?? 0;
+            const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, { playheadFrame });
+            if (added && this.audioTrack?.querySelectorAll) {
+              const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
+              const kfs = Array.isArray(live?.volume_keyframes) ? live.volume_keyframes : [];
+              const clipStart = Number.isFinite(Number(live?.start)) ? Number(live.start) : 0;
+              const clipDur = Number.isFinite(Number(live?.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0;
+              const targetT = clipDur > 0
+                ? Math.max(0, Math.min(clipDur, Math.max(0, playheadFrame / model.FPS) - clipStart))
+                : Math.max(0, Math.max(0, playheadFrame / model.FPS) - clipStart);
+              let bestIdx = kfs.length - 1;
+              let bestDist = Infinity;
+              for (let i = 0; i < kfs.length; i += 1) {
+                const dist = Math.abs((Number(kfs[i]?.t_sec) || 0) - targetT);
+                if (dist <= bestDist) {
+                  bestDist = dist;
+                  bestIdx = i;
+                }
+              }
+              const nodes = [...(this.audioTrack.querySelectorAll('.h3ct-audio-kf-node') ?? [])];
+              const match = nodes.find((n) => n.dataset?.audioSlot === slot && Number(n.dataset?.kfIndex) === bestIdx);
+              if (match?.classList) {
+                match.classList.add('is-highlight');
+                setTimeout(() => { match.classList?.remove('is-highlight'); }, 900);
+              }
+            }
+          },
         });
         laneHead.append(laneControls);
         railHeads.push(laneHead);
@@ -6881,6 +6916,7 @@ export class ExpandedTimeline {
           if (m.clip.in_full_video === true) flags.push('In full video');
           if (m.isBoxLocked) flags.push('Clip-locked');
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
+          bar.title = `${metaText}\nAlt/Option-click curve to add volume keyframe`;
           bar.append(el('span', 'h3cet-audio-meta', metaText));
           bar.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle, mixOverlay.keyframeLayer);
 

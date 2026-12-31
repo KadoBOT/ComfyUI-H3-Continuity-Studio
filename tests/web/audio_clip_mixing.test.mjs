@@ -1527,3 +1527,98 @@ test('updateMixOverlay preserves keyframe and fade steppers across re-renders wh
     closeHandleStepper();
   }
 });
+
+test('Audio Inspector + Add keyframe button and lane header +◆ button insert clamped playhead keyframes, evaluate curve gain, and disable on read-only or max', async () => {
+  const {editor, lanes, state} = makeEditor([
+    {slot: 'audio4', title: 'Music', file: {type: 'input', filename: 'music.wav'}, start: 1.0, source_start: 0, duration: 4.0, source_duration: 12, in_full_video: true, gain_db: -4.5},
+  ]);
+  const clip = state.audio_clips[0];
+
+  // With kfCount === 0: + Add keyframe is enabled, hint is visible, Clear button is absent, and lane header +◆ is enabled
+  const addKfBtn0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const hint0 = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-mix-hint'));
+  const clearBtn0 = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && /^Clear \d+ kf$/.test(n.textContent ?? ''));
+  const laneKfBtn0 = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset.audioSlot === 'audio4');
+  assert.ok(addKfBtn0, 'Audio Inspector renders + Add keyframe button when kfCount === 0');
+  assert.equal(addKfBtn0.textContent, '+ Add keyframe');
+  assert.equal(addKfBtn0.disabled, false);
+  assert.ok(hint0 && /Alt\/Option-click curve/i.test(hint0.textContent), 'Audio Inspector shows Alt/Option-click curve hint');
+  assert.equal(clearBtn0, undefined, 'Clear N kf button is hidden when kfCount === 0');
+  assert.ok(laneKfBtn0, 'Compact lane header renders +◆ keyframe button');
+  assert.equal(laneKfBtn0.disabled, false);
+  assert.match(laneKfBtn0.getAttribute('aria-label') ?? '', /Add volume keyframe at playhead/i);
+
+  // Playhead before clip.start (frame 0 -> 0s < start 1.0s) clamps cleanly to 0s and uses clip base gain_db (-4.5)
+  editor.playheadFrame = 0;
+  addKfBtn0.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(clip.volume_keyframes[0].t_sec, 0);
+  assert.equal(clip.volume_keyframes[0].gain_db, -4.5);
+  assert.equal(editor.commits, 1);
+  assert.equal(editor.undoSteps, 2, 'single undo step committed');
+
+  // Clear 1 kf button now appears and gainBar is hidden, while clip tooltip still preserves Alt/Option-click hint
+  const clearBtn1 = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.textContent === 'Clear 1 kf');
+  assert.ok(clearBtn1, 'Clear 1 kf button revealed after adding first keyframe');
+  const clipEl = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-clip') && n.dataset.audioSlot === 'audio4');
+  assert.match(clipEl?.title ?? '', /Alt\/Option-click curve/i, 'clip tooltip keeps Alt/Option-click curve discoverable');
+  const gainBar1 = all(clipEl).find((n) => n.dataset?.mixHandle === 'gain');
+  assert.equal(gainBar1?.hidden, true, 'flat gainBar hidden when keyframes exist');
+
+  // Add second keyframe via lane header +◆ button with playhead past clip end (frame 240 -> 10s > 1+4=5s -> clamps to 4.0s)
+  model.setAudioClipMix(clip, {volume_keyframes: [{t_sec: 0, gain_db: -6}, {t_sec: 4, gain_db: 2}]});
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  // Playhead at 3.0s (frame 72) => local 2.0s => midpoint between -6 dB and +2 dB => -2 dB!
+  editor.playheadFrame = 72;
+  const laneKfBtnLive = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add') && n.dataset.audioSlot === 'audio4');
+  laneKfBtnLive.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 3);
+  const midKf = clip.volume_keyframes.find((k) => Math.abs(k.t_sec - 2.0) < 1e-3);
+  assert.ok(midKf, 'keyframe inserted at local playhead time 2.0s');
+  assert.equal(midKf.gain_db, -2, 'uses evaluated curve gain (-2 dB) at playhead time');
+
+  // Playhead past clip end clamps cleanly to clip.duration (4.0s)
+  editor.playheadFrame = 240;
+  const addKfBtnAfter = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  addKfBtnAfter.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes.length, 4);
+  assert.ok(clip.volume_keyframes.some((k) => Math.abs(k.t_sec - 4.0) < 1e-3), 'clamps playhead past clip end to clip.duration');
+
+  // Disabled when editor is read-only
+  editor.readOnly = ['future-feature'];
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const addKfReadOnly = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const laneKfReadOnly = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(addKfReadOnly.disabled, true, 'inspector + Add keyframe disabled when read-only');
+  assert.equal(laneKfReadOnly.disabled, true, 'lane header +◆ disabled when read-only');
+  const countBeforeRo = clip.volume_keyframes.length;
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false);
+  assert.equal(clip.volume_keyframes.length, countBeforeRo);
+
+  // Disabled when clip reaches AUDIO_VOLUME_KEYFRAMES_MAX
+  editor.readOnly = [];
+  const maxKfs = Array.from({length: model.AUDIO_VOLUME_KEYFRAMES_MAX}, (_, i) => ({
+    t_sec: Number(((i / model.AUDIO_VOLUME_KEYFRAMES_MAX) * 4).toFixed(3)),
+    gain_db: 0,
+  }));
+  model.setAudioClipMix(clip, {volume_keyframes: maxKfs});
+  lanes.renderLanes(800);
+  lanes.renderSettings();
+  const addKfAtMax = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  const laneKfAtMax = all(lanes.lanes).find((n) => n.classList?.contains('h3ct-audio-kf-add'));
+  assert.equal(addKfAtMax.disabled, true, 'inspector + Add keyframe disabled at AUDIO_VOLUME_KEYFRAMES_MAX');
+  assert.equal(laneKfAtMax.disabled, true, 'lane header +◆ disabled at AUDIO_VOLUME_KEYFRAMES_MAX');
+  assert.equal(lanes.addKeyframeAtPlayhead('audio4'), false);
+
+  // Clearing keyframes restores flat gainBar and re-enables both buttons
+  const clearBtnMax = all(lanes.settings).find((n) => n.tagName === 'BUTTON' && n.textContent === `Clear ${model.AUDIO_VOLUME_KEYFRAMES_MAX} kf`);
+  clearBtnMax.fire('click', {stopPropagation() {}});
+  assert.equal(clip.volume_keyframes, undefined);
+  const gainBarRestored = all(lanes.lanes).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+  assert.equal(gainBarRestored?.hidden, false, 'flat gainBar restored when keyframe count returns to 0');
+  const addKfReenabled = all(lanes.settings).find((n) => n.classList?.contains('h3ct-audio-kf-add-btn'));
+  assert.equal(addKfReenabled.disabled, false);
+});
+

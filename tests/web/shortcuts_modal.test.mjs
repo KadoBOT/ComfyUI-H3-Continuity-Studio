@@ -1019,3 +1019,64 @@ test('WCAG 2.2 SC 2.1.4: shortcutMode off/modifier gates ALL RC.1 character hotk
   studio.giveBack();
   editor.destroy();
 });
+
+test('ShortcutsModal registers Add volume keyframe at playhead command, documents Alt/Option+click, and inserts keyframe on selected audio clip', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: false, prompt: 'Clip 1.', seed: 1 },
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'Ambience',
+        file: { type: 'input', filename: 'rain.wav' },
+        start: 0,
+        source_start: 0,
+        duration: 4.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: -3,
+      },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4' }, frames: 96, fps: 24 } },
+      ],
+    },
+  });
+
+  studio.setView('full');
+  studio.seekTimeline(48); // 2.0 s
+  editor.audioLanes.selectAudio('audio1');
+
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const items = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(items.length, 1, 'add-audio-volume-keyframe command is listed in ShortcutsModal');
+  assert.match(items[0].textContent ?? '', /Add volume keyframe at playhead/, 'command label matches');
+  assert.match(items[0].textContent ?? '', /Alt\/Option\+click/i, 'command documents Alt/Option+click curve gesture');
+  assert.equal(items[0].disabled, false, 'command enabled when audio clip exists and editor is writable');
+
+  // Executing command inserts keyframe at playhead (2.0s) with base gain (-3 dB)
+  items[0].click();
+  const clip = editor.state.audio_clips[0];
+  assert.equal(clip.volume_keyframes.length, 1);
+  assert.equal(clip.volume_keyframes[0].t_sec, 2);
+  assert.equal(clip.volume_keyframes[0].gain_db, -3);
+
+  // Disabled when editor is read-only
+  editor.state.requires = ['future-feature'];
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const roItems = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(roItems.length, 1);
+  assert.equal(roItems[0].disabled, true, 'command disabled in read-only mode');
+  studio.shortcutsModal.close();
+
+  studio.giveBack();
+  editor.destroy();
+});

@@ -219,6 +219,7 @@ def main():
                 const head = lane.querySelector('.h3ct-audio-lane-head');
                 const mute = lane.querySelector('.h3ct-audio-mute');
                 const solo = lane.querySelector('.h3ct-audio-solo');
+                const kfAdd = lane.querySelector('.h3ct-audio-kf-add');
                 const clip = lane.querySelector('.h3ct-audio-clip');
                 const gainBar = lane.querySelector('.h3ct-audio-gain-bar');
                 const fadeIn = lane.querySelector('.h3ct-audio-fade-handle.fade-in');
@@ -226,20 +227,24 @@ def main():
                 const trimLeft = lane.querySelector('.h3ct-audio-handle.left');
                 const fiRect = rect(fadeIn);
                 const tlRect = rect(trimLeft);
+                const kfRect = rect(kfAdd);
                 const hitFadeIn = fiRect ? document.elementFromPoint(fiRect.left + 6, fiRect.top + 6)?.className ?? '' : '';
                 const hitTrimLeft = tlRect ? document.elementFromPoint(tlRect.left + 4, tlRect.bottom - 6)?.className ?? '' : '';
+                const hitKfAdd = kfRect ? document.elementFromPoint(kfRect.left + 12, kfRect.top + 12)?.className ?? '' : '';
                 return {
                   slot,
                   laneRect: rect(lane),
                   headRect: rect(head),
                   muteRect: rect(mute),
                   soloRect: rect(solo),
+                  kfAddRect: kfRect,
                   clipRect: rect(clip),
                   gainBarRect: rect(gainBar),
                   fadeInRect: fiRect,
                   fadeOutRect: rect(fadeOut),
                   hitFadeIn,
                   hitTrimLeft,
+                  hitKfAdd,
                 };
               });
             }""")
@@ -247,19 +252,49 @@ def main():
             for m in compact_metrics:
                 assert m["muteRect"]["width"] >= 24 and m["muteRect"]["height"] >= 24, f"Compact Mute < 24px: {m}"
                 assert m["soloRect"]["width"] >= 24 and m["soloRect"]["height"] >= 24, f"Compact Solo < 24px: {m}"
+                assert m["kfAddRect"]["width"] >= 24 and m["kfAddRect"]["height"] >= 24, f"Compact +◆ < 24px: {m}"
                 assert m["fadeInRect"]["width"] >= 24 and m["fadeInRect"]["height"] >= 24, f"Compact Fade-in < 24px: {m}"
                 assert m["fadeOutRect"]["width"] >= 24 and m["fadeOutRect"]["height"] >= 24, f"Compact Fade-out < 24px: {m}"
                 assert m["gainBarRect"]["height"] >= 24, f"Compact Gain bar height < 24px: {m}"
                 assert not rects_overlap(m["muteRect"], m["clipRect"]), f"Compact Mute overlaps clip: {m}"
                 assert not rects_overlap(m["soloRect"], m["clipRect"]), f"Compact Solo overlaps clip: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["clipRect"]), f"Compact +◆ overlaps clip: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["muteRect"]), f"Compact +◆ overlaps Mute: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["soloRect"]), f"Compact +◆ overlaps Solo: {m}"
+                assert m["kfAddRect"]["right"] <= m["headRect"]["right"] + 0.5, f"Compact +◆ clipped/overflows head: {m}"
+                assert "h3ct-audio-kf-add" in m["hitKfAdd"], f"Compact +◆ hit intercepted: {m['hitKfAdd']}"
                 assert not rects_overlap(m["headRect"], m["fadeInRect"]), f"Compact head overlaps fade-in: {m}"
                 if m["slot"] == "audio1":
                     assert "h3ct-audio-fade-handle" in m["hitFadeIn"], f"t=0 fade-in hit intercepted: {m['hitFadeIn']}"
                     assert "h3ct-audio-handle" in m["hitTrimLeft"], f"t=0 left-trim hit intercepted: {m['hitTrimLeft']}"
 
-            # Capture Compact Timeline screenshot
+            # Verify Audio Inspector + Add keyframe click, Clear 1 kf reveal, and single-step undo
+            page.evaluate("() => window.editor.setPlayhead(60)")
+            page.locator('.h3ct-audio-kf-add-btn').scroll_into_view_if_needed()
+            add_btn_box = page.locator('.h3ct-audio-kf-add-btn').bounding_box()
+            assert add_btn_box and add_btn_box["height"] >= 24, f"Inspector + Add keyframe < 24px: {add_btn_box}"
+            page.locator('.h3ct-audio-kf-add-btn').click()
+            after_add = page.evaluate("""() => {
+              const clip = window.stored().audio_clips.find((c) => c.slot === 'audio1');
+              const clearBtn = [...document.querySelectorAll('.h3ct-audio-mix-row button')].find((b) => b.textContent.trim() === 'Clear 1 kf');
+              const kfNode = document.querySelector('.h3ct-audio-clip[data-audio-slot="audio1"] .h3ct-audio-kf-node');
+              return { kfCount: clip?.volume_keyframes?.length ?? 0, tSec: clip?.volume_keyframes?.[0]?.t_sec, hasClear: Boolean(clearBtn), hasNode: Boolean(kfNode) };
+            }""")
+            assert after_add["kfCount"] == 1 and after_add["hasClear"] and after_add["hasNode"], f"Inspector + Add keyframe failed: {after_add}"
+            assert abs(after_add["tSec"] - 2.5) < 0.05, f"Expected playhead frame 60 -> 2.5s, got {after_add}"
+
+            # Capture Compact Timeline + Audio Inspector screenshot (with keyframe dot and Clear 1 kf visible!)
             compact_shot = os.environ.get("COMPACT_SCREENSHOT", "/tmp/audio-mix-compact-timeline.png")
             page.screenshot(path=compact_shot, full_page=False)
+
+            # Undo restores flat gain bar
+            page.evaluate("() => window.host.history.undo()")
+            after_kf_undo = page.evaluate("""() => {
+              const clip = window.stored().audio_clips.find((c) => c.slot === 'audio1');
+              const gainBar = document.querySelector('.h3ct-audio-clip[data-audio-slot="audio1"] .h3ct-audio-gain-bar');
+              return { kfCount: clip?.volume_keyframes?.length ?? 0, gainBarHidden: gainBar?.hidden };
+            }""")
+            assert after_kf_undo["kfCount"] == 0 and after_kf_undo["gainBarHidden"] is False, f"Undo did not restore gain bar: {after_kf_undo}"
 
             # --- 2. Open Expanded Timeline & verify parity + geometry + drag + undo ---
             page.locator("button.h3cx-expand-track").click()
@@ -277,6 +312,7 @@ def main():
                 const head = document.querySelector(`.h3cet-audio-rail .h3cet-audio-lane-head[data-audio-slot="${slot}"]`);
                 const mute = head?.querySelector('.h3ct-audio-mute');
                 const solo = head?.querySelector('.h3ct-audio-solo');
+                const kfAdd = head?.querySelector('.h3ct-audio-kf-add');
                 const clip = lane.querySelector('.h3cet-audio-clip');
                 const gainBar = lane.querySelector('.h3ct-audio-gain-bar');
                 const fadeIn = lane.querySelector('.h3ct-audio-fade-handle.fade-in');
@@ -284,11 +320,14 @@ def main():
                 const trimLeft = lane.querySelector('.h3cet-audio-handle.left');
                 const fiRect = rect(fadeIn);
                 const tlRect = rect(trimLeft);
+                const kfRect = rect(kfAdd);
                 const hitFadeIn = fiRect ? document.elementFromPoint(fiRect.left + 6, fiRect.top + 6)?.className ?? '' : '';
                 const hitTrimLeft = tlRect ? document.elementFromPoint(tlRect.left + 4, tlRect.bottom - 6)?.className ?? '' : '';
+                const hitKfAdd = kfRect ? document.elementFromPoint(kfRect.left + 12, kfRect.top + 12)?.className ?? '' : '';
                 return {
                   slot,
                   hasMuteOrSolo: Boolean(mute && solo),
+                  hasKfAdd: Boolean(kfAdd),
                   hasGainBar: Boolean(gainBar),
                   hasFadeHandle: Boolean(fadeIn && fadeOut),
                   isDimmed: lane.classList.contains('is-dimmed'),
@@ -296,27 +335,36 @@ def main():
                   headRect: rect(head),
                   muteRect: rect(mute),
                   soloRect: rect(solo),
+                  kfAddRect: kfRect,
                   clipRect: rect(clip),
                   gainBarRect: rect(gainBar),
                   fadeInRect: fiRect,
                   fadeOutRect: rect(fadeOut),
                   hitFadeIn,
                   hitTrimLeft,
+                  hitKfAdd,
                 };
               });
             }""")
             assert len(expanded_metrics) == 2, f"Expected 2 expanded audio lanes, got {len(expanded_metrics)}"
             for m in expanded_metrics:
                 assert m["hasMuteOrSolo"] is True, f"Expanded missing Mute/Solo: {m}"
+                assert m["hasKfAdd"] is True, f"Expanded missing +◆ button: {m}"
                 assert m["hasGainBar"] is True, f"Expanded missing gain bar: {m}"
                 assert m["hasFadeHandle"] is True, f"Expanded missing fade handles: {m}"
                 assert m["muteRect"]["width"] >= 24 and m["muteRect"]["height"] >= 24, f"Expanded Mute < 24px: {m}"
                 assert m["soloRect"]["width"] >= 24 and m["soloRect"]["height"] >= 24, f"Expanded Solo < 24px: {m}"
+                assert m["kfAddRect"]["width"] >= 24 and m["kfAddRect"]["height"] >= 24, f"Expanded +◆ < 24px: {m}"
                 assert m["fadeInRect"]["width"] >= 24 and m["fadeInRect"]["height"] >= 24, f"Expanded Fade-in < 24px: {m}"
                 assert m["fadeOutRect"]["width"] >= 24 and m["fadeOutRect"]["height"] >= 24, f"Expanded Fade-out < 24px: {m}"
                 assert m["gainBarRect"]["height"] >= 24, f"Expanded Gain bar height < 24px: {m}"
                 assert not rects_overlap(m["muteRect"], m["clipRect"]), f"Expanded Mute overlaps clip: {m}"
                 assert not rects_overlap(m["soloRect"], m["clipRect"]), f"Expanded Solo overlaps clip: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["clipRect"]), f"Expanded +◆ overlaps clip: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["muteRect"]), f"Expanded +◆ overlaps Mute: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["soloRect"]), f"Expanded +◆ overlaps Solo: {m}"
+                assert m["kfAddRect"]["right"] <= m["headRect"]["right"] + 0.5, f"Expanded +◆ overflows head: {m}"
+                assert "h3ct-audio-kf-add" in m["hitKfAdd"], f"Expanded +◆ hit intercepted: {m['hitKfAdd']}"
                 assert not rects_overlap(m["headRect"], m["fadeInRect"]), f"Expanded head overlaps fade-in: {m}"
                 if m["slot"] == "audio1":
                     assert m["isDimmed"] is True, "audio1 should be dimmed when audio2 is soloed"
@@ -325,9 +373,20 @@ def main():
                 if m["slot"] == "audio2":
                     assert m["isSolo"] is True and m["isDimmed"] is False
 
-            # Capture Expanded Timeline screenshot
+            # Click Expanded Timeline +◆ on audio1, verify keyframe dot appears, capture screenshot, then undo
+            page.locator('.h3cet-audio-rail .h3cet-audio-lane-head[data-audio-slot="audio1"] .h3ct-audio-kf-add').click()
+            after_exp_add = page.evaluate("""() => {
+              const clip = window.stored().audio_clips.find((c) => c.slot === 'audio1');
+              const kfNode = document.querySelector('.h3cet-audio-clip[data-audio-slot="audio1"] .h3ct-audio-kf-node');
+              return { kfCount: clip?.volume_keyframes?.length ?? 0, hasNode: Boolean(kfNode) };
+            }""")
+            assert after_exp_add["kfCount"] == 1 and after_exp_add["hasNode"], f"Expanded +◆ failed: {after_exp_add}"
+
+            # Capture Expanded Timeline screenshot (with keyframe dot visible on audio1!)
             expanded_shot = os.environ.get("EXPANDED_SCREENSHOT", "/tmp/audio-mix-expanded-timeline.png")
             page.screenshot(path=expanded_shot, full_page=False)
+
+            page.evaluate("() => window.host.history.undo()")
 
             # --- 3. Drag gain bar in Expanded Timeline and verify state + inspector + undo ---
             gain_bar = page.locator('.h3cet-audio-clip[data-audio-slot="audio1"] .h3ct-audio-gain-bar')

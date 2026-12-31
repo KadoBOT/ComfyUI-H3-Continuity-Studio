@@ -6,7 +6,8 @@ import { wireRadioGroup } from './h3c_a11y.mjs?v=07682f0adb7b';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6f800b646033';
+import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6f800b646033';
+import { addAudioClipKeyframeAtPlayhead } from './h3c_audio_mix_overlay.mjs?v=eee17e5d28ff';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   SHORTCUT_MODE_OPTIONS,
@@ -1504,6 +1505,39 @@ export function buildStudioCommands(studio) {
       run: (s) => {
         ensureViewerActive(s);
         s.createAudioPatchFromRange?.({ range: s.host?.editor?.activeRange?.() ?? null });
+      },
+    },
+    {
+      id: 'add-audio-volume-keyframe',
+      category: 'Editing & Patches',
+      label: 'Add volume keyframe at playhead',
+      description: 'Insert a volume automation keyframe on the selected audio clip at the playhead (or Alt/Option+click curve)',
+      shortcuts: [['Alt', 'Click']],
+      keywords: 'audio volume keyframe automation duck fade gain curve playhead alt option',
+      isEnabled: () => {
+        if (!isWritable()) return false;
+        const editor = studio?.host?.editor;
+        const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
+        if (!clips.length) return false;
+        const selectedSlot = editor?.audioLanes?.selected;
+        const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
+        const kfCount = Array.isArray(target?.volume_keyframes) ? target.volume_keyframes.length : 0;
+        return kfCount < AUDIO_VOLUME_KEYFRAMES_MAX;
+      },
+      run: (s) => {
+        ensureViewerActive(s);
+        const editor = s.host?.editor;
+        const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
+        if (!clips.length) return;
+        const selectedSlot = editor?.audioLanes?.selected;
+        const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
+        if (!target) return;
+        const playheadFrame = s.currentPlayheadFrame?.() ?? editor?.playheadFrame ?? 0;
+        if (typeof editor?.audioLanes?.addKeyframeAtPlayhead === 'function') {
+          editor.audioLanes.addKeyframeAtPlayhead(target.slot, { playheadFrame });
+        } else {
+          addAudioClipKeyframeAtPlayhead(editor, target.slot, { playheadFrame });
+        }
       },
     },
     {
