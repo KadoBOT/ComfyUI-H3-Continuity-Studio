@@ -509,6 +509,277 @@ class ContinuityPreflightTest(unittest.TestCase):
         rep = continuity_preflight.run_continuity_preflight(doc)
         self.assertEqual(rep["warnings"], [])
 
+    def test_speed_normalization_and_snapshot_preservation(self):
+        bible = _make_bible()
+        bible["entities"][0]["looks"] = [
+            {"from": "b2", "description": "Evening dress", "pictures": ["image9"]},
+        ]
+        doc = {
+            "version": 1,
+            "bible": bible,
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 73, "speed": 2.0, "prompt": "Fast shot.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 37, "frames": 56, "speed": 2.0, "freeze": {"frame": 0, "frames": 40}, "prompt": "Freeze hold.", "seed": 2, "cut": True},
+                {"id": "b3", "track": "v1", "start": 77, "frames": 56, "prompt": "Default speed.", "seed": 3, "cut": True},
+                {"id": "b4", "track": "v1", "start": 133, "frames": 56, "speed": -1.0, "prompt": "Invalid speed.", "seed": 4, "cut": True},
+            ],
+        }
+        norm = continuity_preflight.normalize_preflight_timeline(doc)
+        self.assertEqual([b["speed"] for b in norm["boxes"]], [2.0, 1.0, 1.0, 1.0])
+
+        snap = continuity_preflight.build_preflight_timeline_snapshot(doc)
+        self.assertEqual([b["speed"] for b in snap["boxes"]], [2.0, 1.0, 1.0, 1.0])
+        alice_snap = next(e for e in snap["bible"]["entities"] if e["id"] == "e1")
+        self.assertEqual(alice_snap["pictures"], ["image1"])
+
+        # Parsed Timeline dataclass path (validates Timeline.speed preservation and freeze override)
+        parsed = rules.parse(json.dumps({
+            "version": 1,
+            "requires": ["timeline-tracks-1", "clip-edits-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 73, "speed": 2.0, "prompt": "Fast shot.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 37, "frames": 51, "speed": 0.5, "prompt": "Slow continue.", "seed": 2, "cut": False},
+            ],
+        }))
+        parsed_norm = continuity_preflight.normalize_preflight_timeline(parsed)
+        self.assertEqual([b["speed"] for b in parsed_norm["boxes"]], [2.0, 0.5])
+        parsed_snap = continuity_preflight.build_preflight_timeline_snapshot(parsed)
+        self.assertEqual([b["speed"] for b in parsed_snap["boxes"]], [2.0, 0.5])
+
+    def test_retimed_multitrack_adjacency_carry_drop_and_freeze(self):
+        # 1) 73f at speed=2.0 -> 37f visible span, adjacent continuing clip at start=37 -> carry_conflict (37 < 39), NO orphan_continue
+        doc_fast = {
+            "version": 1,
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 73, "speed": 2.0, "prompt": "Fast shot.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 37, "frames": 51, "prompt": "Adjacent continue.", "seed": 2, "cut": False},
+            ],
+        }
+        rep_fast = continuity_preflight.run_continuity_preflight(doc_fast, context_frames=39)
+        self.assertEqual(
+            [w["details"]["conflict_type"] for w in rep_fast["warnings"]],
+            ["carry_conflict"],
+        )
+        self.assertEqual(rep_fast["warnings"][0]["details"]["visible_frames"], 37)
+
+        # 2) Exact off-grid 60f (drops 13f) at speed=2.0 -> 30f visible span, adjacent continue at start=30 -> drop_conflict + carry_conflict
+        doc_drop = {
+            "version": 1,
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 60, "exact": True, "speed": 2.0, "prompt": "Exact fast.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 30, "frames": 51, "prompt": "Adjacent continue.", "seed": 2, "cut": False},
+            ],
+        }
+        rep_drop = continuity_preflight.run_continuity_preflight(doc_drop, context_frames=39)
+        self.assertEqual(
+            sorted(w["details"]["conflict_type"] for w in rep_drop["warnings"]),
+            ["carry_conflict", "drop_conflict"],
+        )
+
+        # 3) Slow-mo 22f at speed=0.5 -> 44f visible span, adjacent continue at start=44 -> clean (44 >= 39)
+        doc_slow = {
+            "version": 1,
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 22, "speed": 0.5, "prompt": "Slow-mo.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 44, "frames": 51, "prompt": "Adjacent continue.", "seed": 2, "cut": False},
+            ],
+        }
+        rep_slow = continuity_preflight.run_continuity_preflight(doc_slow, context_frames=39)
+        self.assertTrue(rep_slow["clean"], f"Expected clean slow-mo adjacency, got {rep_slow['warnings']}")
+
+        # 4) Freeze clip ignores speed=2.0 and stays at 40f visible span -> adjacent continue at start=40 is clean
+        doc_freeze = {
+            "version": 1,
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 56, "speed": 2.0, "freeze": {"frame": 0, "frames": 40}, "prompt": "Freeze.", "seed": 1, "cut": True},
+                {"id": "b2", "track": "v1", "start": 40, "frames": 51, "prompt": "Continue from freeze.", "seed": 2, "cut": False},
+            ],
+        }
+        rep_freeze = continuity_preflight.run_continuity_preflight(doc_freeze, context_frames=39)
+        self.assertTrue(rep_freeze["clean"], f"Expected clean freeze adjacency, got {rep_freeze['warnings']}")
+
+    def test_framepack_dependencies_without_plan_and_autofix(self):
+        bible = _make_bible()
+        bible["entities"][0]["looks"] = [
+            {"from": "b4", "description": "Alice in evening coat", "pictures": ["image5"]},
+        ]
+        bible["entities"][0]["pins"] = [
+            {"box": "b1", "frame": 5},   # superseded once b4 look starts
+            {"box": "b4", "frame": 10},  # active-look pin for b6
+        ]
+        doc = {
+            "version": 1,
+            "bible": bible,
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 56,
+                    "prompt": "Alice at the Rainy Cafe.",
+                    "seed": 1,
+                    "schedule": {"entities": ["e1"], "place": "e3"},
+                },
+                {
+                    "id": "b2",
+                    "frames": 56,
+                    "prompt": "Bob walks into the Rainy Cafe.",
+                    "seed": 2,
+                    "cut": True,
+                    "new_scene": False,
+                    "memory": "framepack",
+                    "schedule": {"entities": ["e2"], "place": "e3"},
+                },
+                {
+                    "id": "b3",
+                    "frames": 56,
+                    "prompt": "Wide cafe shot with Alice and Bob.",
+                    "seed": 3,
+                    "cut": True,
+                    "new_scene": False,
+                    "memory": "framepack",
+                    "schedule": {"entities": ["e1", "e2"], "place": "e3"},
+                },
+                {
+                    "id": "b4",
+                    "frames": 56,
+                    "prompt": "Rooftop night scene with Alice.",
+                    "seed": 4,
+                    "cut": True,
+                    "new_scene": True,
+                    "memory": "off",
+                    "schedule": {"entities": ["e1"], "place": "e4"},
+                },
+                {
+                    "id": "b5",
+                    "frames": 56,
+                    "prompt": "Empty rooftop wind.",
+                    "seed": 5,
+                    "cut": True,
+                    "new_scene": False,
+                    "memory": "framepack",
+                    "schedule": {"entities": [], "place": "e4"},
+                },
+                {
+                    "id": "b6",
+                    "frames": 56,
+                    "prompt": "Return to Rainy Cafe with Alice and Bob.",
+                    "seed": 6,
+                    "cut": True,
+                    "new_scene": True,
+                    "memory": "framepack",
+                    "memories": [{"box": "b5", "frame": 12}],
+                    "schedule": {"entities": ["e1", "e2"], "place": "e3"},
+                },
+            ],
+        }
+
+        # 1) Same-scene cut (b3): depends on Tier 0 scene root (b1) + Tier 2 cut tail (b2)
+        rep_same = continuity_preflight.run_continuity_preflight(
+            doc,
+            steps=[{"kind": "box", "id": "b3", "number": 3}],
+            box_statuses={"b1": "pending", "b2": "outdated", "b3": "pending", "b4": "done", "b5": "done", "b6": "done"},
+        )
+        same_up = {w["prev_box_id"]: w["severity"] for w in rep_same["warnings"] if w["kind"] == "upstream_prerequisite_missing"}
+        self.assertEqual(same_up, {"b1": "error", "b2": "warning"})
+        self.assertTrue(all(w["fix_action"] == "include_upstream_box" for w in rep_same["warnings"]))
+
+        # 2) Returned location + active-look Cast pin (Alice -> b4) + Cast appearance (Bob -> b3) + explicit pin (b5)
+        rep_ret = continuity_preflight.run_continuity_preflight(
+            doc,
+            steps=[{"kind": "box", "id": "b6", "number": 6}],
+            box_statuses={"b1": "outdated", "b2": "done", "b3": "pending", "b4": "outdated", "b5": "pending", "b6": "pending"},
+        )
+        ret_up = {w["prev_box_id"]: w["severity"] for w in rep_ret["warnings"] if w["kind"] == "upstream_prerequisite_missing"}
+        self.assertEqual(ret_up, {"b1": "warning", "b3": "error", "b4": "warning", "b5": "error"})
+
+        # One-click auto-fix includes all FramePack anchors
+        fix = continuity_preflight.apply_continuity_auto_fixes(
+            doc,
+            steps=[{"kind": "box", "id": "b6", "number": 6}],
+            selected_keys=[],
+            box_statuses={"b1": "outdated", "b2": "done", "b3": "pending", "b4": "outdated", "b5": "pending", "b6": "pending"},
+            include_upstream=True,
+            mutate_timeline=False,
+        )
+        self.assertEqual(set(fix["added_keys"]), {"box:b1", "box:b3", "box:b4", "box:b5"})
+
+        # 3) @image5 in prompt suppresses Alice's active-look Cast pin (b4)
+        doc_shown = json.loads(json.dumps(doc))
+        doc_shown["boxes"][5]["prompt"] = "Return to Rainy Cafe with Alice @image5 and Bob."
+        rep_shown = continuity_preflight.run_continuity_preflight(
+            doc_shown,
+            steps=[{"kind": "box", "id": "b6", "number": 6}],
+            box_statuses={"b1": "done", "b2": "done", "b3": "done", "b4": "outdated", "b5": "done", "b6": "pending"},
+        )
+        self.assertTrue(rep_shown["clean"], f"Shown-by-picture entity must not require b4: {rep_shown['warnings']}")
+
+        # 4) Continuation pre-carry horizon: prev_played >= 56 adds Tier 2, prev_played < 56 omits Tier 2
+        doc_cont_long = {
+            "version": 1,
+            "boxes": [
+                {"id": "c1", "frames": 56, "prompt": "Root.", "seed": 1},
+                {"id": "c2", "frames": 56, "prompt": "Prev long.", "seed": 2, "cut": True, "memory": "framepack"},
+                {"id": "c3", "frames": 51, "prompt": "Cont.", "seed": 3, "cut": False, "memory": "framepack"},
+            ],
+        }
+        norm_long = continuity_preflight.normalize_preflight_timeline(doc_cont_long)
+        layout_long = continuity_preflight._build_layout(norm_long)
+        deps_long = continuity_preflight._memory_source_dependencies(norm_long, layout_long, 2)
+        self.assertEqual([idx for idx, _ in deps_long], [0, 1])
+
+        doc_cont_short = {
+            "version": 1,
+            "boxes": [
+                {"id": "c1", "frames": 56, "prompt": "Root.", "seed": 1},
+                {"id": "c2", "frames": 39, "prompt": "Prev short.", "seed": 2, "cut": True, "memory": "framepack"},
+                {"id": "c3", "frames": 51, "prompt": "Cont.", "seed": 3, "cut": False, "memory": "framepack"},
+            ],
+        }
+        norm_short = continuity_preflight.normalize_preflight_timeline(doc_cont_short)
+        layout_short = continuity_preflight._build_layout(norm_short)
+        deps_short = continuity_preflight._memory_source_dependencies(norm_short, layout_short, 2)
+        self.assertEqual([idx for idx, _ in deps_short], [0])
+
+    def test_framepack_and_retimed_performance_and_pure_stdlib_guard(self):
+        big_doc = {
+            "version": 1,
+            "bible": _make_bible(),
+            "tracks": [{"id": "v1", "type": "video"}],
+            "boxes": [],
+        }
+        cursor = 0
+        for i in range(40):
+            speed = 2.0 if i % 4 == 0 else (0.5 if i % 4 == 2 else 1.0)
+            frames = 73 if (i == 0 or i % 3 == 0) else 51
+            vis = continuity_preflight._retimed_frames(frames, speed)
+            big_doc["boxes"].append({
+                "id": f"b{i + 1}",
+                "track": "v1",
+                "start": cursor,
+                "frames": frames,
+                "speed": speed,
+                "prompt": f"Alice walks through the cafe in shot {i + 1}.",
+                "seed": i + 1,
+                "cut": i == 0 or i % 3 == 0,
+                "new_scene": i % 10 == 0,
+                "memory": "framepack",
+                "schedule": {"entities": ["e1"], "place": "e3" if i % 2 == 0 else "e4"},
+            })
+            cursor += vis
+        rep = continuity_preflight.run_continuity_preflight(big_doc)
+        self.assertLess(rep["elapsed_ms"], 15.0)
+
+        with open(continuity_preflight.__file__, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertNotIn("import torch", src)
+        self.assertNotIn("framepack_memory", src)
+        self.assertNotIn("import comfy", src)
+
 
 if __name__ == "__main__":
     unittest.main()

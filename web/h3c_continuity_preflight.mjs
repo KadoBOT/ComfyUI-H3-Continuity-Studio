@@ -10,6 +10,7 @@ export const MIN_FRESH_FRAMES = 22;
 export const MIN_CONTINUING_FRAMES = 17;
 export const DEFAULT_MAX_FRAMES = 362;
 export const DEFAULT_CONTEXT_FRAMES = 39;
+export const DEFAULT_CLIP_SPEED = 1.0;
 
 const REVEAL_CAMERA_MOVEMENT_IDS = new Set([
   'move-lateral-reveal',
@@ -99,6 +100,8 @@ const SUBJECT_TAG_FULL_RE = /^<Subject ([1-9]\d*)>$/i;
 const SUBJECT_TAG_SCAN_RE = /<Subject ([1-9]\d*)>/gi;
 const VISUAL_SLOT_FULL_RE = /^@?((?:image|video)[1-9]\d*)$/i;
 const VISUAL_SLOT_SCAN_RE = /@?((?:image|video)[1-9]\d*)\b/i;
+const IMAGE_MENTION_RE = /@(image[1-9]\d*)\b/gi;
+const IMAGE_SLOT_FULL_RE = /^image[1-9]\d*$/i;
 
 const RULE_ORDER = {
   timing_grid_conflict: 1,
@@ -270,9 +273,10 @@ function extractBibleInfo(bible) {
     const id = item.id.trim();
     const kind = String(item.kind || 'character').trim();
     const name = cleanText(item.name) || id;
-    const pics = Array.isArray(item.pictures)
+    const basePics = Array.isArray(item.pictures)
       ? item.pictures.filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().toLowerCase())
       : [];
+    const pics = [...basePics];
     const looks = [];
     for (const lk of Array.isArray(item.looks) ? item.looks : []) {
       if (!isRecord(lk)) continue;
@@ -285,13 +289,30 @@ function extractBibleInfo(bible) {
     const pins = (Array.isArray(item.pins) ? item.pins : [])
       .filter((pin) => isRecord(pin) && typeof pin.box === 'string' && Number.isInteger(pin.frame) && pin.frame >= 0)
       .map((pin) => ({box: pin.box, frame: pin.frame}));
-    const record = {id, kind, name, pictures: pics, looks, pins};
+    const record = {id, kind, name, base_pictures: basePics, pictures: pics, looks, pins};
     entitiesById.set(id, record);
     for (const slot of pics) {
       if (!slotToEntity.has(slot)) slotToEntity.set(slot, record);
     }
   }
   return {entitiesById, slotToEntity};
+}
+
+function normalizeSpeed(rawSpeed, freeze) {
+  if (isRecord(freeze)) return DEFAULT_CLIP_SPEED;
+  if (typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0) {
+    return rawSpeed;
+  }
+  return DEFAULT_CLIP_SPEED;
+}
+
+function retimedFrames(trimmedFrames, speed) {
+  if (trimmedFrames <= 0) return 0;
+  const rate = Number(speed);
+  if (!Number.isFinite(rate) || rate <= 0 || rate === 1) {
+    return Math.trunc(trimmedFrames);
+  }
+  return Math.max(1, Math.floor(trimmedFrames / rate + 0.5));
 }
 
 export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}) {
@@ -346,6 +367,8 @@ export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}
       .filter((m) => isRecord(m) && typeof m.box === 'string')
       .map((m) => ({box: m.box, frame: Number.isInteger(m.frame) ? m.frame : 0}));
 
+    const normFreeze = isRecord(raw.freeze) ? structuredClone(raw.freeze) : null;
+
     boxes.push({
       index: idx,
       number: idx + 1,
@@ -366,7 +389,8 @@ export function normalizePreflightTimeline(timeline, {contextFrames = null} = {}
       plate_changes: Array.isArray(raw.plate_changes) ? [...raw.plate_changes] : [],
       trim_in: Number.isInteger(raw.trim_in) && raw.trim_in > 0 ? raw.trim_in : 0,
       trim_out: Number.isInteger(raw.trim_out) ? raw.trim_out : null,
-      freeze: isRecord(raw.freeze) ? structuredClone(raw.freeze) : null,
+      freeze: normFreeze,
+      speed: normalizeSpeed(raw.speed, normFreeze),
       source_take: typeof raw.source_take === 'string' && raw.source_take ? raw.source_take : null,
       patches_count: patchesCount,
       track: typeof raw.track === 'string' ? raw.track : null,
@@ -441,10 +465,12 @@ function buildLayout(norm) {
   const fresh = boxes.map((b, i) => Boolean(b.cut) || (!isTracks ? i === 0 : prevAny[i] === null));
   const played = boxes.map((b, i) => ((b.exact || b.imported) ? b.frames : snapFrames(b.frames, fresh[i])));
   const visible = boxes.map((b, i) => {
-    const rendered = isRecord(b.freeze) && Number.isInteger(b.freeze.frames) ? b.freeze.frames : played[i];
+    const isFreeze = isRecord(b.freeze);
+    const rendered = isFreeze && Number.isInteger(b.freeze.frames) ? b.freeze.frames : played[i];
     const tIn = b.trim_in > 0 ? b.trim_in : 0;
     const tOut = b.trim_out != null ? Math.min(rendered, b.trim_out) : rendered;
-    return Math.max(0, tOut - tIn);
+    const trimmed = Math.max(0, tOut - tIn);
+    return isFreeze ? trimmed : retimedFrames(trimmed, b.speed ?? DEFAULT_CLIP_SPEED);
   });
 
   const starts = new Array(n).fill(0);
@@ -761,6 +787,81 @@ function hasCastBinding(box, carriedPlace = null) {
   return Boolean(carriedPlace);
 }
 
+function activeLookInfo(ent, indexById, index) {
+  let lookStart = 0;
+  let chosenLook = null;
+  let bestAt = -1;
+  for (const lk of ent.looks ?? []) {
+    const at = indexById.get(lk.from ?? '');
+    if (at != null && bestAt < at && at <= index) {
+      bestAt = at;
+      chosenLook = lk;
+      lookStart = at;
+    }
+  }
+  return {lookStart, chosenLook};
+}
+
+function framepackBoxEntities(norm, idx) {
+  const box = norm.boxes[idx];
+  const found = new Set();
+  const sched = box.schedule;
+  if (isRecord(sched)) {
+    for (const eid of sched.entities ?? []) {
+      if (typeof eid === 'string' && eid) found.add(eid);
+    }
+  }
+  if (isRecord(box.cast)) {
+    for (const eid of Object.values(box.cast)) {
+      if (typeof eid === 'string' && eid) found.add(eid);
+    }
+  }
+  const byId = norm.bible_entities;
+  if (byId.size > 0) {
+    for (const eid of [...found]) {
+      const ent = byId.get(eid);
+      if (!ent || ent.kind !== 'character') found.delete(eid);
+    }
+  }
+  return found;
+}
+
+function boxMentionedImages(box) {
+  const mentioned = new Set();
+  const scan = (text) => {
+    if (typeof text !== 'string' || !text) return;
+    IMAGE_MENTION_RE.lastIndex = 0;
+    let m;
+    while ((m = IMAGE_MENTION_RE.exec(text)) !== null) {
+      mentioned.add(m[1].toLowerCase());
+    }
+  };
+  scan(box.prompt);
+  const spec = box.prompt_spec;
+  if (isRecord(spec)) {
+    scan(spec.summary);
+    for (const sdef of Array.isArray(spec.subject_definitions) ? spec.subject_definitions : []) {
+      if (!isRecord(sdef)) continue;
+      for (const src of Array.isArray(sdef.sources) ? sdef.sources : []) {
+        if (isRecord(src) && typeof src.slot === 'string') {
+          const slot = src.slot.trim().replace(/^@+/, '').toLowerCase();
+          if (IMAGE_SLOT_FULL_RE.test(slot)) mentioned.add(slot);
+        }
+      }
+      scan(sdef.description);
+    }
+  }
+  return mentioned;
+}
+
+function shownByPicture(box, indexById, index, ent) {
+  const {chosenLook} = activeLookInfo(ent, indexById, index);
+  const own = chosenLook ? (chosenLook.pictures ?? []) : (ent.base_pictures ?? []);
+  if (!own.length) return false;
+  const mentioned = boxMentionedImages(box);
+  return own.some((slot) => mentioned.has(slot));
+}
+
 function memorySourceDependencies(norm, layout, index, plan = null) {
   const {boxes} = norm;
   const box = boxes[index];
@@ -851,6 +952,107 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     } else if (sceneStart !== index) {
       addDep(sceneStart, 'memory');
       addDep(prevAny, 'memory');
+    }
+  } else if (mem === 'framepack') {
+    const byId = norm.bible_entities;
+    const {indexById, isTracks, starts, played} = layout;
+    const isNewSceneCut = Boolean(box.cut && box.new_scene);
+    const entitiesInActivePlace = new Set();
+
+    if (!isNewSceneCut) {
+      const scenePos = trackSlice.indexOf(sceneStart);
+      const earlier = trackSlice.slice(scenePos, -1);
+      if (earlier.length > 0) {
+        addDep(sceneStart, 'memory');
+        for (const eid of framepackBoxEntities(norm, sceneStart)) entitiesInActivePlace.add(eid);
+        const prevScene = earlier[earlier.length - 1];
+        const prevPlayed = played[prevScene];
+        if (box.cut) {
+          addDep(prevScene, 'memory');
+          for (const eid of framepackBoxEntities(norm, prevScene)) entitiesInActivePlace.add(eid);
+        } else if (prevPlayed - 39 >= 17) {
+          addDep(prevScene, 'memory');
+          for (const eid of framepackBoxEntities(norm, prevScene)) entitiesInActivePlace.add(eid);
+        }
+      }
+    } else {
+      const sched = box.schedule;
+      const placeId = isRecord(sched) && typeof sched.place === 'string' && sched.place ? sched.place : null;
+      if (placeId) {
+        const placeEnt = byId.get(placeId);
+        const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index).lookStart : 0;
+        for (const src of trackSlice.slice(0, -1)) {
+          if (!isTracks) {
+            if (src >= index || src < placeLookStart) continue;
+          } else {
+            if (starts[src] >= starts[index] || starts[src] < starts[placeLookStart]) continue;
+          }
+          const srcSched = boxes[src].schedule;
+          if (isRecord(srcSched) && srcSched.place === placeId) {
+            addDep(src, 'memory');
+            for (const eid of framepackBoxEntities(norm, src)) entitiesInActivePlace.add(eid);
+            break;
+          }
+        }
+      }
+    }
+
+    const targetEntities = framepackBoxEntities(norm, index);
+    const unshownTargetEntities = [...targetEntities]
+      .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid)))
+      .sort();
+    if (unshownTargetEntities.length > 0 && byId.size > 0) {
+      const trackBefore = trackSlice.slice(0, -1).filter((src) => (
+        !isTracks ? src < index : starts[src] < starts[index]
+      ));
+      for (const eid of unshownTargetEntities) {
+        const ent = byId.get(eid);
+        if (!ent) continue;
+        const {lookStart} = activeLookInfo(ent, indexById, index);
+        let bestPin = null;
+        const entPins = ent.pins ?? [];
+        for (let order = 0; order < entPins.length; order += 1) {
+          const pin = entPins[order];
+          const pIdx = indexById.get(pin.box);
+          const pFrame = pin.frame;
+          if (pIdx != null && lookStart <= pIdx && pIdx < index && pFrame >= 0 && pFrame < played[pIdx]) {
+            if (
+              bestPin == null
+              || pIdx > bestPin[0]
+              || (pIdx === bestPin[0] && (order > bestPin[1] || (order === bestPin[1] && pFrame > bestPin[2])))
+            ) {
+              bestPin = [pIdx, order, pFrame];
+            }
+          }
+        }
+        if (bestPin != null) {
+          addDep(bestPin[0], 'memory');
+        } else if (!entitiesInActivePlace.has(eid)) {
+          for (let p = trackBefore.length - 1; p >= 0; p -= 1) {
+            const src = trackBefore[p];
+            if (!isTracks && src < lookStart) continue;
+            if (isTracks && starts[src] < starts[lookStart]) continue;
+            if (framepackBoxEntities(norm, src).has(eid)) {
+              addDep(src, 'memory');
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    for (const item of box.memories) {
+      const pIdx = indexById.get(item.box);
+      if (pIdx == null) continue;
+      const pFrame = item.frame;
+      if (!isTracks) {
+        if (pIdx >= index) continue;
+      } else {
+        if (starts[pIdx] + pFrame >= starts[index]) continue;
+      }
+      if (pFrame >= 0 && pFrame < played[pIdx]) {
+        addDep(pIdx, 'memory');
+      }
     }
   }
 

@@ -18,6 +18,7 @@ MIN_FRESH_FRAMES = 22
 MIN_CONTINUING_FRAMES = 17
 DEFAULT_MAX_FRAMES = 362
 DEFAULT_CONTEXT_FRAMES = 39
+DEFAULT_CLIP_SPEED = 1.0
 
 REVEAL_CAMERA_MOVEMENT_IDS = frozenset({
     "move-lateral-reveal",
@@ -105,6 +106,8 @@ _ISOLATION_RE = re.compile(
 _SUBJECT_DEF_LINE_RE = re.compile(r"^[ \t]*(<Subject [1-9]\d*>)\s+is\s+(.+?)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _SUBJECT_TAG_RE = re.compile(r"<Subject ([1-9]\d*)>", re.IGNORECASE)
 _VISUAL_SLOT_RE = re.compile(r"@?((?:image|video)[1-9]\d*)\b", re.IGNORECASE)
+_IMAGE_MENTION_RE = re.compile(r"@(image[1-9]\d*)\b", re.IGNORECASE)
+_IMAGE_SLOT_RE = re.compile(r"image[1-9]\d*", re.IGNORECASE)
 
 _RULE_ORDER = {
     "timing_grid_conflict": 1,
@@ -151,7 +154,8 @@ def _extract_bible_info(bible: Any) -> tuple[dict[str, dict], dict[str, dict]]:
         ent_id = ent_id.strip()
         kind = str(item.get("kind") or "character").strip()
         name = _clean_text(item.get("name")) or ent_id
-        pics = [p.strip().lower() for p in (item.get("pictures") or ()) if isinstance(p, str) and p.strip()]
+        base_pics = [p.strip().lower() for p in (item.get("pictures") or ()) if isinstance(p, str) and p.strip()]
+        pics = list(base_pics)
         looks = []
         for lk in item.get("looks") or ():
             if not isinstance(lk, dict):
@@ -172,6 +176,7 @@ def _extract_bible_info(bible: Any) -> tuple[dict[str, dict], dict[str, dict]]:
             "id": ent_id,
             "kind": kind,
             "name": name,
+            "base_pictures": base_pics,
             "pictures": pics,
             "looks": looks,
             "pins": pins,
@@ -180,6 +185,25 @@ def _extract_bible_info(bible: Any) -> tuple[dict[str, dict], dict[str, dict]]:
         for slot in pics:
             slot_to_entity.setdefault(slot, record)
     return entities_by_id, slot_to_entity
+
+
+def _normalize_speed(raw_speed: Any, freeze: Any) -> float:
+    """Return effective constant playback speed (1.0 when unset, invalid, or freeze hold)."""
+    if isinstance(freeze, dict):
+        return DEFAULT_CLIP_SPEED
+    if isinstance(raw_speed, (int, float)) and type(raw_speed) is not bool and math.isfinite(raw_speed) and raw_speed > 0:
+        return float(raw_speed)
+    return DEFAULT_CLIP_SPEED
+
+
+def _retimed_frames(trimmed_frames: int, speed: float) -> int:
+    """Output frame count for `trimmed_frames` played at constant `speed` (half-up rounding matching clip_edits/JS)."""
+    if trimmed_frames <= 0:
+        return 0
+    rate = float(speed)
+    if not math.isfinite(rate) or rate <= 0 or rate == 1.0:
+        return int(trimmed_frames)
+    return max(1, math.floor(trimmed_frames / rate + 0.5))
 
 
 def build_preflight_timeline_snapshot(timeline: Any, *, context_frames: int | None = None) -> dict:
@@ -194,7 +218,7 @@ def build_preflight_timeline_snapshot(timeline: Any, *, context_frames: int | No
                     "kind": ent["kind"],
                     "name": ent["name"],
                     "description": "",
-                    "pictures": list(ent["pictures"]),
+                    "pictures": list(ent["base_pictures"]),
                     "looks": list(ent["looks"]),
                     "pins": list(ent["pins"]),
                 }
@@ -256,10 +280,11 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
                 else (len(patches_raw) if isinstance(patches_raw, list) else 0)
             )
             memories = [
-                {"box": m["box"], "frame": int(m.get("frame", 0))}
+                {"box": m["box"], "frame": int(m["frame"]) if type(m.get("frame")) is int else 0}
                 for m in (raw.get("memories") or ())
                 if isinstance(m, dict) and isinstance(m.get("box"), str)
             ]
+            norm_freeze = copy.deepcopy(raw["freeze"]) if isinstance(raw.get("freeze"), dict) else None
             boxes.append({
                 "index": idx,
                 "number": idx + 1,
@@ -281,7 +306,8 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
                 "plate_changes": list(raw["plate_changes"]) if isinstance(raw.get("plate_changes"), list) else [],
                 "trim_in": int(raw["trim_in"]) if type(raw.get("trim_in")) is int and raw["trim_in"] > 0 else 0,
                 "trim_out": int(raw["trim_out"]) if type(raw.get("trim_out")) is int else None,
-                "freeze": copy.deepcopy(raw["freeze"]) if isinstance(raw.get("freeze"), dict) else None,
+                "freeze": norm_freeze,
+                "speed": _normalize_speed(raw.get("speed"), norm_freeze),
                 "source_take": str(raw["source_take"]) if isinstance(raw.get("source_take"), str) and raw["source_take"] else None,
                 "patches_count": patches_count,
                 "track": str(raw["track"]) if isinstance(raw.get("track"), str) else None,
@@ -309,6 +335,7 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
     trim_in_list = getattr(timeline, "trim_in", None) or []
     trim_out_list = getattr(timeline, "trim_out", None) or []
     freeze_list = getattr(timeline, "freeze", None) or []
+    speed_list = getattr(timeline, "speed", None) or []
     source_take_list = getattr(timeline, "source_take", None) or []
     patches_list = getattr(timeline, "patches", None) or []
     placements_map = getattr(timeline, "placements", None) or {}
@@ -331,13 +358,15 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
         raw_t_in = trim_in_list[idx] if idx < len(trim_in_list) else 0
         raw_t_out = trim_out_list[idx] if idx < len(trim_out_list) else None
         raw_freeze = freeze_list[idx] if idx < len(freeze_list) else None
+        raw_speed = speed_list[idx] if idx < len(speed_list) else None
         raw_take = source_take_list[idx] if idx < len(source_take_list) else None
         raw_patches = patches_list[idx] if idx < len(patches_list) else None
         memories = [
-            {"box": m["box"], "frame": int(m.get("frame", 0))}
+            {"box": m["box"], "frame": int(m["frame"]) if type(m.get("frame")) is int else 0}
             for m in (getattr(box, "memories", None) or ())
             if isinstance(m, dict) and isinstance(m.get("box"), str)
         ]
+        norm_freeze = copy.deepcopy(raw_freeze) if isinstance(raw_freeze, dict) else None
         boxes.append({
             "index": idx,
             "number": idx + 1,
@@ -359,7 +388,8 @@ def normalize_preflight_timeline(timeline: Any, *, context_frames: int | None = 
             "plate_changes": list(getattr(box, "plate_changes", None) or ()),
             "trim_in": int(raw_t_in) if type(raw_t_in) is int and raw_t_in > 0 else 0,
             "trim_out": int(raw_t_out) if type(raw_t_out) is int else None,
-            "freeze": copy.deepcopy(raw_freeze) if isinstance(raw_freeze, dict) else None,
+            "freeze": norm_freeze,
+            "speed": _normalize_speed(raw_speed, norm_freeze),
             "source_take": str(raw_take) if isinstance(raw_take, str) and raw_take else None,
             "patches_count": len(raw_patches) if isinstance(raw_patches, list) else 0,
             "track": str(placement["track"]) if isinstance(placement, dict) and isinstance(placement.get("track"), str) else None,
@@ -433,14 +463,16 @@ def _build_layout(norm: dict) -> dict:
     ]
     visible = []
     for i, b in enumerate(boxes):
+        is_freeze = isinstance(b["freeze"], dict)
         rendered = (
             b["freeze"]["frames"]
-            if isinstance(b["freeze"], dict) and type(b["freeze"].get("frames")) is int
+            if is_freeze and type(b["freeze"].get("frames")) is int
             else played[i]
         )
         t_in = b["trim_in"] if b["trim_in"] > 0 else 0
         t_out = min(rendered, b["trim_out"]) if b["trim_out"] is not None else rendered
-        visible.append(max(0, t_out - t_in))
+        trimmed = max(0, t_out - t_in)
+        visible.append(trimmed if is_freeze else _retimed_frames(trimmed, b.get("speed", DEFAULT_CLIP_SPEED)))
 
     starts = [0] * n
     ends = [0] * n
@@ -727,6 +759,72 @@ def _has_cast_binding(box: dict, carried_place: str | None = None) -> bool:
     return bool(carried_place)
 
 
+def _active_look_info(ent: dict, index_by_id: dict[str, int], index: int) -> tuple[int, dict | None]:
+    look_start = 0
+    chosen_look: dict | None = None
+    best_at = -1
+    for lk in ent.get("looks") or ():
+        at = index_by_id.get(lk.get("from", ""))
+        if at is not None and best_at < at <= index:
+            best_at = at
+            chosen_look = lk
+            look_start = at
+    return look_start, chosen_look
+
+
+def _framepack_box_entities(norm: dict, idx: int) -> set[str]:
+    box = norm["boxes"][idx]
+    found: set[str] = set()
+    sched = box.get("schedule")
+    if isinstance(sched, dict):
+        for eid in sched.get("entities") or ():
+            if isinstance(eid, str) and eid:
+                found.add(eid)
+    cast_map = box.get("cast")
+    if isinstance(cast_map, dict):
+        for eid in cast_map.values():
+            if isinstance(eid, str) and eid:
+                found.add(eid)
+    by_id = norm["bible_entities"]
+    if by_id:
+        found = {eid for eid in found if eid in by_id and by_id[eid]["kind"] == "character"}
+    return found
+
+
+def _box_mentioned_images(box: dict) -> set[str]:
+    mentioned: set[str] = set()
+    prompt_text = box.get("prompt") or ""
+    for m in _IMAGE_MENTION_RE.finditer(prompt_text):
+        mentioned.add(m.group(1).lower())
+    spec = box.get("prompt_spec")
+    if isinstance(spec, dict):
+        if isinstance(spec.get("summary"), str):
+            for m in _IMAGE_MENTION_RE.finditer(spec["summary"]):
+                mentioned.add(m.group(1).lower())
+        for sdef in spec.get("subject_definitions") or ():
+            if not isinstance(sdef, dict):
+                continue
+            for src in sdef.get("sources") or ():
+                if isinstance(src, dict) and isinstance(src.get("slot"), str):
+                    slot = src["slot"].strip().lstrip("@").lower()
+                    if _IMAGE_SLOT_RE.fullmatch(slot):
+                        mentioned.add(slot)
+            desc = sdef.get("description")
+            if isinstance(desc, str):
+                for m in _IMAGE_MENTION_RE.finditer(desc):
+                    mentioned.add(m.group(1).lower())
+    return mentioned
+
+
+def _shown_by_picture(box: dict, index_by_id: dict[str, int], index: int, ent: dict) -> bool:
+    _, chosen_look = _active_look_info(ent, index_by_id, index)
+    own = chosen_look["pictures"] if chosen_look is not None else ent.get("base_pictures", ())
+    if not own:
+        return False
+    mentioned = _box_mentioned_images(box)
+    return bool(mentioned & set(own))
+
+
 def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict | None = None) -> list[tuple[int, str]]:
     """Return upstream `(source_box_index, dependency_kind)` pairs referenced by `index`."""
     boxes = norm["boxes"]
@@ -811,6 +909,98 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
         elif scene_start != index:
             add_dep(scene_start, "memory")
             add_dep(prev_any, "memory")
+    elif mem == "framepack":
+        by_id = norm["bible_entities"]
+        index_by_id = layout["index_by_id"]
+        is_tracks = layout["is_tracks"]
+        starts = layout["starts"]
+        played = layout["played"]
+        is_new_scene_cut = bool(box["cut"] and box["new_scene"])
+        entities_in_active_place: set[str] = set()
+
+        if not is_new_scene_cut:
+            scene_pos = track_slice.index(scene_start)
+            earlier = track_slice[scene_pos:-1]
+            if earlier:
+                add_dep(scene_start, "memory")
+                entities_in_active_place.update(_framepack_box_entities(norm, scene_start))
+                prev_scene = earlier[-1]
+                prev_played = played[prev_scene]
+                if box["cut"]:
+                    add_dep(prev_scene, "memory")
+                    entities_in_active_place.update(_framepack_box_entities(norm, prev_scene))
+                elif prev_played - 39 >= 17:
+                    add_dep(prev_scene, "memory")
+                    entities_in_active_place.update(_framepack_box_entities(norm, prev_scene))
+        else:
+            sched = box.get("schedule")
+            place_id = sched.get("place") if isinstance(sched, dict) else None
+            if isinstance(place_id, str) and place_id:
+                place_ent = by_id.get(place_id)
+                place_look_start = _active_look_info(place_ent, index_by_id, index)[0] if place_ent else 0
+                for src in track_slice[:-1]:
+                    if not is_tracks:
+                        if src >= index or src < place_look_start:
+                            continue
+                    else:
+                        if starts[src] >= starts[index] or starts[src] < starts[place_look_start]:
+                            continue
+                    src_sched = boxes[src].get("schedule")
+                    if isinstance(src_sched, dict) and src_sched.get("place") == place_id:
+                        add_dep(src, "memory")
+                        entities_in_active_place.update(_framepack_box_entities(norm, src))
+                        break
+
+        target_entities = _framepack_box_entities(norm, index)
+        unshown_target_entities = sorted(
+            eid
+            for eid in target_entities
+            if eid not in by_id or not _shown_by_picture(box, index_by_id, index, by_id[eid])
+        )
+        if unshown_target_entities and by_id:
+            track_before = [
+                src
+                for src in track_slice[:-1]
+                if (src < index if not is_tracks else starts[src] < starts[index])
+            ]
+            for eid in unshown_target_entities:
+                ent = by_id.get(eid)
+                if not ent:
+                    continue
+                look_start, _ = _active_look_info(ent, index_by_id, index)
+                best_pin: tuple[int, int, int] | None = None
+                for order, pin in enumerate(ent.get("pins") or ()):
+                    p_idx = index_by_id.get(pin["box"])
+                    p_frame = pin["frame"]
+                    if p_idx is not None and look_start <= p_idx < index and 0 <= p_frame < played[p_idx]:
+                        cand_pin = (p_idx, order, p_frame)
+                        if best_pin is None or cand_pin > best_pin:
+                            best_pin = cand_pin
+                if best_pin is not None:
+                    add_dep(best_pin[0], "memory")
+                elif eid not in entities_in_active_place:
+                    for src in reversed(track_before):
+                        if not is_tracks and src < look_start:
+                            continue
+                        if is_tracks and starts[src] < starts[look_start]:
+                            continue
+                        if eid in _framepack_box_entities(norm, src):
+                            add_dep(src, "memory")
+                            break
+
+        for item in box["memories"]:
+            p_idx = index_by_id.get(item["box"])
+            if p_idx is None:
+                continue
+            p_frame = item["frame"]
+            if not is_tracks:
+                if p_idx >= index:
+                    continue
+            else:
+                if starts[p_idx] + p_frame >= starts[index]:
+                    continue
+            if 0 <= p_frame < played[p_idx]:
+                add_dep(p_idx, "memory")
 
     if box["loop_to_start"] and layout["first_clip_idx"] is not None:
         add_dep(layout["first_clip_idx"], "loop")
