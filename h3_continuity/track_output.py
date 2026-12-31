@@ -1139,7 +1139,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                             rgb = row_grader.grade_in_space(rgb, target_space, color, frame_idx=pos, total_frames=out_count)
                         if incoming_gain != 1.0 and decay_pos < decay_len:
                             w_decay = 0.5 * (1.0 + math.cos(math.pi * (decay_pos + 1) / (decay_len + 1)))
-                            rgb = rgb * np.float32(1.0 + (incoming_gain - 1.0) * w_decay)
+                            frame_gain = 1.0 + (incoming_gain - 1.0) * w_decay
+                            rgb = media._apply_exposure_gain(rgb, frame_gain, target_space, color)
                             decay_pos += 1
                             if decay_pos >= decay_len:
                                 incoming_gain, decay_box_id = 1.0, None
@@ -1196,14 +1197,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                                                         target_space, width, height, out_rate, color)
                     next_grader = (row_graders[row_idx + 1]
                                    if (row_graders is not None and row_idx + 1 < len(row_graders)) else None)
-                    if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
-                        steady_idx = max(0, int(next_grader.boundary_ramp_frames))
-                        overlap_rgb = np.stack(
-                            [next_grader.grade_in_space(o_frame, target_space, color, frame_idx=steady_idx, total_frames=steady_idx + 1)
-                             for o_frame in overlap_rgb],
-                            axis=0,
-                        )
-                    blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
+                    next_out_count = row_out_counts[row_idx + 1] if row_idx + 1 < len(row_out_counts) else 1
+                    overlap_rgb = media._grade_overlap_frames(
+                        overlap_rgb, next_grader, target_space, color, total_frames=next_out_count
+                    )
+                    blended, gain_delta, applied = media._blend_continuation_seam(
+                        tail_buf, overlap_rgb, k_mult, hdr, space=target_space, color_mod=color
+                    )
                     for b_idx, rgb in enumerate(blended):
                         if check_cancel is not None and (b_idx % media._CANCEL_CHECK_INTERVAL == 0):
                             check_cancel()

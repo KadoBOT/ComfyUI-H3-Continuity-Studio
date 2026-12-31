@@ -2347,3 +2347,254 @@ test('StillBatchControl modal/toolbar Retry & Skip share async recovery lock wit
     globalThis.innerHeight = prevInnerHeight;
   }
 });
+
+test('StillBatchControl clears stale recovery error when batch resumes running externally and does not override lastOutcome', async () => {
+  const {createAsyncLock} = await import('../../web/h3c_async.mjs');
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+  const sharedLock = createAsyncLock();
+  let activeBatch = {
+    state: 'paused',
+    completed: 0,
+    total: 2,
+    skipped: 0,
+    index: 0,
+    items: [
+      {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+      {key: 'b2:first', boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+    ],
+    failedItem: {key: 'b1:first', label: 'Clip 1 · First'},
+    error: 'CUDA out of memory',
+    warnings: [],
+  };
+  let lastOutcome = null;
+
+  const host = {
+    context: () => 19,
+    connected: () => ({images: []}),
+    referenceContext: () => 'g-stale-recovery-error',
+    hasStillImageInput: () => true,
+    stillBatch: () => activeBatch,
+    stillBatchOutcome: () => lastOutcome,
+    stillBatchLock: () => sharedLock,
+    startStillBatch: async () => null,
+    stopStillBatch: () => {},
+    retryStillBatch: async () => {
+      throw new Error('Retry HTTP 503');
+    },
+    skipStillBatchItem: async () => null,
+    cancelStillBatch: () => null,
+  };
+  const editor = {host, state, selected: 0, readOnly: [], status: null};
+  const control = new StillBatchControl(editor);
+  control.open();
+
+  // Trigger a failed modal retry so this.message / this.error are set while paused.
+  await control.retry(control.dialogRetryButton);
+  await flush();
+  assert.equal(control.dialogStatusEl.hidden, false);
+  assert.match(control.dialogStatusEl.textContent, /Retry HTTP 503/);
+
+  // Simulate recovery from Studio's Activity bar transitioning the batch back to running.
+  activeBatch = {
+    ...activeBatch,
+    state: 'running',
+    failedItem: null,
+    error: '',
+    current: activeBatch.items[0],
+  };
+  control.render();
+  assert.equal(control.message, '');
+  assert.equal(control.error, false);
+  assert.equal(control.dialogStatusEl.hidden, true);
+  assert.equal(control.dialogStatusEl.textContent, '');
+
+  // When the batch later finishes, lastOutcome is shown (never overridden by the stale recovery error).
+  activeBatch = null;
+  lastOutcome = {state: 'failed', error: 'Final batch error', warnings: []};
+  control.render();
+  assert.equal(control.dialogStatusEl.hidden, false);
+  assert.equal(control.dialogStatusEl.textContent, 'Final batch error');
+
+  control.destroy();
+});
+
+test('Studio.close() unsubscribes from a busy host stillBatchLock and re-enables Activity bar buttons', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const {createAsyncLock} = await import('../../web/h3c_async.mjs');
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  globalThis.window = globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+
+  try {
+    const hostLock = createAsyncLock();
+    const activeBatch = {
+      state: 'paused',
+      completed: 0,
+      total: 2,
+      skipped: 0,
+      index: 0,
+      items: [{key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}],
+      failedItem: {key: 'b1:first', label: 'Clip 1 · First'},
+      error: 'OOM',
+      warnings: [],
+    };
+    const host = {
+      stillBatch: () => activeBatch,
+      stillBatchLock: () => hostLock,
+      history: {endGroup() {}},
+      editor: {panel: null},
+    };
+
+    const studio = new Studio();
+    studio.root.hidden = false;
+    studio.host = host;
+    studio.snapshot = () => ({});
+    studio.giveBack = () => {};
+    studio._syncStillBatchActivity(host);
+
+    // Hold the host lock busy so Studio's Activity bar recovery buttons become disabled.
+    let releaseLock = null;
+    const lockPromise = hostLock.run(() => new Promise((resolve) => {
+      releaseLock = resolve;
+    }));
+    assert.equal(hostLock.busy, true);
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+    assert.equal(studio.stillBatchSkipBtn.disabled, true);
+    assert.equal(studio.stillBatchCancelBtn.disabled, true);
+
+    // Closing Studio while the host lock is busy must detach and immediately re-enable buttons.
+    studio.close();
+    assert.equal(studio.root.hidden, true);
+    assert.equal(studio._activeStillBatchLock, studio._stillBatchLock);
+    assert.equal(studio.stillBatchRetryBtn.disabled, false);
+    assert.equal(studio.stillBatchSkipBtn.disabled, false);
+    assert.equal(studio.stillBatchCancelBtn.disabled, false);
+
+    // Subsequent busy transitions on the detached host lock must no longer affect Studio.
+    releaseLock();
+    await lockPromise;
+    await hostLock.run(async () => {
+      assert.equal(studio.stillBatchRetryBtn.disabled, false);
+      assert.equal(studio.stillBatchSkipBtn.disabled, false);
+      assert.equal(studio.stillBatchCancelBtn.disabled, false);
+    });
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+  }
+});
+
+test('StillBatchControl avoids simultaneous Stopping and Cancelling labels, and _requestInterrupt clears _interruptingPromptIds before onChange', async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 10));
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+
+  let interruptCalls = 0;
+  let rejectFirstInterrupt = null;
+  let resolveSecondInterrupt = null;
+  let retriedInOnChange = false;
+  let client = null;
+  client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'g-labels-and-retry',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: async (req) => {
+      const receipt = {
+        prompt_id: 'prompt-sync-retry',
+        request_id: 'req-sync-retry',
+        box: req.box,
+        target: structuredClone(req.target),
+        state: 'queued',
+      };
+      state.still_requests = [receipt];
+      return structuredClone(receipt);
+    },
+    interruptPrompt: () => {
+      interruptCalls += 1;
+      if (interruptCalls === 1) {
+        return new Promise((_, reject) => {
+          rejectFirstInterrupt = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecondInterrupt = resolve;
+      });
+    },
+    recoverStills: async () => 0,
+    onChange: () => {
+      if (!retriedInOnChange && client?.batch?.interruptError) {
+        retriedInOnChange = true;
+        // Synchronous retry inside onChange must not be skipped by stale _interruptingPromptIds.
+        client.cancel();
+      }
+    },
+  });
+
+  const runPromise = client.run([
+    {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    {boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+  ]);
+  await flush();
+
+  const host = {
+    context: () => 23,
+    connected: () => ({images: []}),
+    referenceContext: () => 'g-labels-and-retry',
+    hasStillImageInput: () => true,
+    stillBatch: () => client.batch,
+    stillBatchOutcome: () => client.lastOutcome,
+    stillBatchLock: () => client.recoveryLock,
+    startStillBatch: async () => null,
+    stopStillBatch: () => client.stopAfterCurrent(),
+    cancelStillBatch: () => client.cancel(),
+  };
+  const editor = {host, state, selected: 0, readOnly: [], status: null};
+  const control = new StillBatchControl(editor);
+  control.open();
+
+  // While cancelling, Cancel button shows Cancelling… and Stop button is disabled without showing Stopping….
+  client.cancel();
+  control.render();
+  assert.equal(control.cancelButton.textContent, 'Cancelling…');
+  assert.equal(control.dialogCancelButton.textContent, 'Cancelling…');
+  assert.equal(control.stopButton.disabled, true);
+  assert.equal(control.dialogStopButton.disabled, true);
+  assert.equal(control.stopButton.textContent, 'Stop after current');
+  assert.equal(control.dialogStopButton.textContent, 'Stop after current');
+  await Promise.resolve();
+  assert.equal(interruptCalls, 1);
+
+  // Rejecting the first interrupt triggers onChange, which synchronously retries cancel().
+  rejectFirstInterrupt(new Error('HTTP 503'));
+  await flush();
+  assert.equal(retriedInOnChange, true);
+  assert.equal(interruptCalls, 2, '_interruptingPromptIds must be cleared before onChange so synchronous retry works');
+
+  state.still_requests[0].state = 'cancelled';
+  resolveSecondInterrupt();
+  const outcome = await runPromise;
+  assert.equal(outcome.state, 'stopped');
+  control.destroy();
+});

@@ -492,6 +492,7 @@ export class StillBatchClient {
         Promise.resolve()
           .then(() => this.interruptPrompt(promptId))
           .then(() => {
+            batch._interruptingPromptIds?.delete(promptId);
             batch._interruptedPromptIds?.add(promptId);
             if (this.batch === batch) {
               batch.interruptError = '';
@@ -501,6 +502,7 @@ export class StillBatchClient {
             }
           })
           .catch((error) => {
+            batch._interruptingPromptIds?.delete(promptId);
             if (this.batch === batch) {
               batch.cancelling = false;
               batch.stop = Boolean(batch.stopRequested);
@@ -1539,6 +1541,11 @@ export class StillBatchControl {
 
     if (batch) {
       const isPaused = batch.state === 'paused';
+      if (!isPaused) {
+        this.message = '';
+        this.error = false;
+        this.missingSocket = null;
+      }
       setIconLabel(
         this.button,
         isPaused
@@ -1599,7 +1606,7 @@ export class StillBatchControl {
       ]);
       this.stopButton.hidden = stopHidden;
       this.stopButton.disabled = stopDisabled;
-      setText(this.stopButton, batch.stop ? 'Stopping…' : 'Stop after current');
+      setText(this.stopButton, batch.stop && !isCancelling ? 'Stopping…' : 'Stop after current');
       this.retryButton.hidden = retryHidden;
       this.retryButton.disabled = retryDisabled;
       this.skipButton.hidden = skipHidden;
@@ -1782,7 +1789,7 @@ export class StillBatchControl {
     }
 
     const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
-    const statusText = !batch ? (this.message || lastOutcome?.error || '') : (this.message || '');
+    const statusText = !batch ? (this.message || lastOutcome?.error || '') : (isPaused ? (this.message || '') : '');
     const isStatusError = Boolean(this.error || lastOutcome?.state === 'failed');
     const missingSocket = !batch ? (this.missingSocket || missingSocketFromError(statusText)) : null;
     const showSocketCallout = Boolean(statusText && missingSocket && typeof this.host?.revealOptionalSocket === 'function');
@@ -1888,7 +1895,7 @@ export class StillBatchControl {
     ]);
     this.dialogStopButton.hidden = stopHidden;
     this.dialogStopButton.disabled = stopDisabled;
-    setText(this.dialogStopButton, batch?.stop ? 'Stopping…' : 'Stop after current');
+    setText(this.dialogStopButton, batch?.stop && !isCancelling ? 'Stopping…' : 'Stop after current');
     this.dialogCancelButton.hidden = cancelHidden;
     this.dialogCancelButton.disabled = cancelDisabled;
     setText(this.dialogCancelButton, isPaused ? 'Cancel' : (isCancelling ? 'Cancelling…' : 'Cancel now'));
