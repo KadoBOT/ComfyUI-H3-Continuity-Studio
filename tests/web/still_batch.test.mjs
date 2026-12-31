@@ -2592,6 +2592,12 @@ test('StillBatchControl avoids simultaneous Stopping and Cancelling labels, and 
   assert.equal(retriedInOnChange, true);
   assert.equal(interruptCalls, 2, '_interruptingPromptIds must be cleared before onChange so synchronous retry works');
 
+  // Calling cancel() again while the second interrupt is still pending must not issue a duplicate interrupt.
+  assert.equal(client.batch._interruptingPromptIds.has('prompt-sync-retry'), true);
+  client.cancel();
+  await flush();
+  assert.equal(interruptCalls, 2, 'in-flight guard must remain active while synchronous retry interrupt is pending');
+
   state.still_requests[0].state = 'cancelled';
   resolveSecondInterrupt();
   const outcome = await runPromise;

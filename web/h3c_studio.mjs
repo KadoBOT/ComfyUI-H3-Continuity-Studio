@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=cfd28c5ca4ba';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=51e4c4756009';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -3592,10 +3592,12 @@ export class Studio {
         this._stillBatchActivity = true;
         this._syncActivityVisibility?.();
       } else {
+        const hasInterruptError = Boolean(batch.interruptError);
         const text = stillBatchProgressText(batch, scopedWatch, {
           titleOf,
           nodeTypeOf,
           includeStatus: !this.connectionPill,
+          includeError: hasInterruptError,
         });
         const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
           : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
@@ -3603,7 +3605,7 @@ export class Studio {
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: cancel ?? stop});
+        this.showActivity({text, onStop: cancel ?? stop, error: hasInterruptError});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;

@@ -491,31 +491,30 @@ export class StillBatchClient {
         batch._interruptingPromptIds.add(promptId);
         Promise.resolve()
           .then(() => this.interruptPrompt(promptId))
-          .then(() => {
-            batch._interruptingPromptIds?.delete(promptId);
-            batch._interruptedPromptIds?.add(promptId);
-            if (this.batch === batch) {
-              batch.interruptError = '';
-              if (batch.currentPromptId === promptId) {
-                this.notifySettled(promptId);
+          .then(
+            () => {
+              batch._interruptingPromptIds?.delete(promptId);
+              batch._interruptedPromptIds?.add(promptId);
+              if (this.batch === batch) {
+                batch.interruptError = '';
+                if (batch.currentPromptId === promptId) {
+                  this.notifySettled(promptId);
+                }
               }
-            }
-          })
-          .catch((error) => {
-            batch._interruptingPromptIds?.delete(promptId);
-            if (this.batch === batch) {
-              batch.cancelling = false;
-              batch.stop = Boolean(batch.stopRequested);
-              const detail = formatUserError(error, 'Try again.');
-              batch.interruptError = /^could not interrupt still\b/i.test(detail)
-                ? detail
-                : `Could not interrupt still: ${detail}`;
-              this.onChange();
-            }
-          })
-          .finally(() => {
-            batch._interruptingPromptIds?.delete(promptId);
-          });
+            },
+            (error) => {
+              batch._interruptingPromptIds?.delete(promptId);
+              if (this.batch === batch) {
+                batch.cancelling = false;
+                batch.stop = Boolean(batch.stopRequested);
+                const detail = formatUserError(error, 'Try again.');
+                batch.interruptError = /^could not interrupt still\b/i.test(detail)
+                  ? detail
+                  : `Could not interrupt still: ${detail}`;
+                this.onChange();
+              }
+            },
+          );
       }
     } else {
       this.notifySettled(promptId);

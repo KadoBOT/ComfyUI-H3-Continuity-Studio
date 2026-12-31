@@ -1631,11 +1631,21 @@
       },
       "widgets_values": [
         0.0,
-        false
+        false,
+        0.0,
+        "context_contrast",
+        "28",
+        0.1,
+        0.38
       ],
       "widgets_values_named": {
         "seam_lora_strength": 0.0,
-        "seam_lora_scoped": false
+        "seam_lora_scoped": false,
+        "stg_scale": 0.0,
+        "stg_mode": "context_contrast",
+        "stg_blocks": "28",
+        "stg_start": 0.1,
+        "stg_end": 0.38
       }
     }
   ],
