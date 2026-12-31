@@ -1631,15 +1631,46 @@ def train_dit_lora(
                 best_ckpt_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        if checkpoints_dir.is_dir():
-            for entry in checkpoints_dir.iterdir():
-                bm = CHECKPOINT_BEST_STEP_RE.match(entry.name)
-                if bm and int(bm.group(1)) > resumed_step:
-                    try:
-                        entry.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-        saved_steps = _list_complete_step_checkpoints(checkpoints_dir)
+        saved_steps = _prune_step_checkpoints(
+            checkpoints_dir,
+            keep_recent=CHECKPOINT_RETENTION_WINDOW,
+            current_step=resumed_step,
+            committed_best_step=best_step,
+        )
+        latest_json = checkpoints_dir / "latest.json"
+        if w_path.parent.resolve() == checkpoints_dir.resolve() and s_path.parent.resolve() == checkpoints_dir.resolve():
+            latest_payload = {
+                "step": int(resumed_step),
+                "weights": w_path.name,
+                "state": s_path.name,
+            }
+            _atomic_write_text(latest_json, json.dumps(latest_payload, indent=2) + "\n")
+        elif latest_json.is_file():
+            remove_stale_latest = False
+            try:
+                meta = json.loads(latest_json.read_text(encoding="utf-8"))
+                if not isinstance(meta, dict):
+                    remove_stale_latest = True
+                else:
+                    meta_w = meta.get("weights")
+                    meta_s = meta.get("state")
+                    meta_step = meta.get("step")
+                    if (
+                        not isinstance(meta_w, str)
+                        or not isinstance(meta_s, str)
+                        or not (checkpoints_dir / meta_w).is_file()
+                        or not (checkpoints_dir / meta_s).is_file()
+                    ):
+                        remove_stale_latest = True
+                    elif meta_step is not None and int(meta_step) > resumed_step:
+                        remove_stale_latest = True
+            except Exception:
+                remove_stale_latest = True
+            if remove_stale_latest:
+                try:
+                    latest_json.unlink(missing_ok=True)
+                except OSError:
+                    pass
         _restore_rng_state(ckpt_state.get("rng_state") or {})
         print(
             f"[dit_lora] resumed from {s_path} at step {resumed_step}/{total_steps} "
