@@ -541,16 +541,28 @@ test('createPromptDialog / openPromptDialog supports prefill, blank validation, 
   assert.equal(await handle1.promise, null);
   assert.equal(document.activeElement, trigger, 'focus must restore to triggering button on Escape');
 
-  // 2. Enter submits trimmed value
+  // 2. Enter ignores IME composition (isComposing / keyCode 229) and submits trimmed value on normal Enter
   const handle2 = createPromptDialog({
     title: 'Save checkpoint',
+    message: 'Enter a label for this snapshot.',
+    hint: 'You can compare or restore it later.',
     label: 'Checkpoint name',
     defaultValue: '  Before edit  ',
     confirmLabel: 'Save checkpoint',
     container,
     fallbackFocus: () => trigger,
   });
-  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', preventDefault() {}, stopPropagation() {}});
+  const describedByIds = (handle2.dialog.getAttribute('aria-describedby') || '').trim().split(/\s+/).filter(Boolean);
+  assert.equal(describedByIds.length, 2, 'aria-describedby must include both message and hint IDs');
+  assert.ok(findAll(handle2.dialog, (n) => n.id === describedByIds[0]).length === 1);
+  assert.ok(findAll(handle2.dialog, (n) => n.id === describedByIds[1]).length === 1);
+
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', isComposing: true, preventDefault() {}, stopPropagation() {}});
+  assert.equal(handle2.dialog.open, true, 'Enter during IME composition (isComposing) must not submit');
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', keyCode: 229, preventDefault() {}, stopPropagation() {}});
+  assert.equal(handle2.dialog.open, true, 'Enter with IME keyCode 229 must not submit');
+
+  handle2.input.dispatchEvent({type: 'keydown', key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {}, stopPropagation() {}});
   assert.equal(await handle2.promise, 'Before edit');
   assert.equal(document.activeElement, trigger);
 

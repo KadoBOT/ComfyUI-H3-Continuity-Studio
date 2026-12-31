@@ -251,6 +251,7 @@ export function createPromptDialog({
   const uid = ++nextDialogId;
   const titleId = `h3cx-prompt-title-${uid}`;
   const descId = `h3cx-prompt-desc-${uid}`;
+  const hintId = `h3cx-prompt-hint-${uid}`;
   const inputId = `h3cx-prompt-input-${uid}`;
   const errorId = `h3cx-prompt-error-${uid}`;
 
@@ -349,7 +350,7 @@ export function createPromptDialog({
     }
   });
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault?.();
       event.stopPropagation?.();
       submit();
@@ -361,10 +362,9 @@ export function createPromptDialog({
 
   if (hint) {
     const hintEl = makeEl('p', 'h3cx-confirm-hint', String(hint));
-    if (!dialog.getAttribute('aria-describedby')) {
-      hintEl.id = descId;
-      dialog.setAttribute('aria-describedby', descId);
-    }
+    hintEl.id = hintId;
+    const describedBy = dialog.getAttribute('aria-describedby');
+    dialog.setAttribute('aria-describedby', describedBy ? `${describedBy} ${hintId}` : hintId);
     body.append(hintEl);
   }
 

@@ -375,7 +375,14 @@ export class DialoguePanel {
   async importTranscript(file) {
     if (this.editor.readOnly?.length) return;
     if (!this.clip()) return;
-    const result = await runAsyncAction({button: this.importButton, busyLabel: 'Importing…', lock: this._importLock}, async () => {
+    const result = await runAsyncAction({
+      button: this.importButton,
+      busyLabel: 'Importing…',
+      lock: this._importLock,
+      onBusyChange: () => {
+        this.importButton.disabled = !this.clip() || this._importLock.busy;
+      },
+    }, async () => {
       const originalState = this.editor.state;
       const clip = this.clip();
       if (!clip) return null;

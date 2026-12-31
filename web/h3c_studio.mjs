@@ -24,7 +24,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindLabeledControl, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog, openPromptDialog} from './h3c_confirm_dialog.mjs?v=c07da54a13ae';
+import {createConfirmDialog, createPromptDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=aeb8cd2731ed';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=ea4973d533ce';
@@ -3994,6 +3994,8 @@ export class Studio {
   }
 
   async refreshProjectActions() {
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
     const host = this.host;
     if (!host?.projectStore) return;
     const projectLock = this._projectBusyLock();
@@ -4003,27 +4005,29 @@ export class Studio {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    let savePromptOpen = false;
     const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
-      if (projectLock.busy || savePromptOpen) return;
-      savePromptOpen = true;
+      if (projectLock.busy || this._savePromptDialog) return;
+      const expectedPid = host.projectStore?.projectId;
+      const dialogHandle = createPromptDialog({
+        title: 'Save checkpoint',
+        label: 'Checkpoint name',
+        defaultValue: host.title?.() || 'Checkpoint',
+        placeholder: 'Enter checkpoint name',
+        confirmLabel: 'Save checkpoint',
+        cancelLabel: 'Cancel',
+        emptyError: 'Enter a checkpoint name.',
+        container: this.root,
+        fallbackFocus: () => saveCp,
+      });
+      this._savePromptDialog = dialogHandle;
       let name = null;
       try {
-        name = await openPromptDialog({
-          title: 'Save checkpoint',
-          label: 'Checkpoint name',
-          defaultValue: host.title?.() || 'Checkpoint',
-          placeholder: 'Enter checkpoint name',
-          confirmLabel: 'Save checkpoint',
-          cancelLabel: 'Cancel',
-          emptyError: 'Enter a checkpoint name.',
-          container: this.root,
-          fallbackFocus: () => saveCp,
-        });
+        name = await dialogHandle.promise;
       } finally {
-        savePromptOpen = false;
+        if (this._savePromptDialog === dialogHandle) this._savePromptDialog = null;
       }
       if (!name || !name.trim() || projectLock.busy) return;
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
       const trimmed = name.trim();
       return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
         try {
@@ -4219,27 +4223,32 @@ export class Studio {
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-          const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', () => {
-            return runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+          const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
+            const result = await runAsyncAction({button: compareBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
               try {
                 const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                   host.projectStore.loadCheckpoint(cp.id),
                   import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376'),
                 ]);
                 if (!loaded) throw new Error('Checkpoint not found.');
-                openCheckpointDiffModal({
-                  studio: this,
-                  host,
-                  snapshotLabel: loaded.name || cp.name || 'Checkpoint',
-                  snapshotTimeline: loaded.timeline || {},
-                  snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
-                  checkpointId: cp.id,
-                });
+                return {loaded, openCheckpointDiffModal};
               } catch (err) {
                 if (this.projectActionNote) {
                   this.projectActionNote.textContent = formatUserError(err, 'Could not load checkpoint to compare. Try again.');
                 }
+                return null;
               }
+            });
+            if (!result) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            const {loaded, openCheckpointDiffModal} = result;
+            openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.name || cp.name || 'Checkpoint',
+              snapshotTimeline: loaded.timeline || {},
+              snapshotActiveTakes: loaded.active_takes ?? cp.active_takes ?? null,
+              checkpointId: cp.id,
             });
           });
           const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
@@ -4270,32 +4279,44 @@ export class Studio {
         }
         const fileRow = el('div', 'h3ct-row');
         const compareFileBtn = button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', () => {
-          return runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
-            try {
-              const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376');
-              pickAndCompareSnapshotFile({
-                onLoaded: ({label, timeline, activeTakes}) => {
-                  openCheckpointDiffModal({
-                    studio: this,
-                    host,
-                    snapshotLabel: label,
-                    snapshotTimeline: timeline,
-                    snapshotActiveTakes: activeTakes,
-                    checkpointId: null,
-                  });
-                },
-                onError: (err) => {
-                  if (this.projectActionNote) {
-                    this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
-                  }
-                },
-              });
-            } catch (err) {
-              if (this.projectActionNote) {
-                this.projectActionNote.textContent = formatUserError(err, 'Could not load snapshot compare tool. Try again.');
+          if (projectLock.busy) return;
+          const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.h3c,.json,application/json'});
+          picker.onchange = async () => {
+            const file = picker.files?.[0];
+            if (!file) return;
+            const loaded = await runAsyncAction({button: compareFileBtn, busyLabel: 'Loading…', lock: projectLock}, async () => {
+              try {
+                const [{openCheckpointDiffModal, extractTimelinePayload}, rawText] = await Promise.all([
+                  import('./h3c_checkpoint_diff.mjs?v=3f9b48b1e376'),
+                  file.text(),
+                ]);
+                const extracted = extractTimelinePayload(rawText);
+                const label = file.name ? `${extracted.label} (${file.name})` : extracted.label;
+                return {
+                  openCheckpointDiffModal,
+                  label,
+                  timeline: extracted.timeline,
+                  activeTakes: extracted.active_takes,
+                };
+              } catch (err) {
+                if (this.projectActionNote) {
+                  this.projectActionNote.textContent = formatUserError(err, 'Could not read snapshot file. Try again.');
+                }
+                return null;
               }
-            }
-          });
+            });
+            if (!loaded) return;
+            if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+            loaded.openCheckpointDiffModal({
+              studio: this,
+              host,
+              snapshotLabel: loaded.label,
+              snapshotTimeline: loaded.timeline,
+              snapshotActiveTakes: loaded.activeTakes,
+              checkpointId: null,
+            });
+          };
+          picker.click();
         });
         compareFileBtn.disabled = projectLock.busy;
         cpButtons.push(compareFileBtn);
@@ -4695,6 +4716,8 @@ export class Studio {
     this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
+    this._savePromptDialog?.close?.(null);
+    this._savePromptDialog = null;
     this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });

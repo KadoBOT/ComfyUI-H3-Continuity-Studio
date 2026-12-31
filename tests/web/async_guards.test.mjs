@@ -1578,16 +1578,127 @@ test('Project archive export/import, checkpoint compare, and Save checkpoint pro
     assert.match(studio.projectActionNote.textContent, /invalid response/i);
     assert.doesNotMatch(studio.projectActionNote.textContent, /502 Bad Gateway/);
 
-    // 5. Compare .h3c file… formats file-read errors via formatUserError
+    // 5. Compare .h3c file… holds projectLock during file read and formats errors via formatUserError
     lastPicker = null;
     compareFileBtn.click();
-    await flush();
-    await flush();
     assert.ok(lastPicker, 'Compare .h3c file… should trigger file picker');
-    lastPicker.files = [{name: 'bad.h3c', text: async () => { throw new Error('502 Bad Gateway'); }}];
-    await lastPicker.onchange();
+    const fileReadGate = deferred();
+    lastPicker.files = [{
+      name: 'bad.h3c',
+      text: async () => {
+        await fileReadGate.promise;
+        throw new Error('502 Bad Gateway');
+      },
+    }];
+    const fileComparePromise = lastPicker.onchange();
+    await flush();
+    assert.equal(compareFileBtn.disabled, true, 'Compare .h3c file… must stay disabled while reading file');
+    assert.equal(compareFileBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(compareFileBtn.textContent, 'Loading…');
+    assert.equal(saveBtn.disabled, true, 'projectLock must disable sibling project buttons during file read');
+    assert.equal(compareBtn.disabled, true);
+    fileReadGate.resolve();
+    await fileComparePromise;
+    assert.equal(compareFileBtn.disabled, false);
+    assert.equal(compareFileBtn.getAttribute('aria-busy'), null);
+    assert.equal(saveBtn.disabled, false);
     assert.match(studio.projectActionNote.textContent, /invalid response/i);
     assert.doesNotMatch(studio.projectActionNote.textContent, /502 Bad Gateway/);
+
+    // 6. Save checkpoint prompt dialog tears down on Studio.close() / refreshProjectActions() and guards stale projectId
+    saveBtn.click();
+    await flush();
+    assert.ok(studio._savePromptDialog, 'Save checkpoint… must store dialog handle on studio._savePromptDialog');
+    // Calling refreshProjectActions() tears down open save prompt dialog
+    await studio.refreshProjectActions();
+    await flush();
+    assert.equal(studio._savePromptDialog, null, 'refreshProjectActions() must close and clear _savePromptDialog');
+    assert.equal(saveCalls, 0);
+
+    const saveBtn2 = buttonNamed(studio.projectFiles, 'Save checkpoint…');
+    saveBtn2.click();
+    await flush();
+    assert.ok(studio._savePromptDialog);
+    // Simulate projectId change before submitting prompt -> stale-project guard prevents saveCheckpoint
+    studio.host.projectStore.projectId = 'p2';
+    studio._savePromptDialog.input.dispatchEvent({type: 'keydown', key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {}, stopPropagation() {}});
+    await flush();
+    await flush();
+    assert.equal(studio._savePromptDialog, null);
+    assert.equal(saveCalls, 0, 'stale projectId must prevent Save checkpoint after prompt resolves');
+
+    // Simulate Studio.close() tearing down an open save prompt dialog
+    studio.host.projectStore.projectId = 'p1';
+    await studio.refreshProjectActions();
+    const saveBtn3 = buttonNamed(studio.projectFiles, 'Save checkpoint…');
+    saveBtn3.click();
+    await flush();
+    assert.ok(studio._savePromptDialog);
+    studio.root.hidden = false;
+    studio.host.history = {endGroup() {}};
+    studio.closeShortcutsDialog = () => {};
+    studio.closeStageOverlays = () => {};
+    studio.closeHistory = () => {};
+    studio.hideConflictBanner = () => {};
+    studio.hidePersistenceErrorBanner = () => {};
+    studio.hideModelPreflightBanner = () => {};
+    studio.hideSyncNotice = () => {};
+    studio.hideUndoToast = () => {};
+    studio.hideStatusToast = () => {};
+    studio.hideErrorNotice = () => {};
+    studio.hideActivity = () => {};
+    studio.snapshot = () => ({});
+    studio.giveBack = () => {};
+    studio.invalidateSequencePlaylist = () => {};
+    studio.close();
+    await flush();
+    assert.equal(studio._savePromptDialog, null, 'Studio.close() must close and clear _savePromptDialog');
+    assert.equal(saveCalls, 0);
+
+    // 7. Compare… guards stale projectId and opens CheckpointDiffInspector after runAsyncAction restores focus
+    studio.root.hidden = false;
+    studio.host.read = () => JSON.stringify({version: 1, prompt: '', boxes: []});
+    studio.host.projectStore.loadCheckpoint = async () => ({
+      name: 'Draft 1',
+      timeline: {version: 1, prompt: '', boxes: []},
+    });
+    await studio.refreshCheckpoints();
+    const compareBtn2 = buttonNamed(studio.checkpointList, 'Compare…');
+    compareBtn2.focus();
+    const staleGate = deferred();
+    studio.host.projectStore.loadCheckpoint = async () => {
+      await staleGate.promise;
+      return {name: 'Draft 1', timeline: {version: 1, prompt: '', boxes: []}};
+    };
+    const staleCompare = compareBtn2.click();
+    await flush();
+    studio.host.projectStore.projectId = 'p-changed';
+    staleGate.resolve();
+    await staleCompare;
+    await flush();
+    assert.equal(
+      findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3ccd-dialog')).length,
+      0,
+      'stale projectId must prevent opening CheckpointDiffInspector',
+    );
+
+    // Non-stale Compare… opens CheckpointDiffInspector after runAsyncAction restores focus to compareBtn
+    studio.host.projectStore.projectId = 'p1';
+    studio.host.projectStore.loadCheckpoint = async () => ({
+      name: 'Draft 1',
+      timeline: {version: 1, prompt: '', boxes: []},
+    });
+    await studio.refreshCheckpoints();
+    const compareBtn3 = buttonNamed(studio.checkpointList, 'Compare…');
+    compareBtn3.focus();
+    await compareBtn3.click();
+    await flush();
+    await flush();
+    const diffDlg = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3ccd-dialog'))[0];
+    assert.ok(diffDlg, 'non-stale Compare… must open CheckpointDiffInspector');
+    buttonNamed(diffDlg, 'Close').click();
+    await flush();
+    assert.equal(document.activeElement, compareBtn3, 'closing CheckpointDiffInspector must restore focus to Compare…');
   } finally {
     document.createElement = origCreate;
     studio.root.remove();
@@ -1658,6 +1769,23 @@ test('DialoguePanel.importTranscript shares one in-flight lock across button/dro
   });
   assert.match(panel.message.textContent, /invalid response/i);
   assert.doesNotMatch(panel.message.textContent, /502 Bad Gateway/);
+
+  // Removing the last audio recording mid-import keeps importButton disabled after runAsyncAction settles
+  const removeClipGate = deferred();
+  const pendingWithRemovedClip = panel.importTranscript({
+    name: 'removed.srt',
+    text: async () => {
+      await removeClipGate.promise;
+      return '1\n00:00:00,500 --> 00:00:01,500\nElena: Late!\n';
+    },
+  });
+  await flush();
+  assert.equal(panel.importButton.disabled, true);
+  editor.state.audio_clips = [];
+  panel.render(true);
+  removeClipGate.resolve();
+  await pendingWithRemovedClip;
+  assert.equal(panel.importButton.disabled, true, 'importButton must remain disabled when last recording was removed mid-import');
 });
 
 test('AudioLanes.importText shares one in-flight lock across + Text and textLane drop and formats errors with formatUserError', async () => {
