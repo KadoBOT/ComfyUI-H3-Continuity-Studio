@@ -31,7 +31,7 @@ import {StageTransport} from './h3c_transport.mjs?v=03b76de3ff94';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3930ecfc01db';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=74c24eb11fa0';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=01752ee07270';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=6cee147d5f2f';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=c51e02900b89';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=874a57215573';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -717,8 +717,6 @@ const CSS = `
 @media(max-width:480px) {
  .h3c-dialog-head.h3cx-shortcuts-header { padding:12px 12px 8px; }
  .h3c-dialog-body.h3cx-shortcuts-body { padding:10px 12px 14px; }
- .h3cx-shortcuts-list { grid-template-columns:minmax(0,1fr); }
- .h3cx-shortcuts-row { grid-column:auto; grid-template-columns:minmax(0,1fr); align-items:start; row-gap:4px; }
  .h3cx-shortcuts-desc { text-align:left; }
 }
 @media(max-height:500px) {

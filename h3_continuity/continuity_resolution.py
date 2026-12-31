@@ -11,15 +11,18 @@ packages so it can be imported in lightweight / host-only environments.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import sys
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import timing, weights_manifest
+from . import timing, validation, weights_manifest
 
 _INITIAL_WEIGHTS_DIR = weights_manifest.DEFAULT_WEIGHTS_DIR
 WEIGHTS_DIR = _INITIAL_WEIGHTS_DIR
@@ -50,6 +53,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "lora_stack": "preserved_input",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
     },
     "H3C_ContinuityProtection": {
         "model": "passthrough_active",
@@ -71,7 +79,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
-        "riflex_extrapolation": "window_setting",
+        "riflex_extrapolation": "riflex_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -86,6 +94,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
 
 DEFAULT_CONTEXT_WINDOW_FRAMES = 124
 DEFAULT_CONTEXT_WINDOW_OVERLAP = 39
+DEFAULT_RIFLEX_TRAIN_FRAMES = 362
 DEFAULT_SIGMAS_TAIL_STEPS = 3
 DEFAULT_SIGMAS_TAIL_STRENGTH = 0.5
 
@@ -100,7 +109,7 @@ PROTECTION_ONLY_INPUTS: frozenset[str] = frozenset(
 PROTECTION_ACTIVE_LINK_INPUTS: frozenset[str] = frozenset({"model", "latent"})
 CONTEXT_WINDOWS_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContextWindows"].items()
-    if role in ("passthrough_active", "window_setting")
+    if role in ("passthrough_active", "window_setting", "riflex_setting")
 )
 SIGMAS_TAIL_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_SigmasTail"].items()
@@ -169,26 +178,196 @@ for _bw_kind, _bw_spec in BUNDLED_WEIGHT_SPECS.items():
 
 
 @dataclass(frozen=True)
+class NodeWeightSpec:
+    """Declarative per-node descriptor for a bundled, selectable, or external learned weight."""
+
+    kind: str
+    node_id: str
+    strength_input: str
+    default_strength: float = 0.0
+    enabled_input: str | None = None
+    default_enabled: bool = True
+    filename_input: str | None = None
+    path_input: str | None = None
+    scoped_input: str | None = None
+    default_scoped: bool = False
+    requires_continues: bool = False
+    requires_linked_input: str | None = None
+    timeline_json: bool = False
+    provenance_bucket: str = "bundled_weights"
+    vram_stage: str = "lora"
+    supports_online_adaptation: bool = False
+
+
+NODE_WEIGHT_SPECS: dict[str, tuple[NodeWeightSpec, ...]] = {
+    "H3C_ContinuationModel": (
+        NodeWeightSpec(
+            kind="seam_lora",
+            node_id="H3C_ContinuationModel",
+            strength_input="seam_lora_strength",
+            default_strength=0.0,
+            scoped_input="seam_lora_scoped",
+            default_scoped=False,
+            requires_continues=True,
+            provenance_bucket="loras",
+            vram_stage="lora",
+        ),
+    ),
+    "H3C_ClipLoraRouter": (
+        NodeWeightSpec(
+            kind="seam_lora",
+            node_id="H3C_ClipLoraRouter",
+            strength_input="seam_lora_strength",
+            default_strength=0.0,
+            scoped_input="seam_lora_scoped",
+            default_scoped=False,
+            requires_continues=True,
+            provenance_bucket="loras",
+            vram_stage="lora",
+        ),
+    ),
+    "H3C_ContinuityProtection": (
+        NodeWeightSpec(
+            kind="seam_adapter",
+            node_id="H3C_ContinuityProtection",
+            strength_input="seam_adapter_strength",
+            default_strength=0.0,
+            enabled_input="enabled",
+            default_enabled=True,
+            requires_continues=True,
+            provenance_bucket="bundled_weights",
+            vram_stage="lora",
+        ),
+    ),
+    "H3C_ContextAVDecode": (
+        NodeWeightSpec(
+            kind="vae_calibrator",
+            node_id="H3C_ContextAVDecode",
+            strength_input="vae_calibrator_strength",
+            default_strength=0.0,
+            provenance_bucket="bundled_weights",
+            vram_stage="vae",
+        ),
+    ),
+    "H3C_ExportContinuousLatent": (
+        NodeWeightSpec(
+            kind="vae_calibrator",
+            node_id="H3C_ExportContinuousLatent",
+            strength_input="vae_calibrator_strength",
+            default_strength=0.0,
+            provenance_bucket="bundled_weights",
+            vram_stage="vae",
+        ),
+    ),
+    "H3C_Timeline": (
+        NodeWeightSpec(
+            kind="vae_calibrator",
+            node_id="H3C_Timeline",
+            strength_input="vae_calibrator_strength",
+            default_strength=0.0,
+            timeline_json=True,
+            provenance_bucket="bundled_weights",
+            vram_stage="vae",
+        ),
+    ),
+    "H3C_LearnedContinuity": (
+        NodeWeightSpec(
+            kind="vae_calibrator",
+            node_id="H3C_LearnedContinuity",
+            strength_input="calibrator_blend",
+            default_strength=1.0,
+            enabled_input="enable_vae_calibrator",
+            default_enabled=True,
+            filename_input="calibrator_weights",
+            requires_linked_input="vae",
+            provenance_bucket="bundled_weights",
+            vram_stage="vae",
+        ),
+        NodeWeightSpec(
+            kind="seam_lora",
+            node_id="H3C_LearnedContinuity",
+            strength_input="seam_lora_strength",
+            default_strength=0.65,
+            enabled_input="enable_seam_lora",
+            default_enabled=True,
+            filename_input="lora_weights",
+            scoped_input="seam_scoped",
+            default_scoped=True,
+            provenance_bucket="loras",
+            vram_stage="lora",
+        ),
+    ),
+    "H3C_SeamLatentPolish": (
+        NodeWeightSpec(
+            kind="seam_adapter",
+            node_id="H3C_SeamLatentPolish",
+            strength_input="seam_adapter_strength",
+            default_strength=0.60,
+            enabled_input="enable_seam_adapter",
+            default_enabled=True,
+            filename_input="adapter_weights",
+            provenance_bucket="bundled_weights",
+            vram_stage="lora",
+        ),
+    ),
+    "H3C_SceneMemoryLoRA": (
+        NodeWeightSpec(
+            kind="scene_lora",
+            node_id="H3C_SceneMemoryLoRA",
+            strength_input="strength",
+            default_strength=0.85,
+            enabled_input="enabled",
+            default_enabled=True,
+            path_input="lora_path",
+            provenance_bucket="loras",
+            vram_stage="lora",
+            supports_online_adaptation=True,
+        ),
+    ),
+}
+
+
+@dataclass(frozen=True)
 class ActiveBundledWeight:
-    """Resolved active bundled weight configuration for hashing and run provenance."""
+    """Resolved active bundled, selectable, or external learned weight configuration."""
 
     kind: str
     name: str
-    path: Path
+    path: Path | None
     strength: float | None  # None when strength is a linked node output rather than a literal
     scoped: bool | None = None
     strength_is_link: bool = False
     scoped_is_link: bool = False
     enabled_is_link: bool = False
+    path_is_link: bool = False
+    invalid_input: str | None = None
+    is_external: bool = False
+    online_adaptation: bool = False
+    provenance_bucket: str = "bundled_weights"
+    vram_stage: str = "lora"
 
     def run_record_entry(self) -> dict[str, Any] | None:
-        if self.enabled_is_link or self.strength_is_link or self.strength is None or self.strength <= 0.0:
+        if (
+            self.online_adaptation
+            or self.invalid_input is not None
+            or self.enabled_is_link
+            or self.strength_is_link
+            or self.path_is_link
+            or self.strength is None
+            or self.strength <= 0.0
+            or not self.name
+        ):
             return None
         if self.kind == "seam_lora":
             return {
                 "name": self.name,
                 "strength": self.strength,
                 "scoped": bool(self.scoped),
+            }
+        if self.kind == "scene_lora":
+            return {
+                "name": self.name,
+                "strength": self.strength,
             }
         return {
             "kind": self.kind,
@@ -269,6 +448,83 @@ def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | 
     return weights_manifest.file_stat_key(path)
 
 
+_WEIGHT_FINGERPRINT_BYTES = 65536
+_WEIGHT_FINGERPRINT_MAX = 2048
+_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
+_WEIGHT_FINGERPRINT_CACHE: OrderedDict[tuple[str, int, int, int, int], str] = OrderedDict()
+
+
+def weight_fingerprint_for_path(path: str | os.PathLike[str] | None) -> str | None:
+    """Short fingerprint of a weight file at ``path`` on disk (stat + header/tail SHA-256), or None if missing/unreadable."""
+    if path is None:
+        return None
+    try:
+        path_str = os.fspath(path)
+    except TypeError:
+        return None
+    if not path_str or not os.path.isfile(path_str):
+        return None
+    try:
+        st = os.stat(path_str)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path_str)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    with _WEIGHT_FINGERPRINT_LOCK:
+        cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
+        if cached is not None:
+            _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+            return cached
+    h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
+    try:
+        with open(path_str, "rb") as handle:
+            h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+            if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
+                tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
+                handle.seek(tail_offset)
+                h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
+    except OSError:
+        return None
+    digest = h.hexdigest()[:16]
+    with _WEIGHT_FINGERPRINT_LOCK:
+        _WEIGHT_FINGERPRINT_CACHE[key] = digest
+        _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
+        if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
+            _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
+    return digest
+
+
+def node_weights_fingerprint(class_type: str, inputs: dict[str, Any]):
+    """Compute a deterministic cache fingerprint for a node registered in ``NODE_WEIGHT_SPECS``."""
+    def _compute():
+        specs = NODE_WEIGHT_SPECS.get(class_type, ())
+        if not specs:
+            return (class_type, "none")
+        stamps = []
+        for spec in specs:
+            bw = resolve_node_weight(
+                spec,
+                inputs,
+                continues=True,
+                include_invalid=True,
+                treat_none_as_link=True,
+            )
+            if bw is None:
+                stamps.append((spec.kind, "off"))
+                continue
+            if bw.invalid_input is not None or bw.path_is_link:
+                return float("nan")
+            if bw.online_adaptation:
+                stamps.append((spec.kind, "online"))
+                continue
+            fp = weight_fingerprint_for_path(bw.path)
+            stamps.append((spec.kind, bw.name, fp))
+        if len(stamps) == 1:
+            return stamps[0]
+        return tuple(stamps)
+
+    return validation.safe_fingerprint(_compute)
+
+
 def is_link(value: Any) -> bool:
     """Return True if `value` is a ComfyUI prompt link `[node_id, slot]`."""
     return (
@@ -296,23 +552,26 @@ def _finite_float(value: Any) -> float | None:
     return None
 
 
-def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
-    """Resolve ``(filename, path)`` for bundled weight ``kind`` via ``weights_manifest``, preserving live monkeypatches."""
-    spec = BUNDLED_WEIGHT_SPECS[kind]
+def _active_weights_dir() -> Path:
+    """Return the active weights directory, respecting live module-level monkeypatches."""
     default_dir = weights_manifest.DEFAULT_WEIGHTS_DIR
-    default_filename = spec.default_filename
-
     lc = sys.modules.get("h3_continuity.learned_continuity")
-
-    weights_dir: Path | None = None
     if lc is not None and hasattr(lc, "WEIGHTS_DIR"):
         lc_dir = Path(lc.WEIGHTS_DIR)
         if lc_dir != _INITIAL_WEIGHTS_DIR:
-            weights_dir = lc_dir
-    if weights_dir is None and Path(WEIGHTS_DIR) != _INITIAL_WEIGHTS_DIR:
-        weights_dir = Path(WEIGHTS_DIR)
-    if weights_dir is None:
-        weights_dir = Path(default_dir)
+            return lc_dir
+    if Path(WEIGHTS_DIR) != _INITIAL_WEIGHTS_DIR:
+        return Path(WEIGHTS_DIR)
+    return Path(default_dir)
+
+
+def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
+    """Resolve ``(filename, path)`` for bundled weight ``kind`` via ``weights_manifest``, preserving live monkeypatches."""
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    default_filename = spec.default_filename
+
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    weights_dir = _active_weights_dir()
 
     patched_filename: str | None = None
     if lc is not None and hasattr(lc, spec.filename_attr):
@@ -335,6 +594,53 @@ def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
         fallback_filename=default_filename,
     )
     return filename, path
+
+
+def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[str] | None) -> tuple[str, Path | None]:
+    """Resolve a selectable bundled/custom weight filename (e.g. ``calibrator_weights``, ``lora_weights``, ``adapter_weights``).
+
+    Empty or ``None`` selections fall back to the default bundled weight for ``kind``.
+    Relative filenames are constrained to ``_active_weights_dir()`` (matching ``learned_continuity._resolve_weight_file``).
+    """
+    default_name = bundled_weight_filename(kind)
+    default_path = bundled_weight_path(kind)
+    if selected is None:
+        return default_name, default_path
+    raw = str(selected).strip()
+    if not raw:
+        return default_name, default_path
+    spec = BUNDLED_WEIGHT_SPECS.get(kind)
+    if raw == default_name or (spec is not None and raw == spec.default_filename):
+        return default_name, default_path
+    cand = Path(raw)
+    if cand.is_absolute():
+        return cand.name or raw, cand
+    safe_name = cand.name
+    if not safe_name or safe_name in (".", ".."):
+        return raw, None
+    return safe_name, _active_weights_dir() / safe_name
+
+
+def resolve_explicit_lora_path(raw_path: str | os.PathLike[str] | None) -> tuple[str, Path | None]:
+    """Resolve an external ``lora_path`` (absolute or relative via ComfyUI ``folder_paths``)."""
+    if raw_path is None:
+        return "", None
+    cleaned = str(raw_path).strip()
+    if not cleaned:
+        return "", None
+    if os.path.isabs(cleaned):
+        p = Path(cleaned)
+        return p.name or cleaned, p
+    try:
+        import folder_paths  # type: ignore[import-not-found]
+
+        cand = folder_paths.get_full_path("loras", cleaned)
+        if cand and os.path.isfile(cand):
+            return cleaned, Path(cand)
+    except Exception:
+        pass
+    p = Path(cleaned)
+    return cleaned, p
 
 
 def seam_lora_filename() -> str:
@@ -455,17 +761,249 @@ def resolve_bundled_weight(
     )
 
 
+def resolve_node_weight(
+    spec: NodeWeightSpec,
+    inputs: dict[str, Any],
+    *,
+    continues: bool = False,
+    include_invalid: bool = False,
+    treat_none_as_link: bool = False,
+) -> ActiveBundledWeight | None:
+    """Resolve a single ``NodeWeightSpec`` binding against ``inputs``."""
+    if spec.requires_continues and not continues:
+        return None
+    if spec.requires_linked_input is not None and not treat_none_as_link:
+        if not is_link(inputs.get(spec.requires_linked_input)):
+            return None
+
+    enabled_is_link = False
+    if spec.enabled_input is not None:
+        if spec.enabled_input in inputs:
+            raw_enabled = inputs[spec.enabled_input]
+        else:
+            raw_enabled = spec.default_enabled
+        if is_link(raw_enabled) or (treat_none_as_link and raw_enabled is None):
+            enabled_is_link = True
+        elif raw_enabled is None:
+            if not spec.default_enabled:
+                return None
+        elif not isinstance(raw_enabled, bool):
+            if not include_invalid:
+                return None
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=None,
+                invalid_input=spec.enabled_input,
+                is_external=spec.path_input is not None,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
+        elif not raw_enabled:
+            return None
+
+    if spec.timeline_json:
+        raw_tl = inputs.get("timeline")
+        raw_strength = raw_tl if is_link(raw_tl) else _timeline_json_float(inputs, spec.strength_input)
+        if raw_strength is None:
+            raw_strength = spec.default_strength
+    elif spec.strength_input in inputs:
+        raw_strength = inputs[spec.strength_input]
+    else:
+        raw_strength = spec.default_strength
+
+    raw_scoped = (
+        inputs.get(spec.scoped_input, spec.default_scoped)
+        if spec.scoped_input is not None
+        else None
+    )
+    scoped_is_link = (
+        (is_link(raw_scoped) or (treat_none_as_link and raw_scoped is None))
+        if spec.scoped_input is not None
+        else False
+    )
+    scoped = (
+        (None if scoped_is_link else bool(raw_scoped))
+        if spec.scoped_input is not None
+        else None
+    )
+
+    strength_is_link = is_link(raw_strength) or (treat_none_as_link and raw_strength is None)
+    strength: float | None = None
+    if not strength_is_link:
+        if raw_strength is None:
+            if spec.default_strength <= 0.0:
+                return None
+            strength = spec.default_strength
+        else:
+            strength = _finite_float(raw_strength)
+            if strength is None:
+                if not include_invalid:
+                    return None
+                return ActiveBundledWeight(
+                    kind=spec.kind,
+                    name="",
+                    path=None,
+                    strength=None,
+                    scoped=scoped,
+                    scoped_is_link=scoped_is_link,
+                    enabled_is_link=enabled_is_link,
+                    invalid_input=spec.strength_input,
+                    is_external=spec.path_input is not None,
+                    provenance_bucket=spec.provenance_bucket,
+                    vram_stage=spec.vram_stage,
+                )
+            if strength <= 0.0:
+                return None
+
+    # Resolve file location or online adaptation mode
+    if spec.path_input is not None:
+        raw_path = inputs.get(spec.path_input, "")
+        if is_link(raw_path) or (treat_none_as_link and raw_path is None):
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=strength,
+                scoped=scoped,
+                strength_is_link=strength_is_link,
+                scoped_is_link=scoped_is_link,
+                enabled_is_link=enabled_is_link,
+                path_is_link=True,
+                is_external=True,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
+        if raw_path is not None and not isinstance(raw_path, str):
+            if not include_invalid:
+                return None
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=strength,
+                scoped=scoped,
+                strength_is_link=strength_is_link,
+                scoped_is_link=scoped_is_link,
+                enabled_is_link=enabled_is_link,
+                invalid_input=spec.path_input,
+                is_external=True,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
+        name, path = resolve_explicit_lora_path(raw_path)
+        if not name:
+            if spec.supports_online_adaptation:
+                return ActiveBundledWeight(
+                    kind=spec.kind,
+                    name="",
+                    path=None,
+                    strength=strength,
+                    scoped=scoped,
+                    strength_is_link=strength_is_link,
+                    scoped_is_link=scoped_is_link,
+                    enabled_is_link=enabled_is_link,
+                    is_external=False,
+                    online_adaptation=True,
+                    provenance_bucket=spec.provenance_bucket,
+                    vram_stage=spec.vram_stage,
+                )
+            return None
+        return ActiveBundledWeight(
+            kind=spec.kind,
+            name=name,
+            path=path,
+            strength=strength,
+            scoped=scoped,
+            strength_is_link=strength_is_link,
+            scoped_is_link=scoped_is_link,
+            enabled_is_link=enabled_is_link,
+            is_external=True,
+            provenance_bucket=spec.provenance_bucket,
+            vram_stage=spec.vram_stage,
+        )
+
+    if spec.filename_input is not None:
+        has_key = spec.filename_input in inputs
+        raw_filename = inputs.get(spec.filename_input)
+        if is_link(raw_filename) or (treat_none_as_link and has_key and raw_filename is None):
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=strength,
+                scoped=scoped,
+                strength_is_link=strength_is_link,
+                scoped_is_link=scoped_is_link,
+                enabled_is_link=enabled_is_link,
+                path_is_link=True,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
+        if raw_filename is not None and not isinstance(raw_filename, str):
+            if not include_invalid:
+                return None
+            return ActiveBundledWeight(
+                kind=spec.kind,
+                name="",
+                path=None,
+                strength=strength,
+                scoped=scoped,
+                strength_is_link=strength_is_link,
+                scoped_is_link=scoped_is_link,
+                enabled_is_link=enabled_is_link,
+                invalid_input=spec.filename_input,
+                provenance_bucket=spec.provenance_bucket,
+                vram_stage=spec.vram_stage,
+            )
+        name, path = resolve_selectable_weight_location(spec.kind, raw_filename)
+    else:
+        name = bundled_weight_filename(spec.kind)
+        path = bundled_weight_path(spec.kind)
+
+    return ActiveBundledWeight(
+        kind=spec.kind,
+        name=name,
+        path=path,
+        strength=strength,
+        scoped=scoped,
+        strength_is_link=strength_is_link,
+        scoped_is_link=scoped_is_link,
+        enabled_is_link=enabled_is_link,
+        provenance_bucket=spec.provenance_bucket,
+        vram_stage=spec.vram_stage,
+    )
+
+
 def resolve_node_bundled_weights(
     class_type: str | None,
     inputs: dict[str, Any],
     *,
     continues: bool = False,
+    include_invalid: bool = False,
+    treat_none_as_link: bool = False,
 ) -> tuple[ActiveBundledWeight, ...]:
-    """Resolve all active bundled weights for a ComfyUI prompt node."""
+    """Resolve all active bundled, selectable, or external weights for a ComfyUI prompt node."""
+    node_specs = NODE_WEIGHT_SPECS.get(class_type or "")
+    if node_specs:
+        active: list[ActiveBundledWeight] = []
+        for spec in node_specs:
+            resolved = resolve_node_weight(
+                spec,
+                inputs,
+                continues=continues,
+                include_invalid=include_invalid,
+                treat_none_as_link=treat_none_as_link,
+            )
+            if resolved is not None:
+                active.append(resolved)
+        return tuple(active)
+
     kinds = BUNDLED_WEIGHT_NODES.get(class_type or "", ())
     if not kinds:
         return ()
-    active: list[ActiveBundledWeight] = []
+    active = []
     for kind in kinds:
         resolved = resolve_bundled_weight(kind, inputs, class_type=class_type, continues=continues)
         if resolved is not None:
@@ -612,6 +1150,12 @@ def resolve_clip_lora_router(
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     clip_linked = is_link(inputs.get("clip"))
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
@@ -745,6 +1289,56 @@ def _snapped_context_window_settings(
         return None
 
 
+def _normalize_riflex_mode(mode: Any) -> str | None:
+    """Pure-Python counterpart to ``riflex.normalize_riflex_mode`` (returns None if invalid)."""
+    if mode is None or mode is False:
+        return "off"
+    if mode is True:
+        return "on"
+    if isinstance(mode, str):
+        cleaned = mode.strip().lower()
+        if cleaned in ("off", "false", "0", "none", "no"):
+            return "off"
+        if cleaned in ("on", "true", "1", "yes"):
+            return "on"
+        if cleaned == "auto":
+            return "auto"
+    return None
+
+
+def _resolve_context_window_riflex(
+    inputs: dict[str, Any],
+    resolved_values: dict[str, Any] | None,
+) -> tuple[bool, Any]:
+    if resolved_values is not None and "riflex_extrapolation" in resolved_values:
+        return True, resolved_values["riflex_extrapolation"]
+    raw = inputs.get("riflex_extrapolation", "off")
+    if is_link(raw):
+        return False, raw
+    return True, raw
+
+
+def _skipped_context_windows(
+    inputs: dict[str, Any],
+    segment_frames: int,
+    resolved_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    skipped: dict[str, Any] = {"__context_windows_skipped__": True}
+    if "model" in inputs:
+        skipped["model"] = inputs["model"]
+    if segment_frames > DEFAULT_RIFLEX_TRAIN_FRAMES:
+        riflex_resolved, riflex_val = _resolve_context_window_riflex(inputs, resolved_values)
+        if not riflex_resolved:
+            skipped["riflex_extrapolation"] = riflex_val
+        else:
+            norm_mode = _normalize_riflex_mode(riflex_val)
+            if norm_mode is None:
+                skipped["riflex_extrapolation"] = riflex_val
+            elif norm_mode != "off":
+                skipped["riflex_extrapolation"] = norm_mode
+    return skipped
+
+
 def resolve_context_windows(
     inputs: dict[str, Any],
     segment_frames: Any,
@@ -756,8 +1350,10 @@ def resolve_context_windows(
     Mirrors ``H3C_ContextWindows.execute()``:
     - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing, dropping
       ``segment`` and ``min_frames`` and snapping ``context_length`` / ``context_overlap`` to 17k+5.
-    - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns only
-      ``model`` plus a passthrough marker so edits to unused window settings keep cache hits.
+    - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns
+      ``model`` plus ``__context_windows_skipped__: True`` so edits to unused window settings
+      keep cache hits, while preserving active normalized ``riflex_extrapolation`` whenever
+      ``segment_frames > 362``.
     - When windowing runs, drops ``segment`` and ``min_frames`` and keeps the active windowing
       inputs with ``context_length`` and ``context_overlap`` snapped to H3's 17k+5 grid.
     - When a linked ``context_length``, ``context_overlap``, or ``min_frames`` value is not yet
@@ -769,6 +1365,10 @@ def resolve_context_windows(
     if snapped is not None:
         active_inputs["context_length"] = snapped[0]
         active_inputs["context_overlap"] = snapped[1]
+    if resolved_values is not None and "riflex_extrapolation" in resolved_values:
+        resolved_riflex = resolved_values["riflex_extrapolation"]
+        norm_riflex = _normalize_riflex_mode(resolved_riflex)
+        active_inputs["riflex_extrapolation"] = norm_riflex if norm_riflex is not None else resolved_riflex
 
     if not isinstance(segment_frames, int) or isinstance(segment_frames, bool) or segment_frames <= 0:
         return active_inputs
@@ -784,19 +1384,13 @@ def resolve_context_windows(
                 min_resolved = False
             else:
                 if threshold > 0 and segment_frames <= threshold:
-                    skipped: dict[str, Any] = {"__context_windows_skipped__": True}
-                    if "model" in inputs:
-                        skipped["model"] = inputs["model"]
-                    return skipped
+                    return _skipped_context_windows(inputs, segment_frames, resolved_values)
 
     if snapped is not None:
         length, overlap = snapped
         count = timing.window_count(segment_frames, length, overlap)
         if count <= 1:
-            skipped = {"__context_windows_skipped__": True}
-            if "model" in inputs:
-                skipped["model"] = inputs["model"]
-            return skipped
+            return _skipped_context_windows(inputs, segment_frames, resolved_values)
         if min_resolved:
             return active_inputs
 
