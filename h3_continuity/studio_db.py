@@ -264,6 +264,7 @@ CREATE TABLE IF NOT EXISTS project_checkpoints (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'manual',
     sequence TEXT NOT NULL,
     timeline_json TEXT NOT NULL,
     active_takes_json TEXT NOT NULL DEFAULT '{}',
@@ -434,6 +435,16 @@ def _ensure_schema(target: str, real_path: str) -> None:
                 conn.execute(
                     "ALTER TABLE projects ADD COLUMN checkpoint_name TEXT NOT NULL DEFAULT ''"
                 )
+            checkpoint_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(project_checkpoints)").fetchall()
+            }
+            if "kind" not in checkpoint_cols:
+                conn.execute(
+                    "ALTER TABLE project_checkpoints ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_checkpoints_project_kind ON project_checkpoints(project_id, kind, created DESC)"
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
                 (DEFAULT_FOLDER, time.time()),

@@ -3582,6 +3582,32 @@ export class TimelineEditor {
     return this.deleteSelected({ lift: false });
   }
 
+  _triggerPreDestructiveSnapshot(name, timelineSnapshot = null) {
+    const projectStore = this.host?.projectStore;
+    if (!projectStore?.projectId) return Promise.resolve(null);
+    if (typeof projectStore.isPreDestructiveEnabled === 'function' && !projectStore.isPreDestructiveEnabled()) {
+      return Promise.resolve(null);
+    }
+    const sequence = this.host?.sequenceName?.() ?? '';
+    const timeline = timelineSnapshot ?? model.serialize(this.state);
+    const payload = { timeline, sequence, kind: 'pre_destructive' };
+    try {
+      const promise = typeof projectStore.saveSafetyCheckpoint === 'function'
+        ? projectStore.saveSafetyCheckpoint(name, { timeline, sequence })
+        : (typeof projectStore.saveCheckpoint === 'function'
+          ? projectStore.saveCheckpoint(name, payload)
+          : null);
+      if (!promise || typeof promise.then !== 'function') return Promise.resolve(null);
+      return promise.catch((err) => {
+        console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+        return null;
+      });
+    } catch (err) {
+      console.warn('[h3c] Pre-destructive safety snapshot failed:', err);
+      return Promise.resolve(null);
+    }
+  }
+
   deleteSelected({ lift = false } = {}) {
     if (this.promptDraftsReady?.() === false) return false;
     if (this.readOnly.length) return false;
@@ -3593,6 +3619,13 @@ export class TimelineEditor {
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
     const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
+    if (targets.length >= 2 || multiVideo.length > 0) {
+      const preDeleteTimeline = model.serialize(this.state);
+      const label = targets.length >= 2
+        ? `Before delete ${targets.length} clips`
+        : `Before delete Clip ${targets[0] + 1}`;
+      this._triggerPreDestructiveSnapshot(label, preDeleteTimeline);
+    }
     const undoMsg = multiVideo.length
       ? (targets.length === 1
         ? `Deleted clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos`
@@ -4433,6 +4466,7 @@ export class TimelineEditor {
     this.renderHint();
     this._syncFlattenButtons();
     try {
+      await this._triggerPreDestructiveSnapshot(`Before flatten Clip ${index + 1}`, model.serialize(this.state));
       let res;
       if (typeof this.host.flatten === 'function') {
         res = await this.host.flatten({ box: boxId });

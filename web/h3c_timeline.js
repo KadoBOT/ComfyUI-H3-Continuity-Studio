@@ -10,7 +10,7 @@ import {
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=062010bfa6f1';
+} from './h3c_project_store.mjs?v=7893e1d41560';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=569955732464';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -46,11 +46,11 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=902baf7c5ab4';
+import { studio } from './h3c_studio.mjs?v=0a984f748bfc';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7649a2f85288';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7c3a8f7ed556';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6f800b646033';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=3b79e4feb587';
 import { pictureRefs } from './h3c_pictures.mjs?v=53ec2dca1924';
@@ -342,6 +342,17 @@ export class TimelineHost {
       fetchImpl: (url, init) => api.fetchApi(url, init),
       onStatus: (status) => { this._projectStatus?.(status); },
     });
+    this.projectStore.configureAutoBackup({
+      getPayload: () => this.projectPayload(),
+      onBackupCreated: (res) => {
+        if (res && !res.skipped && this.studio?.isOpen) {
+          this.studio.refreshCheckpoints?.();
+        }
+      },
+    });
+    this.projectStore.getBackupSettings().then((settings) => {
+      this.studio?.syncBackupSettingsUI?.(settings);
+    }).catch(() => {});
     const rawLoadProject = this.projectStore.loadProject.bind(this.projectStore);
     const inFlightProjectLoads = new Map();
     this.projectStore.loadProject = (id = this.projectStore.projectId, opts = {}) => {

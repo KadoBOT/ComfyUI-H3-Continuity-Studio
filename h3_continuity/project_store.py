@@ -1163,9 +1163,152 @@ def find_project_by_sequence(sequence: str) -> str | None:
         return None
 
 
-def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
+CHECKPOINT_KINDS = ("manual", "auto", "pre_destructive")
+BACKUP_SETTINGS_KEY = "backup_settings"
+DEFAULT_MAX_PRE_DESTRUCTIVE_BACKUPS = 10
+DEFAULT_BACKUP_SETTINGS = {
+    "enabled": True,
+    "interval_minutes": 5,
+    "max_auto_backups": 10,
+    "pre_destructive_enabled": True,
+}
+_MIN_BACKUP_INTERVAL_MINUTES = 1
+_MAX_BACKUP_INTERVAL_MINUTES = 120
+_MIN_MAX_AUTO_BACKUPS = 1
+_MAX_MAX_AUTO_BACKUPS = 100
+
+
+def _normalize_checkpoint_kind(kind) -> str:
+    if kind is None or kind == "":
+        return "manual"
+    if not isinstance(kind, str):
+        raise ValueError("Checkpoint kind must be 'manual', 'auto', or 'pre_destructive'.")
+    cleaned = kind.strip().lower()
+    if cleaned not in CHECKPOINT_KINDS:
+        raise ValueError("Checkpoint kind must be 'manual', 'auto', or 'pre_destructive'.")
+    return cleaned
+
+
+def normalize_backup_settings(raw=None, *, base: dict | None = None, strict: bool = False) -> dict:
+    current = dict(DEFAULT_BACKUP_SETTINGS)
+    if isinstance(base, dict):
+        for key in DEFAULT_BACKUP_SETTINGS:
+            if key in base:
+                current[key] = base[key]
+    if raw is None:
+        return current
+    if not isinstance(raw, dict):
+        if strict:
+            raise ValueError("Backup settings must be a JSON object.")
+        return current
+
+    if "enabled" in raw and raw["enabled"] is not None:
+        val = raw["enabled"]
+        if isinstance(val, bool):
+            current["enabled"] = val
+        elif strict:
+            raise ValueError("enabled must be a boolean.")
+        else:
+            current["enabled"] = bool(val)
+
+    if "pre_destructive_enabled" in raw and raw["pre_destructive_enabled"] is not None:
+        val = raw["pre_destructive_enabled"]
+        if isinstance(val, bool):
+            current["pre_destructive_enabled"] = val
+        elif strict:
+            raise ValueError("pre_destructive_enabled must be a boolean.")
+        else:
+            current["pre_destructive_enabled"] = bool(val)
+
+    if "interval_minutes" in raw and raw["interval_minutes"] is not None:
+        val = raw["interval_minutes"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            if strict:
+                raise ValueError(
+                    f"interval_minutes must be an integer between {_MIN_BACKUP_INTERVAL_MINUTES} and {_MAX_BACKUP_INTERVAL_MINUTES}."
+                )
+        elif _MIN_BACKUP_INTERVAL_MINUTES <= val <= _MAX_BACKUP_INTERVAL_MINUTES:
+            current["interval_minutes"] = val
+        elif strict:
+            raise ValueError(
+                f"interval_minutes must be between {_MIN_BACKUP_INTERVAL_MINUTES} and {_MAX_BACKUP_INTERVAL_MINUTES}."
+            )
+        else:
+            current["interval_minutes"] = max(
+                _MIN_BACKUP_INTERVAL_MINUTES, min(_MAX_BACKUP_INTERVAL_MINUTES, val)
+            )
+
+    if "max_auto_backups" in raw and raw["max_auto_backups"] is not None:
+        val = raw["max_auto_backups"]
+        if isinstance(val, bool) or not isinstance(val, int):
+            if strict:
+                raise ValueError(
+                    f"max_auto_backups must be an integer between {_MIN_MAX_AUTO_BACKUPS} and {_MAX_MAX_AUTO_BACKUPS}."
+                )
+        elif _MIN_MAX_AUTO_BACKUPS <= val <= _MAX_MAX_AUTO_BACKUPS:
+            current["max_auto_backups"] = val
+        elif strict:
+            raise ValueError(
+                f"max_auto_backups must be between {_MIN_MAX_AUTO_BACKUPS} and {_MAX_MAX_AUTO_BACKUPS}."
+            )
+        else:
+            current["max_auto_backups"] = max(
+                _MIN_MAX_AUTO_BACKUPS, min(_MAX_MAX_AUTO_BACKUPS, val)
+            )
+
+    return current
+
+
+def load_backup_settings() -> dict:
+    """Load persisted global backup preferences from SQLite studio_settings."""
+    with LOCK:
+        stored = studio_db.setting_get(BACKUP_SETTINGS_KEY)
+        return normalize_backup_settings(stored, strict=False)
+
+
+def save_backup_settings(updates: dict) -> dict:
+    """Validate and persist global backup preferences to SQLite studio_settings."""
+    if not isinstance(updates, dict):
+        raise ValueError("Backup settings must be a JSON object.")
+    with LOCK:
+        current = normalize_backup_settings(studio_db.setting_get(BACKUP_SETTINGS_KEY), strict=False)
+        updated = normalize_backup_settings(updates, base=current, strict=True)
+        studio_db.setting_set(BACKUP_SETTINGS_KEY, updated)
+        return updated
+
+
+def _prune_checkpoints_in_tx(db, project_id: str, kind: str, keep_limit: int) -> list[str]:
+    """Delete oldest checkpoints of `kind` beyond `keep_limit` and clean their take refs. Never prunes manual."""
+    if kind not in ("auto", "pre_destructive") or keep_limit < 0:
+        return []
+    stale_rows = db.execute(
+        """
+        SELECT id FROM project_checkpoints
+        WHERE project_id = ? AND kind = ?
+        ORDER BY created DESC, id DESC
+        LIMIT -1 OFFSET ?
+        """,
+        (project_id, kind, int(keep_limit)),
+    ).fetchall()
+    pruned_ids = [row["id"] for row in stale_rows]
+    for stale_id in pruned_ids:
+        db.execute(
+            "DELETE FROM project_checkpoints WHERE id = ? AND project_id = ?",
+            (stale_id, project_id),
+        )
+        db.execute(
+            "DELETE FROM project_take_refs WHERE owner_kind = 'checkpoint' AND owner_id = ?",
+            (stale_id,),
+        )
+    return pruned_ids
+
+
+def save_checkpoint(project_id, name, *, timeline, sequence, kind: str = "manual") -> dict:
     """Save a lightweight checkpoint in SQLite with ZERO file moves on active takes."""
     pid = _validate_id(project_id, "project_id")
+    clean_kind = _normalize_checkpoint_kind(kind)
+    if name is None and clean_kind == "auto":
+        name = "Auto backup"
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_TITLE:
         raise ValueError("Checkpoint name must be 1-120 characters.")
     clean_name = name.strip()
@@ -1174,17 +1317,62 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
     folder = store.sequence_dir(nodes.sequences_root(), seq)
 
     with nodes.sequence_lock(folder), LOCK:
+        backup_settings = normalize_backup_settings(
+            studio_db.setting_get(BACKUP_SETTINGS_KEY), strict=False
+        )
         manifest = store.load_manifest(folder) if os.path.isdir(folder) else store.empty_manifest(seq)
         active_takes = {}
         for _, key, entry in _manifest_entries(manifest):
             created = entry.get("created")
             if isinstance(created, str) and created:
                 active_takes[key] = created
+        tl_json = _encode_json(tl)
+        active_takes_json = _encode_json(active_takes)
         checkpoint_id = f"cp_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
         created_ts = time.time()
         created_iso = _format_checkpoint_ts(created_ts)
 
         with studio_db.transaction() as db:
+            if clean_kind == "auto":
+                latest = db.execute(
+                    """
+                    SELECT id, project_id, name, kind, sequence, timeline_json, active_takes_json, created
+                    FROM project_checkpoints
+                    WHERE project_id = ?
+                    ORDER BY created DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (pid,),
+                ).fetchone()
+                if latest is not None and (latest["sequence"] or "") == seq:
+                    try:
+                        latest_tl = json.loads(latest["timeline_json"] or "{}")
+                    except ValueError:
+                        latest_tl = None
+                    try:
+                        raw_latest_active = latest["active_takes_json"]
+                        latest_active = json.loads(raw_latest_active) if raw_latest_active else {}
+                    except ValueError:
+                        latest_active = None
+                    if (
+                        isinstance(latest_tl, dict)
+                        and isinstance(latest_active, dict)
+                        and _canonical_json(latest_tl) == _canonical_json(tl)
+                        and _canonical_json(latest_active) == _canonical_json(active_takes)
+                    ):
+                        return {
+                            "version": 1,
+                            "id": latest["id"],
+                            "project_id": latest["project_id"],
+                            "name": latest["name"] or "Checkpoint",
+                            "kind": latest["kind"] or "manual",
+                            "created": _format_checkpoint_ts(latest["created"]),
+                            "sequence": latest["sequence"] or "",
+                            "timeline": latest_tl,
+                            "active_takes": latest_active,
+                            "skipped": True,
+                        }
+
             db.execute(
                 """
                 INSERT OR IGNORE INTO projects
@@ -1197,16 +1385,17 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
             db.execute(
                 """
                 INSERT INTO project_checkpoints
-                    (id, project_id, name, sequence, timeline_json, active_takes_json, created)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, project_id, name, kind, sequence, timeline_json, active_takes_json, created)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     checkpoint_id,
                     pid,
                     clean_name,
+                    clean_kind,
                     seq,
-                    _encode_json(tl),
-                    _encode_json(active_takes),
+                    tl_json,
+                    active_takes_json,
                     created_ts,
                 ),
             )
@@ -1218,12 +1407,17 @@ def save_checkpoint(project_id, name, *, timeline, sequence) -> dict:
                 timeline=tl,
                 active_takes=active_takes,
             )
+            if clean_kind == "auto":
+                _prune_checkpoints_in_tx(db, pid, "auto", backup_settings["max_auto_backups"])
+            elif clean_kind == "pre_destructive":
+                _prune_checkpoints_in_tx(db, pid, "pre_destructive", DEFAULT_MAX_PRE_DESTRUCTIVE_BACKUPS)
 
         return {
             "version": 1,
             "id": checkpoint_id,
             "project_id": pid,
             "name": clean_name,
+            "kind": clean_kind,
             "created": created_iso,
             "sequence": seq,
             "timeline": tl,
@@ -1240,7 +1434,7 @@ def list_checkpoints(project_id) -> list[dict]:
     with LOCK, studio_db.connect() as db:
         rows = db.execute(
             """
-            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            SELECT id, project_id, name, kind, sequence, timeline_json, active_takes_json, created
             FROM project_checkpoints
             WHERE project_id = ?
             ORDER BY created DESC, id DESC
@@ -1270,6 +1464,7 @@ def list_checkpoints(project_id) -> list[dict]:
                 "id": row["id"],
                 "project_id": row["project_id"],
                 "name": row["name"] or "Checkpoint",
+                "kind": row["kind"] or "manual",
                 "created": _format_checkpoint_ts(row["created"]),
                 "sequence": row["sequence"] or "",
                 "active_takes": copy.deepcopy(active),
@@ -1282,7 +1477,7 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
     with studio_db.connect() as db:
         row = db.execute(
             """
-            SELECT id, project_id, name, sequence, timeline_json, active_takes_json, created
+            SELECT id, project_id, name, kind, sequence, timeline_json, active_takes_json, created
             FROM project_checkpoints
             WHERE id = ? AND project_id = ?
             """,
@@ -1299,6 +1494,7 @@ def _load_checkpoint_row(project_id: str, checkpoint_id: str) -> dict | None:
             "id": row["id"],
             "project_id": row["project_id"],
             "name": row["name"],
+            "kind": row["kind"] or "manual",
             "sequence": row["sequence"],
             "timeline": json.loads(row["timeline_json"] or "{}"),
             "active_takes": active_takes,
@@ -1320,6 +1516,7 @@ def get_checkpoint(project_id, checkpoint_id) -> dict:
         "id": cp["id"],
         "project_id": cp["project_id"],
         "name": cp.get("name") or "Checkpoint",
+        "kind": cp.get("kind") or "manual",
         "sequence": cp.get("sequence") or "",
         "timeline": timeline,
         "active_takes": copy.deepcopy(cp.get("active_takes")),
@@ -1492,7 +1689,13 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                 displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
 
             # Phase 1 succeeded: capture safety checkpoint right before Phase 2/3 mutations.
-            safety_checkpoint = save_checkpoint(pid, "Before restore", timeline=safety_timeline, sequence=safety_seq)
+            safety_checkpoint = save_checkpoint(
+                pid,
+                "Before restore",
+                timeline=safety_timeline,
+                sequence=safety_seq,
+                kind="pre_destructive",
+            )
 
             # Unified Phase 2 + Phase 3 rollback block under sequence_lock and LOCK.
             all_moves = []
