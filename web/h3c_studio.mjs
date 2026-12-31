@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=53ec2dca1924';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=cc9711c43a49';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=93fd753a1318';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -2455,6 +2455,8 @@ export class Studio {
       expandedZoom: number(saved.expandedZoom, 1, ZOOM_MAX),
       expanded,
       minimized,
+      viewerZoom: normalizeViewerZoom(saved.viewerZoom),
+      viewerGuide: normalizeViewerGuide(saved.viewerGuide),
     };
   }
 
@@ -10994,8 +10996,15 @@ export class Studio {
     }
   }
 
+  _hasActiveStageOverlay() {
+    return Boolean(this.patchInspector?._maskOpen || this._stageAnnotations?.isOpen?.());
+  }
+
   setForceBaseTake(enabled) {
     const next = Boolean(enabled);
+    if (next) {
+      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    }
     if (next === this._forceBaseTake) return;
     if (next) {
       if (!this._savedStageForBaseTake) {
@@ -11021,6 +11030,7 @@ export class Studio {
 
   openStageBoxOverlay(config = {}) {
     if (!this.stage) return false;
+    this.sequencePlayer?.resetViewerZoom?.({ emit: false });
     if (this.patchInspector?._maskOpen) {
       this.patchInspector.closeMaskEditor({ restoreFocus: false, keepBaseTake: Boolean(config.forceBaseTake) });
     }
@@ -12537,6 +12547,9 @@ export class Studio {
   }
 
   syncStageMaskPreview() {
+    if (this._hasActiveStageOverlay()) {
+      this.sequencePlayer?.resetViewerZoom?.({ emit: false });
+    }
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
     if (!this._canShowStageMaskPreview()) {
@@ -12829,6 +12842,16 @@ export class Studio {
         height,
         loop: this.effectiveLoopPlayback('full'),
         playbackRate: this._effectivePlaybackRate(),
+        viewerZoom: this.layout?.viewerZoom ?? 'fit',
+        viewerGuide: this.layout?.viewerGuide ?? 'off',
+        isViewerInteractionBlocked: () => this._hasActiveStageOverlay(),
+        onViewerPrefsChange: ({viewerZoom, viewerGuide}) => {
+          if (this.layout) {
+            this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
+            this.layout.viewerGuide = normalizeViewerGuide(viewerGuide);
+            this._scheduleSaveLayout();
+          }
+        },
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
