@@ -1812,6 +1812,287 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertIn(content_digest(out_latent["samples"]), receipt.accepted)
         self.assertIn("carryErr=0.0", info)
 
+    def test_list_bundled_safetensors_filters_by_kind_allows_custom_and_handles_missing_manifest(self) -> None:
+        import json
+        import shutil
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        # Real bundled directory: each kind returns only its matching bundled file
+        self.assertEqual(
+            lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME, kind="vae_calibrator"),
+            [lc.VAE_CALIBRATOR_FILENAME],
+        )
+        self.assertEqual(
+            lc.list_bundled_safetensors(lc.SEAM_LORA_FILENAME, kind="dit_lora"),
+            [lc.SEAM_LORA_FILENAME],
+        )
+        self.assertEqual(
+            lc.list_bundled_safetensors(lc.SEAM_ADAPTER_FILENAME, kind="seam_adapter"),
+            [lc.SEAM_ADAPTER_FILENAME],
+        )
+        all_opts = lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME)
+        self.assertIn(lc.VAE_CALIBRATOR_FILENAME, all_opts)
+        self.assertIn(lc.SEAM_LORA_FILENAME, all_opts)
+        self.assertIn(lc.SEAM_ADAPTER_FILENAME, all_opts)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True, exist_ok=True)
+            for fname in (lc.VAE_CALIBRATOR_FILENAME, lc.SEAM_LORA_FILENAME, lc.SEAM_ADAPTER_FILENAME):
+                (w_dir / fname).write_bytes(b"stub-weight")
+            custom_name = "my_custom_unmanifested.safetensors"
+            (w_dir / custom_name).write_bytes(b"custom-weight")
+            outside_file = Path(tmp) / "outside.safetensors"
+            outside_file.write_bytes(b"outside")
+            link_path = w_dir / "linked.safetensors"
+            try:
+                os.symlink(outside_file, link_path)
+                has_symlink = True
+            except OSError:
+                has_symlink = False
+
+            shutil.copy2(lc.WEIGHTS_DIR / lc.MANIFEST_FILENAME, w_dir / lc.MANIFEST_FILENAME)
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                cal_opts = lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME, kind="vae_calibrator")
+                self.assertEqual(cal_opts, [lc.VAE_CALIBRATOR_FILENAME, custom_name])
+                lora_opts = lc.list_bundled_safetensors(lc.SEAM_LORA_FILENAME, kind="dit_lora")
+                self.assertEqual(lora_opts, [lc.SEAM_LORA_FILENAME, custom_name])
+                ad_opts = lc.list_bundled_safetensors(lc.SEAM_ADAPTER_FILENAME, kind="seam_adapter")
+                self.assertEqual(ad_opts, [lc.SEAM_ADAPTER_FILENAME, custom_name])
+                if has_symlink:
+                    self.assertNotIn("linked.safetensors", cal_opts)
+
+                # Corrupt manifest falls back gracefully to per-kind defaults without leaking other built-ins
+                (w_dir / lc.MANIFEST_FILENAME).write_text("{corrupt-json", encoding="utf-8")
+                weights_manifest.clear_caches()
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME, kind="vae_calibrator"),
+                    [lc.VAE_CALIBRATOR_FILENAME, custom_name],
+                )
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.SEAM_LORA_FILENAME, kind="dit_lora"),
+                    [lc.SEAM_LORA_FILENAME, custom_name],
+                )
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.SEAM_ADAPTER_FILENAME, kind="seam_adapter"),
+                    [lc.SEAM_ADAPTER_FILENAME, custom_name],
+                )
+
+                # Missing manifest and empty weights dir falls back to default filename for that kind
+                (w_dir / lc.MANIFEST_FILENAME).unlink()
+                for p in list(w_dir.glob("*.safetensors")):
+                    p.unlink()
+                weights_manifest.clear_caches()
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME, kind="vae_calibrator"),
+                    [lc.VAE_CALIBRATOR_FILENAME],
+                )
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.SEAM_LORA_FILENAME, kind="dit_lora"),
+                    [lc.SEAM_LORA_FILENAME],
+                )
+                self.assertEqual(
+                    lc.list_bundled_safetensors(lc.SEAM_ADAPTER_FILENAME, kind="seam_adapter"),
+                    [lc.SEAM_ADAPTER_FILENAME],
+                )
+
+        if hasattr(lc, "H3C_LearnedContinuity") and hasattr(lc, "H3C_SeamLatentPolish"):
+            lc_schema = lc.H3C_LearnedContinuity.define_schema()
+            by_id = {inp.id: inp for inp in lc_schema.inputs}
+            self.assertEqual(by_id["calibrator_weights"].options, [lc.VAE_CALIBRATOR_FILENAME])
+            self.assertEqual(by_id["lora_weights"].options, [lc.SEAM_LORA_FILENAME])
+            sp_schema = lc.H3C_SeamLatentPolish.define_schema()
+            sp_by_id = {inp.id: inp for inp in sp_schema.inputs}
+            self.assertEqual(sp_by_id["adapter_weights"].options, [lc.SEAM_ADAPTER_FILENAME])
+
+            # validate_inputs rejects mismatched manifest kinds and passes valid defaults
+            self.assertIs(
+                lc.H3C_LearnedContinuity.validate_inputs(
+                    calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+                    lora_weights=lc.SEAM_LORA_FILENAME,
+                ),
+                True,
+            )
+            err_cal = lc.H3C_LearnedContinuity.validate_inputs(calibrator_weights=lc.SEAM_LORA_FILENAME)
+            self.assertIsInstance(err_cal, str)
+            self.assertIn("manifest kind", err_cal)
+            err_lora = lc.H3C_LearnedContinuity.validate_inputs(lora_weights=lc.VAE_CALIBRATOR_FILENAME)
+            self.assertIsInstance(err_lora, str)
+            self.assertIn("manifest kind", err_lora)
+            self.assertIs(
+                lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights=lc.SEAM_ADAPTER_FILENAME),
+                True,
+            )
+            err_ad = lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights=lc.SEAM_LORA_FILENAME)
+            self.assertIsInstance(err_ad, str)
+            self.assertIn("manifest kind", err_ad)
+
+    def test_resolve_weight_file_confines_paths_enforces_extension_symlinks_and_kind(self) -> None:
+        import types
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            w_dir = root / "weights"
+            models_loras = root / "comfy_models" / "loras"
+            outside_dir = root / "outside"
+            w_dir.mkdir(parents=True)
+            models_loras.mkdir(parents=True)
+            outside_dir.mkdir(parents=True)
+
+            (w_dir / lc.VAE_CALIBRATOR_FILENAME).write_bytes(b"cal")
+            (w_dir / lc.SEAM_LORA_FILENAME).write_bytes(b"lora")
+            (w_dir / lc.SEAM_ADAPTER_FILENAME).write_bytes(b"adapter")
+            custom_in_weights = w_dir / "custom_cal.safetensors"
+            custom_in_weights.write_bytes(b"custom-cal")
+            bad_ext_in_weights = w_dir / "not_weights.txt"
+            bad_ext_in_weights.write_text("hello", encoding="utf-8")
+
+            custom_in_loras = models_loras / "custom_lora.safetensors"
+            custom_in_loras.write_bytes(b"custom-lora")
+            outside_safetensors = outside_dir / "escape.safetensors"
+            outside_safetensors.write_bytes(b"escape")
+            outside_txt = outside_dir / "secret.txt"
+            outside_txt.write_text("secret", encoding="utf-8")
+
+            fake_folder_paths = types.ModuleType("folder_paths")
+            fake_folder_paths.get_folder_paths = lambda name: [str(models_loras)] if name == "loras" else []  # type: ignore[attr-defined]
+            fake_folder_paths.folder_names_and_paths = {"loras": ([str(models_loras)], {".safetensors"})}  # type: ignore[attr-defined]
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                # 1. Standalone (no folder_paths): only WEIGHTS_DIR is allowed
+                with mock.patch.dict(sys.modules, {"folder_paths": None}):
+                    self.assertEqual(
+                        lc._resolve_weight_file(lc.VAE_CALIBRATOR_FILENAME, lc.VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator"),
+                        (None, lc.VAE_CALIBRATOR_FILENAME),
+                    )
+                    resolved_custom, name_custom = lc._resolve_weight_file(
+                        "custom_cal.safetensors", lc.VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator"
+                    )
+                    self.assertEqual(resolved_custom, Path(os.path.realpath(custom_in_weights)))
+                    self.assertEqual(name_custom, "custom_cal.safetensors")
+
+                    # Non-.safetensors rejected
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file("not_weights.txt", lc.VAE_CALIBRATOR_FILENAME)
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(str(outside_txt), lc.VAE_CALIBRATOR_FILENAME)
+
+                    # Outside path rejected even with .safetensors extension
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(str(outside_safetensors), lc.SEAM_LORA_FILENAME)
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(str(custom_in_loras), lc.SEAM_LORA_FILENAME)
+
+                    # Relative traversal rejected
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file("../outside/escape.safetensors", lc.SEAM_LORA_FILENAME)
+
+                    # Mismatched manifest/built-in kind rejected
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(lc.SEAM_LORA_FILENAME, lc.VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator")
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(lc.VAE_CALIBRATOR_FILENAME, lc.SEAM_LORA_FILENAME, expected_kind="dit_lora")
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(lc.SEAM_LORA_FILENAME, lc.SEAM_ADAPTER_FILENAME, expected_kind="seam_adapter")
+
+                    # Symlink escapes and intra-root symlinks rejected
+                    try:
+                        escape_link = w_dir / "escape_link.safetensors"
+                        os.symlink(outside_safetensors, escape_link)
+                        intra_link = w_dir / "intra_link.safetensors"
+                        os.symlink(custom_in_weights, intra_link)
+                    except OSError:
+                        escape_link = None
+                        intra_link = None
+                    if escape_link is not None and intra_link is not None:
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file("escape_link.safetensors", lc.VAE_CALIBRATOR_FILENAME)
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file(str(escape_link), lc.VAE_CALIBRATOR_FILENAME)
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file("intra_link.safetensors", lc.VAE_CALIBRATOR_FILENAME)
+
+                # 2. With ComfyUI folder_paths registered: models/loras is allowed, outside_dir still rejected
+                with mock.patch.dict(sys.modules, {"folder_paths": fake_folder_paths}):
+                    resolved_ext, name_ext = lc._resolve_weight_file(
+                        str(custom_in_loras), lc.SEAM_LORA_FILENAME, expected_kind="dit_lora"
+                    )
+                    self.assertEqual(resolved_ext, Path(os.path.realpath(custom_in_loras)))
+                    self.assertEqual(name_ext, "custom_lora.safetensors")
+
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(str(outside_safetensors), lc.SEAM_LORA_FILENAME, expected_kind="dit_lora")
+
+                    # Intermediate symlink directory inside models/loras rejected
+                    try:
+                        sym_sub = models_loras / "link_sub"
+                        os.symlink(outside_dir, sym_sub)
+                    except OSError:
+                        sym_sub = None
+                    if sym_sub is not None:
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file(str(sym_sub / "escape.safetensors"), lc.SEAM_LORA_FILENAME)
+
+    def test_weight_stamp_and_cache_descriptors_use_5_tuple_and_invalidate_on_atomic_replace(self) -> None:
+        from h3_continuity import weights_manifest
+
+        weights_manifest.clear_caches()
+        self.addCleanup(weights_manifest.clear_caches)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w_dir = Path(tmp) / "weights"
+            w_dir.mkdir(parents=True)
+            cal_fp = w_dir / lc.VAE_CALIBRATOR_FILENAME
+            lora_fp = w_dir / lc.SEAM_LORA_FILENAME
+            ad_fp = w_dir / lc.SEAM_ADAPTER_FILENAME
+            cal_fp.write_bytes(b"cal-payload-v1!!")
+            lora_fp.write_bytes(b"lora-payload-v1!")
+            ad_fp.write_bytes(b"adap-payload-v1!")
+
+            with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
+                stamp_before = lc._weight_stamp(lc.VAE_CALIBRATOR_FILENAME, lc.VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator")
+                self.assertEqual(len(stamp_before), 5)
+                self.assertEqual(stamp_before, weights_manifest.file_stat_key(cal_fp))
+
+                lc_desc_before = lc.learned_continuity_cache_descriptor(
+                    calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+                    lora_weights=lc.SEAM_LORA_FILENAME,
+                )
+                sp_desc_before = lc.seam_polish_cache_descriptor(
+                    None,
+                    adapter_weights=lc.SEAM_ADAPTER_FILENAME,
+                )
+                self.assertEqual(len(lc_desc_before["cal_stamp"]), 5)
+                self.assertEqual(len(lc_desc_before["lora_stamp"]), 5)
+                self.assertEqual(len(sp_desc_before["ad_stamp"]), 5)
+
+                # Same-size, same-mtime atomic replacement must invalidate _weight_stamp and descriptors
+                for fp in (cal_fp, ad_fp):
+                    orig_st = os.stat(fp)
+                    tmp_fp = w_dir / f"{fp.name}.tmp"
+                    tmp_fp.write_bytes(b"X" * orig_st.st_size)
+                    os.utime(tmp_fp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+                    os.replace(tmp_fp, fp)
+
+                lc_desc_after = lc.learned_continuity_cache_descriptor(
+                    calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+                    lora_weights=lc.SEAM_LORA_FILENAME,
+                )
+                sp_desc_after = lc.seam_polish_cache_descriptor(
+                    None,
+                    adapter_weights=lc.SEAM_ADAPTER_FILENAME,
+                )
+                self.assertNotEqual(lc_desc_before["cal_stamp"], lc_desc_after["cal_stamp"])
+                self.assertEqual(lc_desc_before["lora_stamp"], lc_desc_after["lora_stamp"])
+                self.assertNotEqual(sp_desc_before["ad_stamp"], sp_desc_after["ad_stamp"])
+
 
 if __name__ == "__main__":
     unittest.main()
