@@ -50,7 +50,7 @@ import { studio } from './h3c_studio.mjs?v=c8851f2823dc';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a4c4711e8326';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=050224ee6d76';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=fc2a0f7023f6';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=98e0ea301c8a';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=9539573e005a';
 import { pictureRefs } from './h3c_pictures.mjs?v=b93f7e22fe74';
@@ -65,7 +65,7 @@ import {registerProjectAssets} from './h3c_project_assets.mjs?v=0e6c68c2e8c0';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=267b9bd8e314';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
-import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
+import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
 import {
   createUnavailablePreflight,
   extractObjectInfoMetadata,

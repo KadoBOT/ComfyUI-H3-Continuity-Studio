@@ -224,10 +224,26 @@ export function wireClipLoraRouterGraph(timelineNode, {
     const cont = contNodes[0];
     const mIn = getLink(graph, cont.inputs?.[findInputSlot(cont, 'model', 0)]?.link);
     const cIn = getLink(graph, cont.inputs?.[findInputSlot(cont, 'continuation_model', 1)]?.link);
-    const seamStrengthSlot = findInputSlot(cont, 'seam_lora_strength', -1);
-    const seamScopedSlot = findInputSlot(cont, 'seam_lora_scoped', -1);
-    const seamStrengthIn = seamStrengthSlot >= 0 ? getLink(graph, cont.inputs?.[seamStrengthSlot]?.link) : null;
-    const seamScopedIn = seamScopedSlot >= 0 ? getLink(graph, cont.inputs?.[seamScopedSlot]?.link) : null;
+    const copiedSpecs = [
+      { name: 'seam_lora_strength', type: 'FLOAT', widgetIndex: 0 },
+      { name: 'seam_lora_scoped', type: 'BOOLEAN', widgetIndex: 1 },
+      { name: 'stg_scale', type: 'FLOAT', widgetIndex: 2 },
+      { name: 'stg_mode', type: 'COMBO', widgetIndex: 3 },
+      { name: 'stg_blocks', type: 'STRING', widgetIndex: 4 },
+      { name: 'stg_start', type: 'FLOAT', widgetIndex: 5 },
+      { name: 'stg_end', type: 'FLOAT', widgetIndex: 6 },
+    ];
+    const copiedSettings = copiedSpecs.map(({ name, type, widgetIndex }) => {
+      const slot = findInputSlot(cont, name, -1);
+      const inLink = slot >= 0 ? getLink(graph, cont.inputs?.[slot]?.link) : null;
+      return {
+        name,
+        type,
+        widgetIndex,
+        value: readWidgetValue(cont, name, widgetIndex),
+        src: inLink ? { node: graph.getNodeById(inLink.origin_id), slot: inLink.origin_slot } : null,
+      };
+    });
     const contOutSlot = findOutputSlot(cont, 'model', 0);
     const outLinks = [...(cont.outputs?.[contOutSlot]?.links ?? [])]
       .map((id) => getLink(graph, id))
@@ -238,22 +254,7 @@ export function wireClipLoraRouterGraph(timelineNode, {
         contNode: cont,
         modelSrc: { node: graph.getNodeById(mIn.origin_id), slot: mIn.origin_slot },
         contModelSrc: cIn ? { node: graph.getNodeById(cIn.origin_id), slot: cIn.origin_slot } : null,
-        seamLora: [
-          {
-            name: 'seam_lora_strength',
-            type: 'FLOAT',
-            widgetIndex: 0,
-            value: readWidgetValue(cont, 'seam_lora_strength', 0),
-            src: seamStrengthIn ? { node: graph.getNodeById(seamStrengthIn.origin_id), slot: seamStrengthIn.origin_slot } : null,
-          },
-          {
-            name: 'seam_lora_scoped',
-            type: 'BOOLEAN',
-            widgetIndex: 1,
-            value: readWidgetValue(cont, 'seam_lora_scoped', 1),
-            src: seamScopedIn ? { node: graph.getNodeById(seamScopedIn.origin_id), slot: seamScopedIn.origin_slot } : null,
-          },
-        ],
+        copiedSettings,
         targets: outLinks.map((l) => ({ node: graph.getNodeById(l.target_id), slot: l.target_slot })).filter((t) => t.node),
         anchorPos: cont.pos ? [Math.round(cont.pos[0] + 40), Math.round(cont.pos[1] + 90)] : null,
       };
@@ -346,7 +347,7 @@ export function wireClipLoraRouterGraph(timelineNode, {
       if (splicePlan.contModelSrc?.node) {
         connectNodes(splicePlan.contModelSrc.node, splicePlan.contModelSrc.slot, router, routerContIn);
       }
-      for (const setting of splicePlan.seamLora ?? []) {
+      for (const setting of splicePlan.copiedSettings ?? []) {
         writeWidgetValue(router, setting.name, setting.value, setting.widgetIndex);
         if (setting.src?.node) {
           const targetSlot = ensureInputSlot(router, setting.name, setting.type);
