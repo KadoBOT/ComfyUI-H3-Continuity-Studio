@@ -23,6 +23,7 @@ import copy
 import hashlib
 import json
 import math
+import ntpath
 import os
 import re
 import tempfile
@@ -1719,19 +1720,184 @@ def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
             pass
 
 
-def _resolve_explicit_lora_path(raw_path: str) -> str:
-    """Resolve an explicit ``lora_path`` via ComfyUI ``folder_paths`` when relative, matching ``execute()``."""
-    resolved = (raw_path or "").strip()
-    if resolved and not os.path.isabs(resolved):
-        try:
-            import folder_paths  # type: ignore[import-not-found]
+def _is_within_root(real_root: str, real_candidate: str) -> bool:
+    """Return True iff canonical ``real_candidate`` is strictly inside canonical ``real_root``."""
+    try:
+        return (
+            os.path.commonpath([real_root, real_candidate]) == real_root
+            and real_candidate != real_root
+        )
+    except ValueError:
+        return False
 
-            cand = folder_paths.get_full_path("loras", resolved)
-            if cand and os.path.isfile(cand):
-                resolved = cand
+
+def _is_within_scene_anchors(real_seq_root: str, real_candidate: str) -> bool:
+    """Return True iff canonical ``real_candidate`` sits inside ``<seq_root>/<seq>/scene_anchors/``."""
+    if not _is_within_root(real_seq_root, real_candidate):
+        return False
+    try:
+        rel = os.path.relpath(real_candidate, real_seq_root)
+    except ValueError:
+        return False
+    parts = Path(rel).parts
+    return len(parts) >= 3 and parts[1] == ANCHORS_DIR
+
+
+def _allowed_lora_roots(folder_paths_mod) -> tuple[str, ...]:
+    """Collect canonical ComfyUI ``loras`` root directories when ``folder_paths.get_folder_paths`` is available."""
+    roots: list[str] = []
+    seen: set[str] = set()
+    get_folder_paths = getattr(folder_paths_mod, "get_folder_paths", None) if folder_paths_mod is not None else None
+    if callable(get_folder_paths):
+        try:
+            raw_roots = get_folder_paths("loras") or ()
+        except Exception:
+            raw_roots = ()
+        for raw_root in raw_roots:
+            if isinstance(raw_root, str) and raw_root.strip() and "\x00" not in raw_root:
+                real_root = os.path.realpath(raw_root)
+                norm = os.path.normcase(real_root)
+                if norm not in seen:
+                    seen.add(norm)
+                    roots.append(real_root)
+    return tuple(roots)
+
+
+def _allowed_sequence_roots(folder_paths_mod) -> tuple[str, ...]:
+    """Collect canonical ComfyUI sequence storage roots (``h3_sequences``) for ``scene_anchors`` reuse."""
+    candidates: list[str] = []
+    try:
+        from . import nodes as _nodes
+
+        seq_root_fn = getattr(_nodes, "sequences_root", None)
+        if callable(seq_root_fn):
+            val = seq_root_fn()
+            if isinstance(val, str) and val.strip() and "\x00" not in val:
+                candidates.append(val)
+    except Exception:
+        pass
+    store_root_fn = getattr(store, "root", None)
+    if callable(store_root_fn):
+        try:
+            val = store_root_fn()
+            if isinstance(val, str) and val.strip() and "\x00" not in val:
+                candidates.append(val)
         except Exception:
             pass
-    return resolved
+    get_out_dir = getattr(folder_paths_mod, "get_output_directory", None) if folder_paths_mod is not None else None
+    if callable(get_out_dir):
+        try:
+            out_dir = get_out_dir()
+            if isinstance(out_dir, str) and out_dir.strip() and "\x00" not in out_dir:
+                candidates.append(os.path.join(out_dir, "h3_sequences"))
+        except Exception:
+            pass
+    roots: list[str] = []
+    seen: set[str] = set()
+    for raw_root in candidates:
+        real_root = os.path.realpath(raw_root)
+        norm = os.path.normcase(real_root)
+        if norm not in seen:
+            seen.add(norm)
+            roots.append(real_root)
+    return tuple(roots)
+
+
+def _is_safetensors_path(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() == ".safetensors"
+
+
+def _resolve_explicit_lora_path(raw_path: str) -> str:
+    """Resolve and confine an explicit ``lora_path`` to a canonical ``.safetensors`` file inside allowed ComfyUI dirs."""
+    if not isinstance(raw_path, str):
+        raise ValueError(f"{WHO}: lora_path must be a string.")
+    if "\x00" in raw_path:
+        raise ValueError(f"{WHO}: lora_path must not contain null bytes.")
+    resolved = raw_path.strip()
+    if not resolved:
+        raise ValueError(f"{WHO}: lora_path must not be empty.")
+    if not _is_safetensors_path(resolved):
+        raise ValueError(f"{WHO}: lora_path must point to a .safetensors file.")
+
+    folder_paths_mod = None
+    try:
+        import folder_paths as _folder_paths  # type: ignore[import-not-found]
+
+        folder_paths_mod = _folder_paths
+    except Exception:
+        folder_paths_mod = None
+
+    lora_roots = _allowed_lora_roots(folder_paths_mod)
+    seq_roots = _allowed_sequence_roots(folder_paths_mod)
+
+    is_absolute = (
+        os.path.isabs(resolved)
+        or ntpath.isabs(resolved)
+        or bool(ntpath.splitdrive(resolved)[0])
+    )
+
+    if is_absolute:
+        real_candidate = os.path.realpath(resolved)
+        if not _is_safetensors_path(real_candidate):
+            raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
+        if any(_is_within_root(root, real_candidate) for root in lora_roots):
+            return real_candidate
+        if any(_is_within_scene_anchors(root, real_candidate) for root in seq_roots):
+            return real_candidate
+        raise ValueError(
+            f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+        )
+
+    rel_parts = [part for part in re.split(r"[/\\]+", resolved) if part and part != "."]
+    has_parent_traversal = any(part == ".." for part in rel_parts)
+
+    get_full_path = getattr(folder_paths_mod, "get_full_path", None) if folder_paths_mod is not None else None
+    if callable(get_full_path) and not has_parent_traversal:
+        try:
+            cand = get_full_path("loras", resolved)
+        except Exception:
+            cand = None
+        if isinstance(cand, str) and cand and "\x00" not in cand:
+            real_candidate = os.path.realpath(cand)
+            if not _is_safetensors_path(real_candidate):
+                raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
+            if lora_roots:
+                if any(_is_within_root(root, real_candidate) for root in lora_roots):
+                    return real_candidate
+                raise ValueError(
+                    f"{WHO}: lora_path must stay within ComfyUI's loras folder (symlinks outside are not allowed)."
+                )
+            # Minimal test stubs may expose get_full_path without get_folder_paths:
+            # derive the implied base directory by stripping the clean relative suffix.
+            implied_root = os.path.abspath(cand)
+            for _ in rel_parts:
+                implied_root = os.path.dirname(implied_root)
+            real_implied_root = os.path.realpath(implied_root)
+            if _is_within_root(real_implied_root, real_candidate):
+                return real_candidate
+            raise ValueError(
+                f"{WHO}: lora_path must stay within ComfyUI's loras folder (symlinks outside are not allowed)."
+            )
+
+    contained_candidates: list[str] = []
+    for root in lora_roots:
+        real_candidate = os.path.realpath(os.path.join(root, resolved))
+        if _is_safetensors_path(real_candidate) and _is_within_root(root, real_candidate):
+            if os.path.isfile(real_candidate):
+                return real_candidate
+            contained_candidates.append(real_candidate)
+    for root in seq_roots:
+        real_candidate = os.path.realpath(os.path.join(root, resolved))
+        if _is_safetensors_path(real_candidate) and _is_within_scene_anchors(root, real_candidate):
+            if os.path.isfile(real_candidate):
+                return real_candidate
+            contained_candidates.append(real_candidate)
+    if contained_candidates:
+        return contained_candidates[0]
+
+    raise ValueError(
+        f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+    )
 
 
 def cache_descriptor(
@@ -1749,8 +1915,10 @@ def cache_descriptor(
     """Return a deterministic JSON-serializable descriptor for `H3C_DiskCache`, or `None` on passthrough."""
     if float(strength) == 0.0:
         return None
-    clean_override = _resolve_explicit_lora_path(lora_path)
-    if clean_override:
+    if lora_path is not None and not isinstance(lora_path, str):
+        raise ValueError(f"{WHO}: lora_path must be a string.")
+    if isinstance(lora_path, str) and ("\x00" in lora_path or lora_path.strip()):
+        clean_override = _resolve_explicit_lora_path(lora_path)
         st = os.stat(clean_override) if os.path.isfile(clean_override) else None
         return {
             "method": METHOD,
@@ -2019,6 +2187,11 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
             checks.append(validation.validate_callable(parse_blocks, blocks))
         if spatial_crop is not None and not isinstance(spatial_crop, bool) and isinstance(spatial_crop, int) and spatial_crop > 0 and spatial_crop % 2 != 0:
             checks.append(f"{WHO}: spatial_crop must be 0 or an even integer, got {spatial_crop}.")
+        if lora_path is not None:
+            if not isinstance(lora_path, str):
+                checks.append(f"{WHO}: lora_path must be a string.")
+            elif "\x00" in lora_path or lora_path.strip():
+                checks.append(validation.validate_callable(_resolve_explicit_lora_path, lora_path))
         return validation.first_error(*checks)
 
     @classmethod
@@ -2044,9 +2217,10 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         if strength == 0.0:
             return io.NodeOutput(model.clone(), "", f"{WHO}: passed through. Strength is 0.0 (exact identity).")
 
-        explicit_path = (lora_path or "").strip()
-        if explicit_path:
-            resolved_path = _resolve_explicit_lora_path(explicit_path)
+        if lora_path is not None and not isinstance(lora_path, str):
+            raise ValueError(f"{WHO}: lora_path must be a string.")
+        if isinstance(lora_path, str) and ("\x00" in lora_path or lora_path.strip()):
+            resolved_path = _resolve_explicit_lora_path(lora_path)
             adapter = load_scene_lora(resolved_path)
             patched = patch_model_with_scene_lora(model, adapter, strength=strength)
             msg = (
