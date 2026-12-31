@@ -904,7 +904,7 @@ class GraphHasher:
             orig_inputs = inputs
             segment_link = inputs.get("segment")
             resolved_values = self._resolve_ran_inputs(
-                inputs, ("context_length", "context_overlap", "min_frames")
+                inputs, ("context_length", "context_overlap", "min_frames", "riflex_extrapolation")
             )
             if is_link(segment_link):
                 segment = self._resolve_segment(segment_link)
