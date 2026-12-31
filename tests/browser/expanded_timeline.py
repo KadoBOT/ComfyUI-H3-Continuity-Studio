@@ -1108,8 +1108,9 @@ def run_mobile_and_narrow_regression(browser):
       text: b.textContent.trim(),
       disabled: b.disabled,
     }))""")
-    assert [m['action'] for m in menu_actions] == ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete'], f'Unexpected More menu items: {menu_actions}'
-    assert menu_actions[0]['disabled'] is False and menu_actions[1]['disabled'] is True, f'Expected Copy enabled and Paste disabled before copy: {menu_actions}'
+    assert [m['action'] for m in menu_actions] == ['copy-attributes', 'paste-attributes', 'render-selected', 'toggle-disable', 'duplicate', 'delete'], f'Unexpected More menu items: {menu_actions}'
+    by_action = {m['action']: m for m in menu_actions}
+    assert by_action['toggle-disable']['disabled'] is False and by_action['copy-attributes']['disabled'] is False and by_action['paste-attributes']['disabled'] is True, f'Expected Disable & Copy enabled and Paste disabled before copy: {menu_actions}'
 
     # Escape closes popover and restores focus to More trigger
     page.keyboard.press('Escape')

@@ -516,11 +516,12 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   const pop = et._activePopover?.el;
   assert.ok(pop);
   const items = findAll(pop, (n) => n.tagName === 'BUTTON' && n.getAttribute('role') === 'menuitem');
-  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']);
+  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'toggle-disable', 'duplicate', 'delete']);
   assert.equal(items[1].disabled, true);
   assert.equal(items[1].title, et._ctxPasteAttrsBtn.title);
-  assert.equal(items[3].textContent, 'Duplicate (2)');
-  assert.equal(items[4].textContent, 'Delete (2)');
+  assert.equal(items[3].textContent, 'Disable (2)');
+  assert.equal(items[4].textContent, 'Duplicate (2)');
+  assert.equal(items[5].textContent, 'Delete (2)');
 
   // State change while menu is open stays synchronized
   editor.copyAttributes();
