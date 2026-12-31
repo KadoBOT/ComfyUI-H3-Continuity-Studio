@@ -278,7 +278,7 @@ const {
 } = await import('../../web/h3c_continuity_sheet.mjs?v=35099e46ba84');
 const { CheckPanel } = await import('../../web/h3c_check.mjs?v=26b8988aaf6c');
 const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=3cf0ba220ab9');
-const { Studio } = await import('../../web/h3c_studio.mjs?v=f98fe2edbc89');
+const { Studio } = await import('../../web/h3c_studio.mjs?v=ca03d48b6272');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
   filename,
