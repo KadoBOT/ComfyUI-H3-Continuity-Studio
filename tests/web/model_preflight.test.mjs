@@ -17,7 +17,7 @@ import {
   watchEvent,
 } from '../../web/h3c_render_watch.mjs';
 import { isolateVideoPrompt, videoOutputs } from '../../web/h3c_stills.mjs';
-import { Studio } from '../../web/h3c_studio.mjs';
+import { Studio } from '../../web/h3c_studio.mjs?v=62bae7d348cf';
 
 function setupStudioDom() {
   installDom();
@@ -1333,6 +1333,53 @@ test('TimelineHost.relinkWorkflowModels mutates widgets in place without closing
       /Could not find node 999.*Jump to node/,
     );
     assert.equal(studioCloseCount, 0);
+
+    // 6) Throwing widget.callback rolls back widget.value, continues batch for remaining items, marks dirty, and re-runs preflight.
+    const node1Widget = graphNodes.get(1).widgets[0];
+    const node2Widget = graphNodes.get(2).widgets[0];
+    node1Widget.value = 'minimax-h3\\missing_unet.safetensors';
+    node2Widget.value = 'minimax-h3\\missing_clip.safetensors';
+    liveOutput['1'].inputs.unet_name = node1Widget.value;
+    liveOutput['2'].inputs.clip_name = node2Widget.value;
+    const origNode1Cb = node1Widget.callback;
+    node1Widget.callback = () => {
+      throw new Error('bad widget state');
+    };
+    const dirtyBeforeThrow = dirtyCalls.length;
+    await assert.rejects(
+      () => host.relinkWorkflowModels([
+        { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+        { nodeId: '2', inputName: 'clip_name', value: 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors' },
+      ]),
+      /bad widget state/,
+    );
+    assert.equal(node1Widget.value, 'minimax-h3\\missing_unet.safetensors', 'failed callback must roll back widget.value');
+    assert.equal(node2Widget.value, 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors', 'subsequent batch item must still be applied');
+    assert.ok(dirtyCalls.length > dirtyBeforeThrow, 'canvas/graph dirtying must still run for succeeded items');
+    assert.equal(host.modelPreflight?.missing?.length, 1, 'preflight must re-run and reflect remaining missing node 1 only');
+    assert.equal(host.modelPreflight?.missing?.[0]?.nodeId, '1');
+    node1Widget.callback = origNode1Cb;
+
+    // 7) Post-relink re-check failure when widget relink succeeded returns unavailable report without throwing.
+    const activeApp = globalThis.__H3C_TEST_APP__;
+    const origGraphToPrompt = activeApp.graphToPrompt;
+    activeApp.graphToPrompt = async () => {
+      throw new Error('graphToPrompt offline');
+    };
+    const recheckFailRes = await host.relinkWorkflowModels([
+      { nodeId: '1', inputName: 'unet_name', value: 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors' },
+    ]);
+    activeApp.graphToPrompt = origGraphToPrompt;
+    assert.equal(recheckFailRes.updatedCount, 1);
+    assert.equal(recheckFailRes.report?.unavailable, true);
+    assert.equal(host.modelPreflight?.unavailable, true);
+    assert.match(host.modelPreflight?.warning || '', /graphToPrompt offline/);
+
+    // 8) Verify Studio.prototype.close spy actually intercepts web/h3c_timeline.js via focusWorkflowNode.
+    assert.equal(studioCloseCount, 0, 'relinkWorkflowModels must never have called Studio.prototype.close');
+    const focused = host.focusWorkflowNode('1');
+    assert.equal(focused, true);
+    assert.equal(studioCloseCount, 1, 'focusWorkflowNode must trigger the same Studio.prototype.close spy');
   } finally {
     Studio.prototype.close = origClose;
     if (prevApp && savedAppProps) Object.assign(prevApp, savedAppProps);
@@ -1342,4 +1389,121 @@ test('TimelineHost.relinkWorkflowModels mutates widgets in place without closing
     clearTimeout(host.stillTimer);
     clearTimeout(host.referenceTimer);
   }
+});
+
+test('suggestInstalledModels excludes zero-score unrelated models and cross-domain video/audio mismatches while installedModels preserves manual choices', () => {
+  const unrelatedRes = suggestInstalledModels('minimax-h3/fastvideo_h3.safetensors', ['flux_dev_fp8.safetensors', 'sdxl_base.safetensors'], {
+    nodeTitle: '1. Load H3 Diffusion',
+    inputName: 'unet_name',
+  });
+  assert.deepEqual(unrelatedRes.suggestions, [], 'zero-score unrelated models must not be auto-suggested');
+  assert.equal(unrelatedRes.totalInstalled, 2);
+
+  const crossDomainVideo = suggestInstalledModels('minimax-h3/minimax_h3_video_vae_int8.safetensors', ['minimax-h3/minimax_h3_audio_vae_fp32.safetensors'], {
+    nodeTitle: '3. Load H3 Video VAE',
+    inputName: 'vae_name',
+  });
+  assert.deepEqual(crossDomainVideo.suggestions, [], 'audio VAE must not be auto-suggested for video VAE slot');
+
+  const crossDomainAudio = suggestInstalledModels('minimax-h3/minimax_h3_audio_vae_fp16.safetensors', ['minimax-h3/minimax_h3_video_vae_int8.safetensors'], {
+    nodeTitle: '4. Load H3 Audio VAE',
+    inputName: 'vae_name',
+  });
+  assert.deepEqual(crossDomainAudio.suggestions, [], 'video VAE must not be auto-suggested for audio VAE slot');
+
+  const meta = extractObjectInfoMetadata({
+    UNETLoader: {
+      output_node: false,
+      input: { required: { unet_name: [['flux_dev_fp8.safetensors', 'sdxl_base.safetensors']] } },
+    },
+    VAELoader: {
+      output_node: false,
+      input: { required: { vae_name: [['minimax-h3/minimax_h3_audio_vae_fp32.safetensors']] } },
+    },
+  });
+  const report = runModelPreflight({
+    promptOutput: {
+      '1': { class_type: 'UNETLoader', inputs: { unet_name: 'minimax-h3/fastvideo_h3.safetensors' }, _meta: { title: '1. Load H3 Diffusion' } },
+      '3': { class_type: 'VAELoader', inputs: { vae_name: 'minimax-h3/minimax_h3_video_vae_int8.safetensors' }, _meta: { title: '3. Load H3 Video VAE' } },
+    },
+    objectInfoMeta: meta,
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.missing[0].suggestions, []);
+  assert.deepEqual(report.missing[0].installedModels, ['flux_dev_fp8.safetensors', 'sdxl_base.safetensors']);
+  assert.deepEqual(report.missing[1].suggestions, []);
+  assert.deepEqual(report.missing[1].installedModels, ['minimax-h3/minimax_h3_audio_vae_fp32.safetensors']);
+});
+
+test('Studio preflight banner sets unique Apply aria-labels, preserves keyboard focus across rebuild/hide, and announces full resolution', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  const announcements = [];
+  studio.announcer = {
+    announce(msg, opts) { announcements.push({ msg, opts }); },
+    clear() {},
+    destroy() {},
+  };
+
+  const twoMissing = {
+    ok: false,
+    unavailable: false,
+    warning: '',
+    missing: [
+      {
+        nodeId: '1',
+        classType: 'UNETLoader',
+        nodeTitle: '1. Load H3 Diffusion Model',
+        inputName: 'unet_name',
+        missingFile: 'missing_a.safetensors',
+        suggestions: ['good_unet.safetensors'],
+        installedModels: ['good_unet.safetensors', 'other_unet.safetensors'],
+        totalInstalled: 2,
+      },
+      {
+        nodeId: '3',
+        classType: 'VAELoader',
+        nodeTitle: '3. Load H3 Video VAE',
+        inputName: 'vae_name',
+        missingFile: 'missing_b.safetensors',
+        suggestions: [],
+        installedModels: ['manual_vae.safetensors'],
+        totalInstalled: 1,
+      },
+    ],
+  };
+
+  studio.syncModelPreflight(twoMissing);
+  const applyBtns = findAll(studio.preflightList, (n) => n.className?.includes('h3cx-preflight-apply'));
+  assert.equal(applyBtns.length, 2);
+  assert.equal(applyBtns[0].getAttribute('aria-label'), 'Apply selected model for 1. Load H3 Diffusion Model (unet_name)');
+  assert.equal(applyBtns[1].getAttribute('aria-label'), 'Apply selected model for 3. Load H3 Video VAE (vae_name)');
+  assert.ok(applyBtns[0].getAttribute('aria-label').startsWith('Apply'));
+  assert.ok(applyBtns[1].getAttribute('aria-label').startsWith('Apply'));
+
+  // Focus first row's Apply button, then rebuild with only the second row remaining -> focus moves to remaining row's <select>.
+  applyBtns[0].focus();
+  assert.equal(document.activeElement, applyBtns[0]);
+  studio.syncModelPreflight({
+    ok: false,
+    unavailable: false,
+    warning: '',
+    missing: [twoMissing.missing[1]],
+  });
+  const remainingSelects = findAll(studio.preflightList, (n) => n.className?.includes('h3cx-preflight-select'));
+  assert.equal(remainingSelects.length, 1);
+  assert.equal(document.activeElement, remainingSelects[0], 'focus must move to next remaining row select after rebuild');
+  assert.equal(studio.preflightRelinkAllBtn.hidden, true, 'Relink All Suggested must hide when remaining row has no positive-score suggestion');
+
+  // Clear banner when all models are relinked -> polite announcement and focus moves out of hidden banner.
+  announcements.length = 0;
+  studio.syncModelPreflight(null);
+  assert.equal(studio.preflightBanner.hidden, true);
+  assert.ok(
+    announcements.some((a) => a.msg === 'All missing workflow models relinked.' && a.opts?.politeness === 'polite'),
+    'clearing preflight banner after missing models must announce resolution politely',
+  );
+  assert.notEqual(document.activeElement, remainingSelects[0], 'focus must not remain on detached select');
+  assert.equal(studio.preflightBanner.contains(document.activeElement), false, 'focus must move out of hidden preflight banner');
 });

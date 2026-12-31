@@ -1572,7 +1572,17 @@ export class Studio {
     this._preflightLock = createAsyncLock();
     this._preflightRowControls = [];
     this._preflightMissing = [];
+    this._preflightHadFocus = false;
+    this._pendingPreflightFocusTarget = null;
+    const isFocusInPreflight = () => Boolean(
+      document.activeElement
+      && this.preflightBanner
+      && (this.preflightBanner === document.activeElement || this.preflightBanner.contains?.(document.activeElement)),
+    );
     const syncPreflightBusy = (busy) => {
+      if (busy) {
+        if (isFocusInPreflight()) this._preflightHadFocus = true;
+      }
       for (const ctrl of [
         this.preflightRelinkAllBtn,
         this.preflightRetryBtn,
@@ -1581,6 +1591,14 @@ export class Studio {
         ...this._preflightRowControls,
       ]) {
         if (ctrl) ctrl.disabled = busy;
+      }
+      if (!busy) {
+        const target = this._pendingPreflightFocusTarget;
+        this._pendingPreflightFocusTarget = null;
+        this._preflightHadFocus = false;
+        if (target && !target.hidden && !target.disabled) {
+          target.focus?.({ preventScroll: true });
+        }
       }
     };
     this._preflightLock.subscribe(syncPreflightBusy);
@@ -3121,7 +3139,23 @@ export class Studio {
 
   syncModelPreflight(report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null) {
     if (!this.preflightBanner) return;
+    const hadFocus = Boolean(
+      this._preflightHadFocus
+      || (document.activeElement
+        && (this.preflightBanner === document.activeElement || this.preflightBanner.contains?.(document.activeElement))),
+    );
+    const movePreflightFocus = (target) => {
+      if (!hadFocus || !target) return;
+      if (this._preflightLock?.busy) {
+        this._pendingPreflightFocusTarget = target;
+      } else {
+        this._pendingPreflightFocusTarget = null;
+        this._preflightHadFocus = false;
+        target.focus?.({ preventScroll: true });
+      }
+    };
     if (!report || report.ok) {
+      const wasVisibleWithMissing = !this.preflightBanner.hidden && (this._preflightMissing?.length > 0);
       this.preflightBanner.hidden = true;
       this.preflightBanner.classList.remove('is-warn');
       if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
@@ -3129,6 +3163,13 @@ export class Studio {
       this._preflightRowControls = [];
       this._preflightMissing = [];
       this._lastPreflightKey = '';
+      if (wasVisibleWithMissing) {
+        this.announcer?.announce('All missing workflow models relinked.', { politeness: 'polite' });
+      }
+      if (hadFocus) {
+        const fallback = this.root?.querySelector?.('button:not([hidden]):not([disabled])') ?? this.root;
+        movePreflightFocus(fallback);
+      }
       return;
     }
     const unavailable = Boolean(report.unavailable);
@@ -3164,6 +3205,7 @@ export class Studio {
         this.preflightList.hidden = true;
         this.preflightList.replaceChildren();
       }
+      movePreflightFocus(this.preflightRefreshBtn ?? this.preflightProceedBtn);
       this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
       return;
     }
@@ -3222,6 +3264,7 @@ export class Studio {
               }
             })
           ), 'h3ct-primary h3cx-preflight-apply');
+          applyBtn.setAttribute('aria-label', `Apply selected model for ${entry.nodeTitle || entry.classType} (${entry.inputName})`);
           applyBtn.disabled = busy;
           rowControls.push(select, applyBtn);
           relinkRow.append(select, applyBtn);
@@ -3238,6 +3281,8 @@ export class Studio {
       this.preflightList.replaceChildren(...items);
     }
     this._preflightRowControls = rowControls;
+    const nextSelect = rowControls.find((ctrl) => String(ctrl.tagName || '').toUpperCase() === 'SELECT');
+    movePreflightFocus(nextSelect ?? this.preflightRetryBtn ?? this.preflightRefreshBtn);
     this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
   }
 

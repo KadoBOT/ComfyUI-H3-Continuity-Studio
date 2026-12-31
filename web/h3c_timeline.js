@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=c15409ad2827';
+import { studio } from './h3c_studio.mjs?v=62bae7d348cf';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -72,7 +72,7 @@ import {
   fallbackOutputNodeDefinitions,
   formatPreflightSummary,
   runModelPreflight,
-} from './h3c_model_preflight.mjs?v=a3f95b710705';
+} from './h3c_model_preflight.mjs?v=f100c297e55d';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -1173,9 +1173,17 @@ export class TimelineHost {
         failures.push(`Could not find widget "${inputName}" on ${label}. Use "Jump to node" to update it on the ComfyUI canvas.`);
         continue;
       }
+      const prevValue = widget.value;
       widget.value = value;
       if (typeof widget.callback === 'function') {
-        widget.callback(value, app.canvas, node, [0, 0], null);
+        try {
+          widget.callback(value, app.canvas, node, [0, 0], null);
+        } catch (error) {
+          widget.value = prevValue;
+          const label = node.title || node.type || `Node ${nodeId}`;
+          failures.push(`Could not apply "${value}" to ${label} (${inputName}): ${formatUserError(error, 'Widget callback failed.')}`);
+          continue;
+        }
       }
       node.setDirtyCanvas?.(true, true);
       if (graph) dirtyGraphs.add(graph);
@@ -1209,7 +1217,10 @@ export class TimelineHost {
       } catch (error) {
         const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
         this._setModelPreflight(unavailable, pendingAction);
-        throw error;
+        if (failures.length > 0) {
+          throw new Error(failures[0]);
+        }
+        return { updatedCount, report: unavailable };
       }
       if (!report.ok) {
         this._setModelPreflight(report, pendingAction);
