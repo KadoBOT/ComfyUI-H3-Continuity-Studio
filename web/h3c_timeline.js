@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=733b8dbdfcfe';
+import { studio } from './h3c_studio.mjs?v=f54bd34b92d3';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=01d45ce1d893';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=ef35fde65f18';
@@ -65,7 +65,7 @@ import {registerProjectAssets} from './h3c_project_assets.mjs?v=780800c99eae';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=3a23a23d6089';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=68dd422a5a91';
-import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
+import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=8ffbbc5ce28e';
 import {
   createUnavailablePreflight,
   extractObjectInfoMetadata,

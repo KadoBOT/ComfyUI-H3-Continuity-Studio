@@ -173,7 +173,7 @@ def current_full_video(folder, manifest, bridges=(), soundtrack_sources=(), key=
 
 def played_frames(entry):
     """The frames a saved segment adds to the movie; a segment that dropped generated frames records them."""
-    return entry["played"] if "played" in entry else entry["frames"] - entry.get("context_frames", 0)
+    return entry["played"] if "played" in entry else entry["frames"] - int(entry.get("context_frames", 0) or 0)
 
 
 def scene_cumulative_frames(manifest, base_entry):

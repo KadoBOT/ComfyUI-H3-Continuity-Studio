@@ -653,6 +653,110 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotEqual(h_cont_global, h_cont_v2)
 
+    def test_clip_lora_router_freenoise_and_stg_resolution_and_hashing(self):
+        # 1. resolve_clip_lora_router drops stg_* when stg_scale == 0.0 and retains them when active/linked.
+        base_inputs = {
+            "model": ["base", 0],
+            "segment": ["tl", 3],
+            "stg_scale": 0.0,
+            "stg_mode": "hybrid",
+            "stg_blocks": "24-28",
+            "stg_start": 0.15,
+            "stg_end": 0.45,
+        }
+        res_off = continuity_resolution.resolve_clip_lora_router(base_inputs, continues=True)
+        self.assertIsNotNone(res_off)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertNotIn(key, res_off.inputs)
+
+        active_inputs = dict(base_inputs, stg_scale=1.1)
+        res_on = continuity_resolution.resolve_clip_lora_router(active_inputs, continues=True)
+        self.assertIsNotNone(res_on)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertEqual(res_on.inputs[key], active_inputs[key])
+
+        linked_inputs = dict(base_inputs, stg_scale=["stg_src", 0])
+        res_link = continuity_resolution.resolve_clip_lora_router(linked_inputs, continues=True)
+        self.assertIsNotNone(res_link)
+        self.assertEqual(res_link.inputs["stg_scale"], ["stg_src", 0])
+        self.assertEqual(res_link.inputs["stg_mode"], "hybrid")
+
+        # 2. GraphHasher invalidates on freenoise_window > 0 and any active stg_* change.
+        def graph(**stg_overrides):
+            router_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
+            router_inputs.update(stg_overrides)
+            return {
+                "base": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            }
+
+        seg_fn0 = types.SimpleNamespace(carried_video=object(), freenoise_window=0, lora_overrides=[])
+        seg_fn22 = types.SimpleNamespace(carried_video=object(), freenoise_window=22, lora_overrides=[])
+        seg_fn39 = types.SimpleNamespace(carried_video=object(), freenoise_window=39, lora_overrides=[])
+
+        h_default = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn0])})
+        h_stg_zero = self._hash_node(
+            graph(stg_scale=0.0, stg_mode="hybrid", stg_blocks="24-28", stg_start=0.2, stg_end=0.5),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertEqual(h_default, h_stg_zero)
+
+        # FreeNoise window changes invalidate cache hash.
+        h_fn22 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn22])})
+        h_fn39 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn39])})
+        self.assertNotEqual(h_default, h_fn22)
+        self.assertNotEqual(h_fn22, h_fn39)
+
+        # Active STG settings invalidate cache hash on every stg_* parameter.
+        h_stg_base = self._hash_node(
+            graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertNotEqual(h_default, h_stg_base)
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=1.1, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="hybrid", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="24-28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.15, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.45),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+
     def test_run_record_generation_records_and_omits_bundled_seam_lora_on_clip_lora_router(self):
         seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-prov-v1" * 16)
         style_file = self._write_file("loras/style.safetensors", b"style-prov-v1" * 16)
@@ -952,6 +1056,251 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
         h_next_grid = self._hash_node(graph(141, 39), "win", {"tl": (None, None, None, [seg_long])})
         self.assertEqual(h_grid, h_unsnapped)
         self.assertNotEqual(h_grid, h_next_grid)
+
+    def test_context_windows_single_window_riflex_resolution_and_hashing(self):
+        # riflex_extrapolation is classified under its own role, distinct from window_setting.
+        cw_roles = continuity_resolution.CONTINUITY_NODE_INPUTS["H3C_ContextWindows"]
+        self.assertNotEqual(cw_roles["riflex_extrapolation"], "window_setting")
+        self.assertIn("riflex_extrapolation", continuity_resolution.CONTEXT_WINDOWS_ACTIVE_INPUTS)
+
+        base_inputs = {
+            "model": ["m", 0],
+            "context_length": 515,
+            "context_overlap": 39,
+            "fuse_method": "pyramid",
+            "freenoise": True,
+            "split_conds_to_windows": False,
+            "segment": ["tl", 3],
+            "min_frames": 0,
+        }
+
+        # Direct resolve_context_windows: long skipped single-window clip (498f > 362f)
+        res_498_omitted = continuity_resolution.resolve_context_windows(dict(base_inputs), 498)
+        res_498_off = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "off"}, 498
+        )
+        res_498_false = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": False}, 498
+        )
+        res_498_auto = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "auto"}, 498
+        )
+        res_498_on = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "on"}, 498
+        )
+        res_498_true = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": True}, 498
+        )
+        self.assertEqual(res_498_omitted, {"__context_windows_skipped__": True, "model": ["m", 0]})
+        self.assertEqual(res_498_off, res_498_omitted)
+        self.assertEqual(res_498_false, res_498_omitted)
+        self.assertEqual(
+            res_498_auto,
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": "auto"},
+        )
+        self.assertEqual(
+            res_498_on,
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": "on"},
+        )
+        self.assertEqual(res_498_true, res_498_on)
+        self.assertNotEqual(res_498_off, res_498_auto)
+        self.assertNotEqual(res_498_auto, res_498_on)
+
+        # min_frames skip branch on 498f clip also preserves active RIFLEx and __context_windows_skipped__.
+        min_inputs = {**base_inputs, "context_length": 124, "min_frames": 600}
+        res_min_off = continuity_resolution.resolve_context_windows(
+            {**min_inputs, "riflex_extrapolation": "off"}, 498
+        )
+        res_min_on = continuity_resolution.resolve_context_windows(
+            {**min_inputs, "riflex_extrapolation": "on"}, 498
+        )
+        self.assertEqual(res_min_off, res_498_off)
+        self.assertEqual(res_min_on, res_498_on)
+
+        # Short skipped single-window clips (<= 362f): identical canonical dicts for off / auto / on.
+        for short_frames in (124, 200, 362):
+            r_off = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "off"}, short_frames
+            )
+            r_auto = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "auto"}, short_frames
+            )
+            r_on = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "on"}, short_frames
+            )
+            self.assertEqual(r_off, {"__context_windows_skipped__": True, "model": ["m", 0]})
+            self.assertEqual(r_off, r_auto)
+            self.assertEqual(r_off, r_on)
+
+        # Unresolved linked riflex_extrapolation is preserved above 362f and ignored at or below 362f.
+        linked_inputs = {**base_inputs, "riflex_extrapolation": ["cfg", 0]}
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(linked_inputs, 498),
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": ["cfg", 0]},
+        )
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(
+                linked_inputs, 498, resolved_values={"riflex_extrapolation": "auto"}
+            ),
+            res_498_auto,
+        )
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(linked_inputs, 200),
+            {"__context_windows_skipped__": True, "model": ["m", 0]},
+        )
+
+        # H3C_DiskCache GraphHasher tests on skipped single-window clips.
+        def graph(*, context_length=515, min_frames=0, riflex_val="off", linked_cfg=False):
+            win_inputs = {
+                "model": ["m", 0],
+                "context_length": context_length,
+                "context_overlap": 39,
+                "fuse_method": "pyramid",
+                "freenoise": True,
+                "split_conds_to_windows": False,
+                "segment": ["tl", 3],
+                "min_frames": min_frames,
+                "riflex_extrapolation": ["cfg", 0] if linked_cfg else riflex_val,
+            }
+            nodes = {
+                "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {"width": ["cfg", 1]} if linked_cfg else {}},
+                "win": {"class_type": "H3C_ContextWindows", "inputs": win_inputs},
+            }
+            if linked_cfg:
+                nodes["cfg"] = {"class_type": "TestSettings", "inputs": {"v": 1}}
+            return nodes
+
+        seg_498 = types.SimpleNamespace(frames=498)
+        seg_200 = types.SimpleNamespace(frames=200)
+        seg_362 = types.SimpleNamespace(frames=362)
+
+        h_498_off = self._hash_node(graph(riflex_val="off"), "win", {"tl": (None, None, None, [seg_498])})
+        h_498_auto = self._hash_node(graph(riflex_val="auto"), "win", {"tl": (None, None, None, [seg_498])})
+        h_498_on = self._hash_node(graph(riflex_val="on"), "win", {"tl": (None, None, None, [seg_498])})
+        self.assertNotEqual(h_498_off, h_498_auto)
+        self.assertNotEqual(h_498_auto, h_498_on)
+
+        # min_frames skip on 498f produces the same hashes as 1-window skip.
+        h_498_min_on = self._hash_node(
+            graph(context_length=124, min_frames=600, riflex_val="on"),
+            "win",
+            {"tl": (None, None, None, [seg_498])},
+        )
+        self.assertEqual(h_498_on, h_498_min_on)
+
+        # Linked riflex_extrapolation from a ran upstream node resolves identically to literal.
+        h_498_linked_auto = self._hash_node(
+            graph(linked_cfg=True),
+            "win",
+            {"cfg": ("auto", 512), "tl": (None, None, None, [seg_498])},
+        )
+        self.assertEqual(h_498_auto, h_498_linked_auto)
+
+        # Short clips (200f, 362f) keep identical hashes regardless of riflex_extrapolation.
+        for seg_short in (seg_200, seg_362):
+            h_s_off = self._hash_node(graph(riflex_val="off"), "win", {"tl": (None, None, None, [seg_short])})
+            h_s_auto = self._hash_node(graph(riflex_val="auto"), "win", {"tl": (None, None, None, [seg_short])})
+            h_s_on = self._hash_node(graph(riflex_val="on"), "win", {"tl": (None, None, None, [seg_short])})
+            self.assertEqual(h_s_off, h_s_auto)
+            self.assertEqual(h_s_off, h_s_on)
+
+    def test_context_windows_execute_decouples_riflex_from_window_skip(self):
+        from h3_continuity import riflex, windows
+
+        class _FakeModel:
+            def __init__(self, opts=None):
+                self.model_options = dict(opts or {})
+
+            def clone(self):
+                return _FakeModel(self.model_options)
+
+        base_model = _FakeModel()
+        patch_calls = []
+
+        def _fake_patch_model(model, mode="auto", **kwargs):
+            patch_calls.append(mode)
+            cloned = model.clone()
+            cloned.model_options["h3c_riflex"] = {"mode": mode}
+            return cloned, types.SimpleNamespace(mode=mode)
+
+        with (
+            mock.patch.object(windows, "_core", side_effect=AssertionError("_core must not be called on skip")),
+            mock.patch.object(riflex, "patch_model", side_effect=_fake_patch_model),
+        ):
+            # 1. Single-window 498f clip (context_length=515) with auto/on attaches RIFLEx and reports it in info.
+            for mode in ("auto", "on"):
+                out = windows.H3C_ContextWindows.execute(
+                    base_model,
+                    515,
+                    39,
+                    "pyramid",
+                    True,
+                    False,
+                    segment=types.SimpleNamespace(frames=498),
+                    min_frames=0,
+                    riflex_extrapolation=mode,
+                )
+                patched_model, info = out.args
+                self.assertIsNot(patched_model, base_model)
+                self.assertNotIn("h3c_riflex", base_model.model_options)
+                self.assertEqual(patched_model.model_options["h3c_riflex"]["mode"], mode)
+                self.assertIn("skipped", info)
+                self.assertIn(f"RIFLEx={mode}", info)
+
+            # 2. min_frames skip on 498f clip with riflex_extrapolation="on" still attaches RIFLEx.
+            out_min = windows.H3C_ContextWindows.execute(
+                base_model,
+                124,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=498),
+                min_frames=600,
+                riflex_extrapolation="on",
+            )
+            min_model, min_info = out_min.args
+            self.assertIsNot(min_model, base_model)
+            self.assertEqual(min_model.model_options["h3c_riflex"]["mode"], "on")
+            self.assertIn("min_frames 600", min_info)
+            self.assertIn("RIFLEx=on", min_info)
+
+            # 3. Short 200f and 362f clips with auto/on skip both windowing and RIFLEx without cloning.
+            calls_before_short = len(patch_calls)
+            for short_frames in (200, 362):
+                out_short = windows.H3C_ContextWindows.execute(
+                    base_model,
+                    515,
+                    39,
+                    "pyramid",
+                    True,
+                    False,
+                    segment=types.SimpleNamespace(frames=short_frames),
+                    min_frames=0,
+                    riflex_extrapolation="auto",
+                )
+                short_model, short_info = out_short.args
+                self.assertIs(short_model, base_model)
+                self.assertNotIn("RIFLEx", short_info)
+            self.assertEqual(len(patch_calls), calls_before_short)
+
+            # 4. 498f clip with riflex_extrapolation="off" skips both windowing and RIFLEx without cloning.
+            out_off = windows.H3C_ContextWindows.execute(
+                base_model,
+                515,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=498),
+                min_frames=0,
+                riflex_extrapolation="off",
+            )
+            off_model, off_info = out_off.args
+            self.assertIs(off_model, base_model)
+            self.assertNotIn("RIFLEx", off_info)
+            self.assertEqual(len(patch_calls), calls_before_short)
 
     def test_sigmas_tail_hashing_passthrough_active_and_linked_strength(self):
         fresh = types.SimpleNamespace(carried_video=None)
@@ -1800,7 +2149,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
 
         for py_path in sorted(h3_dir.glob("*.py")):
             tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
-            for stmt in tree.body:
+            for stmt in ast.walk(tree):
                 if not isinstance(stmt, ast.ClassDef) or not stmt.name.startswith("H3C_"):
                     continue
                 node_classes[stmt.name] = (py_path, stmt)
@@ -1811,30 +2160,29 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                                 for elt in sub.value.elts:
                                     if isinstance(elt, ast.Call) and elt.args and isinstance(elt.args[0], ast.Constant):
                                         inp_name = str(elt.args[0].value)
-                                        if inp_name.endswith("_strength"):
+                                        if inp_name.endswith(("_lora_strength", "_adapter_strength", "_calibrator_strength")):
                                             discovered_strength_inputs.append((stmt.name, inp_name))
 
         # 1. Every H3C_* node with a bundled weight *_strength schema input must be registered.
         self.assertTrue(discovered_strength_inputs, "Expected at least one bundled weight *_strength input")
         for node_id, inp_name in discovered_strength_inputs:
-            kinds = continuity_resolution.BUNDLED_WEIGHT_NODES.get(node_id, ())
+            node_specs = continuity_resolution.NODE_WEIGHT_SPECS.get(node_id, ())
             self.assertTrue(
-                kinds,
-                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.BUNDLED_WEIGHT_NODES",
+                node_specs,
+                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.NODE_WEIGHT_SPECS",
             )
-            matching_specs = [
-                continuity_resolution.BUNDLED_WEIGHT_SPECS[k]
-                for k in kinds
-                if continuity_resolution.BUNDLED_WEIGHT_SPECS[k].strength_input == inp_name
-            ]
+            matching_specs = [s for s in node_specs if s.strength_input == inp_name]
             self.assertEqual(
                 len(matching_specs),
                 1,
-                f"Node {node_id} input {inp_name!r} must map to exactly one BundledWeightSpec, got {matching_specs}",
+                f"Node {node_id} input {inp_name!r} must map to exactly one NodeWeightSpec, got {matching_specs}",
             )
 
-        # 2. Every registered bundled weight node must define fingerprint_inputs stamping the weight.
-        for node_id, kinds in continuity_resolution.BUNDLED_WEIGHT_NODES.items():
+        # 2. Every registered weight node must define fingerprint_inputs stamping the weight.
+        all_registered_nodes = set(continuity_resolution.BUNDLED_WEIGHT_NODES) | set(
+            continuity_resolution.NODE_WEIGHT_SPECS
+        )
+        for node_id in sorted(all_registered_nodes):
             self.assertIn(node_id, node_classes, f"Registered node {node_id} not found in h3_continuity/*.py")
             py_path, cls_node = node_classes[node_id]
             methods = {
@@ -1849,9 +2197,11 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             )
             fp_src = ast.unparse(methods["fingerprint_inputs"])
             self.assertTrue(
-                "bundled_weight_fingerprint" in fp_src or "_seam_lora_fingerprint" in fp_src,
-                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its bundled weight via "
-                "disk_cache.bundled_weight_fingerprint",
+                "bundled_weight_fingerprint" in fp_src
+                or "_seam_lora_fingerprint" in fp_src
+                or "node_weights_fingerprint" in fp_src,
+                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its weights via "
+                "disk_cache.bundled_weight_fingerprint or disk_cache.node_weights_fingerprint",
             )
 
         # 3. Every BundledWeightSpec filename must match h3_continuity/learned_continuity.py constants.

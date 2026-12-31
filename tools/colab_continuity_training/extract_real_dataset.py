@@ -1,224 +1,107 @@
-"""Read-only dataset packager for Colab MiniMax H3 continuity training & evaluation.
+"""Deprecated Colab dataset extraction entry point.
 
-Extracts multi-clip 24-channel H3 video latents and continuation seam pairs from an existing
-ComfyUI ``output/h3_sequences/`` directory without modifying any source file or touching the
-local GPU. Produces a compact compressed ``.pt`` bundle ready for ``colab upload``.
+Use the canonical ``python -m tools.training extract`` CLI instead, which
+produces deterministic, leakage-free train/test splits and ``weights_only=True``
+safe ``.pt`` bundles from ``h3c-dataset-v1`` exports or ``output/h3_sequences/``.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
+import sys
 from pathlib import Path
 from typing import Sequence
 
-import torch
-from safetensors import safe_open
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-DEFAULT_CLIPS_PER_SEQUENCE = 10
+DEPRECATION_NOTICE = """\
+WARNING: tools/colab_continuity_training/extract_real_dataset.py is deprecated.
+Use the canonical `python -m tools.training extract` CLI instead:
 
-
-def parse_sequence_specs(
-    raw_specs: Sequence[str] | None,
-    *,
-    sequences_root: Path,
-    default_limit: int = DEFAULT_CLIPS_PER_SEQUENCE,
-) -> list[tuple[str, int]]:
-    """Parse ``--sequences`` specs (``name`` or ``name:limit``), or discover all manifests under ``sequences_root``."""
-    specs: list[tuple[str, int]] = []
-    if raw_specs:
-        for item in raw_specs:
-            for token in str(item).split(","):
-                part = token.strip()
-                if not part:
-                    continue
-                if ":" in part:
-                    name, raw_lim = part.rsplit(":", 1)
-                    name = name.strip()
-                    limit = max(1, int(raw_lim.strip()))
-                else:
-                    name = part
-                    limit = max(1, int(default_limit))
-                if name:
-                    specs.append((name, limit))
-        return specs
-    if not sequences_root.is_dir():
-        return []
-    for child in sorted(sequences_root.iterdir()):
-        if child.is_dir() and (child / "manifest.json").is_file():
-            specs.append((child.name, max(1, int(default_limit))))
-    return specs
+  python -m tools.training extract \\
+    --sequences-root /path/to/ComfyUI/output/h3_sequences \\
+    --config configs/training/seam_continuity_lora.yaml \\
+    --output /tmp/h3_dataset.pt
+"""
 
 
-def tokens_for_frames(frames: int) -> int:
-    q, r = divmod(int(frames), 17)
-    if r == 0:
-        return 5 * q
-    if r == 1:
-        return 5 * q + 1
-    return 5 * q + 1 + (r - 1 + 3) // 4
-
-
-def extract_bundle(
-    sequences_root: str | Path,
-    output_path: str | Path,
-    *,
-    sequences: Sequence[str] | Sequence[tuple[str, int]] | None = None,
-    held_out: Sequence[str] | None = None,
-    default_limit: int = DEFAULT_CLIPS_PER_SEQUENCE,
-    crop_h: int = 16,
-    crop_w: int = 24,
-    max_tokens: int = 22,
-) -> dict:
-    root = Path(sequences_root)
-    if sequences and isinstance(sequences[0], tuple):
-        seq_specs = [(str(n), max(1, int(lim))) for n, lim in sequences]  # type: ignore[misc]
-    else:
-        seq_specs = parse_sequence_specs(
-            sequences,  # type: ignore[arg-type]
-            sequences_root=root,
-            default_limit=default_limit,
-        )
-    held_out_set: set[str] = set()
-    for item in held_out or ():
-        for token in str(item).split(","):
-            tok = token.strip()
-            if tok:
-                held_out_set.add(tok)
-    clips: list[dict] = []
-    continuation_pairs: list[dict] = []
-
-    for seq_name, limit in seq_specs:
-        seq_dir = root / seq_name
-        mpath = seq_dir / "manifest.json"
-        if not mpath.is_file():
-            continue
-        manifest = json.loads(mpath.read_text(encoding="utf-8"))
-        segs = sorted(manifest.get("segments", []), key=lambda s: int(s.get("index", 0)))[:limit]
-        loaded_by_idx: dict[int, tuple[dict, torch.Tensor, torch.Tensor | None]] = {}
-        is_test = seq_name in held_out_set
-
-        for s in segs:
-            stem = s.get("stem")
-            st_path = seq_dir / f"{stem}.safetensors"
-            if not st_path.is_file():
-                continue
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
-                a = f.get_tensor("audio")[:1].to(torch.float16).contiguous() if "audio" in f.keys() else None
-
-            t_tok, lh, lw = int(v.shape[2]), int(v.shape[3]), int(v.shape[4])
-            ctx_frames = int(s.get("context_frames") or 0)
-            ch = min(lh, crop_h) - (min(lh, crop_h) % 2)
-            cw = min(lw, crop_w) - (min(lw, crop_w) % 2)
-            y0, x0 = (lh - ch) // 2, (lw - cw) // 2
-
-            # Store 5k+2 grid token length (e.g. 12 = 39f, 17 = 56f, 22 = 73f)
-            t_keep = min(t_tok, max_tokens)
-            if t_keep > 7:
-                t_keep = ((t_keep - 2) // 5) * 5 + 2
-            v_crop = v[:, :, :t_keep, y0 : y0 + ch, x0 : x0 + cw].clone()
-
-            clips.append(
-                {
-                    "seq": seq_name,
-                    "split": "test" if is_test else "train",
-                    "index": int(s["index"]),
-                    "stem": stem,
-                    "frames": int(s.get("frames") or 0),
-                    "context_frames": ctx_frames,
-                    "full_shape": (1, 24, t_tok, lh, lw),
-                    "video": v_crop,
-                }
-            )
-            loaded_by_idx[int(s["index"])] = (s, v, a)
-
-            prev_idx = int(s["index"]) - 1
-            if ctx_frames > 0 and prev_idx in loaded_by_idx:
-                _, pv, _ = loaded_by_idx[prev_idx]
-                if pv.shape[3:] == v.shape[3:]:
-                    ctx_tok = tokens_for_frames(ctx_frames)
-                    if pv.shape[2] >= ctx_tok + 5 and v.shape[2] >= ctx_tok + 8:
-                        win_end = min(int(v.shape[2]), ctx_tok + 10)
-                        if win_end > 7:
-                            win_end = ((win_end - 2) // 5) * 5 + 2
-                        if win_end <= ctx_tok + 3:
-                            win_end = min(int(v.shape[2]), ctx_tok + 10)
-                        continuation_pairs.append(
-                            {
-                                "seq": seq_name,
-                                "split": "test" if is_test else "train",
-                                "prev_index": prev_idx,
-                                "curr_index": int(s["index"]),
-                                "context_frames": ctx_frames,
-                                "ctx_tok": ctx_tok,
-                                "prev_tail": pv[:, :, -(ctx_tok + 5) :, y0 : y0 + ch, x0 : x0 + cw].clone(),
-                                "curr_window": v[:, :, :win_end, y0 : y0 + ch, x0 : x0 + cw].clone(),
-                            }
-                        )
-
-    bundle = {
-        "clips": clips,
-        "continuation_pairs": continuation_pairs,
-        "meta": {
-            "num_clips": len(clips),
-            "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
-            "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
-            "num_continuation_pairs": len(continuation_pairs),
-            "sequences": [name for name, _ in seq_specs],
-            "held_out_test_sequences": sorted(held_out_set),
-        },
-    }
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(bundle, str(out))
-    return bundle["meta"]
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract compact H3 latent dataset bundle for Colab training.")
-    parser.add_argument("--sequences-root", required=True, help="Read-only path to ComfyUI output/h3_sequences")
-    parser.add_argument("--output", required=True, help="Destination .pt bundle path")
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Deprecated wrapper delegating to `python -m tools.training extract`."
+    )
+    parser.add_argument("--sequences-root", "--dataset", dest="sequences_root", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--config", default=None, help="Optional YAML recipe in configs/training/")
     parser.add_argument(
         "--sequences",
         nargs="+",
         default=None,
-        help="Sequence names (optionally name:max_clips, space or comma separated). "
-             "When omitted, discovers all sequence folders containing manifest.json under --sequences-root.",
+        help="Deprecated legacy flag (unsupported by `tools.training extract`; exits with migration guidance).",
     )
     parser.add_argument(
         "--held-out",
         nargs="*",
         default=None,
-        help="Sequence names assigned to the held-out test split (space or comma separated).",
+        help="Deprecated legacy flag (configure `dataset.held_out_sequences` in a YAML recipe instead).",
     )
-    parser.add_argument(
-        "--default-limit",
-        type=int,
-        default=DEFAULT_CLIPS_PER_SEQUENCE,
-        help="Default max clips per sequence when no :limit suffix is provided.",
-    )
-    parser.add_argument("--crop-h", type=int, default=16)
-    parser.add_argument("--crop-w", type=int, default=24)
-    parser.add_argument("--max-tokens", type=int, default=22)
-    args = parser.parse_args()
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    meta = extract_bundle(
-        args.sequences_root,
-        args.output,
-        sequences=args.sequences,
-        held_out=args.held_out,
-        default_limit=args.default_limit,
-        crop_h=args.crop_h,
-        crop_w=args.crop_w,
-        max_tokens=args.max_tokens,
-    )
-    sz_mb = os.path.getsize(args.output) / 1e6
-    print(json.dumps({"output": args.output, "size_mb": round(sz_mb, 2), **meta}, indent=2))
+    parser.add_argument("--default-limit", type=int, default=None, help="Mapped to --max-per-sequence.")
+    parser.add_argument("--max-per-sequence", type=int, default=None)
+    parser.add_argument("--crop-h", type=int, default=None)
+    parser.add_argument("--crop-w", type=int, default=None)
+    parser.add_argument("--max-tokens", type=int, default=None)
+    parser.add_argument("--test-fraction", type=float, default=None)
+    parser.add_argument("--split-seed", type=int, default=None)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    print(DEPRECATION_NOTICE, file=sys.stderr, flush=True)
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+
+    unsupported: list[str] = []
+    if args.sequences is not None:
+        unsupported.append("--sequences")
+    if args.held_out is not None:
+        unsupported.append("--held-out")
+    if unsupported:
+        flags = ", ".join(unsupported)
+        print(
+            f"Error: Legacy flag(s) {flags} are not supported by `python -m tools.training extract`.\n"
+            "Migration guide:\n"
+            "  - Point `--sequences-root` at a directory of sequences or an `h3c-dataset-v1` export.\n"
+            "  - Use `--max-per-sequence <N>` instead of `name:limit` specs.\n"
+            "  - Configure explicit held-out test sequences via `dataset.held_out_sequences` in a YAML recipe\n"
+            "    passed to `--config`, or rely on deterministic sequence splits via `--test-fraction` and `--split-seed`.\n"
+            "Example:\n"
+            f"  python -m tools.training extract --sequences-root {args.sequences_root} "
+            f"--config configs/training/seam_continuity_lora.yaml --output {args.output}",
+            file=sys.stderr,
+        )
+        return 2
+
+    from tools.training import cli as training_cli
+
+    delegated = ["extract", "--sequences-root", args.sequences_root, "--output", args.output]
+    if args.config:
+        delegated.extend(["--config", args.config])
+    if args.crop_h is not None:
+        delegated.extend(["--crop-h", str(args.crop_h)])
+    if args.crop_w is not None:
+        delegated.extend(["--crop-w", str(args.crop_w)])
+    if args.max_tokens is not None:
+        delegated.extend(["--max-tokens", str(args.max_tokens)])
+    if args.test_fraction is not None:
+        delegated.extend(["--test-fraction", str(args.test_fraction)])
+    if args.split_seed is not None:
+        delegated.extend(["--split-seed", str(args.split_seed)])
+    max_per_seq = args.max_per_sequence if args.max_per_sequence is not None else args.default_limit
+    if max_per_seq is not None:
+        delegated.extend(["--max-per-sequence", str(max_per_seq)])
+
+    return int(training_cli.main(delegated))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
