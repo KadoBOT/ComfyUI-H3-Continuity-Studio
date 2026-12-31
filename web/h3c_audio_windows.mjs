@@ -1,5 +1,5 @@
 // Mirrors audio_windows.py; source ownership never depends on current box order.
-import { CACHED_REF_COPY } from './h3c_copy.mjs?v=8269e23369bf';
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=1834c3fca49d';
 export const AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1';
 // A clip with "through_bridges" keeps running while an inserted bridge plays, as audio_windows.THROUGH names it.
 export const THROUGH_BRIDGES_FEATURE = 'audio-through-bridges-1';

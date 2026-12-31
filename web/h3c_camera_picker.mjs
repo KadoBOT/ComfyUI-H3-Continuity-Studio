@@ -5,7 +5,7 @@ import {canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {bindTablist} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=8269e23369bf';
+import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=1834c3fca49d';
 
 let nextCameraPickerId = 0;
 

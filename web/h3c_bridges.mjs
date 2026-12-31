@@ -1,14 +1,14 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=d3d06d5c6d8c';
+import * as model from './h3c_timeline_model.mjs?v=0db17354231d';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=c9c682cc0e3e';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=ead651da54c7';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=f8cf6bbbd7f0';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=4c837f990cbd';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=3ff752d8c94f';
-import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=8269e23369bf';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=052772a804c2';
+import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=1834c3fca49d';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `

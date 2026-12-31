@@ -25,11 +25,11 @@ import {
   formatCameraBadge,
   formatUserError,
   sanitizeUserCopy,
-} from '../../web/h3c_copy.mjs?v=8269e23369bf';
+} from '../../web/h3c_copy.mjs?v=1834c3fca49d';
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=3e23d2a9b5c4';
+} from '../../web/h3c_timeline_editor.mjs?v=a1d8a0d970f1';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');

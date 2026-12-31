@@ -35,10 +35,7 @@ const ALLOWED_RAW_BOX_ID_LITERALS = new Set([
 ]);
 
 // Files that intentionally contain schema/protocol literals or sanitizers rather than user-facing UI strings.
-const FORBIDDEN_JARGON_FILE_ALLOWLIST = new Map([
-  // h3c_copy.mjs defines sanitizeUserCopy() regexes/replacements for box_id normalization (not literal UI strings).
-  ['h3c_copy.mjs', new Set(['box_id'])],
-]);
+const FORBIDDEN_JARGON_FILE_ALLOWLIST = new Map();
 
 // Forbidden internal model/backend jargon tokens that must never appear in user-facing UI strings.
 // Domain-truth audio loudness terms such as LUFS and dBTP are intentionally permitted.
@@ -52,69 +49,289 @@ const FORBIDDEN_UI_JARGON = [
   { id: 'latent master', pattern: /\blatent\s+master\b/i },
 ];
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'delete',
+  'void',
+  'typeof',
+  'yield',
+  'await',
+  'in',
+  'instanceof',
+  'of',
+  'new',
+  'else',
+  'do',
+]);
+
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
 function stripCommentsAndStringsForScan(source) {
-  // Extracts string/template literals from non-comment code lines while stripping template ${...} expressions.
+  // Single-pass lexical scanner extracting string/template literals from non-comment code,
+  // tracking line numbers across newlines, scanning nested ${...} expressions, and skipping regex literals.
   const literals = [];
-  const lines = source.split('\n');
-  let inBlockComment = false;
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const line = lines[lineIndex];
-    let i = 0;
-    while (i < line.length) {
-      if (inBlockComment) {
-        const endIdx = line.indexOf('*/', i);
-        if (endIdx === -1) break;
-        inBlockComment = false;
-        i = endIdx + 2;
+  const len = source.length;
+  let i = 0;
+  let line = 1;
+
+  function canStartRegex(prevToken) {
+    return (
+      prevToken === 'start' ||
+      prevToken === 'punct' ||
+      prevToken === 'regex_keyword' ||
+      prevToken === 'control_rparen'
+    );
+  }
+
+  function scanQuotedString(quote) {
+    const startLine = line;
+    i += 1; // skip opening quote
+    let staticText = '';
+    let rawContent = '';
+    while (i < len) {
+      const c = source[i];
+      if (c === '\\') {
+        const next = i + 1 < len ? source[i + 1] : '';
+        rawContent += c + next;
+        staticText += c + next;
+        if (next === '\n') line += 1;
+        i += next ? 2 : 1;
         continue;
       }
-      if (line[i] === '/' && line[i + 1] === '/') break;
-      if (line[i] === '/' && line[i + 1] === '*') {
-        inBlockComment = true;
-        i += 2;
-        continue;
-      }
-      const ch = line[i];
-      if (ch === '\'' || ch === '"' || ch === '`') {
-        const quote = ch;
+      if (c === quote) {
         i += 1;
-        let staticText = '';
-        let rawContent = '';
-        while (i < line.length) {
-          const c = line[i];
-          if (c === '\\') {
-            rawContent += line.slice(i, i + 2);
-            staticText += line.slice(i, i + 2);
-            i += 2;
-            continue;
-          }
-          if (quote === '`' && c === '$' && line[i + 1] === '{') {
-            let depth = 1;
-            const exprStart = i;
-            i += 2;
-            while (i < line.length && depth > 0) {
-              if (line[i] === '{') depth += 1;
-              else if (line[i] === '}') depth -= 1;
-              i += 1;
-            }
-            rawContent += line.slice(exprStart, i);
-            staticText += ' ';
-            continue;
-          }
-          if (c === quote) {
-            i += 1;
-            break;
-          }
-          rawContent += c;
-          staticText += c;
-          i += 1;
-        }
-        literals.push({ line: lineIndex + 1, quote, staticText, rawContent });
-        continue;
+        break;
       }
+      if (c === '\n') {
+        line += 1;
+        i += 1;
+        break;
+      }
+      rawContent += c;
+      staticText += c;
       i += 1;
     }
+    literals.push({ line: startLine, quote, staticText, rawContent });
   }
+
+  function scanTemplateLiteral() {
+    const startLine = line;
+    i += 1; // skip opening backtick
+    let staticText = '';
+    let rawContent = '';
+    while (i < len) {
+      const c = source[i];
+      if (c === '\\') {
+        const next = i + 1 < len ? source[i + 1] : '';
+        rawContent += c + next;
+        staticText += c + next;
+        if (next === '\n') line += 1;
+        i += next ? 2 : 1;
+        continue;
+      }
+      if (c === '$' && source[i + 1] === '{') {
+        const exprStart = i;
+        i += 2; // skip ${
+        scanCode(true);
+        rawContent += source.slice(exprStart, i);
+        staticText += ' ';
+        continue;
+      }
+      if (c === '`') {
+        i += 1;
+        break;
+      }
+      if (c === '\n') line += 1;
+      rawContent += c;
+      staticText += c;
+      i += 1;
+    }
+    literals.push({ line: startLine, quote: '`', staticText, rawContent });
+  }
+
+  function trySkipRegexLiteral() {
+    let j = i + 1; // after opening /
+    let inCharClass = false;
+    while (j < len) {
+      const c = source[j];
+      if (c === '\n' || c === '\r') return false;
+      if (c === '\\') {
+        if (j + 1 >= len || source[j + 1] === '\n' || source[j + 1] === '\r') return false;
+        j += 2;
+        continue;
+      }
+      if (inCharClass) {
+        if (c === ']') inCharClass = false;
+        j += 1;
+        continue;
+      }
+      if (c === '[') {
+        inCharClass = true;
+        j += 1;
+        continue;
+      }
+      if (c === '/') {
+        j += 1;
+        while (j < len && /[a-zA-Z]/.test(source[j])) j += 1;
+        i = j;
+        return true;
+      }
+      j += 1;
+    }
+    return false;
+  }
+
+  function scanCode(stopAtCloseBrace) {
+    let prevToken = 'start';
+    let prevWord = '';
+    let braceDepth = 0;
+    const parenStack = [];
+
+    while (i < len) {
+      const ch = source[i];
+
+      if (ch === '\n') {
+        line += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
+        i += 1;
+        continue;
+      }
+
+      // Line comment
+      if (ch === '/' && source[i + 1] === '/') {
+        i += 2;
+        while (i < len && source[i] !== '\n') i += 1;
+        continue;
+      }
+
+      // Block comment
+      if (ch === '/' && source[i + 1] === '*') {
+        i += 2;
+        while (i < len) {
+          if (source[i] === '*' && source[i + 1] === '/') {
+            i += 2;
+            break;
+          }
+          if (source[i] === '\n') line += 1;
+          i += 1;
+        }
+        continue;
+      }
+
+      // String & template literals
+      if (ch === '\'' || ch === '"') {
+        scanQuotedString(ch);
+        prevToken = 'string';
+        prevWord = '';
+        continue;
+      }
+      if (ch === '`') {
+        scanTemplateLiteral();
+        prevToken = 'string';
+        prevWord = '';
+        continue;
+      }
+
+      // Regex literal vs division operator
+      if (ch === '/') {
+        if (canStartRegex(prevToken) && trySkipRegexLiteral()) {
+          prevToken = 'regex';
+          prevWord = '';
+          continue;
+        }
+        i += 1;
+        prevToken = 'punct';
+        prevWord = '';
+        continue;
+      }
+
+      // Braces (for nested ${...} expressions)
+      if (ch === '{') {
+        if (stopAtCloseBrace) braceDepth += 1;
+        i += 1;
+        prevToken = 'punct';
+        prevWord = '';
+        continue;
+      }
+      if (ch === '}') {
+        i += 1;
+        if (stopAtCloseBrace) {
+          if (braceDepth === 0) return;
+          braceDepth -= 1;
+        }
+        prevToken = 'punct';
+        prevWord = '';
+        continue;
+      }
+
+      // Parentheses (track if/while/for/with for control_rparen)
+      if (ch === '(') {
+        parenStack.push(CONTROL_PAREN_KEYWORDS.has(prevWord));
+        i += 1;
+        prevToken = 'punct';
+        prevWord = '';
+        continue;
+      }
+      if (ch === ')') {
+        const isControl = parenStack.pop() === true;
+        i += 1;
+        prevToken = isControl ? 'control_rparen' : 'rparen';
+        prevWord = '';
+        continue;
+      }
+      if (ch === ']') {
+        i += 1;
+        prevToken = 'rbracket';
+        prevWord = '';
+        continue;
+      }
+      if (ch === '.') {
+        i += 1;
+        prevToken = 'dot';
+        prevWord = '';
+        continue;
+      }
+
+      // Identifiers & keywords
+      if (/[A-Za-z_$]/.test(ch)) {
+        const start = i;
+        i += 1;
+        while (i < len && /[A-Za-z0-9_$]/.test(source[i])) i += 1;
+        const word = source.slice(start, i);
+        prevWord = word;
+        prevToken = prevToken !== 'dot' && REGEX_PRECEDING_KEYWORDS.has(word) ? 'regex_keyword' : 'ident';
+        continue;
+      }
+
+      // Numbers
+      if (/[0-9]/.test(ch)) {
+        i += 1;
+        while (i < len && /[0-9A-Za-z_.]/.test(source[i])) i += 1;
+        prevToken = 'number';
+        prevWord = '';
+        continue;
+      }
+
+      // Postfix ++ / --
+      if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-')) {
+        i += 2;
+        prevToken = 'postfix';
+        prevWord = '';
+        continue;
+      }
+
+      i += 1;
+      prevToken = 'punct';
+      prevWord = '';
+    }
+  }
+
+  scanCode(false);
   return literals;
 }
 
@@ -204,10 +421,35 @@ test('formatPromptPreview strips internal prompt_spec headers, empty Shot marker
   // Empty prompt_spec object returns empty string
   assert.equal(formatPromptPreview({ version: 1, shots: [{}], overall_soundscape: 'N/A', non_diegetic_music: 'N/A' }), '');
 
-  // Plain raw prompt string passes through cleanly
+  // Plain raw prompt string passes through cleanly (including prose containing "summary:")
   assert.equal(
     formatPromptPreview('  Wide shot of @hero   walking in the rain  '),
     'Wide shot of @hero walking in the rain',
+  );
+  assert.equal(
+    formatPromptPreview('Mission summary: rescue the pilot'),
+    'Mission summary: rescue the pilot',
+  );
+  assert.equal(
+    formatPromptPreview('Detective reads the summary: suspect fled north toward the docks.'),
+    'Detective reads the summary: suspect fled north toward the docks.',
+  );
+  assert.equal(
+    formatPromptPreview('Mission summary: rescue the pilot\nShe reads the summary: all clear.'),
+    'Mission summary: rescue the pilot She reads the summary: all clear.',
+  );
+  assert.equal(
+    formatPromptPreview('summary: Mara walks across the courtyard.'),
+    'Mara walks across the courtyard.',
+  );
+
+  // Dialogue speaker falls back to dlg.identity when dlg.speaker is absent
+  assert.equal(
+    formatPromptPreview({
+      version: 1,
+      shots: [{ dialogue: [{ identity: 'Mara', text: 'Stay close.' }] }],
+    }),
+    'Mara: "Stay close."',
   );
 
   // Optional maxLength truncation
@@ -313,9 +555,12 @@ test('centralized copy dictionaries use plain creator language and omit raw box_
   }
 });
 
-test('all web/h3c_*.mjs modules contain zero forbidden internal jargon in user-facing strings', () => {
-  const files = fs.readdirSync(WEB_DIR).filter((name) => /^h3c_.*\.mjs$/.test(name)).sort();
-  assert.ok(files.length > 10, 'Expected web/h3c_*.mjs modules to scan');
+test('all web/h3c_*.m?js modules contain zero forbidden internal jargon in user-facing strings', () => {
+  const files = fs.readdirSync(WEB_DIR).filter((name) => /^h3c_.*\.m?js$/.test(name)).sort();
+  assert.ok(files.length > 10, 'Expected web/h3c_*.m?js modules to scan');
+  assert.ok(files.includes('h3c_timeline.js'), 'Expected web/h3c_timeline.js entrypoint to be scanned');
+  assert.ok(files.includes('h3c_story.js'), 'Expected web/h3c_story.js entrypoint to be scanned');
+  assert.ok(files.includes('h3c_scene_map.js'), 'Expected web/h3c_scene_map.js entrypoint to be scanned');
 
   const allViolations = [];
   for (const file of files) {
@@ -348,6 +593,18 @@ test('jargon scanner catches newly injected forbidden tokens while permitting LU
   assert.ok(violations.some((v) => v.includes('[ComfyUI VAE]')));
   assert.ok(violations.some((v) => v.includes('[latent master]')));
   assert.ok(violations.some((v) => v.includes('[interpolated box_id]')));
+
+  // Multi-line template literals, nested ${...} strings, and apostrophes inside regex literals.
+  const trickySample = [
+    "const re = /don't/i;",
+    'const multi = `First line',
+    'Second line with CUSUM metric',
+    "Third line ${cond ? 'CFG=1' : `nested ${flag ? 'ΔLuma' : 'ok'}`}`;",
+  ].join('\n');
+  const trickyViolations = scanSourceForForbiddenJargon('h3c_synthetic_tricky.mjs', trickySample);
+  assert.ok(trickyViolations.some((v) => v.includes('[CUSUM]')), `Expected CUSUM in multi-line template: ${trickyViolations}`);
+  assert.ok(trickyViolations.some((v) => v.includes('[CFG=1]')), `Expected CFG=1 in nested template expr: ${trickyViolations}`);
+  assert.ok(trickyViolations.some((v) => v.includes('[ΔLuma]')), `Expected ΔLuma in nested template literal: ${trickyViolations}`);
 
   // Loudness domain standards LUFS and dBTP must remain allowed.
   const domainSample = "const loudness = 'Target -14 LUFS / -1.0 dBTP true peak';";

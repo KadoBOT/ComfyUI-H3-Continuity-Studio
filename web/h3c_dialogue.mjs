@@ -1,13 +1,13 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=d3d06d5c6d8c';
+import * as model from './h3c_timeline_model.mjs?v=0db17354231d';
 import {visibleLength} from './h3c_tracks.mjs?v=59007ed75699';
-import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=5bb5c184816e';
+import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=acbe19b47ff6';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=8269e23369bf';
-import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=74a7dab35396';
+import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=1834c3fca49d';
+import {MAX_SUBTITLE_BYTES, MAX_SUBTITLE_CUES, detectSubtitleFormat, isSubtitleFile, parseSubtitles} from './h3c_timed_text.mjs?v=7d647c4fe46a';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;

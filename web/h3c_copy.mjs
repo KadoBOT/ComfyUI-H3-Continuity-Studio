@@ -285,7 +285,10 @@ export const CONTINUITY_PROMPT_COPY = Object.freeze({
   },
 });
 
-const PROMPT_SECTION_HEADER_RE = /(?:^|\s)(subject_definitions|summary|retention_analysis|integrated_multimodal_description|detailed_description|overall_soundscape|non_diegetic_music)\s*:/gi;
+const MULTILINE_PROMPT_SECTION_HEADER_RE = /^[ \t]*(subject_definitions|summary|retention_analysis|integrated_multimodal_description|detailed_description|overall_soundscape|non_diegetic_music)[ \t]*:/gim;
+const DISTINCTIVE_PROMPT_SECTION_HEADER_RE = /(?:^|\s)(subject_definitions|retention_analysis|integrated_multimodal_description|detailed_description|overall_soundscape|non_diegetic_music)[ \t]*:/gi;
+const INLINE_PROMPT_SECTION_HEADER_RE = /(?:^|\s)(subject_definitions|summary|retention_analysis|integrated_multimodal_description|detailed_description|overall_soundscape|non_diegetic_music)[ \t]*:/gi;
+const LEADING_SUMMARY_HEADER_RE = /^[ \t]*(summary)[ \t]*:/gi;
 
 function isPlaceholderPromptValue(text) {
   const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -327,7 +330,7 @@ function formatPromptSpecPreview(spec) {
       for (const dlg of shot.dialogue) {
         const line = String(dlg?.text ?? dlg?.line ?? '').trim();
         if (!line) continue;
-        const speaker = String(dlg?.speaker ?? '').trim();
+        const speaker = String(dlg?.speaker || dlg?.identity || '').trim();
         shotParts.push(speaker ? `${speaker}: "${line}"` : `"${line}"`);
       }
     }
@@ -354,21 +357,39 @@ function formatPromptSpecPreview(spec) {
   return '';
 }
 
-function formatRawPromptStringPreview(rawText) {
-  const source = String(rawText ?? '').trim();
-  if (!source) return '';
+function matchPromptSectionHeaders(source) {
+  let headerRe = null;
+  if (/\r?\n/.test(source)) {
+    headerRe = MULTILINE_PROMPT_SECTION_HEADER_RE;
+  } else {
+    DISTINCTIVE_PROMPT_SECTION_HEADER_RE.lastIndex = 0;
+    if (DISTINCTIVE_PROMPT_SECTION_HEADER_RE.test(source)) {
+      headerRe = INLINE_PROMPT_SECTION_HEADER_RE;
+    } else if (/^[ \t]*summary[ \t]*:/i.test(source)) {
+      headerRe = LEADING_SUMMARY_HEADER_RE;
+    }
+  }
+  if (!headerRe) return [];
 
-  // Parse structured section blocks (works for both multi-line and whitespace-collapsed strings).
   const matches = [];
-  PROMPT_SECTION_HEADER_RE.lastIndex = 0;
+  headerRe.lastIndex = 0;
   let m;
-  while ((m = PROMPT_SECTION_HEADER_RE.exec(source)) !== null) {
+  while ((m = headerRe.exec(source)) !== null) {
     matches.push({
       key: m[1].toLowerCase(),
       start: m.index,
       bodyStart: m.index + m[0].length,
     });
   }
+  return matches;
+}
+
+function formatRawPromptStringPreview(rawText) {
+  const source = String(rawText ?? '').trim();
+  if (!source) return '';
+
+  // Parse structured section blocks (line-start for multi-line; guarded for single-line prose).
+  const matches = matchPromptSectionHeaders(source);
 
   if (matches.length > 0) {
     const sections = new Map();
