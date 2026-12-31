@@ -1616,6 +1616,35 @@ def fts_delete_in_tx(db: sqlite3.Connection, project_key: str) -> None:
     db.execute("DELETE FROM projects_fts_map WHERE project_key = ?", (project_key,))
 
 
+def fts_delete_many_in_tx(
+    db: sqlite3.Connection,
+    project_keys: list[str] | set[str],
+    *,
+    chunk_size: int = 400,
+) -> None:
+    keys = list(project_keys)
+    if not keys:
+        return
+    for idx in range(0, len(keys), chunk_size):
+        chunk = keys[idx : idx + chunk_size]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = db.execute(
+            f"SELECT fts_rowid FROM projects_fts_map WHERE project_key IN ({placeholders})",
+            chunk,
+        ).fetchall()
+        rowids = [int(row["fts_rowid"]) for row in rows]
+        if rowids:
+            rowid_placeholders = ",".join("?" for _ in rowids)
+            db.execute(
+                f"DELETE FROM projects_fts WHERE rowid IN ({rowid_placeholders})",
+                rowids,
+            )
+            db.execute(
+                f"DELETE FROM projects_fts_map WHERE project_key IN ({placeholders})",
+                chunk,
+            )
+
+
 def fts_upsert_in_tx(
     db: sqlite3.Connection,
     project_key: str,
