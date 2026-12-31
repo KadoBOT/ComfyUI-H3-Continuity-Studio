@@ -97,7 +97,7 @@ export function createSilentAudioLevel() {
 
 export const VIEWER_ZOOM_MIN = 0.5;
 export const VIEWER_ZOOM_MAX = 4;
-export const VIEWER_ZOOM_PRESETS = Object.freeze(['fit', 0.5, 1, 2]);
+export const VIEWER_ZOOM_PRESETS = Object.freeze(['fit', 0.5, 1.5, 2, 4]);
 export const VIEWER_GUIDE_MODES = Object.freeze(['off', 'thirds', 'safe', 'crosshair']);
 const PAN_DRAG_THRESHOLD_PX = 4;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -107,7 +107,8 @@ export function normalizeViewerZoom(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return 'fit';
   const clamped = clamp(num, VIEWER_ZOOM_MIN, VIEWER_ZOOM_MAX);
-  return Math.round(clamped * 1000) / 1000;
+  const rounded = Math.round(clamped * 1000) / 1000;
+  return rounded === 1 ? 'fit' : rounded;
 }
 
 export function normalizeViewerGuide(value) {
@@ -243,7 +244,8 @@ const CSS = `
   font: inherit; font-size: 11px; font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
-.h3csp-select:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.h3csp-select option { background: #14161c; color: #dfe3ea; }
+.h3csp-select:hover:not(:disabled) { background: #222632; }
 .h3csp-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3csp-zoom-select { min-width: 58px; }
 .h3csp-guide-select { min-width: 82px; }
@@ -1635,6 +1637,9 @@ export class SequencePlayer {
     this.onEnded = typeof options.onEnded === 'function' ? options.onEnded : null;
     this.onAudioLevel = typeof options.onAudioLevel === 'function' ? options.onAudioLevel : null;
     this.onViewerPrefsChange = typeof options.onViewerPrefsChange === 'function' ? options.onViewerPrefsChange : null;
+    this.onViewerTransformChange = typeof options.onViewerTransformChange === 'function'
+      ? options.onViewerTransformChange
+      : null;
     this.isViewerInteractionBlocked = typeof options.isViewerInteractionBlocked === 'function'
       ? options.isViewerInteractionBlocked
       : null;
@@ -1644,7 +1649,7 @@ export class SequencePlayer {
     this._defaultWidth = width;
     this._defaultHeight = height;
 
-    this._viewerZoom = normalizeViewerZoom(options.viewerZoom);
+    this._viewerZoom = this._isPanInteractionBlocked() ? 'fit' : normalizeViewerZoom(options.viewerZoom);
     this._viewerGuide = normalizeViewerGuide(options.viewerGuide);
     this._panX = 0;
     this._panY = 0;
@@ -1656,6 +1661,8 @@ export class SequencePlayer {
     this._panOriginY = 0;
     this._panMoved = false;
     this._suppressNextStageClick = false;
+    this._suppressStageClickTimer = null;
+    this._lastAppliedTransform = '';
     this._guideRect = {left: 0, top: 0, width, height};
     this._stageResizeObserver = null;
     this._windowListeners = [];
@@ -1719,7 +1726,7 @@ export class SequencePlayer {
     this._stage.className = 'h3csp-stage';
     const onStageClick = () => {
       if (this._suppressNextStageClick) {
-        this._suppressNextStageClick = false;
+        this._clearStageClickSuppression();
         return;
       }
       if (this._isPanInteractionBlocked()) return;
@@ -1778,7 +1785,8 @@ export class SequencePlayer {
     this._guidesSvg.setAttribute('class', 'h3csp-guides');
     this._guidesSvg.setAttribute('aria-hidden', 'true');
     this._guidesSvg.setAttribute('focusable', 'false');
-    this._guidesSvg.hidden = this._viewerGuide === 'off';
+    if (this._viewerGuide === 'off') this._guidesSvg.setAttribute('hidden', '');
+    else this._guidesSvg.removeAttribute('hidden');
 
     this._viewport.append(this._slots[0], this._slots[1], this._gapOverlay, this._guidesSvg);
     this._stage.append(this._viewport);
@@ -1866,7 +1874,7 @@ export class SequencePlayer {
     this._zoomSelect.className = 'h3csp-select h3csp-zoom-select';
     this._zoomSelect.setAttribute('aria-label', 'Viewer zoom');
     this._zoomSelect.title = 'Viewer zoom (scroll to zoom, drag to pan, double-click to reset)';
-    for (const [val, label] of [['fit', 'Fit'], ['0.5', '50%'], ['1', '100%'], ['2', '200%']]) {
+    for (const [val, label] of [['fit', 'Fit (100%)'], ['0.5', '50%'], ['1.5', '150%'], ['2', '200%'], ['4', '400%']]) {
       const opt = document.createElement('option');
       opt.value = val;
       opt.textContent = label;
@@ -1879,7 +1887,12 @@ export class SequencePlayer {
     const onZoomChange = () => {
       const val = this._zoomSelect.value;
       if (val === 'custom') return;
-      this.setViewerZoom(val === 'fit' ? 'fit' : Number(val));
+      const next = val === 'fit' ? 'fit' : Number(val);
+      if (next !== 'fit' && this._isPanInteractionBlocked()) {
+        this._syncViewerControls();
+        return;
+      }
+      this.setViewerZoom(next);
     };
     this._zoomSelect.addEventListener('change', onZoomChange);
     this._slotListeners.push([this._zoomSelect, 'change', onZoomChange]);
@@ -3731,6 +3744,8 @@ export class SequencePlayer {
   release() {
     closeSequencePlayerFrameCapture(this);
     this._cancelPendingScrub();
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
     const wasPlaying = this._playing;
     this._playing = false;
     this._stopTick();
@@ -3800,6 +3815,10 @@ export class SequencePlayer {
 
   setViewerZoom(zoom, {emit = true} = {}) {
     const next = normalizeViewerZoom(zoom);
+    if (next !== 'fit' && this._isPanInteractionBlocked()) {
+      this._syncViewerControls();
+      return;
+    }
     const changed = next !== this._viewerZoom;
     this._viewerZoom = next;
     if (next === 'fit' || this._effectiveScale() <= 1) {
@@ -3813,15 +3832,42 @@ export class SequencePlayer {
     }
   }
 
+  _cancelPanDrag() {
+    const pointerId = this._panPointerId;
+    this._panDragging = false;
+    this._panMoved = false;
+    this._panPointerId = null;
+    this._stage?.classList?.remove?.('is-panning');
+    if (pointerId != null) {
+      try { this._stage?.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+    }
+  }
+
+  _clearStageClickSuppression() {
+    this._suppressNextStageClick = false;
+    if (this._suppressStageClickTimer != null) {
+      clearTimeout(this._suppressStageClickTimer);
+      this._suppressStageClickTimer = null;
+    }
+  }
+
+  _armStageClickSuppression() {
+    this._clearStageClickSuppression();
+    this._suppressNextStageClick = true;
+    this._suppressStageClickTimer = setTimeout(() => {
+      this._suppressStageClickTimer = null;
+      this._suppressNextStageClick = false;
+    }, 0);
+  }
+
   resetViewerZoom({emit = true} = {}) {
     const hadZoomOrPan = this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0;
     const zoomChanged = this._viewerZoom !== 'fit';
     this._viewerZoom = 'fit';
     this._panX = 0;
     this._panY = 0;
-    this._panDragging = false;
-    this._panMoved = false;
-    this._stage?.classList?.remove?.('is-panning');
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
     this._syncViewerControls();
     this.syncViewerLayout();
     if (emit && zoomChanged) {
@@ -3875,12 +3921,13 @@ export class SequencePlayer {
   }
 
   _applyViewerTransform(scale = this._effectiveScale()) {
+    const nextTransform = (this._viewerZoom === 'fit' && this._panX === 0 && this._panY === 0)
+      ? ''
+      : `translate(${this._panX}px, ${this._panY}px) scale(${scale})`;
+    const transformChanged = nextTransform !== this._lastAppliedTransform;
+    this._lastAppliedTransform = nextTransform;
     if (this._viewport?.style) {
-      if (this._viewerZoom === 'fit' && this._panX === 0 && this._panY === 0) {
-        this._viewport.style.transform = '';
-      } else {
-        this._viewport.style.transform = `translate(${this._panX}px, ${this._panY}px) scale(${scale})`;
-      }
+      this._viewport.style.transform = nextTransform;
     }
     if (this._stage?.classList) {
       const pannable = scale > 1 && !this._isPanInteractionBlocked();
@@ -3891,17 +3938,26 @@ export class SequencePlayer {
       this.root.dataset.viewerZoom = String(this._viewerZoom);
       this.root.dataset.viewerGuide = this._viewerGuide;
     }
+    if (transformChanged) {
+      this.onViewerTransformChange?.({
+        viewerZoom: this._viewerZoom,
+        scale,
+        panX: this._panX,
+        panY: this._panY,
+        isZoomedOrPanned: this._viewerZoom !== 'fit' || this._panX !== 0 || this._panY !== 0,
+      });
+    }
   }
 
   _renderGuides(stageW, stageH, rect) {
     const svg = this._guidesSvg;
     if (!svg) return;
     if (this._viewerGuide === 'off' || stageW <= 0 || stageH <= 0 || rect.width <= 0 || rect.height <= 0) {
-      svg.hidden = true;
+      svg.setAttribute('hidden', '');
       svg.replaceChildren();
       return;
     }
-    svg.hidden = false;
+    svg.removeAttribute('hidden');
     svg.setAttribute('viewBox', `0 0 ${stageW} ${stageH}`);
     svg.setAttribute('preserveAspectRatio', 'none');
     const {left, top, width, height} = rect;
@@ -3962,8 +4018,10 @@ export class SequencePlayer {
 
   _onStageWheel(event) {
     if (this._destroyed || this._isPanInteractionBlocked()) return;
-    const dy = Number(event?.deltaY);
+    let dy = Number(event?.deltaY);
     if (!Number.isFinite(dy) || dy === 0) return;
+    if (event?.deltaMode === 1) dy *= 16;
+    else if (event?.deltaMode === 2) dy *= (this._measureStageBounds().height || 400);
     event.preventDefault?.();
     const base = this._effectiveScale();
     const factor = Math.exp(-clamp(dy, -300, 300) * 0.0018);
@@ -3972,9 +4030,10 @@ export class SequencePlayer {
   }
 
   _onStagePointerDown(event) {
-    if (this._destroyed || this._isPanInteractionBlocked()) return;
+    if (this._destroyed || this._panDragging || this._isPanInteractionBlocked()) return;
     if (event?.button != null && event.button !== 0) return;
     if (this._effectiveScale() <= 1) return;
+    this._clearStageClickSuppression();
     this._panDragging = true;
     this._panMoved = false;
     this._panPointerId = event?.pointerId ?? null;
@@ -4015,16 +4074,9 @@ export class SequencePlayer {
     if (!this._panDragging) return;
     if (this._panPointerId != null && event?.pointerId != null && event.pointerId !== this._panPointerId) return;
     const moved = this._panMoved;
-    const pointerId = this._panPointerId;
-    this._panDragging = false;
-    this._panMoved = false;
-    this._panPointerId = null;
-    this._stage?.classList?.remove?.('is-panning');
-    if (pointerId != null) {
-      try { this._stage.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
-    }
-    if (moved) {
-      this._suppressNextStageClick = true;
+    this._cancelPanDrag();
+    if (moved && event?.type === 'pointerup') {
+      this._armStageClickSuppression();
     }
   }
 
@@ -4038,6 +4090,8 @@ export class SequencePlayer {
 
   destroy() {
     this._destroyed = true;
+    this._cancelPanDrag();
+    this._clearStageClickSuppression();
     this.release();
     if (this._stageResizeObserver) {
       try { this._stageResizeObserver.disconnect?.(); } catch { /* ignore */ }

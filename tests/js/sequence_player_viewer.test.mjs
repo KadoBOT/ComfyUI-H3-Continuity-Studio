@@ -110,6 +110,7 @@ const {
   SequencePlayer,
   VIEWER_ZOOM_MIN,
   VIEWER_ZOOM_MAX,
+  VIEWER_ZOOM_PRESETS,
   normalizeViewerZoom,
   normalizeViewerGuide,
   computeViewerContentRect,
@@ -176,9 +177,13 @@ test('normalizeViewerZoom and normalizeViewerGuide clamp and fall back safely', 
   assert.equal(normalizeViewerZoom(-2), 'fit');
   assert.equal(normalizeViewerZoom(0.1), VIEWER_ZOOM_MIN);
   assert.equal(normalizeViewerZoom(0.5), 0.5);
-  assert.equal(normalizeViewerZoom('1'), 1);
+  assert.equal(normalizeViewerZoom('1'), 'fit');
+  assert.equal(normalizeViewerZoom(1), 'fit');
+  assert.equal(normalizeViewerZoom(1.5), 1.5);
   assert.equal(normalizeViewerZoom(2), 2);
+  assert.equal(normalizeViewerZoom(4), 4);
   assert.equal(normalizeViewerZoom(99), VIEWER_ZOOM_MAX);
+  assert.deepEqual([...VIEWER_ZOOM_PRESETS], ['fit', 0.5, 1.5, 2, 4]);
 
   assert.equal(normalizeViewerGuide('off'), 'off');
   assert.equal(normalizeViewerGuide('thirds'), 'thirds');
@@ -251,7 +256,11 @@ test('SequencePlayer wraps slots/gap/guides in .h3csp-viewport and supports zoom
   assert.ok(player._guidesSvg.parentNode === player._viewport);
   assert.equal(player._guidesSvg.getAttribute('aria-hidden'), 'true');
 
-  // Preset selection via select element
+  // Preset selection via select element (Fit (100%) collapses 1x, plus 50%, 150%, 200%, 400%)
+  const presetValues = player._zoomSelect.children.filter((o) => o.value !== 'custom').map((o) => o.value);
+  assert.deepEqual(presetValues, ['fit', '0.5', '1.5', '2', '4']);
+  assert.equal(player._zoomSelect.children[0].textContent, 'Fit (100%)');
+
   player._zoomSelect.value = '2';
   player._zoomSelect.fire('change');
   assert.equal(player.viewerZoom, 2);
@@ -259,11 +268,31 @@ test('SequencePlayer wraps slots/gap/guides in .h3csp-viewport and supports zoom
   assert.equal(player._stage.classList.contains('is-pannable'), true);
   assert.deepEqual(prefEvents.at(-1), {viewerZoom: 2, viewerGuide: 'off'});
 
+  // Preset 150% and 400%
+  player._zoomSelect.value = '1.5';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 1.5);
+  player._zoomSelect.value = '4';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 4);
+
   // Preset 50%
   player._zoomSelect.value = '0.5';
   player._zoomSelect.fire('change');
   assert.equal(player.viewerZoom, 0.5);
   assert.equal(player._stage.classList.contains('is-pannable'), false);
+
+  // Wheel deltaMode normalization (Firefox DOM_DELTA_LINE=1 and DOM_DELTA_PAGE=2)
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -3, deltaMode: 0, preventDefault() {}});
+  const pixelZoom = player.viewerZoom;
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -3, deltaMode: 1, preventDefault() {}});
+  const lineZoom = player.viewerZoom;
+  assert.ok(lineZoom > pixelZoom, `expected line-mode zoom (${lineZoom}) > pixel-mode zoom (${pixelZoom})`);
+  player.setViewerZoom('fit');
+  player._stage.dispatchEvent({type: 'wheel', deltaY: -1, deltaMode: 2, preventDefault() {}});
+  assert.ok(player.viewerZoom > lineZoom, 'expected page-mode zoom > line-mode zoom');
 
   // Wheel zoom in repeatedly -> clamps at VIEWER_ZOOM_MAX (4)
   for (let i = 0; i < 20; i++) {
@@ -329,6 +358,47 @@ test('SequencePlayer drag-to-pan clamps offsets, suppresses stage click toggle, 
   player.destroy();
 });
 
+test('SequencePlayer pan drag handles pointercancel, off-stage pointerup auto-expiry, re-entrancy, and release() teardown', async () => {
+  const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
+  mockStageSize(player, 800, 450);
+  player._activeSlot().videoWidth = 1280;
+  player._activeSlot().videoHeight = 720;
+  player.setViewerZoom(2);
+
+  // Re-entrancy guard: second pointerdown while already dragging is ignored
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 10, clientX: 100, clientY: 100});
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 11, clientX: 200, clientY: 200});
+  assert.deepEqual(player._stage.capturedPointers, [10]);
+
+  // pointercancel after movement must NOT suppress the next click
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 10, clientX: 150, clientY: 120, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointercancel', pointerId: 10});
+  assert.deepEqual(player._stage.releasedPointers, [10]);
+  assert.equal(player.paused, true);
+  player._stage.click();
+  assert.equal(player.paused, false);
+  player.pause();
+
+  // Off-stage pointerup with no click auto-expires on next tick so future click is not swallowed
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 12, clientX: 100, clientY: 100});
+  player._stage.dispatchEvent({type: 'pointermove', pointerId: 12, clientX: 160, clientY: 130, preventDefault() {}});
+  player._stage.dispatchEvent({type: 'pointerup', pointerId: 12});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  player._stage.click();
+  assert.equal(player.paused, false);
+  player.pause();
+
+  // release() during an active pan drag cancels drag and releases pointer capture
+  player._stage.dispatchEvent({type: 'pointerdown', button: 0, pointerId: 13, clientX: 100, clientY: 100});
+  assert.equal(player._stage.classList.contains('is-panning'), true);
+  player.release();
+  assert.equal(player._stage.classList.contains('is-panning'), false);
+  assert.equal(player._panDragging, false);
+  assert.ok(player._stage.releasedPointers.includes(13));
+
+  player.destroy();
+});
+
 test('SequencePlayer re-clamps pan on stage resize and aspect-ratio change via loadedmetadata', () => {
   activeObservers.length = 0;
   const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
@@ -365,15 +435,15 @@ test('SequencePlayer SVG framing guides align to letterboxed/pillarboxed video r
   const player = new SequencePlayer(makePlaylist(), {width: 1280, height: 720});
   mockStageSize(player, 800, 450);
 
-  // Off by default
-  assert.equal(player._guidesSvg.hidden, true);
+  // Off by default (uses hidden attribute for SVGElement compatibility in real browsers)
+  assert.equal(player._guidesSvg.getAttribute('hidden'), '');
   assert.equal(player._guidesSvg.children.length, 0);
 
   // Rule of thirds before metadata loads (videoWidth=0 -> stage bounds 800x450)
   player._guideSelect.value = 'thirds';
   player._guideSelect.fire('change');
   assert.equal(player.viewerGuide, 'thirds');
-  assert.equal(player._guidesSvg.hidden, false);
+  assert.equal(player._guidesSvg.getAttribute('hidden'), null);
   assert.equal(player._guidesSvg.getAttribute('viewBox'), '0 0 800 450');
   assert.equal(player._guidesSvg.children.length, 4);
   approx(Number(player._guidesSvg.children[0].getAttribute('x1')), 800 / 3);
@@ -423,6 +493,11 @@ test('SequencePlayer SVG framing guides align to letterboxed/pillarboxed video r
   document.dispatchEvent({type: 'fullscreenchange'});
   assert.equal(player._guidesSvg.getAttribute('viewBox'), '0 0 1600 900');
 
+  // Switching back to 'off' sets hidden attribute again
+  player.setViewerGuide('off');
+  assert.equal(player._guidesSvg.getAttribute('hidden'), '');
+  assert.equal(player._guidesSvg.children.length, 0);
+
   player.destroy();
 });
 
@@ -459,7 +534,25 @@ test('SequencePlayer respects isViewerInteractionBlocked overlay guard and clean
   assert.equal(player.viewerZoom, 'fit');
   assert.equal(prefEvents.length, 0);
 
-  const obs = activeObservers.at(-1);
+  // While blocked, _zoomSelect and non-'fit' setViewerZoom are ignored and select snaps back to 'fit'
+  player._zoomSelect.value = '2';
+  player._zoomSelect.fire('change');
+  assert.equal(player.viewerZoom, 'fit');
+  assert.equal(player._zoomSelect.value, 'fit');
+  player.setViewerZoom(2);
+  assert.equal(player.viewerZoom, 'fit');
+
+  // Fresh mount while blocked starts at 'fit' regardless of persisted viewerZoom
+  const blockedMount = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    viewerZoom: 2,
+    isViewerInteractionBlocked: () => true,
+  });
+  assert.equal(blockedMount.viewerZoom, 'fit');
+  blockedMount.destroy();
+
+  const obs = activeObservers.at(-2);
   assert.equal(obs.disconnected, false);
   const winMoveCountBefore = (winListeners.get('pointermove') ?? []).length;
   assert.ok(winMoveCountBefore >= 1);
@@ -468,6 +561,46 @@ test('SequencePlayer respects isViewerInteractionBlocked overlay guard and clean
   assert.equal(obs.disconnected, true);
   assert.equal((winListeners.get('pointermove') ?? []).length, winMoveCountBefore - 1);
   assert.equal(player._slotListeners.length, 0);
+});
+
+test('Studio hides passive stageMaskPreview when SequencePlayer is zoomed or panned', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const transformEvents = [];
+  const player = new SequencePlayer(makePlaylist(), {
+    width: 1280,
+    height: 720,
+    onViewerTransformChange: (ev) => transformEvents.push(ev),
+  });
+  mockStageSize(player, 800, 450);
+
+  const studioStub = {
+    root: {hidden: false},
+    host: {editor: {}},
+    patchInspector: {_maskOpen: false},
+    inspectorTarget: {kind: 'patch', boxId: 'c1', patchId: 'p1'},
+    moving: false,
+    view: 'full',
+    isTimelineExpanded: () => false,
+    _isCompareMounted: () => false,
+    _isSequenceMounted: () => true,
+    screen: {querySelector: () => null},
+    sequencePlayer: player,
+  };
+
+  // At Fit (100%) with (0, 0) pan, passive stageMaskPreview is allowed
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), true);
+
+  // Zooming to 200% fires onViewerTransformChange and hides passive stageMaskPreview
+  player.setViewerZoom(2);
+  assert.equal(transformEvents.at(-1)?.isZoomedOrPanned, true);
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), false);
+
+  // Resetting to Fit (100%) re-enables passive stageMaskPreview
+  player.resetViewerZoom();
+  assert.equal(transformEvents.at(-1)?.isZoomedOrPanned, false);
+  assert.equal(Studio.prototype._canShowStageMaskPreview.call(studioStub), true);
+
+  player.destroy();
 });
 
 test('Studio loadLayout/saveLayout persists viewerZoom and viewerGuide and handles invalid storage safely', async () => {

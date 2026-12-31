@@ -16,7 +16,7 @@ import { addPictures } from './h3c_pictures.mjs?v=53ec2dca1924';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 
 import { applyVideoPitchPreserve, clampPlaybackRate, createReverseVideoStepper, draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, timelineOffsetToSourceFrame as partialTimelineOffsetToSourceFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=93fd753a1318';
+import { buildSequencePlaylist, hasPlayableSequence, normalizeViewerGuide, normalizeViewerZoom, SequencePlayer } from './h3c_sequence_player.mjs?v=48798cd31307';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=03ffd4931b14';
 import {historyShortcut} from './h3c_history.mjs?v=e2199d9c7b98';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -12344,6 +12344,14 @@ export class Studio {
     if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
       return false;
     }
+    if (this._isSequenceMounted?.() && this.sequencePlayer) {
+      const z = this.sequencePlayer.viewerZoom;
+      const px = Number(this.sequencePlayer.panX) || 0;
+      const py = Number(this.sequencePlayer.panY) || 0;
+      if ((z != null && z !== 'fit') || px !== 0 || py !== 0) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -12830,6 +12838,7 @@ export class Studio {
     const mountedFresh = !player;
     if (player) {
       player.updatePlaylist(playlist);
+      if (this._hasActiveStageOverlay()) player.resetViewerZoom?.({emit: false});
     } else {
       const editor = this.host?.editor;
       const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
@@ -12840,9 +12849,12 @@ export class Studio {
         height,
         loop: this.effectiveLoopPlayback('full'),
         playbackRate: this._effectivePlaybackRate(),
-        viewerZoom: this.layout?.viewerZoom ?? 'fit',
+        viewerZoom: this._hasActiveStageOverlay() ? 'fit' : (this.layout?.viewerZoom ?? 'fit'),
         viewerGuide: this.layout?.viewerGuide ?? 'off',
         isViewerInteractionBlocked: () => this._hasActiveStageOverlay(),
+        onViewerTransformChange: () => {
+          this.syncStageMaskPreview?.();
+        },
         onViewerPrefsChange: ({viewerZoom, viewerGuide}) => {
           if (this.layout) {
             this.layout.viewerZoom = normalizeViewerZoom(viewerZoom);
