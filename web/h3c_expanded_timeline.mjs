@@ -6212,7 +6212,11 @@ export class ExpandedTimeline {
       bakeBtn.dataset.action = 'bake-edits';
       bakeBtn.disabled = readOnly || Boolean(editor.queuing) || flattening || Boolean(elig.blocked);
       if (flattening) bakeBtn.setAttribute('aria-busy', 'true');
-      bakeBtn.title = elig.reason || FLATTEN_COPY.defaultTooltip;
+      bakeBtn.title = elig.blocked
+        ? (elig.reason || FLATTEN_COPY.defaultTooltip)
+        : elig.mode === 'instant'
+          ? FLATTEN_COPY.instantTooltip(selIdx + 1, elig.reason)
+          : FLATTEN_COPY.gpuTooltip(selIdx + 1, elig.reason);
       bakeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         editor.flattenClip?.(selIdx);

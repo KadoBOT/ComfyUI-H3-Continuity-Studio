@@ -42,9 +42,9 @@ It needs an empty ComfyUI queue (and a configured AI backend in the **Story** ta
 
 A missing or unreadable [template](../story/templates.md#a-missing-template), a running continuity check, or an unreachable endpoint. The Story panel names the cause.
 
-## `Bake edits` (Flatten) is blocked
+## `Flatten clip` is blocked
 
-If any active (non-bypassed) AI chunk, AI audio, or `Fix frame` patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render the draft, click its eye icon to bypass it, or delete it before flattening. See [Two-tier Baking / Flattening](../build/video-editing.md#two-tier-baking-flattening-bake-edits).
+If any active (non-bypassed) AI chunk, AI audio, or `Fix frame` patch on the clip has not been rendered yet, **Flatten clip** stays disabled and names the draft patch. Render the draft, click its eye icon to bypass it, or delete it before flattening. See [Two-tier Flattening](../build/video-editing.md#two-tier-flattening-flatten-clip).
 
 ## An AI patch says it is stale or skips during playback
 

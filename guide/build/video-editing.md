@@ -160,9 +160,9 @@ Both **Visual AI** (`ai_chunk`) and **Fix frame** (`keyframe_chunk`) patches inc
 2. **Try before locking — 1-click "Lock pixels outside Change boxes":** Test an unmasked AI-drafted patch first, or tick **Lock pixels outside Change boxes** (`patch.lock_to_boxes`, off by default) and set **Feather px** (`0`–`128` px, default `16`). Studio compiles your red **Change** box(es)—including multi-frame keyframes and occlusions, ignoring green **Keep** boxes—via `POST /h3c/patches/mask-from-boxes` into an immutable keyframed `patch.spatial_mask` under `output/h3_previews/`. Unchecking the toggle clears `spatial_mask` while keeping your drawn boxes intact. When removing an object with region lock enabled and `@chunk` still active, consider enabling **Allow major motion or lip-sync changes (drop `@chunk` video lock)** in **Settings** so `<Video 1>` does not re-draw the removed object inside the box.
 3. **Advanced brush mask (optional freehand / PNG upload):** Expand **Advanced brush mask** inside the same card to paint freehand masks directly on Stage (**Edit brush mask on Stage** with **Brush**, **Eraser**, **Rectangle**, **Brush px**, and **Invert**) or click **Upload mask** to attach an existing grayscale PNG. Saving a custom painted or uploaded mask turns off `lock_to_boxes` so box edits never overwrite your hand-painted mask.
 4. **Native 8-bit & 10-bit YUV compositing:** Diffusion still runs with H3's proven binary temporal recipe (zero extra ControlNet checkpoints required). During compositing, Studio blends the rendered patch over the base clip in native 4:2:0 YUV (`yuv420p` for SDR, `yuv420p10le` for HDR), multiplying the feathered spatial alpha by the temporal fade weight so every pixel outside the mask stays bit-identical to the base clip.
-5. **Flattening:** Clips with an active spatial mask automatically use **GPU Flatten** (`Bake edits`) so the spatially composited frames receive a unified latent encode before downstream continuing clips carry from them.
+5. **Flattening:** Clips with an active spatial mask automatically use **GPU Flatten** (**Flatten clip**) so the spatially composited frames receive a unified latent encode before downstream continuing clips carry from them.
 
-## Comping takes, the edit tray, and Baking / Flattening
+## Comping takes, the edit tray, and Flattening
 
 ### The `Edits on Clip N` tray
 
@@ -171,26 +171,26 @@ Whenever a selected clip has patches or layered takes, a full-width collapsible 
 - **Original clip:** Click to return the Right Inspector to the clip itself.
 - **Patch and take lanes:** Each patch shows its range bar, label, status, and an **SVG eye bypass toggle** for instant A/B comparison against the original clip. Click any bar to open it in the tabbed **Patch Inspector** (`Edit | Settings | Takes`).
 - **Overlap & compositing rule:** Active (un-bypassed) full-frame video patches and audio-channel patches never overlap in time on the same channel. Active video patches with a non-null `spatial_mask` may overlap temporally and composite bottom-to-top in `box.patches` order (audio-channel overlap remains disallowed). Bypassed patches may overlap freely so you can keep competing ideas over the same frames; un-bypassing one automatically bypasses any conflicting overlapping active patch, DAW-style.
-- **Tray header buttons:** **+ Layer take** opens the clip's **Takes** tab to add a comp lane; **Bake edits** flattens active edits into a single clip take; the collapse button folds the tray out of the way when you want more Timeline space.
+- **Tray header buttons:** **+ Layer take** opens the clip's **Takes** tab to add a comp lane; **Flatten clip** flattens active edits into a single clip take; the collapse button folds the tray out of the way when you want more Timeline space.
 
 ### DAW-style take comping (`Add to Comp`) and `Promote to Clip`
 
 - **Add to Comp:** Open a clip's **Takes** tab and click **Add to Comp** on any saved take to layer it over the marked `[In, Out]` range (or the full clip) as a `kind: "take"` patch—zero GPU render and zero file copy. Promoted take lanes stay active if you later switch the base take, and their backing `source_take` is automatically protected from Takes cleanup.
 - **Promote to Clip:** In the Patch Inspector header bar, click **Promote to Clip** on any rendered patch or comped take to split the host clip cleanly at `[In, Out]` (using `source_take` for before/after spans) and turn the patch into its own standalone middle clip on the Timeline.
 
-### Two-tier Baking / Flattening (`Bake edits`)
+### Two-tier Flattening (`Flatten clip`)
 
-Click **Bake edits** in the `Edits on Clip N` tray to commit all active edits on the clip into a single first-class segment take with real H3 video and audio `.safetensors` latents. The previous base take is archived to `takes/` and `box.patches[]` clears cleanly (recoverable via **Takes** or [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave)).
+Click **Flatten clip** in the `Edits on Clip N` tray to commit all active edits on the clip into a single first-class segment take with real H3 video and audio `.safetensors` latents. The previous base take is archived to `takes/` and `box.patches[]` clears cleanly (recoverable via **Takes** or [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave)).
 
 Studio automatically selects the fastest lossless path and labels the button accordingly:
 
 | Mode | Button label | When it runs | How it works |
 | --- | --- | --- | --- |
-| **Instant Flatten (CPU)** | **Bake edits (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, and no gain envelopes, freezes, or legacy layers (including a single full-clip unfaded AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
-| **GPU Flatten** | **Bake edits** | The comp includes edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) that encodes the composited video and audio through the VAEs so the flattened take stays a full first-class anchor for **Continue**, future patches, **H3 Continuity Protection** (passed through during flatten), and visual memory. |
+| **Instant Flatten (CPU)** | **Flatten clip (instant)** | All active spans align on the 17-frame grid with `Fade In = 0`, `Fade Out = 0`, and no gain envelopes, freezes, or legacy layers (including a single full-clip unfaded AI patch). | Stitches H3 `.safetensors` latents and media directly on CPU with zero VAE loss. |
+| **GPU Flatten** | **Flatten clip** | The comp includes edge fades, off-grid trims/spans, CPU Mute/Duck gain envelopes, a freeze hold, or legacy video layers. | Queues a short ComfyUI pass (~5 s) that encodes the composited video and audio through the VAEs so the flattened take stays a full first-class anchor for **Continue**, future patches, **H3 Continuity Protection** (passed through during flatten), and visual memory. |
 
 !!! info "Unrendered-draft protection"
-    If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Bake edits** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
+    If an active (non-bypassed) AI patch on the clip has not been rendered yet, **Flatten clip** stays disabled and names the draft patch. Render, bypass, or delete that draft first so unrendered work is never silently discarded.
 
 ## Unblocked Insertion Bridges and AI Draft Bridge
 
