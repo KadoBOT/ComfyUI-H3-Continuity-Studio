@@ -1856,7 +1856,9 @@ def stitch_extended_waveform(
 
     if direction == "tail":
         seam = min(target_samples, sample_at_frame(int(base_frames), target_sr))
-        ext_local = sample_at_frame(int(anchor_context_frames), target_sr)
+        base_ticks = ticks_for_frames(int(base_frames))
+        tail_start_tick = audio_tail_start(int(base_frames), base_ticks, int(anchor_context_frames))
+        ext_local = max(0, seam - round(tail_start_tick * target_sr / AUDIO_TICKS_PER_SECOND))
         if base_w is not None:
             n_base = min(seam, base_w.shape[1])
             if n_base > 0:
@@ -1867,13 +1869,11 @@ def stitch_extended_waveform(
             n_tail = min(tail_avail, tail_want)
             if n_tail > 0:
                 out[:, seam:seam + n_tail] = ext_w[:, ext_local:ext_local + n_tail]
-            if base_w is not None and crossfade_seconds > 0:
+            if base_w is not None and crossfade_seconds > 0 and ext_w.shape[1] >= ext_local and base_w.shape[1] >= seam:
                 xf = min(
                     round(float(crossfade_seconds) * target_sr),
                     ext_local,
                     seam,
-                    base_w.shape[1],
-                    ext_w.shape[1],
                 )
                 if xf > 0:
                     t = (torch.arange(xf, dtype=torch.float32) + 0.5) / xf
@@ -1882,18 +1882,21 @@ def stitch_extended_waveform(
                     out[:, seam - xf:seam] = out[:, seam - xf:seam] * (1.0 - w) + ext_pre * w
     else:
         added_frames = max(0, int(stitched_frames) - int(base_frames))
-        seam = min(target_samples, sample_at_frame(added_frames, target_sr))
+        ext_run_frames = added_frames + int(anchor_context_frames)
+        ext_run_ticks = ticks_for_frames(ext_run_frames)
+        anchor_start_tick = audio_tail_start(ext_run_frames, ext_run_ticks, int(anchor_context_frames))
+        ext_anchor_sample = min(target_samples, round(anchor_start_tick * target_sr / AUDIO_TICKS_PER_SECOND))
         if ext_w is not None:
-            n_pre = min(seam, ext_w.shape[1])
+            n_pre = min(ext_anchor_sample, ext_w.shape[1])
             if n_pre > 0:
                 out[:, :n_pre] = ext_w[:, :n_pre]
         if base_w is not None:
-            base_want = max(0, target_samples - seam)
+            base_want = max(0, target_samples - ext_anchor_sample)
             n_base = min(base_want, base_w.shape[1])
             if n_base > 0:
-                out[:, seam:seam + n_base] = base_w[:, :n_base]
-            if ext_w is not None and crossfade_seconds > 0:
-                ext_post_avail = max(0, ext_w.shape[1] - seam)
+                out[:, ext_anchor_sample:ext_anchor_sample + n_base] = base_w[:, :n_base]
+            if ext_w is not None and crossfade_seconds > 0 and ext_w.shape[1] > ext_anchor_sample:
+                ext_post_avail = max(0, ext_w.shape[1] - ext_anchor_sample)
                 xf = min(
                     round(float(crossfade_seconds) * target_sr),
                     ext_post_avail,
@@ -1903,8 +1906,10 @@ def stitch_extended_waveform(
                 if xf > 0:
                     t = (torch.arange(xf, dtype=torch.float32) + 0.5) / xf
                     w = 0.5 * (1.0 - torch.cos(math.pi * t))
-                    ext_post = ext_w[:, seam:seam + xf]
-                    out[:, seam:seam + xf] = ext_post * (1.0 - w) + out[:, seam:seam + xf] * w
+                    ext_post = ext_w[:, ext_anchor_sample:ext_anchor_sample + xf]
+                    out[:, ext_anchor_sample:ext_anchor_sample + xf] = (
+                        ext_post * (1.0 - w) + out[:, ext_anchor_sample:ext_anchor_sample + xf] * w
+                    )
 
     return out, target_sr
 
@@ -1956,6 +1961,7 @@ def stitch_extended_video_frames(
     fps: float,
     anchor_context_frames: int,
     generated_new_frames: int,
+    base_played: int | None = None,
     color_space: str = "sRGB",
     notes: list[str] | None = None,
     check_cancel=None,
@@ -2037,11 +2043,24 @@ def stitch_extended_video_frames(
         )
 
     anchor_n = frames_at_fps(int(anchor_context_frames), fps)
-    new_n = frames_at_fps(int(generated_new_frames), fps)
     ext_np = ext_t.numpy()
     hdr = color_space in color.HDR_SPACES
     k = _fps_multiplier(float(fps))
     decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(fps)))
+    if base_played is not None:
+        expected_prior_frames = frames_at_fps(int(base_played), fps)
+        if abs(len(prior_frames) - expected_prior_frames) > 1:
+            raise ValueError(
+                f"H3 Save Segment: prior take video {os.path.basename(prior_video_path)!r} decoded to "
+                f"{len(prior_frames)} frames at {float(fps):g} fps, expected {expected_prior_frames} (±1) for "
+                f"{int(base_played)} base frames; cannot stitch generative {direction} extend video."
+            )
+        need_new = max(1, frames_at_fps(int(base_played) + int(generated_new_frames), fps) - len(prior_frames))
+        prior_shortfall = max(0, expected_prior_frames - len(prior_frames))
+        max_shortfall = max(1, k - 1) + min(max(1, k - 1), prior_shortfall)
+    else:
+        need_new = max(1, frames_at_fps(int(generated_new_frames), fps))
+        max_shortfall = max(1, k - 1)
 
     if direction == "tail":
         if ext_np.shape[0] <= anchor_n:
@@ -2051,12 +2070,18 @@ def stitch_extended_video_frames(
             )
         ext_anchor = ext_np[:anchor_n]
         ext_new = ext_np[anchor_n:]
-        if ext_new.shape[0] < new_n:
+        if ext_new.shape[0] + max_shortfall < need_new:
             raise ValueError(
                 f"H3 Save Segment: generative tail extend decoded {ext_new.shape[0]} new frames, "
-                f"fewer than expected {new_n}."
+                f"fewer than expected {need_new}."
             )
-        ext_new = ext_new[:new_n].copy()
+        if ext_new.shape[0] != need_new:
+            if notes is not None:
+                fix = "repeated the last frame" if ext_new.shape[0] < need_new else "dropped the extra frames"
+                notes.append(f"{ext_new.shape[0]} new images for {need_new} frames: {fix}.")
+            ext_new = fit_frame_count(torch.from_numpy(ext_new), need_new).numpy().copy()
+        else:
+            ext_new = ext_new.copy()
         overlap_count = min(ext_anchor.shape[0], max(4, k * 4))
         tail_keep = min(len(prior_frames), 3 * k + max(0, k - 1))
         if overlap_count > 0 and tail_keep > 0:
@@ -2070,13 +2095,20 @@ def stitch_extended_video_frames(
                     ext_new[j] = np.clip(ext_new[j] * g, 0.0, 1.0)
         stitched_np = np.concatenate([np.stack(prior_frames, axis=0), ext_new], axis=0)
     else:
-        if ext_np.shape[0] < new_n:
+        if ext_np.shape[0] + max_shortfall < need_new:
             raise ValueError(
                 f"H3 Save Segment: generative head extend decoded {ext_np.shape[0]} frames, "
-                f"fewer than expected {new_n} precursor frames."
+                f"fewer than expected {need_new} precursor frames."
             )
-        ext_precursor = ext_np[:new_n].copy()
-        ext_suffix = ext_np[new_n:]
+        raw_pre = ext_np[:need_new]
+        ext_suffix = ext_np[need_new:]
+        if raw_pre.shape[0] != need_new:
+            if notes is not None:
+                fix = "repeated the last frame" if raw_pre.shape[0] < need_new else "dropped the extra frames"
+                notes.append(f"{raw_pre.shape[0]} new images for {need_new} frames: {fix}.")
+            ext_precursor = fit_frame_count(torch.from_numpy(raw_pre), need_new).numpy().copy()
+        else:
+            ext_precursor = raw_pre.copy()
         head_keep = min(len(prior_frames), ext_suffix.shape[0], max(4, 3 * k))
         if head_keep > 0:
             blended_head, pre_gain, applied = _blend_head_extend_seam(

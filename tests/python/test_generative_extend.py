@@ -1262,6 +1262,274 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
             self.assertEqual(len(v_frames), 180)
             self.assertEqual((v_frames[0].width, v_frames[0].height), (160, 128))
 
+    def test_exact_length_prior_clip_falls_back_in_timeline_and_rejects_mismatch_in_save_segment(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, media, nodes, store, timeline as rules, timeline_node, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_exact_prior"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 128, 96
+            lw, lh = w // 16, h // 16
+
+            # Prior clip rendered off-grid with exact=True: frames=73, played=60 (MP4 has 60 frames)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": "39", "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {"version": 1, "boxes": [{"id": "b1", "frames": 60, "cut": True, "prompt": "Exact clip"}]},
+            }
+            parsed = rules.parse(_json.dumps(doc["timeline"]))
+            _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=61)
+            entry1 = {
+                "index": 1, "stem": store.stem(1), "frames": 73, "played": 60, "context_frames": 0,
+                "carried_audio": False, "latent_width": w, "latent_height": h,
+                "video": {"file": store.stem(1) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": 60, "color_space": "sRGB", "codec": "H.264"},
+                "audio_sample_rate": 32000, "description": "Exact clip", "created": "2026-12-30T00:00:00",
+                "timeline": {
+                    "box": "b1",
+                    "layout": rules.layout_key(parsed, 0, 39),
+                    "mode": "t2va",
+                    "settings": rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                },
+            }
+            prior_imgs = torch.full((60, h, w, 3), 0.3, dtype=torch.float32)
+            media.write_segment_video(os.path.join(folder, entry1["video"]["file"]), prior_imgs, 24.0, 16, None)
+            store.save_segment(folder, entry1, v1, a1, torch.zeros((2, timing.sample_at_frame(73, 32000))))
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            doc_ext = copy.deepcopy(doc)
+            ge.apply_extend_clip(doc_ext, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            tl_ext_json = _json.dumps(doc_ext["timeline"])
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_ext_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                seg_ext = out_tl[3]
+                notes_text = "\n".join(x for x in out_tl if isinstance(x, str))
+
+            # Timeline must fall back to full-clip render instead of stitching an exact=True prior clip.
+            self.assertNotIn("generative_extend_stitch", seg_ext.timeline or {})
+            self.assertIn("fallback", notes_text.lower())
+
+            # Defensive check in _write_ge_stitched_video: mismatched prior MP4 frame count (60 vs 73) raises.
+            ext_imgs = torch.full((56, h, w, 3), 0.5, dtype=torch.float32)
+            fake_entry = {"stem": "0001_v2", "frames": 90, "context_frames": 0}
+            fake_ge = {
+                "direction": "tail",
+                "anchor_context_frames": 39,
+                "added_frames": 17,
+                "base_frames": 73,
+                "base_stem": entry1["stem"],
+                "base_video_file": entry1["video"]["file"],
+            }
+            with self.assertRaisesRegex(ValueError, "decoded to 60 frames"):
+                nodes._write_ge_stitched_video(
+                    folder, fake_entry, ext_imgs, 24.0, 16, None, None, [], fake_ge,
+                )
+
+    def test_stitch_extended_video_frames_rife_2n_minus_1_and_non_integer_fps_rounding(self):
+        import os
+        import tempfile
+
+        from h3_continuity import media, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 64, 64
+
+            # Case 1: 48 fps 2x RIFE (k=2) with normal 48fps prior (78f) and RIFE ext (2*56 - 1 = 111f -> ext_new=33 < 34)
+            prior_48 = os.path.join(tmp, "prior_48.mp4")
+            media.write_segment_video(prior_48, torch.full((78, h, w, 3), 0.25, dtype=torch.float32), 48.0, 16, None)
+            ext_rife = torch.full((111, h, w, 3), 0.6, dtype=torch.float32)
+            notes_rife = []
+            stitched_rife, prior_cnt = media.stitch_extended_video_frames(
+                prior_48, ext_rife,
+                direction="tail", fps=48.0, anchor_context_frames=39, generated_new_frames=17,
+                base_played=39, notes=notes_rife,
+            )
+            self.assertEqual(prior_cnt, 78)
+            self.assertEqual(stitched_rife.shape[0], timing.frames_at_fps(56, 48.0))  # 112
+            self.assertTrue(any("repeated the last frame" in n for n in notes_rife))
+
+            # Case 2: 48 fps 2x RIFE with BOTH prior (2*39 - 1 = 77f) and ext (2*56 - 1 = 111f) RIFE-short
+            prior_48_rife = os.path.join(tmp, "prior_48_rife.mp4")
+            media.write_segment_video(prior_48_rife, torch.full((77, h, w, 3), 0.25, dtype=torch.float32), 48.0, 16, None)
+            stitched_both, prior_cnt_both = media.stitch_extended_video_frames(
+                prior_48_rife, ext_rife,
+                direction="tail", fps=48.0, anchor_context_frames=39, generated_new_frames=17,
+                base_played=39, notes=[],
+            )
+            self.assertEqual(prior_cnt_both, 77)
+            self.assertEqual(stitched_both.shape[0], timing.frames_at_fps(56, 48.0))  # 112
+
+            # Case 3: 25 fps rounding where frames_at_fps(39, 25)=41 + frames_at_fps(17, 25)=18 = 59 > frames_at_fps(56, 25)=58
+            prior_25 = os.path.join(tmp, "prior_25.mp4")
+            media.write_segment_video(prior_25, torch.full((41, h, w, 3), 0.25, dtype=torch.float32), 25.0, 16, None)
+            ext_25 = torch.full((58, h, w, 3), 0.6, dtype=torch.float32)
+            stitched_25_tail, _ = media.stitch_extended_video_frames(
+                prior_25, ext_25,
+                direction="tail", fps=25.0, anchor_context_frames=39, generated_new_frames=17,
+                base_played=39, notes=[],
+            )
+            self.assertEqual(stitched_25_tail.shape[0], 58)
+            stitched_25_head, _ = media.stitch_extended_video_frames(
+                prior_25, ext_25,
+                direction="head", fps=25.0, anchor_context_frames=39, generated_new_frames=17,
+                base_played=39, notes=[],
+            )
+            self.assertEqual(stitched_25_head.shape[0], 58)
+
+            # Case 4: 30 fps rounding (base=22 -> 28f, new=17 -> 21f, total=39 -> 49f; 1-frame short ext=48f)
+            prior_30 = os.path.join(tmp, "prior_30.mp4")
+            media.write_segment_video(prior_30, torch.full((28, h, w, 3), 0.25, dtype=torch.float32), 30.0, 16, None)
+            ext_30_short = torch.full((48, h, w, 3), 0.6, dtype=torch.float32)
+            stitched_30, _ = media.stitch_extended_video_frames(
+                prior_30, ext_30_short,
+                direction="tail", fps=30.0, anchor_context_frames=22, generated_new_frames=17,
+                base_played=22, notes=[],
+            )
+            self.assertEqual(stitched_30.shape[0], timing.frames_at_fps(39, 30.0))  # 49
+
+    def test_stitch_extended_waveform_40hz_tick_grid_alignment_and_short_ext(self):
+        import math
+
+        from h3_continuity import media, timing
+
+        sr = 32000
+        total_frames = 90
+        total_samples = timing.sample_at_frame(total_frames, sr)
+        t = torch.arange(total_samples, dtype=torch.float32) / sr
+        tone = torch.sin(2.0 * math.pi * 440.0 * t).unsqueeze(0).repeat(2, 1)
+
+        # Tail extend: 73f + 17f = 90f, anchor = 39f ((73 - 39) % 3 = 1 != 0)
+        # H3 copies tail audio starting at audio_tail_start(73, 122, 39) = 57 ticks = 45600 samples.
+        base_n = timing.sample_at_frame(73, sr)
+        tail_tick = timing.audio_tail_start(73, timing.ticks_for_frames(73), 39)
+        tail_start_sample = round(tail_tick * sr / timing.AUDIO_TICKS_PER_SECOND)
+        base_w = tone[:, :base_n].clone()
+        ext_w = tone[:, tail_start_sample:tail_start_sample + timing.sample_at_frame(56, sr)].clone()
+        stitched_tail, out_sr = media.stitch_extended_waveform(
+            base_w, sr, ext_w, sr,
+            direction="tail", base_frames=73, anchor_context_frames=39, stitched_frames=90,
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(stitched_tail.shape, (2, total_samples))
+        # Continuous 440 Hz sine must survive the seam with zero phase flanging / comb-filtering.
+        seam_diff_tail = float((stitched_tail[:, base_n - 1024:base_n + 1024] - tone[:, base_n - 1024:base_n + 1024]).abs().max())
+        self.assertLess(seam_diff_tail, 1e-4)
+
+        # Head extend: 17f + 73f = 90f, anchor = 39f ((56 - 39) % 3 = 2 != 0)
+        # H3 places base audio tick 0 at audio_tail_start(56, 93, 39) = 28 ticks = 22400 samples in ext_w.
+        head_tick = timing.audio_tail_start(56, timing.ticks_for_frames(56), 39)
+        head_anchor_sample = round(head_tick * sr / timing.AUDIO_TICKS_PER_SECOND)
+        ext_head_w = tone[:, :timing.sample_at_frame(56, sr)].clone()
+        base_head_w = tone[:, head_anchor_sample:head_anchor_sample + base_n].clone()
+        stitched_head, out_sr_h = media.stitch_extended_waveform(
+            base_head_w, sr, ext_head_w, sr,
+            direction="head", base_frames=73, anchor_context_frames=39, stitched_frames=90,
+        )
+        self.assertEqual(out_sr_h, sr)
+        self.assertEqual(stitched_head.shape, (2, total_samples))
+        seam_diff_head = float(
+            (stitched_head[:, head_anchor_sample - 512:head_anchor_sample + 1024]
+             - tone[:, head_anchor_sample - 512:head_anchor_sample + 1024]).abs().max()
+        )
+        self.assertLess(seam_diff_head, 1e-4)
+
+        # Short ext_w (ext_w.shape[1] < ext_local for tail, and < ext_anchor_sample for head) must not crash.
+        short_ext = torch.full((2, 1000), 0.25, dtype=torch.float32)
+        out_short_tail, _ = media.stitch_extended_waveform(
+            base_w, sr, short_ext, sr,
+            direction="tail", base_frames=73, anchor_context_frames=39, stitched_frames=90,
+        )
+        self.assertEqual(out_short_tail.shape, (2, total_samples))
+        out_short_head, _ = media.stitch_extended_waveform(
+            base_head_w, sr, short_ext, sr,
+            direction="head", base_frames=73, anchor_context_frames=39, stitched_frames=90,
+        )
+        self.assertEqual(out_short_head.shape, (2, total_samples))
+
+    def test_ge_guides_head_played_high_fps_and_overlap_probe_fallback(self):
+        import os
+        import tempfile
+
+        from h3_continuity import media, nodes, store, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 64, 64
+            base_stem = store.stem(1)
+            base_stub = {"stem": base_stem}
+            # Prior guide frame (final frame of prior clip) is pure blue.
+            store.save_guide_frame(tmp, base_stub, torch.tensor([[[0.0, 0.0, 1.0]]]).expand(h, w, 3))
+            # Stitched 48 fps video for head extend (17 + 73 = 90f -> 180 frames at 48 fps).
+            # Played = 60f (ext_run_frames=56 <= end_idx=60 < total_frames=90).
+            # At 48 fps, played index is frames_at_fps(60, 48.0) - 1 = 119 (mark pure green),
+            # while raw 24 fps index 59 is pure red.
+            stitched_48 = torch.full((180, h, w, 3), 0.2, dtype=torch.float32)
+            stitched_48[59] = torch.tensor([1.0, 0.0, 0.0])
+            stitched_48[119] = torch.tensor([0.0, 1.0, 0.0])
+            guide_ext = torch.full((56, h, w, 3), 0.4, dtype=torch.float32)
+            entry = {"stem": "0001_v2", "frames": 90, "played": 60, "context_frames": 0}
+            ge_stitch = {
+                "direction": "head",
+                "base_stem": base_stem,
+                "base_frames": 73,
+                "base_context_frames": 0,
+                "added_frames": 17,
+                "ext_run_frames": 56,
+            }
+            nodes._save_ge_stitched_guides_and_memory(
+                tmp, entry, guide_ext, stitched_48, None, 48.0, w, h, "sRGB", [], ge_stitch,
+            )
+            saved_guide = store.load_continuation_frame(tmp, entry)
+            self.assertIsNotNone(saved_guide)
+            # Must match frame 119 (green), NOT raw 24fps index 59 (red) or prior final guide (blue).
+            self.assertGreater(float(saved_guide[..., 1].mean()), 0.85)
+            self.assertLess(float(saved_guide[..., 0].mean()), 0.15)
+            self.assertLess(float(saved_guide[..., 2].mean()), 0.15)
+
+            # Overlap probe fallback when base_overlap metadata is absent on a continuing clip
+            prior_mp4 = os.path.join(tmp, f"{base_stem}.mp4")
+            prior_ov = os.path.join(tmp, base_stem + store.OVERLAP_SUFFIX)
+            media.write_segment_video(prior_mp4, torch.full((34, h, w, 3), 0.3, dtype=torch.float32), 24.0, 16, None)
+            media.write_segment_video(prior_ov, torch.full((6, h, w, 3), 0.5, dtype=torch.float32), 24.0, 10, None)
+            entry_cont = {"stem": "0002_v2", "frames": 90, "context_frames": 39}
+            ext_imgs = torch.full((56, h, w, 3), 0.3, dtype=torch.float32)
+            ge_cont = {
+                "direction": "tail",
+                "anchor_context_frames": 39,
+                "added_frames": 17,
+                "base_frames": 73,
+                "base_stem": base_stem,
+                "base_video_file": f"{base_stem}.mp4",
+                "base_overlap": None,
+            }
+            nodes._write_ge_stitched_video(
+                tmp, entry_cont, ext_imgs, 24.0, 16, None, None, [], ge_cont,
+            )
+            ov_rec = entry_cont["video"].get("overlap")
+            self.assertIsNotNone(ov_rec)
+            self.assertEqual(ov_rec["frames"], 6)
+            self.assertAlmostEqual(ov_rec["fps"], 24.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

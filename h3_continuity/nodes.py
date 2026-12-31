@@ -2260,21 +2260,32 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
             f"cannot stitch generative {direction} extend video."
         )
 
-    stitched_images, _ = media.stitch_extended_video_frames(
+    context = int(entry["context_frames"])
+    trim_start = int(entry.get("trim_start_frames") or 0)
+    front = context + trim_start
+    base_frames = int(ge_stitch["base_frames"])
+    base_played = max(1, base_frames - context)
+
+    stitched_images, prior_frame_count = media.stitch_extended_video_frames(
         prior_video_path,
         images,
         direction=direction,
         fps=fps,
         anchor_context_frames=int(ge_stitch["anchor_context_frames"]),
         generated_new_frames=int(ge_stitch["added_frames"]),
+        base_played=base_played,
         color_space=color_space,
         notes=notes,
         check_cancel=check_cancel,
     )
+    expected_prior_frames = timing.frames_at_fps(base_frames - context, fps)
+    if abs(int(prior_frame_count) - expected_prior_frames) > 1:
+        raise ValueError(
+            f"H3 Save Segment: prior take video {base_video_file!r} decoded to {prior_frame_count} frames at "
+            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_frames - context} base frames; "
+            f"cannot stitch generative {direction} extend video."
+        )
 
-    context = int(entry["context_frames"])
-    trim_start = int(entry.get("trim_start_frames") or 0)
-    front = context + trim_start
     played = entry.get("played")
     out_images = stitched_images
     end_sample = None
@@ -2335,12 +2346,22 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
             if isinstance(base_overlap_meta, dict):
                 overlap_record = {**copy.deepcopy(base_overlap_meta), "file": dst_overlap_file}
             else:
+                try:
+                    _, _, _, _, ov_rate, ov_space = media._signature(prior_overlap_path)
+                    ov_frames = media._source_frames(prior_overlap_path, 0, None)
+                    ov_fps = float(ov_rate) if ov_rate else fps
+                except (OSError, ValueError):
+                    ov_frames = None
+                    ov_fps = fps
+                    ov_space = color_space
                 overlap_record = {
                     "file": dst_overlap_file,
-                    "fps": fps,
-                    "color_space": color_space,
+                    "fps": ov_fps,
+                    "color_space": ov_space,
                     "codec": codec,
                 }
+                if ov_frames is not None:
+                    overlap_record["frames"] = int(ov_frames)
 
     store.save_first_frame(folder, entry, out_images[0])
     store.save_last_frame(folder, entry, last_image)
@@ -2436,21 +2457,46 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
         prior_video_path = os.path.join(folder, base_video_file) if base_video_file else None
         if missing_prior_24 and prior_video_path and os.path.isfile(prior_video_path):
             try:
-                _, _, _, _, prior_rate, _ = media._signature(prior_video_path)
+                _, _, _, _, prior_rate, prior_space = media._signature(prior_video_path)
                 prior_fps = float(prior_rate) if prior_rate else 24.0
                 vid_indices = {idx: timing.frames_at_fps(p_off, prior_fps) for idx, p_off in missing_prior_24.items()}
-                decoded = media.read_frames(prior_video_path, sorted(set(vid_indices.values())))
-                for idx, v_idx in vid_indices.items():
-                    if v_idx in decoded:
-                        arr = decoded[v_idx]
-                        if arr.shape[0] != height or arr.shape[1] != width:
-                            t = torch.from_numpy(arr.astype("float32") / 255.0).permute(2, 0, 1).unsqueeze(0)
-                            t = torch.nn.functional.interpolate(
-                                t, size=(height, width), mode="bilinear", align_corners=False
-                            )[0].permute(1, 2, 0).clamp(0.0, 1.0)
-                            frame_map[idx] = t
-                        else:
-                            frame_map[idx] = arr
+                if prior_space in color.HDR_SPACES:
+                    import av
+                    wanted = set(vid_indices.values())
+                    max_want = max(wanted)
+                    decoded_srgb = {}
+                    last_frame = None
+                    with av.open(prior_video_path) as container:
+                        for number, frame in enumerate(container.decode(video=0)):
+                            if number in wanted:
+                                decoded_srgb[number] = torch.from_numpy(
+                                    media._frame_to_rgb(frame, prior_space, "sRGB", width, height, color)
+                                )
+                            if number >= max_want:
+                                break
+                            last_frame = frame
+                        if wanted - decoded_srgb.keys() and last_frame is not None:
+                            final = torch.from_numpy(
+                                media._frame_to_rgb(last_frame, prior_space, "sRGB", width, height, color)
+                            )
+                            for missing_num in wanted - decoded_srgb.keys():
+                                decoded_srgb[missing_num] = final
+                    for idx, v_idx in vid_indices.items():
+                        if v_idx in decoded_srgb:
+                            frame_map[idx] = decoded_srgb[v_idx]
+                else:
+                    decoded = media.read_frames(prior_video_path, sorted(set(vid_indices.values())))
+                    for idx, v_idx in vid_indices.items():
+                        if v_idx in decoded:
+                            arr = decoded[v_idx]
+                            if arr.shape[0] != height or arr.shape[1] != width:
+                                t = torch.from_numpy(arr.astype("float32") / 255.0).permute(2, 0, 1).unsqueeze(0)
+                                t = torch.nn.functional.interpolate(
+                                    t, size=(height, width), mode="bilinear", align_corners=False
+                                )[0].permute(1, 2, 0).clamp(0.0, 1.0)
+                                frame_map[idx] = t
+                            else:
+                                frame_map[idx] = arr
             except (OSError, ValueError):
                 pass
 
@@ -2481,8 +2527,9 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                     first_g = stitched_images[0]
                 if first_g is not None:
                     store.save_first_guide_frame(folder, entry, first_g)
-            ext_end = max(1, min(ext_run_frames, end_idx - ext_start))
-            entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
+            if end_idx - ext_start >= 2:
+                ext_end = min(ext_run_frames, end_idx - ext_start)
+                entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
         else:
             if end_idx == total_frames:
                 g_last = store.load_continuation_frame(folder, base_stub)
@@ -2493,9 +2540,12 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
             elif end_idx - 1 < ext_run_frames:
                 g_last = guide_frames[end_idx - 1]
             else:
-                g_last = store.load_continuation_frame(folder, base_stub)
-                if g_last is None and stitched_images is not None and stitched_images.shape[0] > 0:
-                    g_last = stitched_images[min(stitched_images.shape[0] - 1, end_idx - 1)]
+                g_last = None
+                if stitched_images is not None and stitched_images.shape[0] > 0:
+                    sample_idx = max(0, min(stitched_images.shape[0] - 1, timing.frames_at_fps(end_idx - front, fps) - 1))
+                    g_last = stitched_images[sample_idx]
+                if g_last is None:
+                    g_last = store.load_continuation_frame(folder, base_stub)
                 if g_last is None:
                     g_last = guide_frames[-1]
             store.save_guide_frame(folder, entry, g_last)
