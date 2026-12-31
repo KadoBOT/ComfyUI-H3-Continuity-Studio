@@ -4,6 +4,7 @@ import { findAll, installDom } from './fake_dom.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import { EditHistory } from '../../web/h3c_history.mjs';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
 
 function setupDom() {
   installDom();
@@ -290,7 +291,11 @@ test('Expanded Timeline multi-select switches Edit to Bulk Edit, toggles docked 
   assert.equal(editor.bulkInspector.root.hidden, false, 'BulkInspector visible in drawer');
   assert.equal(editor.bulkInspector.closeBtn.hidden, false, 'Drawer close button visible in Expanded mode');
   assert.equal(et._ctxEditBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal(et._ctxEditBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(et._ctxEditBtn.getAttribute('aria-pressed'), null, 'Bulk Edit button must not set conflicting aria-pressed');
+  assert.equal(et._ctxEditBtn.getAttribute('aria-controls'), editor.bulkInspector.root.id, 'Bulk Edit button aria-controls matches drawer id');
+  assert.ok(editor.bulkInspector.root.id, 'Bulk Inspector container has an id');
+  assert.equal(editor.bulkInspector.root.getAttribute('role'), 'region');
+  assert.equal(editor.bulkInspector.root.getAttribute('aria-label'), 'Bulk Inspector');
 
   // Apply a bulk edit directly from the docked drawer
   editor.bulkInspector.framesInput.value = '64';
@@ -316,6 +321,8 @@ test('Expanded Timeline multi-select switches Edit to Bulk Edit, toggles docked 
   assert.equal(et.bulkDrawerHost.hidden, true, 'Bulk drawer auto-closes on return to single clip');
   assert.equal(et._ctxEditBtn.textContent, 'Edit');
   assert.equal(et._ctxEditBtn.dataset.action, 'open-composer');
+  assert.equal(et._ctxEditBtn.getAttribute('aria-expanded'), null, 'Single-clip Edit button removes aria-expanded');
+  assert.equal(et._ctxEditBtn.getAttribute('aria-controls'), null, 'Single-clip Edit button removes aria-controls');
   assert.equal(document.activeElement, et._ctxEditBtn, 'Focus restores to context bar Edit button');
 
   // Switching back to Compact view remounts BulkInspector cleanly into panelEl and preserves selection
@@ -358,4 +365,141 @@ test('Read-only timelines keep Bulk Edit inputs, + Video, and Move arrows disabl
   assert.equal(editor.bulkInspector.seedModeSelect.disabled, true);
   assert.equal(editor.bulkInspector.memorySelect.disabled, true);
   assert.equal(editor.bulkInspector.loraAddBtn.disabled, true);
+});
+
+test('Primary-clip clicks and composer openings while multi-selected collapse multi-select and close bulk drawer', () => {
+  const { editor } = makeEditor(makeMultiTrackDoc());
+  const et = editor.expandedTimeline;
+  et.setActive(true);
+
+  // 1. Unmodified click on primary clip video card collapses multi-select and closes bulk drawer
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1', 'a2', 'b1']);
+  et.render();
+  et._ctxEditBtn.click();
+  assert.equal(et.isBulkDrawerOpen(), true);
+
+  const primaryCardBtn = et.videoRow.querySelector('.h3cet-clip-select');
+  assert.ok(primaryCardBtn, 'Primary clip card select button rendered');
+  primaryCardBtn.click();
+  assert.deepEqual([...editor.selectedIds], ['a1'], 'Unmodified primary-clip card click collapses multi-select');
+  assert.equal(et.isBulkDrawerOpen(), false, 'Bulk drawer closes after primary-clip card click');
+
+  // 2. Unmodified click on primary clip prompt cell collapses multi-select, closes bulk drawer, and keeps composer open
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1', 'a2', 'b1']);
+  et.render();
+  et._ctxEditBtn.click();
+  assert.equal(et.isBulkDrawerOpen(), true);
+
+  const primaryPromptCell = et._promptNodes.get('a1')?.cell;
+  assert.ok(primaryPromptCell, 'Primary clip prompt cell rendered');
+  primaryPromptCell.click();
+  assert.deepEqual([...editor.selectedIds], ['a1'], 'Unmodified primary-clip prompt click collapses multi-select');
+  assert.equal(et.isBulkDrawerOpen(), false, 'Bulk drawer closes when opening clip composer from prompt cell');
+  assert.ok(et._composerEl, 'Floating clip composer remains open after primary-clip prompt click');
+
+  // 3. Direct openClipComposer on primary clip while multi-selected collapses multi-select and closes bulk drawer
+  et.closeComposer({ restoreFocus: false });
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1', 'a2']);
+  et.render();
+  et._ctxEditBtn.click();
+  assert.equal(et.isBulkDrawerOpen(), true);
+  et.openClipComposer(0, null, primaryPromptCell);
+  assert.deepEqual([...editor.selectedIds], ['a1']);
+  assert.equal(et.isBulkDrawerOpen(), false);
+  assert.ok(et._composerEl, 'Floating clip composer stays open when called directly while multi-selected');
+
+  // 4. openBridgeComposer while multi-selected collapses multi-select, closes bulk drawer, and opens bridge composer
+  const bridgeDoc = makeMultiTrackDoc();
+  bridgeDoc.boxes[1].cut = false;
+  bridgeDoc.bridges = [{ before: 'a2', frames: 24, prompt: 'Bridge to clip 2', seed: 99 }];
+  const { editor: brEditor } = makeEditor(bridgeDoc);
+  const brEt = brEditor.expandedTimeline;
+  brEt.setActive(true);
+  brEditor.selected = 0;
+  brEditor.selectedIds = new Set(['a1', 'a2']);
+  brEt.render();
+  brEt._ctxEditBtn.click();
+  assert.equal(brEt.isBulkDrawerOpen(), true);
+  brEt.openBridgeComposer('a2', 1, brEt._promptNodes.get('a1')?.cell);
+  assert.equal(brEditor.selectedIds.size, 1, 'openBridgeComposer collapses multi-select');
+  assert.equal(brEt.isBulkDrawerOpen(), false, 'openBridgeComposer closes bulk drawer');
+  assert.ok(brEt._composerEl, 'Bridge composer opens cleanly');
+  assert.equal(brEt._composerTarget?.kind, 'bridge');
+});
+
+test('Empty-canvas click keeps bulk drawer open, Escape blurs drawer inputs before closing, and focus fallback is focusable', () => {
+  const { editor } = makeEditor(makeMultiTrackDoc());
+  const et = editor.expandedTimeline;
+  et.setActive(true);
+
+  editor.selected = 0;
+  editor.selectedIds = new Set(['a1', 'a2', 'b1']);
+  et.render();
+  et._ctxEditBtn.click();
+  assert.equal(et.isBulkDrawerOpen(), true);
+
+  // Empty-canvas click does NOT dismiss the docked bulk drawer
+  et.viewportEl.click();
+  assert.equal(et.isBulkDrawerOpen(), true, 'Clicking empty canvas preserves docked bulk drawer');
+  assert.equal(et.closePopover(), false, 'closePopover does not close docked bulk drawer');
+  assert.equal(et.isBulkDrawerOpen(), true);
+
+  // Studio Escape hierarchy: first Escape inside drawer input blurs input; second Escape closes drawer
+  const studio = Object.create(Studio.prototype);
+  studio.root = document.createElement('div');
+  studio.root.tabIndex = -1;
+  studio.host = { editor };
+  studio.isTimelineMinimized = () => false;
+  studio.isTimelineExpanded = () => true;
+  studio.mobileMedia = { matches: false };
+  studio.mobilePage = 'timeline';
+  studio.view = 'timeline';
+  studio._studioOwnedModalNodes = () => [];
+  studio.toolsMenu = { hidden: true };
+  studio.exportMenu = { hidden: true };
+  studio.grabFrameMenu = { hidden: true };
+  studio.pinMenu = { hidden: true };
+  studio.close = () => {};
+
+  const makeEsc = (target) => ({
+    key: 'Escape',
+    target,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+
+  editor.bulkInspector.framesInput.focus();
+  assert.equal(document.activeElement, editor.bulkInspector.framesInput);
+  studio.key(makeEsc(editor.bulkInspector.framesInput));
+  assert.equal(et.isBulkDrawerOpen(), true, 'First Escape inside drawer input keeps drawer open');
+  assert.equal(document.activeElement, studio.root, 'First Escape blurs input and focuses Studio root');
+
+  studio.key(makeEsc(studio.root));
+  assert.equal(et.isBulkDrawerOpen(), false, 'Second Escape closes the docked bulk drawer');
+
+  // Escape when focused on a non-input button inside the drawer closes immediately and restores focus to _ctxEditBtn
+  et._ctxEditBtn.click();
+  editor.bulkInspector.clearBtn.focus();
+  studio.key(makeEsc(editor.bulkInspector.clearBtn));
+  assert.equal(et.isBulkDrawerOpen(), false);
+  assert.equal(document.activeElement, et._ctxEditBtn);
+
+  // Focus fallback when _ctxEditBtn is hidden uses enabled _ctxAddClipBtn, then focusable viewportEl (tabindex="-1")
+  assert.equal(et.viewportEl.getAttribute('tabindex'), '-1');
+  et._ctxEditBtn.click();
+  editor.bulkInspector.clearBtn.focus();
+  et._ctxEditBtn.hidden = true;
+  et.closeBulkDrawer({ restoreFocus: true });
+  assert.equal(document.activeElement, et._ctxAddClipBtn, 'Falls back to enabled _ctxAddClipBtn when _ctxEditBtn is hidden');
+
+  et._ctxEditBtn.hidden = false;
+  et._ctxEditBtn.click();
+  editor.bulkInspector.clearBtn.focus();
+  et._ctxEditBtn.hidden = true;
+  et._ctxAddClipBtn.disabled = true;
+  et.closeBulkDrawer({ restoreFocus: true });
+  assert.equal(document.activeElement, et.viewportEl, 'Falls back to focusable viewportEl when context buttons unavailable');
 });

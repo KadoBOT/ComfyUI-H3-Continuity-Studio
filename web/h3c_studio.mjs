@@ -9356,6 +9356,17 @@ export class Studio {
           this.root.focus();
         }
       } else if (
+        this.host?.editor?.expandedTimeline?.active
+        && this.host?.editor?.expandedTimeline?.isBulkDrawerOpen?.()
+        && !this.isTimelineMinimized?.()
+        && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
+      ) {
+        const et = this.host.editor.expandedTimeline;
+        const active = document.activeElement;
+        const focusInDrawer = Boolean(active && et.bulkDrawerHost?.contains?.(active));
+        et.closeBulkDrawer({ restoreFocus: true });
+        if (!focusInDrawer) this.root.focus();
+      } else if (
         this.host?.editor?.timelineIndex?.isOpen
         && !this.isTimelineMinimized?.()
         && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')

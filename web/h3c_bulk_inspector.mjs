@@ -909,6 +909,8 @@ export function openPasteAttributesDialog({
   });
 }
 
+let nextBulkInspectorId = 0;
+
 export class BulkInspector {
   constructor(editor) {
     ensureStyle();
@@ -918,8 +920,12 @@ export class BulkInspector {
     this._loraRowPool = [];
     this._loraOverrideDraft = false;
 
+    this.panelId = `h3ct-bulk-inspector-${++nextBulkInspectorId}`;
     this.root = el('div', 'h3ct-bulk-panel');
+    this.root.id = this.panelId;
     this.root.dataset.role = 'bulk-inspector';
+    this.root.setAttribute('role', 'region');
+    this.root.setAttribute('aria-label', 'Bulk Inspector');
     this.root.hidden = true;
     this.compactHost = null;
     this._hostEl = null;

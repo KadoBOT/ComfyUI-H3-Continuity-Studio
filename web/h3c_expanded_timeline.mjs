@@ -2095,6 +2095,8 @@ export class ExpandedTimeline {
 
     // Shared scrollable viewport (timeline surface sits compactly at top; clean empty workspace below!)
     this.viewportEl = el('div', 'h3cet-viewport');
+    this.viewportEl.tabIndex = -1;
+    this.viewportEl.setAttribute('tabindex', '-1');
     this.canvasEl = el('div', 'h3cet-canvas');
     this.playheadEl = el('div', 'h3cet-playhead');
     this.playheadEl.hidden = true;
@@ -3581,16 +3583,17 @@ export class ExpandedTimeline {
         bulk.root.hidden = true;
       }
       if (focusWasInside && restoreFocus) {
-        const target = (this._ctxEditBtn && !this._ctxEditBtn.hidden && !this._ctxEditBtn.disabled)
-          ? this._ctxEditBtn
-          : this.viewportEl;
+        const target = [this._ctxEditBtn, this._ctxAddClipBtn, this.viewportEl].find(
+          (node) => node && !node.hidden && !node.disabled,
+        );
         target?.focus?.();
       }
     }
     if (this._ctxEditBtn && this._isMultiSelected()) {
+      const drawerId = bulk?.root?.id || this.bulkDrawerHost?.id || '';
       this._ctxEditBtn.classList.toggle('is-active', want);
       this._ctxEditBtn.setAttribute('aria-expanded', String(want));
-      this._ctxEditBtn.setAttribute('aria-pressed', String(want));
+      if (drawerId) this._ctxEditBtn.setAttribute('aria-controls', drawerId);
     }
     return wasOpen && !want;
   }
@@ -3987,12 +3990,13 @@ export class ExpandedTimeline {
 
     if (multiCount > 1) {
       if (this._composerEl) this.closeComposer({ restoreFocus: false });
+      const drawerId = editor.bulkInspector?.root?.id || this.bulkDrawerHost?.id || '';
       setText(this._ctxEditLbl, 'Bulk Edit');
       this._ctxEditBtn.title = 'Toggle Bulk Inspector drawer for selected clips';
       this._ctxEditBtn.dataset.action = 'toggle-bulk-drawer';
       this._ctxEditBtn.classList.toggle('is-active', this._bulkDrawerOpen);
       this._ctxEditBtn.setAttribute('aria-expanded', String(this._bulkDrawerOpen));
-      this._ctxEditBtn.setAttribute('aria-pressed', String(this._bulkDrawerOpen));
+      if (drawerId) this._ctxEditBtn.setAttribute('aria-controls', drawerId);
       if (this._bulkDrawerOpen && editor.bulkInspector) {
         editor.bulkInspector.mountDrawer(this.bulkDrawerHost, { open: true });
         editor.bulkInspector.render();
@@ -4006,7 +4010,7 @@ export class ExpandedTimeline {
       this._ctxEditBtn.dataset.action = 'open-composer';
       this._ctxEditBtn.classList.remove('is-active');
       this._ctxEditBtn.removeAttribute('aria-expanded');
-      this._ctxEditBtn.removeAttribute('aria-pressed');
+      this._ctxEditBtn.removeAttribute('aria-controls');
     }
 
     if (hasSel) {
@@ -4869,9 +4873,9 @@ export class ExpandedTimeline {
         this._calmDeselected = false;
         this._selectedBridgeBefore = null;
         const multiGesture = Boolean(event.shiftKey || event.ctrlKey || event.metaKey);
-        if (editor.selected === idx && editor.picked) {
+        if (editor.selected === idx && editor.picked && !this._isMultiSelected()) {
           editor.pick(box.id);
-        } else if (editor.selected === idx && !multiGesture) {
+        } else if (editor.selected === idx && !multiGesture && !this._isMultiSelected()) {
           this._updateVisualMemoryAndSelection();
         } else {
           editor.selectClip(idx, event);
@@ -6447,7 +6451,7 @@ export class ExpandedTimeline {
           this.closeComposer();
           return;
         }
-        if (this.editor.selected !== idx) this.editor.selectClip(idx, event);
+        if (this.editor.selected !== idx || this._isMultiSelected()) this.editor.selectClip(idx, event);
         else this._updateVisualMemoryAndSelection();
         this.openClipComposer(idx, this.editor.picked ?? null, cell);
       });
@@ -7364,7 +7368,8 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const box = editor?.state?.boxes?.[idx];
     if (!box) return;
-    if (editor.selected !== idx) editor.select(idx);
+    this.closeBulkDrawer({ restoreFocus: false });
+    if (editor.selected !== idx || this._isMultiSelected()) editor.select(idx);
     const same = this._composerTarget?.kind === 'clip'
       && this._composerTarget.boxId === box.id
       && (this._composerTarget.layerId ?? null) === (layerId ?? null);
@@ -7391,6 +7396,17 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this.closeBulkDrawer({ restoreFocus: false });
+    if (this._isMultiSelected()) {
+      const targetIdx = (typeof boxIndex === 'number' && this.editor?.state?.boxes?.[boxIndex])
+        ? boxIndex
+        : this.editor?.selected;
+      if (typeof targetIdx === 'number' && this.editor?.state?.boxes?.[targetIdx]) {
+        this.editor.select(targetIdx);
+      } else {
+        this.editor?.clearSelection?.();
+      }
+    }
     this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
@@ -11646,12 +11662,11 @@ export class ExpandedTimeline {
     return promise;
   }
 
-  // Escape hierarchy: connect popover -> sub-popover -> floating composer -> bulk drawer -> return false (Studio handles Escape).
+  // Escape hierarchy: connect popover -> sub-popover -> floating composer -> return false (Studio handles docked drawers & Escape).
   closePopover() {
     if (this._closeMemConnectPopover()) return true;
     if (this._closeSubPopover({ restoreFocus: true })) return true;
     if (this.closeComposer()) return true;
-    if (this.closeBulkDrawer({ restoreFocus: true })) return true;
     return false;
   }
 
