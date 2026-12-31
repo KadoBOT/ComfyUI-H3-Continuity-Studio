@@ -10117,5 +10117,114 @@ class SafetensorsDirectSlicingTests(unittest.TestCase):
             )
 
 
+class ColabDatasetLoaderSecurityTests(unittest.TestCase):
+    def test_colab_main_enforces_weights_only_and_rejects_non_tensor_pickle(self) -> None:
+        from pathlib import PurePosixPath
+        from tools.colab_continuity_training import train_and_eval_colab
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sentinel_pt = Path(tmp) / "sentinel_bundle.pt"
+            out_dir = Path(tmp) / "out"
+            torch.save(
+                {
+                    "clips": [],
+                    "continuation_pairs": [],
+                    "sentinel": PurePosixPath("/tmp/sentinel"),
+                },
+                str(sentinel_pt),
+            )
+
+            real_load = torch.load
+            recorded_kwargs: list[dict] = []
+
+            def _spy_load(*args, **kwargs):
+                recorded_kwargs.append(dict(kwargs))
+                return real_load(*args, **kwargs)
+
+            with (
+                mock.patch.object(train_and_eval_colab.torch, "load", side_effect=_spy_load),
+                self.assertRaises(pickle.UnpicklingError) as ctx,
+            ):
+                train_and_eval_colab.main(["--dataset", str(sentinel_pt), "--output-dir", str(out_dir)])
+
+            self.assertEqual(len(recorded_kwargs), 1)
+            self.assertIs(recorded_kwargs[0].get("weights_only"), True)
+            self.assertIn("tools/colab_continuity_training/extract_real_dataset.py", str(ctx.exception))
+
+    def test_colab_main_rejects_malformed_bundles(self) -> None:
+        from tools.colab_continuity_training import train_and_eval_colab
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            cases = [
+                ("not_a_dict.pt", [torch.zeros(1)]),
+                ("missing_clips.pt", {"continuation_pairs": []}),
+                ("non_list_clips.pt", {"clips": {}, "continuation_pairs": []}),
+                ("missing_pairs.pt", {"clips": []}),
+                ("non_list_pairs.pt", {"clips": [], "continuation_pairs": {}}),
+            ]
+            for filename, payload in cases:
+                bundle_path = Path(tmp) / filename
+                torch.save(payload, str(bundle_path))
+                with self.subTest(filename=filename):
+                    with self.assertRaises(ValueError):
+                        train_and_eval_colab.main(["--dataset", str(bundle_path), "--output-dir", str(out_dir)])
+
+    def test_colab_main_loads_valid_bundle_from_extract_real_dataset(self) -> None:
+        from tools.colab_continuity_training import extract_real_dataset, train_and_eval_colab
+
+        class _StopAfterLoad(RuntimeError):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_root = Path(tmp) / "h3_sequences"
+            for seq_idx in range(2):
+                seq_dir = seq_root / f"colab_seq_{seq_idx}"
+                seq_dir.mkdir(parents=True)
+                manifest = {
+                    "segments": [
+                        {"index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0},
+                        {"index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 22},
+                    ]
+                }
+                (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                torch.manual_seed(seq_idx + 11)
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0001.safetensors"))
+                save_file({"video": torch.randn(1, 24, 17, 16, 24)}, str(seq_dir / "seg_0002.safetensors"))
+
+            bundle_pt = Path(tmp) / "colab_bundle.pt"
+            meta = extract_real_dataset.extract_bundle(
+                seq_root,
+                bundle_pt,
+                held_out=["colab_seq_1"],
+            )
+            self.assertEqual(meta["num_clips"], 4)
+            self.assertEqual(meta["num_continuation_pairs"], 2)
+
+            out_dir = Path(tmp) / "out"
+            real_load = torch.load
+            recorded_kwargs: list[dict] = []
+
+            def _spy_load(*args, **kwargs):
+                recorded_kwargs.append(dict(kwargs))
+                return real_load(*args, **kwargs)
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(train_and_eval_colab.torch, "load", side_effect=_spy_load),
+                mock.patch.object(train_and_eval_colab, "hf_hub_download", side_effect=_StopAfterLoad("stop")),
+                mock.patch("sys.stdout", buf),
+                self.assertRaises(_StopAfterLoad),
+            ):
+                train_and_eval_colab.main(["--dataset", str(bundle_pt), "--output-dir", str(out_dir)])
+
+            self.assertEqual(len(recorded_kwargs), 1)
+            self.assertIs(recorded_kwargs[0].get("weights_only"), True)
+            self.assertIn(
+                "Loaded dataset: 2 train clips, 2 held-out test clips, 2 continuation pairs",
+                buf.getvalue(),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

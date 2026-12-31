@@ -22,6 +22,7 @@ import gc
 import json
 import math
 import os
+import pickle
 import platform
 import random
 import subprocess
@@ -1037,12 +1038,33 @@ def train_and_eval_seam_transition_adapter(
     return adapter, metrics
 
 
-def main() -> None:
+def _load_dataset_bundle(dataset_path: str | Path) -> dict[str, Any]:
+    try:
+        bundle = torch.load(dataset_path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        raise pickle.UnpicklingError(
+            f"Failed to safely load dataset bundle '{dataset_path}' with weights_only=True. "
+            "Re-extract the bundle with tools/colab_continuity_training/extract_real_dataset.py "
+            "so it contains only plain Python primitives, containers, and torch.Tensor objects."
+        ) from exc
+    if (
+        not isinstance(bundle, dict)
+        or not isinstance(bundle.get("clips"), list)
+        or not isinstance(bundle.get("continuation_pairs"), list)
+    ):
+        raise ValueError(
+            f"Malformed dataset bundle '{dataset_path}': expected a dict containing "
+            "'clips' and 'continuation_pairs' lists."
+        )
+    return bundle
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run full Colab GPU continuity training & evaluation.")
     parser.add_argument("--dataset", required=True, help="Path to extracted h3_real_dataset.pt bundle")
     parser.add_argument("--output-dir", required=True, help="Directory for trained .safetensors & results.json")
     parser.add_argument("--hf-cache", default="/content/hf_cache", help="Hugging Face download cache dir")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     seed_everything(42)
     t_start = time.time()
@@ -1053,7 +1075,7 @@ def main() -> None:
     hw = collect_hardware_telemetry()
     print("=== Hardware Telemetry ===", json.dumps(hw, indent=2), flush=True)
 
-    bundle = torch.load(args.dataset, map_location="cpu", weights_only=False)
+    bundle = _load_dataset_bundle(args.dataset)
     clips = bundle["clips"]
     cont_pairs = bundle["continuation_pairs"]
     train_latents = [c["video"].float() for c in clips if c.get("split", "train") == "train"]
