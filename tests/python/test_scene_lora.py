@@ -1305,6 +1305,46 @@ class SceneMemoryLoRATests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     scene_lora.cache_descriptor(None, strength=0.85, lora_path="valid_scene.safetensors")
 
+    def test_load_scene_lora_mem_cache_uses_5_tuple_and_invalidates_on_same_size_same_mtime_replace(self):
+        from collections import OrderedDict
+        from h3_continuity import weights_manifest
+
+        lora_path = os.path.join(self.tmpdir, "scene_anchor.safetensors")
+        adapter_v1 = scene_lora.SceneLoRAAdapter(
+            layers=OrderedDict([("blocks.24.attn.qkv_proj", (torch.ones(4, 8), torch.full((24, 4), 1.0)))]),
+            rank=4,
+            alpha=4.0,
+            metadata={"tag": "v1"},
+        )
+        scene_lora.save_scene_lora(adapter_v1, lora_path)
+
+        loaded_v1 = scene_lora.load_scene_lora(lora_path)
+        self.assertTrue(torch.equal(loaded_v1.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 1.0)))
+        with scene_lora._MEM_CACHE_LOCK:
+            keys = list(scene_lora._MEM_CACHE.keys())
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(len(keys[0]), 5)
+        self.assertEqual(keys[0], weights_manifest.file_stat_key(lora_path))
+
+        # Atomically replace with a different adapter of identical byte size and identical st_mtime_ns
+        orig_st = os.stat(lora_path)
+        tmp_path = os.path.join(self.tmpdir, "scene_anchor_v2.safetensors")
+        adapter_v2 = scene_lora.SceneLoRAAdapter(
+            layers=OrderedDict([("blocks.24.attn.qkv_proj", (torch.ones(4, 8), torch.full((24, 4), 2.0)))]),
+            rank=4,
+            alpha=4.0,
+            metadata={"tag": "v2"},
+        )
+        scene_lora.save_scene_lora(adapter_v2, tmp_path)
+        self.assertEqual(os.path.getsize(tmp_path), orig_st.st_size)
+        os.utime(tmp_path, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+        os.replace(tmp_path, lora_path)
+
+        loaded_v2 = scene_lora.load_scene_lora(lora_path)
+        self.assertIsNot(loaded_v2, loaded_v1)
+        self.assertTrue(torch.equal(loaded_v2.layers["blocks.24.attn.qkv_proj"][1], torch.full((24, 4), 2.0)))
+        self.assertEqual(loaded_v2.metadata.get("tag"), "v2")
+
 
 if __name__ == "__main__":
     unittest.main()
