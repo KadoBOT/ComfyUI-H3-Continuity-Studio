@@ -3,10 +3,10 @@
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
 import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=98e0ea301c8a';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=da180ec40e34';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=f6b3f1bd27c2';
 
 const STYLE_ID = 'h3csi-style';
 
