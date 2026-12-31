@@ -1313,19 +1313,24 @@ def _apply_exposure_gain(rgb, gain, space="sRGB", color_mod=None):
     return np.clip(arr + hdr_delta, 0.0, 1.0)
 
 
+def _grader_affects_overlap(next_grader):
+    """Return True when `next_grader` has a non-identity LUT or an active frame-0 boundary ramp."""
+    if next_grader is None:
+        return False
+    has_ramp = (
+        next_grader.boundary_ramp_frames > 0
+        and any(abs(v) > 1e-4 for v in next_grader.boundary_delta_lab)
+    )
+    return (not next_grader.is_identity) or has_ramp
+
+
 def _grade_overlap_frames(overlap_rgb, next_grader, space, color_mod, total_frames=1):
     """Grade decoded continuation overlap frames at frame 0 of the incoming clip.
 
     Applies `next_grader.grade_in_space(..., frame_idx=0, total_frames=...)` whenever `next_grader` has a
     non-identity LUT or an active boundary ramp (`boundary_ramp_frames > 0` and non-zero `boundary_delta_lab`),
     so `_blend_continuation_seam` measures only residual luminance deltas after the frame-0 boundary ramp."""
-    if overlap_rgb is None or len(overlap_rgb) == 0 or next_grader is None:
-        return overlap_rgb
-    has_ramp = (
-        next_grader.boundary_ramp_frames > 0
-        and any(abs(v) > 1e-4 for v in next_grader.boundary_delta_lab)
-    )
-    if next_grader.is_identity and not has_ramp:
+    if overlap_rgb is None or len(overlap_rgb) == 0 or not _grader_affects_overlap(next_grader):
         return overlap_rgb
     clip_frames = max(1, int(total_frames))
     return np.stack(
@@ -1363,9 +1368,25 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr, *, space=None,
     o_match = carried[-blend_len:]
 
     target_space = space if space is not None else ("HDR" if hdr else "sRGB")
-    weights = _BT2020 if hdr else _BT709
-    y_a = float((a_match @ weights).mean())
-    y_o = float((o_match @ weights).mean())
+    is_hdr = target_space in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if is_hdr:
+        if color_mod is None:
+            from . import color as color_mod
+        a_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(a_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        o_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(o_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        y_a = float((a_luma_rgb @ _BT709).mean())
+        y_o = float((o_luma_rgb @ _BT709).mean())
+    else:
+        y_a = float((a_match @ _BT709).mean())
+        y_o = float((o_match @ _BT709).mean())
     if y_a >= 0.02 and y_o >= 0.02:
         gain = float(np.clip(y_a / y_o, OVERLAP_EXPOSURE_GAIN_MIN, OVERLAP_EXPOSURE_GAIN_MAX))
         if abs(gain - 1.0) < 0.005:
@@ -1756,7 +1777,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 if (window_graders is not None and idx + 1 < len(window_graders))
                                 else None
                             )
-                            if overlap_rgb is not None and next_grader is not None:
+                            if overlap_rgb is not None and _grader_affects_overlap(next_grader):
                                 if pre_picks is not None and idx + 1 < len(pre_picks):
                                     next_total_frames = len(pre_picks[idx + 1])
                                 elif idx + 1 < len(windows):

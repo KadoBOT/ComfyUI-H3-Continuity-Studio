@@ -1127,6 +1127,44 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
             # Highlight half of blended tail stays near hi_val without blowing up via raw multiplication.
             self.assertAlmostEqual(float(blended[-1][:, 8:].mean()), hi_val, delta=0.025)
 
+    def test_hdr_pq_midtone_seam_closure_and_highlight_only_no_midtone_shift(self):
+        from h3_continuity import color
+
+        # 1. Full midtone +10% step in HDR PQ: gain estimation and application share the perceptual sRGB domain,
+        # closing the midtone seam fully instead of under-correcting ~50% from raw PQ code values.
+        sdr_a = torch.full((16, 16, 3), 0.44, dtype=torch.float32)
+        sdr_o = torch.full((16, 16, 3), 0.40, dtype=torch.float32)
+        pq_a = color.convert(sdr_a, "sRGB", "HDR PQ").numpy()
+        pq_o = color.convert(sdr_o, "sRGB", "HDR PQ").numpy()
+
+        tail = [pq_a.copy() for _ in range(4)]
+        overlap = np.stack([pq_o.copy() for _ in range(4)], axis=0)
+        # Also exercise color_mod=None resolution and target_space taking precedence over boolean hdr=False.
+        blended, gain, applied = media._blend_continuation_seam(
+            tail, overlap, k=1, hdr=False, space="HDR PQ", color_mod=None
+        )
+        self.assertTrue(applied)
+        self.assertAlmostEqual(gain, 1.10, delta=0.01)
+        adjusted_o = media._apply_exposure_gain(pq_o, gain, "HDR PQ", color)
+        np.testing.assert_allclose(adjusted_o, pq_a, rtol=0.0, atol=5e-3)
+        np.testing.assert_allclose(blended[-1], pq_a, rtol=0.0, atol=5e-3)
+
+        # 2. Specular-highlight-only difference above SDR white must NOT shift already-matching midtones.
+        for space, hi_a, hi_o in (("HDR PQ", 0.88, 0.70), ("HDR", 0.95, 0.85)):
+            sdr_mid = torch.full((16, 8, 3), 0.40, dtype=torch.float32)
+            hdr_mid = color.convert(sdr_mid, "sRGB", space).numpy()
+            tail_frame = np.concatenate([hdr_mid, np.full((16, 8, 3), hi_a, dtype=np.float32)], axis=1)
+            ov_frame = np.concatenate([hdr_mid, np.full((16, 8, 3), hi_o, dtype=np.float32)], axis=1)
+            tail_hi = [tail_frame.copy() for _ in range(4)]
+            ov_hi = np.stack([ov_frame.copy() for _ in range(4)], axis=0)
+
+            blended_hi, gain_hi, applied_hi = media._blend_continuation_seam(
+                tail_hi, ov_hi, k=1, hdr=True, space=space, color_mod=color
+            )
+            self.assertTrue(applied_hi)
+            self.assertAlmostEqual(gain_hi, 1.0, delta=1e-6)
+            np.testing.assert_allclose(blended_hi[-1][:, :8], hdr_mid, rtol=0.0, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
