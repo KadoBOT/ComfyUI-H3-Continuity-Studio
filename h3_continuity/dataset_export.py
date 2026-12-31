@@ -536,6 +536,17 @@ def _index_timeline_prompts(timeline: dict[str, Any] | None) -> tuple[dict[str, 
     return boxes_by_id, layers_by_key
 
 
+def _try_compile_prompt_spec(raw_spec: Any) -> tuple[str, dict[str, Any]] | None:
+    if not isinstance(raw_spec, dict):
+        return None
+    try:
+        validated = prompt_spec.validate_prompt_spec(raw_spec)
+        compiled = prompt_spec.compile_prompt_spec(validated)
+    except ValueError:
+        return None
+    return compiled, validated
+
+
 def _resolve_prompt(
     entry: dict[str, Any],
     boxes_by_id: dict[str, dict[str, Any]],
@@ -562,10 +573,9 @@ def _resolve_prompt(
         source_obj = boxes_by_id.get(box_id)
 
     # 1. Recorded structured prompt_spec on the entry itself always wins.
-    if isinstance(tl.get("prompt_spec"), dict):
-        validated = prompt_spec.validate_prompt_spec(tl["prompt_spec"])
-        compiled = prompt_spec.compile_prompt_spec(validated)
-        return compiled, validated
+    resolved_entry_spec = _try_compile_prompt_spec(tl.get("prompt_spec"))
+    if resolved_entry_spec is not None:
+        return resolved_entry_spec
 
     # 2. Recorded render-time text on the entry (timeline.prompt or description) takes
     # precedence over current timeline box/layer prompts. Only attach the current
@@ -577,23 +587,19 @@ def _resolve_prompt(
             break
 
     if recorded is not None:
-        if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
-            try:
-                validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
-                compiled = prompt_spec.compile_prompt_spec(validated)
+        if isinstance(source_obj, dict):
+            resolved_source_spec = _try_compile_prompt_spec(source_obj.get("prompt_spec"))
+            if resolved_source_spec is not None:
+                compiled, validated = resolved_source_spec
                 if compiled.strip() == recorded:
                     return recorded, validated
-            except ValueError:
-                pass
         return recorded, None
 
     # 3. Fallback to current timeline box/layer fields when no render-time caption exists.
-    if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
-        validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
-        compiled = prompt_spec.compile_prompt_spec(validated)
-        return compiled, validated
-
     if isinstance(source_obj, dict):
+        resolved_source_spec = _try_compile_prompt_spec(source_obj.get("prompt_spec"))
+        if resolved_source_spec is not None:
+            return resolved_source_spec
         tl_prompt = source_obj.get("prompt")
         if isinstance(tl_prompt, str) and tl_prompt.strip():
             return tl_prompt.strip(), None

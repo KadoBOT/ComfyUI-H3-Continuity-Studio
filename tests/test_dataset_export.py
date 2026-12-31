@@ -652,6 +652,291 @@ class DatasetExportTest(unittest.TestCase):
             prompt_spec.validate_prompt_spec(recorded_spec),
         )
 
+    def test_malformed_and_legacy_prompt_spec_fall_back_across_all_branches(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "legacy_prompt_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        legacy_spec = {
+            "version": 1,
+            "legacy_unknown_key": "deprecated",
+            "shots": [{"number": 1, "subject_state": {"summary": "Legacy shot"}}],
+        }
+        invalid_version_spec = {
+            "version": 99,
+            "shots": [{"number": 1, "subject_state": {"summary": "Future version"}}],
+        }
+        valid_spec = _sample_prompt_spec()
+        compiled_valid = prompt_spec.compile_prompt_spec(prompt_spec.validate_prompt_spec(valid_spec))
+
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b_branch1",
+                    "frames": 81,
+                    "seed": 1,
+                    "prompt_spec": legacy_spec,
+                    "prompt": "Box fallback for branch 1",
+                },
+                {
+                    "id": "b_branch2",
+                    "frames": 81,
+                    "seed": 2,
+                    "prompt_spec": legacy_spec,
+                    "prompt": "Newer box prompt ignored in branch 2",
+                },
+                {
+                    "id": "b_branch3_legacy",
+                    "frames": 81,
+                    "seed": 3,
+                    "prompt_spec": legacy_spec,
+                    "prompt": "Branch 3 box plain-text fallback.",
+                },
+                {
+                    "id": "b_branch3_empty",
+                    "frames": 81,
+                    "seed": 4,
+                    "prompt_spec": ["not", "a", "dict"],
+                    "prompt": "   ",
+                },
+                {
+                    "id": "b_valid",
+                    "frames": 81,
+                    "seed": 5,
+                    "prompt_spec": valid_spec,
+                    "prompt": "Ignored when valid spec compiles",
+                },
+            ],
+        }
+
+        segments = [
+            # Branch 1: malformed legacy dict on entry falls back to timeline.prompt
+            {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "description": "Description lower priority than timeline.prompt",
+                "created": "2026-11-06T01:00:00",
+                "timeline": {
+                    "box": "b_branch1",
+                    "seed": 1,
+                    "prompt_spec": legacy_spec,
+                    "prompt": "Recorded timeline.prompt fallback.",
+                },
+            },
+            # Branch 1: non-dict prompt_spec on entry falls back to description
+            {
+                "index": 2,
+                "stem": "seg_0002",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "description": "Recorded description fallback for non-dict spec.",
+                "created": "2026-11-06T02:00:00",
+                "timeline": {
+                    "box": "b_branch1",
+                    "seed": 2,
+                    "prompt_spec": "not-a-dict",
+                },
+            },
+            # Branch 2: recorded text with malformed box prompt_spec keeps recorded text
+            {
+                "index": 3,
+                "stem": "seg_0003",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "description": "Branch 2 recorded caption.",
+                "created": "2026-11-06T03:00:00",
+                "timeline": {"box": "b_branch2", "seed": 3},
+            },
+            # Branch 3: no recorded text, malformed box prompt_spec falls back to box prompt
+            {
+                "index": 4,
+                "stem": "seg_0004",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "created": "2026-11-06T04:00:00",
+                "timeline": {"box": "b_branch3_legacy", "seed": 4},
+            },
+            # Branch 3: no recorded text, non-dict box prompt_spec + empty box prompt -> ("", None)
+            {
+                "index": 5,
+                "stem": "seg_0005",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "created": "2026-11-06T05:00:00",
+                "timeline": {"box": "b_branch3_empty", "seed": 5, "prompt_spec": invalid_version_spec},
+            },
+            # Control: valid prompt_spec still compiles and attaches validated spec
+            {
+                "index": 6,
+                "stem": "seg_0006",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "created": "2026-11-06T06:00:00",
+                "timeline": {"box": "b_valid", "seed": 6},
+            },
+        ]
+
+        manifest = {"version": 1, "name": "legacy_prompt_seq", "segments": segments, "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for seg in segments:
+            _write_fake_safetensors(os.path.join(seq_dir, f"{seg['stem']}.safetensors"), seg)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "legacy_prompt_fallback")
+        res = dataset_export.export_sequence_dataset(seq_dir, out_dir, timeline=timeline)
+        self.assertEqual(res["sample_count"], 6)
+        by_created = {rec["created"]: rec for rec in self._read_jsonl(res["manifest_path"])}
+
+        self.assertEqual(by_created["2026-11-06T01:00:00"]["prompt"], "Recorded timeline.prompt fallback.")
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T01:00:00"])
+
+        self.assertEqual(
+            by_created["2026-11-06T02:00:00"]["prompt"],
+            "Recorded description fallback for non-dict spec.",
+        )
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T02:00:00"])
+
+        self.assertEqual(by_created["2026-11-06T03:00:00"]["prompt"], "Branch 2 recorded caption.")
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T03:00:00"])
+
+        self.assertEqual(by_created["2026-11-06T04:00:00"]["prompt"], "Branch 3 box plain-text fallback.")
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T04:00:00"])
+
+        self.assertEqual(by_created["2026-11-06T05:00:00"]["prompt"], "")
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T05:00:00"])
+
+        self.assertEqual(by_created["2026-11-06T06:00:00"]["prompt"], compiled_valid)
+        self.assertEqual(
+            by_created["2026-11-06T06:00:00"]["prompt_spec"],
+            prompt_spec.validate_prompt_spec(valid_spec),
+        )
+
+    def test_pass2_lineage_parent_promotion_guards_malformed_prompt_spec(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "legacy_lineage_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        legacy_spec = {
+            "version": 1,
+            "deprecated_camera_rig": "handheld",
+            "shots": [{"number": 1, "subject_state": {"summary": "Legacy parent"}}],
+        }
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b_parent_entry",
+                    "frames": 81,
+                    "seed": 10,
+                    "prompt": "Box fallback for parent 1",
+                },
+                {
+                    "id": "b_parent_box",
+                    "frames": 81,
+                    "seed": 20,
+                    "prompt_spec": legacy_spec,
+                    "prompt": "Parent 2 box text fallback.",
+                },
+                {"id": "b_child1", "frames": 81, "seed": 11, "prompt": "Child 1 prompt."},
+                {"id": "b_child2", "frames": 81, "seed": 21, "prompt": "Child 2 prompt."},
+            ],
+        }
+
+        # Archived unrated parent 1: malformed entry timeline.prompt_spec (Branch 1)
+        parent1 = {
+            "index": 1,
+            "stem": "seg_0001_old",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Archived parent 1 fallback caption.",
+            "created": "2026-11-07T01:00:00",
+            "timeline": {"box": "b_parent_entry", "seed": 10, "prompt_spec": legacy_spec},
+        }
+        # Active unrated parent 2: no recorded caption, malformed box prompt_spec (Branch 3)
+        parent2 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-07T02:00:00",
+            "timeline": {"box": "b_parent_box", "seed": 20},
+        }
+        child1 = {
+            "index": 3,
+            "stem": "seg_0003",
+            "frames": 97,
+            "context_frames": 16,
+            "played": 81,
+            "description": "Child 1 prompt.",
+            "created": "2026-11-07T01:05:00",
+            "carried_from": "2026-11-07T01:00:00",
+            "timeline": {"box": "b_child1", "seed": 11},
+        }
+        child2 = {
+            "index": 4,
+            "stem": "seg_0004",
+            "frames": 97,
+            "context_frames": 16,
+            "played": 81,
+            "description": "Child 2 prompt.",
+            "created": "2026-11-07T02:05:00",
+            "carried_from": "2026-11-07T02:00:00",
+            "timeline": {"box": "b_child2", "seed": 21},
+        }
+
+        manifest = {
+            "version": 1,
+            "name": "legacy_lineage_seq",
+            "segments": [parent2, child1, child2],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for seg in (parent2, child1, child2):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{seg['stem']}.safetensors"), seg)
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-07T01-00-00", "seg_0001_old.safetensors"),
+            parent1,
+        )
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-07T01:05:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-07T02:05:00": {"rating": 5, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "legacy_lineage")
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_dir,
+            timeline=timeline,
+            min_rating=4,
+            include_lineage_parents=True,
+        )
+        self.assertEqual(res["sample_count"], 4)
+        by_created = {rec["created"]: rec for rec in self._read_jsonl(res["manifest_path"])}
+
+        self.assertEqual(by_created["2026-11-07T01:00:00"]["sample_role"], "lineage_parent")
+        self.assertEqual(by_created["2026-11-07T01:00:00"]["prompt"], "Archived parent 1 fallback caption.")
+        self.assertNotIn("prompt_spec", by_created["2026-11-07T01:00:00"])
+
+        self.assertEqual(by_created["2026-11-07T02:00:00"]["sample_role"], "lineage_parent")
+        self.assertEqual(by_created["2026-11-07T02:00:00"]["prompt"], "Parent 2 box text fallback.")
+        self.assertNotIn("prompt_spec", by_created["2026-11-07T02:00:00"])
+
     def test_corrupt_truncated_and_videoless_safetensors_rejected(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "corrupt_seq")
         os.makedirs(seq_dir, exist_ok=True)
