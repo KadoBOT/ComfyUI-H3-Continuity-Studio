@@ -5143,6 +5143,8 @@ class H3C_Timeline(io.ComfyNode):
                         "base_audio_pin": copy.deepcopy(prior_entry.get("audio_pin")),
                         "base_carried_from": prior_entry.get("carried_from"),
                         "base_video_file": (prior_entry.get("video") or {}).get("file"),
+                        "base_audio_sample_rate": prior_entry.get("audio_sample_rate"),
+                        "base_overlap": copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
                         "head_frame_shift": int(ge_spec.get("head_frame_shift") or 0),
                         "target_box_frames": int(box.frames),
                     }

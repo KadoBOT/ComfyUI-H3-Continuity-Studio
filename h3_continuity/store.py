@@ -701,17 +701,34 @@ def save_memory_frames(folder, entry, frames):
     if end_idx < 1:
         return None
     picks = sorted(set(range(0, end_idx, 17)) | set(range(0, end_idx, 12)) | {end_idx - 1})
+    return save_memory_frames_map(folder, entry, {idx: frames[idx] for idx in picks})
+
+
+def save_memory_frames_map(folder, entry, frame_map):
+    """Atomically write an `{index: frame_or_jpeg_bytes}` mapping into `<stem>_mem.zip`."""
+    if not frame_map:
+        return None
     path = memory_frames_path(folder, entry)
     os.makedirs(folder, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=folder, prefix=f".{entry['stem']}_mem.", suffix=".tmp")
     os.close(fd)
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
-            for idx in picks:
-                array = (frames[idx, ..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+            for idx in sorted(frame_map):
+                item = frame_map[idx]
+                if isinstance(item, (bytes, bytearray)):
+                    zf.writestr(f"{int(idx):06d}.jpg", bytes(item))
+                    continue
+                if isinstance(item, torch.Tensor):
+                    array = (item[..., :3].float().clamp(0, 1) * 255).round().to(torch.uint8).cpu().numpy()
+                else:
+                    arr = np.asarray(item)[..., :3]
+                    if arr.dtype != np.uint8:
+                        arr = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
+                    array = arr
                 buf = io.BytesIO()
                 Image.fromarray(array).save(buf, format="JPEG", quality=95, subsampling=0)
-                zf.writestr(f"{idx:06d}.jpg", buf.getvalue())
+                zf.writestr(f"{int(idx):06d}.jpg", buf.getvalue())
         _replace_with_retry(tmp_path, path)
         tmp_path = None
     finally:

@@ -720,6 +720,548 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                 self.assertEqual(parsed_head.patches[0][0]["in_frame"], 27)
                 self.assertEqual(parsed_head.patches[0][0]["out_frame"], 44)
 
+    def test_save_segment_head_and_tail_extend_stitches_video_audio_guides_and_memory(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        import av
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import batch_plan, conditioning, media, nodes, store, timeline as rules, timeline_node, timing
+
+        def _solid_frames(count: int, h: int, w: int, rgb: tuple[float, float, float]) -> torch.Tensor:
+            base = torch.tensor(rgb, dtype=torch.float32).view(1, 1, 1, 3).expand(count, h, w, 3).clone()
+            # Subtle per-frame luma ramp so exit_motion is non-zero and frames are distinguishable
+            ramp = torch.linspace(0.0, 0.08, count, dtype=torch.float32).view(count, 1, 1, 1)
+            return (base + ramp).clamp(0.0, 1.0)
+
+        def _sine_wave(frames: int, sr: int, freq: float) -> torch.Tensor:
+            n = timing.sample_at_frame(frames, sr)
+            t = torch.arange(n, dtype=torch.float32) / float(sr)
+            wave = 0.25 * torch.sin(2.0 * 3.14159265 * freq * t)
+            return wave.unsqueeze(0).repeat(2, 1)
+
+        def _decode_mp4_frames_and_audio_seconds(path: str):
+            with av.open(path) as container:
+                v_frames = [f.to_ndarray(format="rgb24") for f in container.decode(video=0)]
+            a_samples = 0
+            a_sr = None
+            with av.open(path) as container:
+                if container.streams.audio:
+                    a_sr = container.streams.audio[0].codec_context.rate
+                    for af in container.decode(audio=0):
+                        a_samples += af.samples
+            return v_frames, (a_samples / float(a_sr) if a_sr else 0.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "gen_ext_media_stitch"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 128, 96
+            lw, lh = w // 16, h // 16
+            sr = 32000
+
+            doc_base = {
+                "settings": {"width": w, "height": h, "context_frames": "39", "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 73, "cut": True, "prompt": "Hero stands on rooftop"},
+                    ],
+                },
+            }
+            parsed_base = rules.parse(_json.dumps(doc_base["timeline"]))
+            base_frames = 73
+            _, base_v, base_a = _make_av_latent(base_frames, h=lh, w=lw, seed=21)
+            base_layout = rules.layout_key(parsed_base, 0, 39)
+            base_settings = rules.box_settings(True, "t2va", w, h, 39, True, "match")
+
+            # Real prior take media (blue-tinted frames + 440 Hz audio + guides + _mem.zip)
+            blue_frames = _solid_frames(base_frames, h, w, (0.10, 0.25, 0.85))
+            base_wave = _sine_wave(base_frames, sr, 440.0)
+            entry1 = {
+                "index": 1,
+                "stem": store.stem(1),
+                "frames": base_frames,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": w,
+                "latent_height": h,
+                "video": {"file": store.stem(1) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": base_frames, "color_space": "sRGB", "codec": "H.264"},
+                "audio_sample_rate": sr,
+                "description": "Hero stands on rooftop",
+                "created": "2026-12-30T00:00:00",
+                "timeline": {"box": "b1", "layout": base_layout, "mode": "t2va", "settings": base_settings},
+            }
+            media.write_segment_video(os.path.join(folder, entry1["video"]["file"]), blue_frames, 24.0, 16, (base_wave, sr))
+            store.save_first_frame(folder, entry1, blue_frames[0])
+            store.save_last_frame(folder, entry1, blue_frames[-1])
+            store.save_first_guide_frame(folder, entry1, blue_frames[0])
+            store.save_guide_frame(folder, entry1, blue_frames[-1])
+            store.save_memory_frames(folder, entry1, blue_frames)
+            store.save_segment(folder, entry1, base_v, base_a, base_wave)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            # 1. Head extend (+17f -> 90f) with real images, audio, and guide_frames
+            doc_head = copy.deepcopy(doc_base)
+            ge.apply_extend_clip(doc_head, box_id="b1", direction="head", delta_frames=17, snap_mode="grid", seed=101)
+            tl_head_json = _json.dumps(doc_head["timeline"])
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_head_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_head, seg_head = out_tl[2], out_tl[3]
+                ge_meta = seg_head.timeline["generative_extend_stitch"]
+                self.assertEqual(ge_meta["base_audio_sample_rate"], sr)
+                self.assertEqual(ge_meta["base_video_file"], entry1["video"]["file"])
+
+                sv, sa = lat_head["samples"].tensors
+                sampled_v = sv.clone()
+                sampled_v[:, :, :5] = 0.25
+                red_pre = _solid_frames(17, h, w, (0.85, 0.15, 0.10))
+                ext_head_imgs = torch.cat([red_pre, blue_frames[:39]], dim=0)
+                ext_head_audio = {"waveform": _sine_wave(56, sr, 220.0).unsqueeze(0), "sample_rate": sr}
+                save_out = nodes.H3C_SaveSegment.execute(
+                    seg_head, {"samples": NestedTensor((sampled_v, sa.clone()))}, 24.0, False, 16,
+                    images=ext_head_imgs, audio=ext_head_audio, guide_frames=ext_head_imgs,
+                ).args[0]
+
+            self.assertNotIn("repeated the last frame", save_out)
+            self.assertNotIn("dropped the extra frames", save_out)
+            man_h = store.load_manifest(folder)
+            e_head = next(e for e in man_h["segments"] if e["index"] == 1)
+            self.assertEqual(e_head["frames"], 90)
+            self.assertEqual(e_head["video"]["frames"], 90)
+
+            h_frames, h_audio_sec = _decode_mp4_frames_and_audio_seconds(os.path.join(folder, e_head["video"]["file"]))
+            self.assertEqual(len(h_frames), 90)
+            self.assertAlmostEqual(h_audio_sec, 90.0 / 24.0, delta=0.12)
+            # Frame 0 is red precursor; frame 40 (well after seam) is original blue prior frame
+            self.assertGreater(float(h_frames[0][..., 0].mean()), float(h_frames[0][..., 2].mean()) + 100.0)
+            self.assertGreater(float(h_frames[40][..., 2].mean()), float(h_frames[40][..., 0].mean()) + 100.0)
+
+            w_head = store.load_waveform(folder, e_head)
+            self.assertIsNotNone(w_head)
+            self.assertEqual(w_head.shape, (2, timing.sample_at_frame(90, sr)))
+
+            first_png = store.load_first_frame(folder, e_head)
+            last_png = store.load_last_frame(folder, e_head)
+            first_guide = store.load_first_guide_frame(folder, e_head)
+            last_guide = store.load_continuation_frame(folder, e_head)
+            self.assertIsNotNone(first_png)
+            self.assertIsNotNone(last_png)
+            self.assertIsNotNone(first_guide)
+            self.assertIsNotNone(last_guide)
+            self.assertGreater(float(first_png[..., 0].mean()), float(first_png[..., 2].mean()) + 0.4)
+            self.assertGreater(float(first_guide[..., 0].mean()), float(first_guide[..., 2].mean()) + 0.4)
+            self.assertGreater(float(last_png[..., 2].mean()), float(last_png[..., 0].mean()) + 0.4)
+            self.assertGreater(float(last_guide[..., 2].mean()), float(last_guide[..., 0].mean()) + 0.4)
+            self.assertIn("exit_motion", e_head)
+
+            head_mem_picks = sorted(set(range(0, 90, 17)) | set(range(0, 90, 12)) | {89})
+            head_mem = store.load_memory_frames(folder, e_head, head_mem_picks)
+            self.assertIsNotNone(head_mem)
+            self.assertEqual(tuple(head_mem.shape), (len(head_mem_picks), h, w, 3))
+            self.assertGreater(float(head_mem[0, ..., 0].mean()), float(head_mem[0, ..., 2].mean()) + 0.4)
+            self.assertGreater(float(head_mem[-1, ..., 2].mean()), float(head_mem[-1, ..., 0].mean()) + 0.4)
+
+            # 2. Tail extend (+17f -> 107f) on top of the 90f stitched clip
+            doc_tail = copy.deepcopy(doc_head)
+            doc_tail["timeline"]["boxes"][0].pop("generative_extend", None)
+            ge.apply_extend_clip(doc_tail, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid", seed=202)
+            tl_tail_json = _json.dumps(doc_tail["timeline"])
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_t = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_tail_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_tail, seg_tail = out_t[2], out_t[3]
+                sv_t, sa_t = lat_tail["samples"].tensors
+                sampled_vt = sv_t.clone()
+                sampled_vt[:, :, 12:] = -0.35
+                green_tail = _solid_frames(17, h, w, (0.10, 0.85, 0.15))
+                ext_tail_imgs = torch.cat([blue_frames[-39:], green_tail], dim=0)
+                ext_tail_audio = {"waveform": _sine_wave(56, sr, 660.0).unsqueeze(0), "sample_rate": sr}
+                save_out_t = nodes.H3C_SaveSegment.execute(
+                    seg_tail, {"samples": NestedTensor((sampled_vt, sa_t.clone()))}, 24.0, False, 16,
+                    images=ext_tail_imgs, audio=ext_tail_audio, guide_frames=ext_tail_imgs,
+                ).args[0]
+
+            self.assertNotIn("repeated the last frame", save_out_t)
+            man_t = store.load_manifest(folder)
+            e_tail = next(e for e in man_t["segments"] if e["index"] == 1)
+            self.assertEqual(e_tail["frames"], 107)
+            self.assertEqual(e_tail["video"]["frames"], 107)
+
+            t_frames, t_audio_sec = _decode_mp4_frames_and_audio_seconds(os.path.join(folder, e_tail["video"]["file"]))
+            self.assertEqual(len(t_frames), 107)
+            self.assertAlmostEqual(t_audio_sec, 107.0 / 24.0, delta=0.12)
+            # Red head (0), blue middle (50), green tail (106)
+            self.assertGreater(float(t_frames[0][..., 0].mean()), float(t_frames[0][..., 2].mean()) + 100.0)
+            self.assertGreater(float(t_frames[50][..., 2].mean()), float(t_frames[50][..., 1].mean()) + 100.0)
+            self.assertGreater(float(t_frames[106][..., 1].mean()), float(t_frames[106][..., 0].mean()) + 100.0)
+
+            w_tail = store.load_waveform(folder, e_tail)
+            self.assertIsNotNone(w_tail)
+            self.assertEqual(w_tail.shape, (2, timing.sample_at_frame(107, sr)))
+
+            t_first_guide = store.load_first_guide_frame(folder, e_tail)
+            t_last_guide = store.load_continuation_frame(folder, e_tail)
+            self.assertIsNotNone(t_first_guide)
+            self.assertIsNotNone(t_last_guide)
+            self.assertGreater(float(t_first_guide[..., 0].mean()), float(t_first_guide[..., 2].mean()) + 0.4)
+            self.assertGreater(float(t_last_guide[..., 1].mean()), float(t_last_guide[..., 0].mean()) + 0.4)
+
+            tail_mem_picks = sorted(set(range(0, 107, 17)) | set(range(0, 107, 12)) | {106})
+            tail_mem = store.load_memory_frames(folder, e_tail, tail_mem_picks)
+            self.assertIsNotNone(tail_mem)
+            self.assertEqual(tuple(tail_mem.shape), (len(tail_mem_picks), h, w, 3))
+            self.assertGreater(float(tail_mem[0, ..., 0].mean()), float(tail_mem[0, ..., 2].mean()) + 0.4)
+            self.assertGreater(float(tail_mem[-1, ..., 1].mean()), float(tail_mem[-1, ..., 0].mean()) + 0.4)
+            self.assertEqual(
+                batch_plan.inspect(folder, rules.parse(tl_tail_json), doc_tail["settings"])["box_meta"]["b1"]["status"],
+                "done",
+            )
+
+    def test_save_segment_continuing_clip_tail_extend_preserves_overlap_and_media(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        import av
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, media, nodes, store, timeline as rules, timeline_node, timing
+
+        def _solid_frames(count: int, h: int, w: int, rgb: tuple[float, float, float]) -> torch.Tensor:
+            return torch.tensor(rgb, dtype=torch.float32).view(1, 1, 1, 3).expand(count, h, w, 3).clone()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "gen_ext_cont_overlap"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 128, 96
+            lw, lh = w // 16, h // 16
+            sr = 32000
+
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": "39", "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": 73, "cut": True, "prompt": "Clip 1"},
+                        {"id": "b2", "frames": 68, "cut": False, "prompt": "Clip 2 continues"},
+                    ],
+                },
+            }
+            parsed = rules.parse(_json.dumps(doc["timeline"]))
+            _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=31)
+            _, v2, a2 = _make_av_latent(39 + 68, h=lh, w=lw, seed=32)
+
+            b1_frames = _solid_frames(73, h, w, (0.2, 0.2, 0.2))
+            b1_wave = torch.zeros((2, timing.sample_at_frame(73, sr)), dtype=torch.float32)
+            entry1 = {
+                "index": 1, "stem": store.stem(1), "frames": 73, "context_frames": 0, "carried_audio": False,
+                "latent_width": w, "latent_height": h,
+                "video": {"file": store.stem(1) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": 73, "color_space": "sRGB", "codec": "H.264"},
+                "audio_sample_rate": sr, "description": "Clip 1", "created": "2026-12-30T00:00:00",
+                "timeline": {
+                    "box": "b1",
+                    "layout": rules.layout_key(parsed, 0, 39),
+                    "mode": "t2va",
+                    "settings": rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                },
+            }
+            media.write_segment_video(os.path.join(folder, entry1["video"]["file"]), b1_frames, 24.0, 16, (b1_wave, sr))
+            store.save_guide_frame(folder, entry1, b1_frames[-1])
+            store.save_segment(folder, entry1, v1, a1, b1_wave)
+
+            # Continuing clip b2: 39 carried + 68 played = 107 total; distinctive magenta _overlap.mp4!
+            b2_played = _solid_frames(68, h, w, (0.10, 0.30, 0.85))
+            b2_full_24 = torch.cat([_solid_frames(39, h, w, (0.2, 0.2, 0.2)), b2_played], dim=0)
+            b2_overlap_imgs = _solid_frames(4, h, w, (0.90, 0.10, 0.90))
+            b2_wave = torch.full((2, timing.sample_at_frame(107, sr)), 0.1, dtype=torch.float32)
+            overlap_file = store.stem(2) + store.OVERLAP_SUFFIX
+            overlap_path = os.path.join(folder, overlap_file)
+            media.write_segment_video(overlap_path, b2_overlap_imgs, 24.0, 10, None)
+            with open(overlap_path, "rb") as f:
+                original_overlap_bytes = f.read()
+
+            overlap_meta = {"file": overlap_file, "frames": 4, "fps": 24.0, "color_space": "sRGB", "codec": "H.264"}
+            entry2 = {
+                "index": 2, "stem": store.stem(2), "frames": 107, "context_frames": 39, "carried_audio": True,
+                "carried_from": entry1["created"], "latent_width": w, "latent_height": h,
+                "video": {"file": store.stem(2) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": 68, "color_space": "sRGB", "codec": "H.264", "overlap": overlap_meta},
+                "audio_sample_rate": sr, "description": "Clip 2 continues", "created": "2026-12-30T00:00:01",
+                "timeline": {
+                    "box": "b2",
+                    "layout": rules.layout_key(parsed, 1, 39),
+                    "mode": "t2va",
+                    "settings": rules.box_settings(False, "t2va", w, h, 39, True, "match"),
+                },
+            }
+            media.write_segment_video(
+                os.path.join(folder, entry2["video"]["file"]), b2_played, 24.0, 16,
+                (b2_wave[:, timing.sample_at_frame(39, sr):], sr),
+            )
+            store.save_first_frame(folder, entry2, b2_played[0])
+            store.save_last_frame(folder, entry2, b2_played[-1])
+            store.save_guide_frame(folder, entry2, b2_played[-1])
+            store.save_memory_frames(folder, entry2, b2_full_24)
+            store.save_segment(folder, entry2, v2, a2, b2_wave)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1, entry2], "takes": []})
+
+            # Tail extend continuing clip b2 by +17f -> played=85, total=124, context=39
+            doc_ext = copy.deepcopy(doc)
+            ge.apply_extend_clip(doc_ext, box_id="b2", direction="tail", delta_frames=17, snap_mode="grid", seed=303)
+            tl_ext_json = _json.dumps(doc_ext["timeline"])
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_ext_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_ext, seg_ext = out_tl[2], out_tl[3]
+                ge_meta = seg_ext.timeline["generative_extend_stitch"]
+                self.assertEqual(ge_meta["base_audio_sample_rate"], sr)
+                self.assertEqual(ge_meta["base_overlap"], overlap_meta)
+
+                sv, sa = lat_ext["samples"].tensors
+                sampled_v = sv.clone()
+                sampled_v[:, :, 12:] = 0.4
+                yellow_tail = _solid_frames(17, h, w, (0.90, 0.85, 0.10))
+                ext_imgs = torch.cat([b2_played[-39:], yellow_tail], dim=0)
+                ext_audio = {
+                    "waveform": torch.full((1, 2, timing.sample_at_frame(56, sr)), 0.2, dtype=torch.float32),
+                    "sample_rate": sr,
+                }
+                save_out = nodes.H3C_SaveSegment.execute(
+                    seg_ext, {"samples": NestedTensor((sampled_v, sa.clone()))}, 24.0, False, 16,
+                    images=ext_imgs, audio=ext_audio, guide_frames=ext_imgs,
+                ).args[0]
+
+            self.assertNotIn("repeated the last frame", save_out)
+            man_after = store.load_manifest(folder)
+            e2_after = next(e for e in man_after["segments"] if e["index"] == 2)
+            self.assertEqual(e2_after["frames"], 124)
+            self.assertEqual(e2_after["context_frames"], 39)
+            self.assertEqual(e2_after["video"]["frames"], 85)
+
+            # Verify MP4 has 85 frames: prior blue + new yellow
+            mp4_path = os.path.join(folder, e2_after["video"]["file"])
+            with av.open(mp4_path) as container:
+                v_frames = [f.to_ndarray(format="rgb24") for f in container.decode(video=0)]
+            with av.open(mp4_path) as container:
+                a_sr = container.streams.audio[0].codec_context.rate
+                a_samples = sum(af.samples for af in container.decode(audio=0))
+            self.assertEqual(len(v_frames), 85)
+            self.assertAlmostEqual(a_samples / float(a_sr), 85.0 / 24.0, delta=0.12)
+            self.assertGreater(float(v_frames[0][..., 2].mean()), float(v_frames[0][..., 0].mean()) + 100.0)
+            self.assertGreater(float(v_frames[84][..., 0].mean()), float(v_frames[84][..., 2].mean()) + 100.0)
+
+            # Verify _overlap.mp4 bytes & metadata are preserved identically from prior take!
+            new_overlap_meta = e2_after["video"].get("overlap")
+            self.assertIsInstance(new_overlap_meta, dict)
+            self.assertEqual(new_overlap_meta["frames"], 4)
+            self.assertEqual(new_overlap_meta["fps"], 24.0)
+            new_overlap_path = os.path.join(folder, new_overlap_meta["file"])
+            self.assertTrue(os.path.isfile(new_overlap_path))
+            with open(new_overlap_path, "rb") as f:
+                self.assertEqual(f.read(), original_overlap_bytes)
+
+            # Verify .safetensors waveform has full 124-frame length (39 carried + 85 played)
+            w_after = store.load_waveform(folder, e2_after)
+            self.assertIsNotNone(w_after)
+            self.assertEqual(w_after.shape, (2, timing.sample_at_frame(124, sr)))
+
+            # Verify _guide.png and _mem.zip cover full 124-frame range
+            g_after = store.load_continuation_frame(folder, e2_after)
+            self.assertIsNotNone(g_after)
+            self.assertGreater(float(g_after[..., 0].mean()), float(g_after[..., 2].mean()) + 0.4)
+            mem_picks = sorted(set(range(0, 124, 17)) | set(range(0, 124, 12)) | {123})
+            mem_after = store.load_memory_frames(folder, e2_after, mem_picks)
+            self.assertIsNotNone(mem_after)
+            self.assertEqual(tuple(mem_after.shape), (len(mem_picks), h, w, 3))
+
+    def test_save_segment_generative_extend_missing_prior_video_raises_and_cleans_up(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, store, timeline as rules, timeline_node, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "gen_ext_missing_mp4"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 128, 96
+            lw, lh = w // 16, h // 16
+
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": "39", "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {"version": 1, "boxes": [{"id": "b1", "frames": 73, "cut": True, "prompt": "Clip"}]},
+            }
+            parsed = rules.parse(_json.dumps(doc["timeline"]))
+            _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=41)
+            entry1 = {
+                "index": 1, "stem": store.stem(1), "frames": 73, "context_frames": 0, "carried_audio": False,
+                "latent_width": w, "latent_height": h,
+                "video": {"file": store.stem(1) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": 73, "color_space": "sRGB", "codec": "H.264"},
+                "audio_sample_rate": 32000, "description": "Clip", "created": "2026-12-30T00:00:00",
+                "timeline": {
+                    "box": "b1",
+                    "layout": rules.layout_key(parsed, 0, 39),
+                    "mode": "t2va",
+                    "settings": rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                },
+            }
+            # Deliberately do NOT write segment_0001.mp4 on disk!
+            store.save_segment(folder, entry1, v1, a1, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            doc_ext = copy.deepcopy(doc)
+            ge.apply_extend_clip(doc_ext, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            tl_ext_json = _json.dumps(doc_ext["timeline"])
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_ext_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_ext, seg_ext = out_tl[2], out_tl[3]
+                ext_imgs = torch.zeros((56, h, w, 3), dtype=torch.float32)
+                with self.assertRaisesRegex(ValueError, "missing on disk"):
+                    nodes.H3C_SaveSegment.execute(seg_ext, lat_ext, 24.0, False, 16, images=ext_imgs)
+
+            # Verify no orphaned temp files or new-stem files were left behind
+            leftover = [f for f in os.listdir(folder) if ".tmp" in f or f.startswith("segment_0001_")]
+            self.assertEqual(leftover, [])
+
+    def test_save_segment_generative_extend_normalizes_finishing_mismatch(self):
+        import json as _json
+        import os
+        import tempfile
+        from unittest import mock
+
+        import av
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, media, nodes, store, timeline as rules, timeline_node, timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "gen_ext_mismatch_norm"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            w, h = 128, 96
+            lw, lh = w // 16, h // 16
+
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": "39", "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {"version": 1, "boxes": [{"id": "b1", "frames": 73, "cut": True, "prompt": "Clip"}]},
+            }
+            parsed = rules.parse(_json.dumps(doc["timeline"]))
+            _, v1, a1 = _make_av_latent(73, h=lh, w=lw, seed=51)
+            entry1 = {
+                "index": 1, "stem": store.stem(1), "frames": 73, "context_frames": 0, "carried_audio": False,
+                "latent_width": w, "latent_height": h,
+                "video": {"file": store.stem(1) + ".mp4", "fps": 24.0, "width": w, "height": h,
+                          "frames": 73, "color_space": "sRGB", "codec": "H.264"},
+                "audio_sample_rate": None, "description": "Clip", "created": "2026-12-30T00:00:00",
+                "timeline": {
+                    "box": "b1",
+                    "layout": rules.layout_key(parsed, 0, 39),
+                    "mode": "t2va",
+                    "settings": rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                },
+            }
+            prior_imgs = torch.full((73, h, w, 3), 0.3, dtype=torch.float32)
+            media.write_segment_video(os.path.join(folder, entry1["video"]["file"]), prior_imgs, 24.0, 16, None)
+            store.save_segment(folder, entry1, v1, a1, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            doc_ext = copy.deepcopy(doc)
+            ge.apply_extend_clip(doc_ext, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            tl_ext_json = _json.dumps(doc_ext["timeline"])
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                ev = torch.zeros(1, 24, tok, lh, lw, dtype=torch.float32)
+                ea = torch.zeros(1, 32, 2, tks, dtype=torch.float32)
+                return ([["cond", {}]], {"samples": NestedTensor((ev, ea))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out_tl = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=tl_ext_json,
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_ext, seg_ext = out_tl[2], out_tl[3]
+                # Extension pass finishes at 48 fps, 160x128 (different from prior 24 fps, 128x96)
+                ext_imgs_48 = torch.full((timing.frames_at_fps(56, 48.0), 128, 160, 3), 0.35, dtype=torch.float32)
+                save_out = nodes.H3C_SaveSegment.execute(
+                    seg_ext, lat_ext, 48.0, False, 16, images=ext_imgs_48,
+                ).args[0]
+
+            self.assertIn("Normalized prior take video", save_out)
+            self.assertNotIn("repeated the last frame", save_out)
+            man = store.load_manifest(folder)
+            e1 = next(e for e in man["segments"] if e["index"] == 1)
+            self.assertEqual(e1["video"]["width"], 160)
+            self.assertEqual(e1["video"]["height"], 128)
+            self.assertEqual(e1["video"]["frames"], 180)
+            with av.open(os.path.join(folder, e1["video"]["file"])) as container:
+                v_frames = list(container.decode(video=0))
+            self.assertEqual(len(v_frames), 180)
+            self.assertEqual((v_frames[0].width, v_frames[0].height), (160, 128))
+
 
 if __name__ == "__main__":
     unittest.main()
