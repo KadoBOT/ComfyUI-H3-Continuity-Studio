@@ -948,6 +948,185 @@ class SceneAwareColorMatchingTest(unittest.TestCase):
             self.assertEqual(out["mastering"], mastering_opts)
             self.assertNotEqual(sm.cache_tag(fp, mastering_opts), sm.cache_tag(fp, None))
 
+    def test_scene_lock_continuation_seam_no_frame0_brightness_overshoot_media_and_track_output(self):
+        # Clip A body sits near 0.40 and ramps to 0.54 at its tail; Clip B starts at 0.42 (matching Clip A body),
+        # so scene_lock assigns a positive boundary_delta_lab ramp on Clip B frame 0.
+        # Grading overlap at frame 0 keeps incoming_gain residual so frame 0 of Clip B matches Clip A's tail
+        # without stacking full-gap incoming_gain on top of boundary_delta_lab.
+        n_a, n_b, n_ov = 22, 17, 5
+        clip_a = np.full((n_a, 48, 48, 3), 0.40, dtype=np.float32)
+        for t in range(n_a - 6, n_a):
+            frac = (t - (n_a - 6) + 1) / 6.0
+            clip_a[t] = 0.40 + 0.14 * frac  # ends at 0.54
+        clip_b = np.full((n_b, 48, 48, 3), 0.42, dtype=np.float32)
+        ov_b = np.full((n_ov, 48, 48, 3), 0.42, dtype=np.float32)
+
+        seg_a = os.path.join(self.folder, "A.mp4")
+        seg_b = os.path.join(self.folder, "B.mp4")
+        ov_path = os.path.join(self.folder, "B_overlap.mp4")
+        media.write_segment_video(seg_a, torch.from_numpy(clip_a), 24, 12, color_space="sRGB", codec="H.264")
+        media.write_segment_video(seg_b, torch.from_numpy(clip_b), 24, 12, color_space="sRGB", codec="H.264")
+        media.write_segment_video(ov_path, torch.from_numpy(ov_b), 24, 12, color_space="sRGB", codec="H.264")
+
+        # 1. media.build_full_video
+        out_media = os.path.join(self.folder, "media_scene_lock.mp4")
+        report = {}
+        written, _ = media.build_full_video(
+            out_media,
+            [seg_a, seg_b],
+            None,
+            12,
+            seams=[None, {"overlap": ov_path}],
+            report=report,
+            color_match="scene_lock",
+            window_scenes=[
+                {"scene_id": 0, "is_anchor_candidate": True, "continues_prev": False},
+                {"scene_id": 0, "is_anchor_candidate": True, "continues_prev": True},
+            ],
+        )
+        self.assertEqual(written, out_media)
+        self.assertEqual(report["blended_seams"], 1)
+        frames_media = _decode_mp4_video_rgb(out_media).astype(np.float32) / 255.0
+        self.assertEqual(frames_media.shape[0], n_a + n_b)
+
+        # 2. track_output.build
+        tr_boxes = [
+            {**box("A", n_a, cut=True, exact=True), "track": "v1", "start": 0},
+            {**box("B", n_b, cut=False, exact=True), "track": "v1", "start": n_a},
+        ]
+        parsed_tracks = parse(
+            tr_boxes,
+            tracks=[{"id": "v1", "type": "video", "name": "Track 1"}],
+            requires=["timeline-tracks-1"],
+        )
+        manifest = {
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "A",
+                    "frames": n_a,
+                    "context_frames": 0,
+                    "timeline": {"box": "A"},
+                    "video": {"file": "A.mp4", "fps": 24, "frames": n_a, "width": 48, "height": 48},
+                },
+                {
+                    "index": 2,
+                    "stem": "B",
+                    "frames": n_b + n_ov,
+                    "context_frames": n_ov,
+                    "timeline": {"box": "B"},
+                    "video": {
+                        "file": "B.mp4",
+                        "fps": 24,
+                        "frames": n_b,
+                        "width": 48,
+                        "height": 48,
+                        "overlap": {"file": "B_overlap.mp4", "fps": 24, "frames": n_ov, "color_space": "sRGB"},
+                    },
+                },
+            ]
+        }
+        rec, note = track_output.build(
+            self.folder,
+            "seam_test",
+            parsed_tracks,
+            manifest,
+            12,
+            mode="full",
+            quality="master",
+            mastering={"color_match": "scene_lock"},
+        )
+        self.assertEqual(note, "")
+        self.assertIsNotNone(rec)
+        frames_track = _decode_mp4_video_rgb(os.path.join(self.folder, rec["file"])).astype(np.float32) / 255.0
+        self.assertEqual(frames_track.shape[0], n_a + n_b)
+
+        a_tail_media = float(frames_media[n_a - 1].mean())
+        b0_media = float(frames_media[n_a].mean())
+        a_tail_track = float(frames_track[n_a - 1].mean())
+        b0_track = float(frames_track[n_a].mean())
+
+        # Frame 0 of Clip B matches Clip A tail without brightness overshoot in both pipelines.
+        self.assertLess(abs(b0_media - a_tail_media), 0.025, f"media seam jump: tail={a_tail_media:.4f}, b0={b0_media:.4f}")
+        self.assertLessEqual(b0_media, a_tail_media + 0.015, f"media frame-0 overshoot: tail={a_tail_media:.4f}, b0={b0_media:.4f}")
+        self.assertLess(abs(b0_track - a_tail_track), 0.025, f"track seam jump: tail={a_tail_track:.4f}, b0={b0_track:.4f}")
+        self.assertLessEqual(b0_track, a_tail_track + 0.015, f"track frame-0 overshoot: tail={a_tail_track:.4f}, b0={b0_track:.4f}")
+        # Both pipelines agree on seam luminance.
+        self.assertLess(abs(b0_media - b0_track), 0.015)
+
+    def test_identity_grader_with_boundary_ramp_grades_overlap_and_keeps_residual_gain_near_one(self):
+        from h3_continuity import color
+
+        grader = sm.ClipColorGrader.identity()
+        grader.boundary_delta_lab = (8.0, 0.0, 0.0)
+        grader.boundary_ramp_frames = 12
+        self.assertTrue(grader.is_identity)
+
+        raw_ov = np.full((4, 16, 16, 3), 0.42, dtype=np.float32)
+        expected_f0 = grader.grade_in_space(raw_ov[0], "sRGB", color, frame_idx=0, total_frames=20)
+        tail = [expected_f0.copy() for _ in range(4)]
+
+        # Without frame-0 overlap grading, ungraded overlap would trigger full-gap gain near 1.12.
+        _, ungraded_gain, applied_ungraded = media._blend_continuation_seam(tail, raw_ov, k=1, hdr=False, space="sRGB", color_mod=color)
+        self.assertTrue(applied_ungraded)
+        self.assertGreater(ungraded_gain, 1.08)
+
+        # With shared _grade_overlap_frames, identity grader + active boundary ramp grades overlap at frame 0
+        # so incoming_gain stays near 1.0.
+        graded_ov = media._grade_overlap_frames(raw_ov, grader, "sRGB", color, total_frames=20)
+        np.testing.assert_allclose(graded_ov[0], expected_f0, rtol=0.0, atol=1e-6)
+        _, residual_gain, applied = media._blend_continuation_seam(tail, graded_ov, k=1, hdr=False, space="sRGB", color_mod=color)
+        self.assertTrue(applied)
+        self.assertAlmostEqual(residual_gain, 1.0, delta=0.01)
+
+        # Pure identity grader with zero boundary delta is a no-op.
+        pure_id = sm.ClipColorGrader.identity()
+        untouched = media._grade_overlap_frames(raw_ov, pure_id, "sRGB", color, total_frames=20)
+        self.assertIs(untouched, raw_ov)
+
+    def test_hdr_and_hdr_pq_seam_blend_exposure_gain_preserves_highlights_above_sdr_white(self):
+        from h3_continuity import color
+
+        for space, hi_val in (("HDR", 0.92), ("HDR PQ", 0.80)):
+            sdr_mid = torch.full((16, 8, 3), 0.40, dtype=torch.float32)
+            hdr_mid = color.convert(sdr_mid, "sRGB", space).numpy()
+            hdr_hi = np.full((16, 8, 3), hi_val, dtype=np.float32)
+            frame = np.concatenate([hdr_mid, hdr_hi], axis=1)
+
+            for gain in (1.10, 0.90):
+                adj = media._apply_exposure_gain(frame, gain, space, color)
+                raw_scaled = np.clip(frame * np.float32(gain), 0.0, 1.0)
+
+                # Must not simply multiply raw non-linear HDR code values.
+                self.assertGreater(float(np.abs(adj[:, 8:] - raw_scaled[:, 8:]).max()), 0.03)
+
+                # Midtone region matches perceptual sRGB projection gain cleanly.
+                expected_mid = color.convert((sdr_mid * gain).clamp(0.0, 1.0), "sRGB", space).numpy()
+                np.testing.assert_allclose(adj[:, :8], expected_mid, rtol=0.0, atol=1e-4)
+
+                # Specular highlights above SDR white stay preserved (no raw-code blowup or crush).
+                sdr_white_hdr = float(color.convert(torch.ones((1, 1, 3), dtype=torch.float32), "sRGB", space).mean())
+                hi_mean = float(adj[:, 8:].mean())
+                hi_shift = abs(hi_mean - hi_val)
+                raw_shift = abs(float(raw_scaled[:, 8:].mean()) - hi_val)
+                self.assertGreater(hi_mean, sdr_white_hdr + 0.08, f"{space} gain={gain}: highlight dropped near SDR white")
+                self.assertLess(hi_shift, raw_shift * 0.50, f"{space} gain={gain}: hi_shift={hi_shift}, raw={raw_shift}")
+
+            # End-to-end _blend_continuation_seam in HDR / HDR PQ preserves highlights above SDR white.
+            sdr_mid_bright = torch.full((16, 8, 3), 0.44, dtype=torch.float32)
+            hdr_mid_bright = color.convert(sdr_mid_bright, "sRGB", space).numpy()
+            tail_frame = np.concatenate([hdr_mid_bright, hdr_hi], axis=1)
+            tail = [tail_frame.copy() for _ in range(4)]
+            overlap = np.stack([frame.copy() for _ in range(4)], axis=0)
+
+            blended, gain, applied = media._blend_continuation_seam(
+                tail, overlap, k=1, hdr=True, space=space, color_mod=color
+            )
+            self.assertTrue(applied)
+            self.assertGreater(gain, 1.01)
+            # Highlight half of blended tail stays near hi_val without blowing up via raw multiplication.
+            self.assertAlmostEqual(float(blended[-1][:, 8:].mean()), hi_val, delta=0.025)
+
 
 if __name__ == "__main__":
     unittest.main()
