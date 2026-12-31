@@ -2082,7 +2082,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                         manifest_file=bad_manifest,
                         write_decoy_manifest=True,
                     )
-                    if name == "drive_relative":
+                    if name == "drive_relative" and os.name != "nt":
                         # Even if a literal file with this name exists on POSIX, drive-relative paths must be rejected.
                         try:
                             (bdir / "D:manifest.jsonl").write_text((bdir / "manifest.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
