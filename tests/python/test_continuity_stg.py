@@ -637,6 +637,212 @@ class ContinuityStgModesVarianceAndCarryTest(unittest.TestCase):
             vc_bf16[:, :, 12:].float().std(unbiased=False).item() + 1e-5,
         )
 
+    def test_nested_and_packed_av_denoise_masks_preserve_frozen_spatial_and_interior_frames(self):
+        torch.manual_seed(404)
+        ctx_tok = 12
+        end_tok = 5
+        total_tok = 37
+        gen_end = total_tok - end_tok
+        seg = _plan(39, 124, ending_tok=end_tok)
+
+        vid_in = torch.randn(1, 24, total_tok, 4, 4)
+        aud_in = torch.randn(1, 32, 2, 12)
+        shapes = [tuple(vid_in.shape), tuple(aud_in.shape)]
+
+        # Freeze prefix, ending, interior frames 18:20, and top spatial half (:2, :) on generated frames.
+        vid_mask_1ch = torch.ones(1, 1, total_tok, 4, 4)
+        vid_mask_1ch[:, :, :ctx_tok] = 0.0
+        vid_mask_1ch[:, :, gen_end:] = 0.0
+        vid_mask_1ch[:, :, 18:20] = 0.0
+        vid_mask_1ch[:, :, ctx_tok:gen_end, :2, :] = 0.0
+        aud_mask_1ch = torch.ones(1, 1, 2, 12)
+
+        vid_mask_full = vid_mask_1ch.expand_as(vid_in).contiguous()
+        aud_mask_full = aud_mask_1ch.expand_as(aud_in).contiguous()
+
+        # Non-zero, distinct clean vs perturbed velocities everywhere (including frozen positions),
+        # matching real MiniMax H3 where denoise_mask modulates timesteps rather than zeroing velocity.
+        v_clean_base = torch.randn_like(vid_in) * 0.8 + 0.25
+        v_pert_base = torch.randn_like(vid_in) * 0.8 - 0.35
+        a_clean_base = torch.randn_like(aud_in) * 0.5
+        a_pert_base = torch.randn_like(aud_in) * 0.5
+
+        sigma = torch.tensor([0.75])  # u = 0.25 inside [0.10, 0.38]
+
+        for pack_kind in ("nested", "packed"):
+            for use_const in (False, True):
+                patcher, _ = _make_mock_patcher(
+                    num_layers=4,
+                    latent_t=total_tok,
+                    ctx_tok=ctx_tok,
+                    use_const_sampling=use_const,
+                )
+                guided = nodes.H3C_ContinuationModel.execute(
+                    patcher,
+                    seg,
+                    stg_scale=1.5,
+                    stg_mode="context_contrast",
+                    stg_blocks="1",
+                    stg_start=0.10,
+                    stg_end=0.38,
+                ).args[0]
+                fn = guided.model_options["model_function_wrapper"]
+
+                if pack_kind == "nested":
+                    x_av = NestedTensor((vid_in.clone(), aud_in.clone()))
+                    mask_av = NestedTensor((vid_mask_1ch.clone(), aud_mask_1ch.clone()))
+                    c_extra = {}
+                else:
+                    x_av, packed_shapes = comfy.utils.pack_latents((vid_in.clone(), aud_in.clone()))
+                    mask_av, _ = comfy.utils.pack_latents((vid_mask_full.clone(), aud_mask_full.clone()))
+                    c_extra = {"latent_shapes": packed_shapes}
+
+                call_idx = [0]
+
+                def av_apply(xx, tt, **cc):
+                    call_idx[0] += 1
+                    is_pert = call_idx[0] > 1
+                    v_vel = v_pert_base if is_pert else v_clean_base
+                    a_vel = a_pert_base if is_pert else a_clean_base
+                    if pack_kind == "nested":
+                        if use_const:
+                            v_out = vid_in - float(tt.item()) * v_vel
+                            a_out = aud_in - float(tt.item()) * a_vel
+                            return NestedTensor((v_out, a_out))
+                        return NestedTensor((v_vel.clone(), a_vel.clone()))
+                    packed_vel = comfy.utils.pack_latents((v_vel, a_vel))[0]
+                    if use_const:
+                        return patcher.model.model_sampling.calculate_denoised(tt, packed_vel.float(), xx)
+                    return packed_vel
+
+                out_av = fn(
+                    av_apply,
+                    {
+                        "input": x_av,
+                        "timestep": sigma,
+                        "c": {"denoise_mask": mask_av, **c_extra},
+                        "cond_or_uncond": [0],
+                    },
+                )
+                self.assertEqual(call_idx[0], 2, (pack_kind, use_const))
+
+                if pack_kind == "nested":
+                    self.assertTrue(getattr(out_av, "is_nested", False))
+                    out_v, out_a = out_av.tensors
+                else:
+                    out_v, out_a = comfy.utils.unpack_latents(out_av, shapes)
+
+                expected_v_clean = (vid_in - float(sigma.item()) * v_clean_base) if use_const else v_clean_base
+                expected_a_clean = (aud_in - float(sigma.item()) * a_clean_base) if use_const else a_clean_base
+
+                # Audio stream and leading/trailing context are untouched.
+                self.assertTrue(torch.allclose(out_a, expected_a_clean, atol=1e-6), (pack_kind, use_const))
+                self.assertTrue(torch.equal(out_v[:, :, :ctx_tok], expected_v_clean[:, :, :ctx_tok]), (pack_kind, use_const))
+                self.assertTrue(torch.equal(out_v[:, :, gen_end:], expected_v_clean[:, :, gen_end:]), (pack_kind, use_const))
+
+                # Frozen interior frames (18:20) and frozen spatial region (:2, :) preserve clean output.
+                atol = 1e-5 if use_const else 0.0
+                self.assertTrue(
+                    torch.allclose(out_v[:, :, 18:20], expected_v_clean[:, :, 18:20], atol=atol),
+                    (pack_kind, use_const),
+                )
+                self.assertTrue(
+                    torch.allclose(
+                        out_v[:, :, ctx_tok:gen_end, :2, :],
+                        expected_v_clean[:, :, ctx_tok:gen_end, :2, :],
+                        atol=atol,
+                    ),
+                    (pack_kind, use_const),
+                )
+
+                # Unfrozen generated region on unfrozen frames is actively guided.
+                self.assertFalse(
+                    torch.allclose(out_v[:, :, 12:18, 2:, :], expected_v_clean[:, :, 12:18, 2:, :], atol=1e-4),
+                    (pack_kind, use_const),
+                )
+
+    def test_unpack_video_denoise_mask_edge_cases_and_safe_fallback(self):
+        torch.manual_seed(505)
+        ctx_tok = 12
+        total_tok = 37
+        seg = _plan(39, 124)
+
+        vid = torch.randn(1, 24, total_tok, 4, 4)
+        aud = torch.randn(1, 32, 2, 12)
+        shapes = [tuple(vid.shape), tuple(aud.shape)]
+
+        # 1) Direct helper edge cases: None, plain 5D, empty NestedTensor, non-5D nested stream, mismatched packed mask.
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(None, shapes))
+        plain_5d = torch.ones(1, 1, total_tok, 4, 4)
+        self.assertIs(continuity_stg._unpack_video_denoise_mask(plain_5d, shapes), plain_5d)
+
+        empty_nested = types.SimpleNamespace(is_nested=True, tensors=())
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(empty_nested, shapes))
+
+        non_5d_nested = NestedTensor((torch.ones(1, 1, 2, 12),))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(non_5d_nested, shapes))
+
+        # Packed mask built from 1-channel masks does not match 24/32-channel latent `shapes`.
+        mismatched_packed, _ = comfy.utils.pack_latents(
+            (torch.ones(1, 1, total_tok, 4, 4), torch.ones(1, 1, 2, 12))
+        )
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(mismatched_packed, shapes))
+
+        # Over-long packed mask (e.g. total_tok + 1 frames) must return None rather than silently misaligning channels.
+        overlong_vid_mask = torch.zeros(1, 24, total_tok + 1, 4, 4)
+        overlong_packed, _ = comfy.utils.pack_latents((overlong_vid_mask, torch.ones(1, 32, 2, 12)))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(overlong_packed, shapes))
+
+        # Non-3D packed mask, 3D mask with shape[1] != 1, and malformed/short `shapes` must also return None.
+        valid_packed, _ = comfy.utils.pack_latents((torch.ones_like(vid), torch.ones_like(aud)))
+        non_3d_packed = valid_packed.unsqueeze(-1)
+        bad_ch_packed = torch.ones(1, 2, valid_packed.shape[2])
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(non_3d_packed, shapes))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(bad_ch_packed, shapes))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, None))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, shapes[:1]))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, [(1, "bad"), (1, 2)]))
+
+        # 2) End-to-end stg_unet_wrapper falls back cleanly instead of crashing on empty or mismatched masks.
+        patcher, _ = _make_mock_patcher(num_layers=4, latent_t=total_tok, ctx_tok=ctx_tok, use_const_sampling=False)
+        guided = nodes.H3C_ContinuationModel.execute(
+            patcher,
+            seg,
+            stg_scale=1.0,
+            stg_mode="context_contrast",
+            stg_blocks="1",
+            stg_start=0.10,
+            stg_end=0.38,
+        ).args[0]
+        fn = guided.model_options["model_function_wrapper"]
+
+        packed_x, packed_shapes = comfy.utils.pack_latents((vid, aud))
+        v_c = torch.randn_like(vid)
+        v_p = torch.randn_like(vid)
+        a_c = torch.randn_like(aud)
+
+        for bad_mask in (None, empty_nested, mismatched_packed, overlong_packed, non_3d_packed):
+            calls = [0]
+
+            def packed_apply(xx, tt, **cc):
+                calls[0] += 1
+                return comfy.utils.pack_latents((v_p if calls[0] > 1 else v_c, a_c))[0]
+
+            out = fn(
+                packed_apply,
+                {
+                    "input": packed_x,
+                    "timestep": torch.tensor([0.75]),
+                    "c": {"denoise_mask": bad_mask, "latent_shapes": packed_shapes},
+                    "cond_or_uncond": [0],
+                },
+            )
+            out_v, out_a = comfy.utils.unpack_latents(out, packed_shapes)
+            self.assertEqual(calls[0], 2)
+            self.assertTrue(torch.equal(out_a, a_c))
+            self.assertTrue(torch.equal(out_v[:, :, :ctx_tok], v_c[:, :, :ctx_tok]))
+            self.assertFalse(torch.allclose(out_v[:, :, ctx_tok:], v_c[:, :, ctx_tok:], atol=1e-4))
+
 
 class RealMiniMaxH3AndProtectionCompositionTest(unittest.TestCase):
     def test_composes_cleanly_upstream_of_continuity_protection_on_real_tiny_minimax_h3(self):

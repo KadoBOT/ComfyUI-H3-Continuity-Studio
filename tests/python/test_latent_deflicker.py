@@ -82,7 +82,7 @@ class LatentDeflickerMathTests(unittest.TestCase):
         before_pulse_rms = float(before_err[::5].pow(2).mean().sqrt().item())
         self.assertGreater(before_pulse_rms, 0.10)
 
-        z_fixed = latent_deflicker.equalize_h3_phase_pulse(z_pulsed)
+        z_fixed = latent_deflicker.equalize_h3_phase_pulse(z_pulsed, phase0_baseline="none")
         after_rgb = latent_deflicker.project_latent_to_rgb(z_fixed).mean(dim=(-2, -1))[0]
         after_err = (after_rgb - fade_rgb).norm(dim=-1)
         after_pulse_rms = float(after_err[::5].pow(2).mean().sqrt().item())
@@ -107,7 +107,7 @@ class LatentDeflickerMathTests(unittest.TestCase):
             pulse_rgb[:, ::5, :] = torch.tensor([0.07, 0.05, -0.04])
 
             z_in = z_base + latent_deflicker.lift_rgb_delta_to_latent(step_rgb + pulse_rgb)
-            z_out = latent_deflicker.equalize_h3_phase_pulse(z_in)
+            z_out = latent_deflicker.equalize_h3_phase_pulse(z_in, phase0_baseline="none")
             out_mu = latent_deflicker.project_latent_to_rgb(z_out).mean(dim=(-2, -1))
             max_scene_err = float((out_mu - step_rgb).abs().max().item())
             self.assertLess(
@@ -122,7 +122,7 @@ class LatentDeflickerMathTests(unittest.TestCase):
         flash_rgb[:, ::5, :] = torch.tensor([0.08, 0.08, 0.08])
         flash_rgb[:, 15, :] = torch.tensor([0.62, 0.60, 0.68])
         z_flash_in = z_base + latent_deflicker.lift_rgb_delta_to_latent(flash_rgb)
-        z_flash_out = latent_deflicker.equalize_h3_phase_pulse(z_flash_in)
+        z_flash_out = latent_deflicker.equalize_h3_phase_pulse(z_flash_in, phase0_baseline="none")
         mu_flash_out = latent_deflicker.project_latent_to_rgb(z_flash_out).mean(dim=(-2, -1))[0]
 
         # Lightning strike at t=15 preserved intact, while periodic breathing on other Phase-0 tokens removed
@@ -383,7 +383,9 @@ class LatentDeflickerMathTests(unittest.TestCase):
         audio = torch.randn((2, 32, 2, 114), generator=torch.Generator().manual_seed(9), dtype=torch.float32)
         container = {"samples": comfy.nested_tensor.NestedTensor((z_in, audio)), "tag": "keep-me"}
 
-        out_dict = latent_deflicker.deflicker_h3_latent(container, ridge_lambda=1e-5, stat="mean")
+        out_dict = latent_deflicker.deflicker_h3_latent(
+            container, ridge_lambda=1e-5, stat="mean", phase0_baseline="none"
+        )
         self.assertEqual(out_dict["tag"], "keep-me")
         out_v, out_a = out_dict["samples"].tensors
         self.assertTrue(torch.equal(out_a, audio))
@@ -427,6 +429,181 @@ class LatentDeflickerMathTests(unittest.TestCase):
         # Free Phase-0 tokens (15, 20) return strictly to native Phase-0 offset (-0.68 + native_p0), NOT -0.68!
         self.assertLess(float((ex_mu[15] - rgb_series[0, 15]).abs().max().item()), 1e-4)
         self.assertLess(float((ex_mu[20] - rgb_series[0, 20]).abs().max().item()), 1e-4)
+
+    def test_default_phase0_baseline_auto_across_all_public_entry_points(self):
+        # Flat-brightness real H3 latent with native -0.050 static linear-RGB Phase-0 offset.
+        num_tokens = 22
+        base_frame = _zero_mean_rgb_texture(1, 1, 8, 8, seed=701)
+        z_base = base_frame.repeat(1, 1, num_tokens, 1, 1)
+        native_p0 = torch.tensor([-0.050, -0.050, -0.050], dtype=torch.float32)
+        rgb_series = torch.full((1, num_tokens, 3), -0.40, dtype=torch.float32)
+        rgb_series[:, ::5, :] += native_p0
+        z_native = z_base + latent_deflicker.lift_rgb_delta_to_latent(rgb_series)
+
+        # All three public entry points default to phase0_baseline="auto" and introduce < 1e-4 Phase-0 drift.
+        for name, fn in (
+            ("equalize_h3_phase_pulse", latent_deflicker.equalize_h3_phase_pulse),
+            ("rts_smooth_latent_photometry", latent_deflicker.rts_smooth_latent_photometry),
+            ("deflicker_h3_latent", latent_deflicker.deflicker_h3_latent),
+        ):
+            with self.subTest(entry_point=name):
+                out = fn(z_native)
+                out_mu = latent_deflicker.project_latent_to_rgb(out).mean(dim=(-2, -1))[0]
+                p0_diff = float((out_mu[::5] - rgb_series[0, ::5]).abs().max().item())
+                self.assertLess(p0_diff, 1e-4, f"{name} introduced Phase-0 drift {p0_diff:.6f}")
+
+        # Explicit opt-outs (phase0_baseline=None and phase0_baseline="none") still remove uniform Phase-0 offsets.
+        for opt_out in (None, "none"):
+            with self.subTest(opt_out=opt_out):
+                out_eq = latent_deflicker.equalize_h3_phase_pulse(z_native, phase0_baseline=opt_out)
+                eq_mu = latent_deflicker.project_latent_to_rgb(out_eq).mean(dim=(-2, -1))[0]
+                self.assertLess(float((eq_mu[::5] - torch.full((5, 3), -0.40)).abs().max().item()), 1e-5)
+
+                out_df = latent_deflicker.deflicker_h3_latent(z_native, stat="mean", phase0_baseline=opt_out)
+                df_mu = latent_deflicker.project_latent_to_rgb(out_df).mean(dim=(-2, -1))[0]
+                self.assertLess(float((df_mu[::5] - torch.full((5, 3), -0.40)).abs().max().item()), 1e-4)
+
+    def test_normalize_deflicker_config_phase0_baseline_validation_and_json_safety(self):
+        # Default True/string modes omit explicit phase0_baseline so deflicker_h3_latent's 'auto' default applies.
+        cfg_true = latent_deflicker.normalize_deflicker_config(True)
+        self.assertNotIn("phase0_baseline", cfg_true)
+
+        # Valid string and None values
+        self.assertEqual(
+            latent_deflicker.normalize_deflicker_config({"mode": "all", "phase0_baseline": "AUTO"})["phase0_baseline"],
+            "auto",
+        )
+        for raw_none in ("none", "NONE", "off", " OFF ", "", "   ", None):
+            with self.subTest(raw_none=raw_none):
+                cfg = latent_deflicker.normalize_deflicker_config({"mode": "all", "phase0_baseline": raw_none})
+                self.assertEqual(cfg["phase0_baseline"], "none")
+                self.assertEqual(json.loads(json.dumps(cfg))["phase0_baseline"], "none")
+
+        # Valid 3-element numeric sequences and 1D tensor -> JSON-safe 3-float list
+        for raw_rgb in ([-0.05, -0.048, -0.052], (0, -0.05, 1), torch.tensor([-0.05, -0.05, -0.05])):
+            with self.subTest(raw_rgb=raw_rgb):
+                cfg = latent_deflicker.normalize_deflicker_config({"mode": "all", "phase0_baseline": raw_rgb})
+                val = cfg["phase0_baseline"]
+                self.assertIsInstance(val, list)
+                self.assertEqual(len(val), 3)
+                self.assertTrue(all(type(x) is float for x in val))
+                # Strictly JSON-serializable round-trip
+                self.assertEqual(json.loads(json.dumps(cfg))["phase0_baseline"], val)
+
+        # Invalid values raise ValueError
+        invalid_values = [
+            "manual",
+            "median",
+            True,
+            False,
+            -0.05,
+            [0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            ["0.0", "0.0", "0.0"],
+            [True, False, True],
+            [float("nan"), 0.0, 0.0],
+            [float("inf"), 0.0, 0.0],
+            [float("-inf"), 0.0, 0.0],
+            torch.zeros((2, 3)),
+            torch.tensor([True, False, True]),
+            torch.tensor([float("nan"), 0.0, 0.0]),
+            {"r": -0.05, "g": -0.05, "b": -0.05},
+            b"abc",
+        ]
+        for bad in invalid_values:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    latent_deflicker.normalize_deflicker_config({"mode": "all", "phase0_baseline": bad})
+
+    def test_merge_chain_latents_and_merge_continuing_preserve_and_forward_phase0_baseline(self):
+        # 1. merge_continuing with explicit phase0_baseline produces valid Timeline JSON passing timeline.parse
+        doc = {
+            "version": 1,
+            "prompt": "shared world",
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "shot one", "cut": True, "seed": 11},
+                {"id": "b2", "frames": 51, "prompt": "shot two", "cut": False, "seed": 22},
+            ],
+        }
+        raw_text = json.dumps(doc)
+        for spec_val, expected_val in (
+            ("auto", "auto"),
+            ("none", "none"),
+            ("off", "none"),
+            ("", "none"),
+            ([-0.048, -0.052, -0.050], [-0.048, -0.052, -0.050]),
+        ):
+            with self.subTest(merge_continuing_phase0=spec_val):
+                merged = long_merge.merge_continuing(
+                    raw_text, "b1", "b2", deflicker={"mode": "all", "phase0_baseline": spec_val}
+                )
+                parsed = timeline.parse(merged)
+                self.assertEqual(len(parsed.boxes), 1)
+                self.assertEqual(
+                    json.loads(merged)["boxes"][0]["latent_deflicker"]["phase0_baseline"],
+                    expected_val,
+                )
+
+        # 2. merge_chain_latents(deflicker=True) on real-H3 latent preserves native -0.050 Phase-0 offset
+        #    while still reducing multi-clip seam jump and excess Phase-0 breathing.
+        z_clean = _zero_mean_rgb_texture(1, 32, 8, 8, seed=808)
+        native_p0 = torch.tensor([-0.050, -0.050, -0.050], dtype=torch.float32)
+        base_rgb = torch.full((1, 32, 3), -0.35, dtype=torch.float32)
+        base_rgb[:, ::5, :] += native_p0
+
+        # Add seam jump on clip 2 (tokens 17..31) plus excess Phase-0 breathing at token 25
+        corrupted_rgb = base_rgb.clone()
+        corrupted_rgb[:, 17:, :] += torch.tensor([0.07, 0.04, -0.04])
+        corrupted_rgb[:, 25, :] += torch.tensor([-0.09, -0.09, -0.09])
+        z_corrupted = z_clean + latent_deflicker.lift_rgb_delta_to_latent(corrupted_rgb)
+
+        v1 = z_corrupted[:, :, :17].clone()
+        v2 = z_corrupted[:, :, 10:32].clone()
+        a1 = torch.ones((1, 32, 2, 93), dtype=torch.float32) * 0.25
+        a2 = torch.ones((1, 32, 2, 122), dtype=torch.float32) * 0.25
+        parts = [(v1, a1, 0), (v2, a2, 22)]
+
+        ref_v, _, _ = latents.stitch_scene_latents(parts)
+        auto_v, _, auto_stats = long_merge.merge_chain_latents(parts, deflicker=True)
+        self.assertTrue(auto_stats.get("deflickered"))
+
+        mu_before = latent_deflicker.project_latent_to_rgb(ref_v).mean(dim=(-2, -1))[0]
+        mu_auto = latent_deflicker.project_latent_to_rgb(auto_v).mean(dim=(-2, -1))[0]
+
+        # Seam jump between t=16 and t=17 reduced substantially
+        seam_before = float((mu_before[17] - mu_before[16]).norm().item())
+        seam_after = float((mu_auto[17] - mu_auto[16]).norm().item())
+        self.assertLess(seam_after, 0.35 * seam_before)
+
+        # Clean Phase-0 tokens in clip 1 (t=5, 10) retain their native ~-0.050 offset relative to neighbors
+        for p0_k in (5, 10):
+            neighbor_avg = 0.5 * (mu_auto[p0_k - 1] + mu_auto[p0_k + 1])
+            p0_offset = mu_auto[p0_k] - neighbor_avg
+            self.assertLess(float((p0_offset - native_p0).abs().max().item()), 0.01)
+
+        # Excess Phase-0 breathing at t=25 is damped back toward the native -0.050 offset (not -0.140)
+        excess_before = float(((mu_before[25] - 0.5 * (mu_before[24] + mu_before[26])) - native_p0).norm().item())
+        excess_after = float(((mu_auto[25] - 0.5 * (mu_auto[24] + mu_auto[26])) - native_p0).norm().item())
+        self.assertLess(excess_after, 0.20 * excess_before)
+
+        # 3. merge_chain_latents forwards explicit phase0_baseline="none" and explicit [r, g, b] list
+        z_flat_native = z_clean + latent_deflicker.lift_rgb_delta_to_latent(base_rgb)
+        flat_parts = [(z_flat_native[:, :, :17].clone(), a1, 0), (z_flat_native[:, :, 10:32].clone(), a2, 22)]
+
+        none_v, _, _ = long_merge.merge_chain_latents(
+            flat_parts, deflicker={"mode": "all", "stat": "mean", "phase0_baseline": "none"}
+        )
+        mu_none = latent_deflicker.project_latent_to_rgb(none_v).mean(dim=(-2, -1))[0]
+        # With phase0_baseline="none", the -0.050 Phase-0 offset is removed toward -0.35
+        self.assertLess(float((mu_none[::5] - torch.full((7, 3), -0.35)).abs().max().item()), 1e-3)
+
+        explicit_rgb = [-0.050, -0.050, -0.050]
+        rgb_v, _, _ = long_merge.merge_chain_latents(
+            flat_parts, deflicker={"mode": "all", "stat": "mean", "phase0_baseline": explicit_rgb}
+        )
+        mu_rgb = latent_deflicker.project_latent_to_rgb(rgb_v).mean(dim=(-2, -1))[0]
+        # With explicit [-0.050, -0.050, -0.050], native Phase-0 offset is preserved intact (< 1e-4)
+        self.assertLess(float((mu_rgb[::5] - base_rgb[0, ::5]).abs().max().item()), 1e-4)
 
 
 if __name__ == "__main__":
