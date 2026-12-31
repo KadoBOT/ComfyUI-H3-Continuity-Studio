@@ -9,7 +9,7 @@ import { findAll, installDom } from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs?v=6605343bcec5';
 import { EditHistory } from '../../web/h3c_history.mjs?v=e2199d9c7b98';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs?v=1aa0cf003317';
-import { Studio } from '../../web/h3c_studio.mjs?v=41622e94bbe0';
+import { Studio } from '../../web/h3c_studio.mjs?v=cf02f01bebf3';
 import {
   STYLE_ID,
   analyzeSequencePacing,
