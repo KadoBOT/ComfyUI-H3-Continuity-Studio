@@ -53,6 +53,11 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "lora_stack": "preserved_input",
         "seam_lora_strength": "seam_lora",
         "seam_lora_scoped": "seam_lora",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
     },
     "H3C_ContinuityProtection": {
         "model": "passthrough_active",
@@ -1145,6 +1150,12 @@ def resolve_clip_lora_router(
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
     clip_linked = is_link(inputs.get("clip"))
     seam_lora = resolve_seam_lora(inputs, continues)
     bundled: tuple[ActiveBundledWeight, ...] = ()
