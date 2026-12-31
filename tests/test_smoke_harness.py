@@ -1301,6 +1301,188 @@ class SmokeGateAndManifestParityTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unregistered_box_lora.safetensors"):
             smoke.validate_spec_weights(bad_spec)
 
+    def test_module_invocation_and_direct_script_help_succeed(self):
+        import subprocess
+
+        here = Path(__file__).resolve().parents[1]
+        for cmd in (
+            [sys.executable, "-m", "tools.smoke", "--help"],
+            [sys.executable, str(here / "tools" / "smoke.py"), "--help"],
+        ):
+            with self.subTest(cmd=cmd):
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(here),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertIn("--spec", proc.stdout)
+                self.assertIn("--check-weights", proc.stdout)
+
+    def test_external_scene_string_paths_are_scanned_for_lora_overrides(self):
+        here = Path(__file__).resolve().parents[1]
+        manifest_path = here / "h3_continuity" / "weights" / "manifest.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            scenes_dir = tmp_dir / "scenes"
+            scenes_dir.mkdir()
+
+            rel_scene_path = scenes_dir / "rel_scene.json"
+            rel_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "loras/rel_enabled_lora.safetensors",
+                                            "strength_model": 0.6,
+                                            "enabled": True,
+                                        },
+                                        {
+                                            "name": "rel_disabled_lora.safetensors",
+                                            "strength_model": 0.8,
+                                            "enabled": False,
+                                        },
+                                        {
+                                            "lora_name": "sub\\rel_alt_lora.SAFETENSORS",
+                                            "strength_model": 0.4,
+                                        },
+                                    ],
+                                },
+                                {
+                                    "id": "b2",
+                                    "lora_overrides": ["rel_string_lora.safetensors"],
+                                },
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rel_spec = {"scene": "scenes/rel_scene.json", "arms": {"base": {}}}
+            typed_rel = smoke.extract_typed_weight_references(rel_spec, root=tmp_dir)
+            self.assertEqual(
+                typed_rel["managed"],
+                [
+                    "rel_alt_lora.SAFETENSORS",
+                    "rel_enabled_lora.safetensors",
+                    "rel_string_lora.safetensors",
+                ],
+            )
+            self.assertEqual(typed_rel["base_checkpoint"], [])
+            self.assertEqual(
+                smoke.extract_weight_references(rel_spec, root=tmp_dir),
+                [
+                    "rel_alt_lora.SAFETENSORS",
+                    "rel_enabled_lora.safetensors",
+                    "rel_string_lora.safetensors",
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "rel_alt_lora.SAFETENSORS"):
+                smoke.validate_spec_weights(rel_spec, manifest_path=manifest_path, root=tmp_dir)
+
+            abs_scene_path = tmp_dir / "abs_scene.json"
+            abs_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "unregistered_abs_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": True,
+                                        },
+                                        {
+                                            "name": "disabled_abs_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": False,
+                                        },
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            abs_spec = {"scene": str(abs_scene_path), "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(abs_spec),
+                {"managed": ["unregistered_abs_lora.safetensors"], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.extract_weight_references(abs_spec),
+                ["unregistered_abs_lora.safetensors"],
+            )
+            with self.assertRaisesRegex(ValueError, "unregistered_abs_lora.safetensors"):
+                smoke.validate_spec_weights(abs_spec, manifest_path=manifest_path, root=here)
+
+            disabled_scene_path = scenes_dir / "disabled_only.json"
+            disabled_scene_path.write_text(
+                json.dumps(
+                    {
+                        "timeline": {
+                            "boxes": [
+                                {
+                                    "id": "b1",
+                                    "lora_overrides": [
+                                        {
+                                            "name": "unregistered_disabled_scene_lora.safetensors",
+                                            "strength_model": 0.5,
+                                            "enabled": False,
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            disabled_spec = {"scene": "scenes/disabled_only.json", "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.validate_spec_weights(disabled_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
+            non_dict_scene_path = scenes_dir / "non_dict.json"
+            non_dict_scene_path.write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+            non_dict_spec = {"scene": "scenes/non_dict.json", "arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(non_dict_spec, root=tmp_dir),
+                {"managed": [], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.validate_spec_weights(non_dict_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
+            missing_spec = {"scene": "scenes/does_not_exist.json", "arms": {"base": {}}}
+            with self.assertRaises(FileNotFoundError):
+                smoke.extract_typed_weight_references(missing_spec, root=tmp_dir)
+            with self.assertRaises(FileNotFoundError):
+                smoke.extract_weight_references(missing_spec, root=tmp_dir)
+            with self.assertRaises(FileNotFoundError):
+                smoke.validate_spec_weights(missing_spec, manifest_path=manifest_path, root=tmp_dir)
+
+            no_scene_spec = {"arms": {"base": {}}}
+            self.assertEqual(
+                smoke.extract_typed_weight_references(no_scene_spec, root=tmp_dir),
+                {"managed": [], "base_checkpoint": []},
+            )
+            self.assertEqual(
+                smoke.validate_spec_weights(no_scene_spec, manifest_path=manifest_path, root=tmp_dir),
+                {"ok": True, "weights": []},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
