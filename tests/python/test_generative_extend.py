@@ -1068,13 +1068,115 @@ class GenerativeExtendProtectionTest(unittest.TestCase):
         self.assertIn("generative head extend", msg)
         self.assertIs(owned.protection_receipt, fake_receipt)
 
-    def test_fresh_clip_imported_prior_and_strict_prepare_latent_guardrails(self):
+    def test_same_scene_cut_memory_tail_and_head_extend(self):
         import os
         import tempfile
         from unittest import mock
 
         from comfy.nested_tensor import NestedTensor
-        from h3_continuity import conditioning, nodes, protection, timeline as rules, timeline_node
+        from h3_continuity import conditioning, nodes, protection, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        _, b1_v, b1_a = _make_av_latent(73, h=lh, w=lw, seed=601)
+        _, b2_v, b2_a = _make_av_latent(73, h=lh, w=lw, seed=602)
+
+        def _fake_encode(box_plan, *args, **kwargs):
+            tok = timing.tokens_for_frames(box_plan.generated)
+            tks = timing.ticks_for_frames(box_plan.generated)
+            return ([["cond", {}]], {"samples": NestedTensor((
+                torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+            ))})
+
+        for direction in ("tail", "head"):
+            with self.subTest(direction=direction), tempfile.TemporaryDirectory() as tmp:
+                seq_name = f"ge_prot_cut_{direction}"
+                folder = os.path.join(tmp, seq_name)
+                os.makedirs(folder, exist_ok=True)
+                doc = {
+                    "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                    "timeline": {
+                        "version": 1,
+                        "boxes": [
+                            {"id": "b1", "frames": 73, "prompt": "Scene root", "seed": 1, "cut": True},
+                            {"id": "b2", "frames": 73, "prompt": "Same-scene cut", "seed": 2, "cut": True, "new_scene": False, "memory": "scene"},
+                        ],
+                    },
+                }
+                parsed_base = rules.parse(json.dumps(doc["timeline"]))
+                e1 = self._make_box_entry(
+                    1, "b1", 73,
+                    rules.layout_key(parsed_base, 0, 39),
+                    rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                    w=w, h=h,
+                )
+                e2 = self._make_box_entry(
+                    2, "b2", 73,
+                    rules.layout_key(parsed_base, 1, 39),
+                    rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                    w=w, h=h,
+                )
+                store.save_segment(folder, e1, b1_v, b1_a, None)
+                store.save_segment(folder, e2, b2_v, b2_a, None)
+                store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1, e2], "takes": []})
+
+                plan = ge.apply_extend_clip(doc, box_id="b2", direction=direction, delta_frames=17, snap_mode="grid")
+                self.assertTrue(plan.needs_generation)
+
+                with (
+                    mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                    mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+                ):
+                    out = timeline_node.H3C_Timeline.execute(
+                        name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                        ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                        clip=object(), vae=object(), audio_vae=object(),
+                    ).args
+                    lat_ext, seg_ext = out[2], out[3]
+
+                ps = seg_ext.protection_source
+                self.assertEqual(ps["status"], "ready")
+                # Upstream scene root b1 is preserved with same_shot=False
+                self.assertEqual(ps["source"]["stem"], "seg_0001")
+                self.assertIs(ps["same_shot"], False)
+                self.assertIsNone(protection.passthrough_reason(seg_ext))
+
+                front, capstone, desc = protection.load_anchors(seg_ext)
+                prepared, originals = protection.prepare_latent(lat_ext, seg_ext, front)
+                self.assertIn("samples", prepared)
+
+                if direction == "tail":
+                    self.assertEqual(ps["mode"], "continuation")
+                    self.assertEqual(ps["capstone_suppressed"], "")
+                    self.assertIsNotNone(seg_ext.carried_video)
+                    self.assertIsNotNone(capstone)
+                    self.assertIsNotNone(originals)
+                    self.assertEqual(desc["mode"], "continuation")
+                else:
+                    self.assertEqual(ps["mode"], "generative_extend_head")
+                    self.assertIs(ps["has_prefix_pin"], False)
+                    self.assertEqual(ps["capstone_suppressed"], "Generative head extend holds the ending.")
+                    self.assertIsNone(seg_ext.carried_video)
+                    self.assertIsNone(capstone)
+                    self.assertIsNone(originals)
+                    self.assertEqual(desc["mode"], "generative_extend_head")
+
+    def test_invalid_direction_raises_value_error(self):
+        from h3_continuity import protection
+
+        prior = {"index": 1, "stem": "seg_0001"}
+        skip_base = {"status": "skip", "reason": "Fresh clip or track gap: no carried chain."}
+        for bad_dir in ("", None, "head_precursor", "tail_continuation", "middle"):
+            with self.subTest(direction=bad_dir):
+                with self.assertRaisesRegex(ValueError, "invalid generative extend direction"):
+                    protection.generative_extend_source_info(None, 0, prior, bad_dir, skip_base)
+
+    def test_fresh_clip_imported_prior_and_strict_prepare_latent_guardrails(self):
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, protection, timeline_node
 
         w, h = 64, 64
         lw, lh = w // 16, h // 16

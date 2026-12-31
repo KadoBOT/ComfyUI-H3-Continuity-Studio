@@ -459,8 +459,12 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
     `prior_entry` as a `same_shot=True` anchor when `base_info` returns `status='skip'` (such as
     Box 1 or a new-scene root). For `direction == 'head'`, marks the source as suffix-pinned
     (`mode='generative_extend_head'`, `has_prefix_pin=False`) with late capstone suppression.
+    For `direction == 'tail'` on a same-scene cut (`mode='cut_memory'`), switches to
+    `mode='continuation'` since the tail extension carries prefix video from `prior_entry`.
     """
     ge_dir = str(direction or '').strip().lower()
+    if ge_dir not in ('head', 'tail'):
+        raise ValueError(f"{WHO}: invalid generative extend direction {direction!r}; expected 'head' or 'tail'.")
     if isinstance(base_info, dict) and base_info.get('status') == 'ready':
         info = copy.deepcopy(base_info)
     elif isinstance(base_info, dict) and base_info.get('status') == 'error':
@@ -487,11 +491,18 @@ def generative_extend_source_info(parsed, index, prior_entry, direction, base_in
         ):
             info['source_dir'] = prior_dir
     if ge_dir == 'head':
+        was_cut_memory = info.get('mode') == 'cut_memory'
         info['mode'] = 'generative_extend_head'
         info['has_prefix_pin'] = False
         info['context_noise'] = False
-        if not info.get('capstone_suppressed'):
+        if not info.get('capstone_suppressed') or (
+            was_cut_memory and info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.'
+        ):
             info['capstone_suppressed'] = 'Generative head extend holds the ending.'
+    elif ge_dir == 'tail' and info.get('mode') == 'cut_memory':
+        info['mode'] = 'continuation'
+        if info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.':
+            info['capstone_suppressed'] = ''
     return info
 
 
