@@ -591,10 +591,35 @@ def run_viewport(browser, width, height, screenshot_dir=None):
     assert cbox['x'] >= 0 and cbox['y'] >= 0 and cbox['x'] + cbox['width'] <= width + 1 and cbox['y'] + cbox['height'] <= height + 1, f'Composer clipped: {cbox}'
     assert page.locator('.h3cet-composer [role="tab"]').count() == 0, 'Old 4-tab modal bar should be gone'
     cam_chip_check = page.evaluate("""() => {
-      const v = document.querySelector('.h3cet-composer [data-cam-clip="c2"] .h3cet-chip-v');
-      return { text: v?.textContent, truncated: v ? v.scrollWidth - v.clientWidth : -1 };
+      const comp = document.querySelector('.h3cet-composer');
+      const v = comp.querySelector('[data-cam-clip="c2"] .h3cet-chip-v');
+      const row = comp.querySelector('.h3cet-chips-row');
+      const actions = comp.querySelector('.h3cet-comp-actions');
+      const chipHeights = [...row.children].map((el) => Math.round(el.getBoundingClientRect().height));
+      const link = comp.querySelector('button.h3cet-link');
+      const shotHeights = [...comp.querySelectorAll('button.h3cet-shot-tag')].map((el) => Math.round(el.getBoundingClientRect().height));
+      const lenIn = comp.querySelector('.h3cet-chip-length input');
+      const emptyLanes = [...document.querySelectorAll('.h3cet-empty-lane')].map((lane) => {
+        const b = lane.querySelector('.h3cet-empty-lane-btn')?.getBoundingClientRect();
+        const h = lane.querySelector('.h3cet-empty-lane-hint')?.getBoundingClientRect();
+        return { type: lane.dataset.addLane, gap: (b && h) ? Math.round((h.left - b.right) * 10) / 10 : -1 };
+      });
+      return {
+        text: v?.textContent,
+        truncated: v ? v.scrollWidth - v.clientWidth : -1,
+        chipHeights,
+        actionsBelowRow: Boolean(actions && row && actions.getBoundingClientRect().top >= row.getBoundingClientRect().bottom),
+        linkH: link ? Math.round(link.getBoundingClientRect().height) : 0,
+        shotHeights,
+        lenInW: lenIn ? Math.round(lenIn.getBoundingClientRect().width) : 0,
+        emptyLanes,
+      };
     }""")
     assert cam_chip_check['text'] == 'side tracking' and cam_chip_check['truncated'] <= 0, f'Camera chip truncated: {cam_chip_check}'
+    assert cam_chip_check['actionsBelowRow'] is True, f'Action bar should sit below chips row: {cam_chip_check}'
+    assert all(h == 28 for h in cam_chip_check['chipHeights']), f'Composer chips should be uniform 28px tall: {cam_chip_check}'
+    assert cam_chip_check['linkH'] >= 24 and all(h >= 24 for h in cam_chip_check['shotHeights']) and cam_chip_check['lenInW'] >= 24, f'Composer targets < 24px: {cam_chip_check}'
+    assert all(l['gap'] >= 8 for l in cam_chip_check['emptyLanes']), f'Empty lane button/hint overlapped: {cam_chip_check}'
     if screenshot_dir and width == 1440:
         page.screenshot(path=str(Path(screenshot_dir) / '03-expanded-composer-one-box.png'))
 
