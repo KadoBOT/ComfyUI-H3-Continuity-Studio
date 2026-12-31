@@ -5029,6 +5029,8 @@ class H3C_Timeline(io.ComfyNode):
         ge_fp = None
         ge_stitch_meta = None
         ge_active = False
+        prior_entry = None
+        ge_dir = None
         if ge_spec is not None:
             from . import generative_extend
             ge_fp = generative_extend.spec_fingerprint(ge_spec)
@@ -5041,6 +5043,8 @@ class H3C_Timeline(io.ComfyNode):
                 and store.has_segment_latents(folder, prior_entry)
                 and prior_entry.get("latent_width") == width
                 and prior_entry.get("latent_height") == height
+                and store.played_frames(prior_entry)
+                == int(prior_entry.get("frames") or 0) - int(prior_entry.get("context_frames") or 0)
             )
             if can_stitch_prior:
                 prior_video, prior_audio = store.load_segment_latents(folder, prior_entry)
@@ -5052,7 +5056,12 @@ class H3C_Timeline(io.ComfyNode):
                 ge_audio_feather = int(ge_spec.get("audio_feather", parsed.audio_feather) or 0)
                 ge_halo_ticks = int(ge_spec.get("halo_ticks", generative_extend.DEFAULT_HALO_TICKS) or generative_extend.DEFAULT_HALO_TICKS)
                 prior_total_frames = timing.frames_for_tokens(int(prior_video.shape[2]))
-                if prior_audio is not None and prior_total_frames >= ge_anchor_ctx:
+                prior_base_ctx = int(prior_entry.get("context_frames") or 0)
+                if (
+                    prior_audio is not None
+                    and prior_total_frames >= ge_anchor_ctx
+                    and store.played_frames(prior_entry) == prior_total_frames - prior_base_ctx
+                ):
                     run_total = ge_anchor_ctx + ge_new_frames
                     ext_prompt = str(ge_spec.get("prompt") or "").strip() or box.prompt
                     ext_box = copy.copy(box)
@@ -5143,6 +5152,8 @@ class H3C_Timeline(io.ComfyNode):
                         "base_audio_pin": copy.deepcopy(prior_entry.get("audio_pin")),
                         "base_carried_from": prior_entry.get("carried_from"),
                         "base_video_file": (prior_entry.get("video") or {}).get("file"),
+                        "base_audio_sample_rate": prior_entry.get("audio_sample_rate"),
+                        "base_overlap": copy.deepcopy((prior_entry.get("video") or {}).get("overlap")),
                         "head_frame_shift": int(ge_spec.get("head_frame_shift") or 0),
                         "target_box_frames": int(box.frames),
                     }
@@ -5240,9 +5251,15 @@ class H3C_Timeline(io.ComfyNode):
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection, scene_lora
-        segment.protection_source = protection.source_info(
+        base_protection = protection.source_info(
             parsed, next_index, by_index, is_done, guides, ending, folder=folder, manifest=manifest
         )
+        if ge_active:
+            segment.protection_source = protection.generative_extend_source_info(
+                parsed, next_index, prior_entry, ge_dir, base_protection, folder=folder
+            )
+        else:
+            segment.protection_source = base_protection
         segment.scene_lora_source = scene_lora.source_info(parsed, next_index, by_index, is_done, folder=folder)
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))

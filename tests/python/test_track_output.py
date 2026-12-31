@@ -451,9 +451,9 @@ class TrackOutputTest(unittest.TestCase):
    blend_calls = []
    orig_blend = media._blend_continuation_seam
 
-   def spy_blend(tail, overlap, k, hdr):
+   def spy_blend(tail, overlap, k, hdr, *args, **kwargs):
     blend_calls.append((len(tail), hdr))
-    return orig_blend(tail, overlap, k, hdr)
+    return orig_blend(tail, overlap, k, hdr, *args, **kwargs)
 
    with mock.patch.object(track_output, '_track_frames', side_effect=spy_track_frames), \
         mock.patch.object(media, '_rgb_to_frame', side_effect=spy_rgb_to_frame), \
