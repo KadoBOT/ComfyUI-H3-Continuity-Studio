@@ -487,7 +487,7 @@ export class StageTransport {
 
     this.timecodeEl = el('button', 'h3c-tr-timecode', formatTimecode(0, this.fps));
     this.timecodeEl.type = 'button';
-    this.timecodeEl.title = 'Jump to timecode or frame (Shift+T)';
+    this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', this.shortcutMode);
     this.timecodeEl.addEventListener('click', () => this.openTimecodeInput());
 
     this.timecodeInput = el('input', 'h3c-tr-timecode-input');
@@ -518,7 +518,9 @@ export class StageTransport {
           maxFrame,
         });
         if (frame === null) {
-          this._setTimecodeError('Use MM:SS.FF, f120, or +17');
+          const message = 'Use MM:SS.FF, f120, or +17';
+          this._setTimecodeError(message);
+          emit('h3c-transport-timecode-error', { message, raw });
           this.timecodeInput.focus?.();
           return;
         }
@@ -853,6 +855,9 @@ export class StageTransport {
     setIconLabel(this.inButton, formatLabelWithShortcut('Mark In at playhead', 'markIn', normalized));
     setIconLabel(this.outButton, formatLabelWithShortcut('Mark Out at playhead', 'markOut', normalized));
     setIconLabel(this.splitButton, formatLabelWithShortcut('Split clip at playhead', 'split', normalized));
+    if (this.timecodeEl) {
+      this.timecodeEl.title = formatLabelWithShortcut('Jump to timecode or frame', 'jumpTimecode', normalized);
+    }
     if (this.frameCaptureButton) {
       this.frameCaptureButton.title = this._captureTooltip(Boolean(this.hasVideo));
     }

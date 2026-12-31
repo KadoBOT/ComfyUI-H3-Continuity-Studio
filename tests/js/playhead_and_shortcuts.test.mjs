@@ -4855,6 +4855,8 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
 
     // 5) Invalid input on Enter stays open and focused with inline error feedback; typing clears error; valid dot timecode seeks
     assert.equal(transport.timecodeInput.placeholder, 'MM:SS.FF, f120, +17');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)');
+    studio.announcer.clear();
     document.activeElement = transport.timecodeEl;
     transport.openTimecodeInput();
     transport.timecodeInput.value = 'not-a-timecode';
@@ -4866,14 +4868,26 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.timecodeInput.classList.contains('is-invalid'), true);
     assert.equal(transport.timecodeInput.getAttribute('aria-describedby'), transport.timecodeErrorEl.id);
     assert.equal(transport.timecodeErrorEl.hidden, false, 'inline error hint is shown on invalid Enter');
-    assert.ok(transport.timecodeErrorEl.textContent.length > 0);
+    assert.equal(transport.timecodeErrorEl.textContent, 'Use MM:SS.FF, f120, or +17');
+    assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17', 'invalid Enter announces error assertively via Studio announcer');
     assert.equal(editor.playheadFrame, 143, 'invalid input must not move playhead');
 
-    // Malformed dot input also stays open with error
-    transport.timecodeInput.value = '00:01.24';
-    transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
-    assert.equal(transport.isEditingTimecode(), true, 'out-of-range dot frame keeps input open');
-    assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), 'true');
+    // Malformed dot input also stays open with error and re-announces assertively
+    const origRaf = globalThis.requestAnimationFrame;
+    const rafQueue = [];
+    globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    try {
+      transport.timecodeInput.value = '00:01.24';
+      transport.timecodeInput.dispatchEvent(makeKeyEvent('Enter', transport.timecodeInput));
+      assert.equal(transport.isEditingTimecode(), true, 'out-of-range dot frame keeps input open');
+      assert.equal(transport.timecodeInput.getAttribute('aria-invalid'), 'true');
+      assert.equal(studio.announcer.assertiveEl.textContent, '', 'repeated identical error clears assertive region before re-announcing');
+      assert.equal(rafQueue.length, 1, 'repeated identical error schedules animation frame to re-announce');
+      rafQueue.shift()();
+      assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17', 'repeated invalid Enter re-announces assertively');
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+    }
 
     // Editing clears invalid state and hides error hint
     transport.timecodeInput.value = '00:02.12';
@@ -5022,6 +5036,7 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
 
     // In 'modifier' mode: plain '=' and 'Shift+T' are suppressed; 'Alt+Shift+T' opens input
     studio.setShortcutMode('modifier');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Alt+Shift+T)', 'modifier mode updates timecodeEl.title to Alt+Shift+T');
     const eqMod = makeKeyEvent('=', studio.root, { code: 'Equal' });
     studio.key(eqMod);
     assert.equal(eqMod.defaultPrevented, false);
@@ -5036,6 +5051,7 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
 
     // In 'off' mode: both '=' and 'Alt+Shift+T' are suppressed
     studio.setShortcutMode('off');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame', 'off mode omits shortcut hint from timecodeEl.title');
     const eqOff = makeKeyEvent('=', studio.root, { code: 'Equal' });
     studio.key(eqOff);
     assert.equal(eqOff.defaultPrevented, false);
@@ -5045,6 +5061,7 @@ test('Inline timecode jump: click-to-edit, Shift+T and = shortcuts across modes,
     assert.equal(transport.isEditingTimecode(), false);
 
     studio.setShortcutMode('single');
+    assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)', 'single mode restores Shift+T hint on timecodeEl.title');
 
     // 9) giveBack() closes active timecode input and clears error state
     transport.openTimecodeInput();

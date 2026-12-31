@@ -351,4 +351,61 @@ test('StageTransport.timecodeEl renders as a non-live <button type="button"> wit
   assert.equal(transport.timecodeEl.textContent, '00:02.00 · f48');
   transport.update({frame: 49, playing: true});
   assert.equal(transport.timecodeEl.textContent, '00:02.01 · f49');
+
+  // Verify shortcutMode syncs timecodeEl.title across single, modifier, and off modes
+  transport.setShortcutMode('modifier');
+  assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Alt+Shift+T)');
+  transport.setShortcutMode('off');
+  assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame');
+  transport.setShortcutMode('single');
+  assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)');
+
+  const modTransport = new StageTransport({fps: 24, shortcutMode: 'modifier'});
+  assert.equal(modTransport.timecodeEl.title, 'Jump to timecode or frame (Alt+Shift+T)');
+  const offTransport = new StageTransport({fps: 24, shortcutMode: 'off'});
+  assert.equal(offTransport.timecodeEl.title, 'Jump to timecode or frame');
+});
+
+test('Studio announces inline timecode validation errors assertively on invalid and repeated invalid Enter while keeping transport.root live-region-free', async () => {
+  const studio = new Studio();
+  const {transport} = studio;
+  studio.announcer.clear();
+
+  transport.openTimecodeInput();
+  transport.timecodeInput.value = 'not-a-timecode';
+  transport.timecodeInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    target: transport.timecodeInput,
+    bubbles: true,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+
+  assert.equal(transport.timecodeErrorEl.hidden, false);
+  assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17');
+  assert.equal(studio.announcer.politeEl.textContent, '');
+
+  // Repeated invalid Enter clears and re-announces on next tick
+  transport.timecodeInput.value = '00:01.24';
+  transport.timecodeInput.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    target: transport.timecodeInput,
+    bubbles: true,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(studio.announcer.assertiveEl.textContent, '', 'cleared before next tick to force AT re-announcement');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(studio.announcer.assertiveEl.textContent, 'Use MM:SS.FF, f120, or +17');
+
+  // transport.root still contains zero live regions even while error hint is visible
+  const liveNodes = findAll(transport.root, (n) => (
+    n.tagName === 'OUTPUT'
+    || n.getAttribute?.('aria-live') != null
+    || n.getAttribute?.('role') === 'status'
+    || n.getAttribute?.('role') === 'alert'
+  ));
+  assert.equal(liveNodes.length, 0, 'transport.root remains free of live regions during error state');
 });
