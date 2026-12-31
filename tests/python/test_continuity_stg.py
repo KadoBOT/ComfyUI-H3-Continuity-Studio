@@ -788,6 +788,21 @@ class ContinuityStgModesVarianceAndCarryTest(unittest.TestCase):
         )
         self.assertIsNone(continuity_stg._unpack_video_denoise_mask(mismatched_packed, shapes))
 
+        # Over-long packed mask (e.g. total_tok + 1 frames) must return None rather than silently misaligning channels.
+        overlong_vid_mask = torch.zeros(1, 24, total_tok + 1, 4, 4)
+        overlong_packed, _ = comfy.utils.pack_latents((overlong_vid_mask, torch.ones(1, 32, 2, 12)))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(overlong_packed, shapes))
+
+        # Non-3D packed mask, 3D mask with shape[1] != 1, and malformed/short `shapes` must also return None.
+        valid_packed, _ = comfy.utils.pack_latents((torch.ones_like(vid), torch.ones_like(aud)))
+        non_3d_packed = valid_packed.unsqueeze(-1)
+        bad_ch_packed = torch.ones(1, 2, valid_packed.shape[2])
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(non_3d_packed, shapes))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(bad_ch_packed, shapes))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, None))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, shapes[:1]))
+        self.assertIsNone(continuity_stg._unpack_video_denoise_mask(valid_packed, [(1, "bad"), (1, 2)]))
+
         # 2) End-to-end stg_unet_wrapper falls back cleanly instead of crashing on empty or mismatched masks.
         patcher, _ = _make_mock_patcher(num_layers=4, latent_t=total_tok, ctx_tok=ctx_tok, use_const_sampling=False)
         guided = nodes.H3C_ContinuationModel.execute(
@@ -806,7 +821,7 @@ class ContinuityStgModesVarianceAndCarryTest(unittest.TestCase):
         v_p = torch.randn_like(vid)
         a_c = torch.randn_like(aud)
 
-        for bad_mask in (None, empty_nested, mismatched_packed):
+        for bad_mask in (None, empty_nested, mismatched_packed, overlong_packed, non_3d_packed):
             calls = [0]
 
             def packed_apply(xx, tt, **cc):
