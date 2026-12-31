@@ -3553,5 +3553,192 @@ class RetimedFCPXMLAndEDLTests(unittest.TestCase):
             self.assertRegex(edl_text, r"M2\s+\S+\s+-48\.0\s+00:00:00:00")
 
 
+class NleExportFailFastAndOtioPathModeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.nle_export = _load_module("h3_continuity.nle_export", "h3_continuity/nle_export.py")
+
+    @staticmethod
+    def _collect_otio_target_urls(otio_doc: dict) -> list[str]:
+        urls: list[str] = []
+        for track in otio_doc["tracks"]["children"]:
+            for child in track.get("children") or ():
+                ref = child.get("media_reference") or {}
+                if ref.get("OTIO_SCHEMA") == "ExternalReference.1":
+                    urls.append(ref["target_url"])
+        return urls
+
+    def test_load_manifest_pure_raises_on_corrupt_or_unreadable_and_allows_missing(self):
+        nle_export = self.nle_export
+        self.assertEqual(nle_export._load_manifest_pure(None, ["b1"])["segments"], [])
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Missing manifest.json returns empty segments (unrendered sequence)
+            self.assertEqual(nle_export._load_manifest_pure(str(tmp), ["b1"])["segments"], [])
+
+            # Invalid JSON raises ValueError naming manifest.json
+            (tmp / "manifest.json").write_text("{broken", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                nle_export._load_manifest_pure(str(tmp), ["b1"])
+            self.assertIn("manifest.json", str(ctx.exception))
+
+            # Non-object JSON raises ValueError naming manifest.json
+            (tmp / "manifest.json").write_text("[1, 2, 3]", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_type:
+                nle_export._load_manifest_pure(str(tmp), ["b1"])
+            self.assertIn("manifest.json", str(ctx_type.exception))
+
+            # Directory at manifest.json raises OSError naming manifest.json
+            (tmp / "manifest.json").unlink()
+            (tmp / "manifest.json").mkdir()
+            with self.assertRaises(OSError) as ctx_os:
+                nle_export._load_manifest_pure(str(tmp), ["b1"])
+            self.assertIn("manifest.json", str(ctx_os.exception))
+
+    @staticmethod
+    def _make_timeline(boxes, **attrs):
+        tl = object.__new__(rules.Timeline)
+        tl.boxes = boxes
+        tl.exact = attrs.pop("exact", [True] * len(boxes))
+        tl.imported = attrs.pop("imported", [False] * len(boxes))
+        tl.layers = attrs.pop("layers", {})
+        tl.patches = attrs.pop("patches", [[] for _ in boxes])
+        tl.freeze = attrs.pop("freeze", [None] * len(boxes))
+        tl.trim_in = attrs.pop("trim_in", [0] * len(boxes))
+        tl.trim_out = attrs.pop("trim_out", [None] * len(boxes))
+        tl.speed = attrs.pop("speed", [1.0] * len(boxes))
+        tl.reverse = attrs.pop("reverse", [False] * len(boxes))
+        tl.disabled = attrs.pop("disabled", [False] * len(boxes))
+        tl.source_take = attrs.pop("source_take", [None] * len(boxes))
+        tl.audio_clips = attrs.pop("audio_clips", [])
+        tl.disabled_refs = attrs.pop("disabled_refs", set())
+        tl.reference_replacements = attrs.pop("reference_replacements", {})
+        tl.tracks = attrs.pop("tracks", None)
+        tl.placements = attrs.pop("placements", {})
+        tl.all_bridges = attrs.pop("all_bridges", [])
+        tl.bridges = attrs.pop("bridges", [])
+        tl.overlap_switches = attrs.pop("overlap_switches", [])
+        tl.cut_transitions = attrs.pop("cut_transitions", [])
+        tl.markers = attrs.pop("markers", [])
+        tl.timed_text = attrs.pop("timed_text", None)
+        tl.text_lanes = attrs.pop("text_lanes", [])
+        tl.story_data = attrs.pop("story_data", {})
+        for k, v in attrs.items():
+            setattr(tl, k, v)
+        return tl
+
+    def test_prepare_manifest_propagates_stack_errors_and_rejects_stale_stack_files(self):
+        from unittest import mock
+
+        nle_export = self.nle_export
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            _touch_media(tmp, "seg_0001.mp4")
+            _touch_media(tmp, "stack@c1.mp4")
+            base_manifest = {
+                "version": 1,
+                "name": "comp_seq",
+                "segments": [
+                    {
+                        "index": 1,
+                        "frames": 48,
+                        "context_frames": 0,
+                        "audio_sample_rate": 48000,
+                        "timeline": {"box": "c1"},
+                        "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                    }
+                ],
+                "bridges": [],
+                "patches": [],
+            }
+            (tmp / "manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+            parsed = self._make_timeline(
+                [SimpleNamespace(id="c1", frames=48, cut=True)],
+                patches=[[{"id": "p1", "kind": "audio_patch", "audio_mode": "mute", "in_frame": 0, "out_frame": 24}]],
+            )
+
+            # 1. host_stacks.substitute exception propagates under materialize_stacks=True
+            fake_err = SimpleNamespace(substitute=mock.Mock(side_effect=RuntimeError("stack build failed")))
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_err}):
+                with self.assertRaisesRegex(RuntimeError, "stack build failed"):
+                    nle_export._prepare_manifest_and_audio(
+                        parsed, folder=str(tmp), manifest=None, materialize_stacks=True, audio_roots=None
+                    )
+
+            # 2. Omitted stack entry fails under materialize_stacks=True and never falls back to stale stack@c1.mp4
+            fake_omit = SimpleNamespace(substitute=mock.Mock(return_value=(base_manifest, [])))
+            with mock.patch.dict(sys.modules, {"h3_continuity.stacks": fake_omit}):
+                with self.assertRaisesRegex(ValueError, "c1"):
+                    nle_export._prepare_manifest_and_audio(
+                        parsed, folder=str(tmp), manifest=None, materialize_stacks=True, audio_roots=None
+                    )
+
+                resolved_manifest, _ = nle_export._prepare_manifest_and_audio(
+                    parsed, folder=str(tmp), manifest=None, materialize_stacks=False, audio_roots=None
+                )
+                self.assertEqual(resolved_manifest["segments"][0]["video"]["file"], "seg_0001.mp4")
+
+    def test_otio_target_url_and_export_timeline_honor_media_path_mode(self):
+        nle_export = self.nle_export
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "seg_0001.mp4")
+            asset_rel = {
+                "path": str(tmp / f1),
+                "archive_path": "media/seg_0001.mp4",
+                "src": "seg_0001.mp4",
+            }
+            self.assertEqual(
+                nle_interchange._otio_target_url(asset_rel, relative_media=False, media_path_mode="relative"),
+                "seg_0001.mp4",
+            )
+            self.assertEqual(
+                nle_interchange._otio_target_url(asset_rel, relative_media=True, media_path_mode="relative"),
+                "media/seg_0001.mp4",
+            )
+            # Never leak file:// when media_path_mode="relative" even if src fell back to file://
+            asset_abs_src = {
+                "path": str(tmp / f1),
+                "archive_path": "media/seg_0001.mp4",
+                "src": (tmp / f1).resolve().as_uri(),
+            }
+            self.assertEqual(
+                nle_interchange._otio_target_url(asset_abs_src, relative_media=False, media_path_mode="relative"),
+                "media/seg_0001.mp4",
+            )
+            self.assertTrue(
+                nle_interchange._otio_target_url(asset_abs_src, relative_media=False, media_path_mode="absolute").startswith("file://")
+            )
+
+            # End-to-end export_timeline with standalone OTIO relative vs absolute
+            parsed_ns, manifest = _single_track_fixture(tmp)
+            parsed = self._make_timeline(
+                parsed_ns.boxes,
+                all_bridges=parsed_ns.all_bridges,
+                bridges=parsed_ns.bridges,
+                cut_transitions=parsed_ns.cut_transitions,
+                trim_in=parsed_ns.trim_in,
+                trim_out=parsed_ns.trim_out,
+                story_data={"title": "OTIO Path Mode"},
+            )
+            (tmp / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            rel_res = nle_export.export_timeline(
+                parsed, format="otio", folder=str(tmp), manifest=manifest, media_path_mode="relative"
+            )
+            rel_urls = self._collect_otio_target_urls(json.loads(rel_res["content"]))
+            self.assertTrue(rel_urls)
+            for url in rel_urls:
+                self.assertFalse(url.startswith("file://"), url)
+                self.assertFalse(os.path.isabs(url), url)
+            self.assertIn("seg_001.mp4", rel_urls)
+
+            abs_res = nle_export.export_timeline(
+                parsed, format="otio", folder=str(tmp), manifest=manifest, media_path_mode="absolute"
+            )
+            abs_urls = self._collect_otio_target_urls(json.loads(abs_res["content"]))
+            self.assertTrue(all(url.startswith("file://") for url in abs_urls), abs_urls)
+
+
 if __name__ == "__main__":
     unittest.main()

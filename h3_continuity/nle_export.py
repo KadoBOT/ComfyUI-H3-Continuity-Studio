@@ -104,15 +104,19 @@ def _load_manifest_pure(folder: str | None, box_ids: list[str]) -> dict[str, Any
     if not folder:
         return {"version": 1, "name": "timeline", "segments": [], "bridges": [], "patches": [], "layers": []}
     manifest_path = os.path.join(folder, "manifest.json")
-    if not os.path.isfile(manifest_path):
+    if not os.path.exists(manifest_path):
         return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
     try:
         with open(manifest_path, encoding="utf-8") as f:
             manifest = json.load(f)
-    except (OSError, ValueError):
-        return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
+    except OSError as exc:
+        raise OSError(f"Failed to read sequence manifest {manifest_path}: {exc}") from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Corrupt sequence manifest {manifest_path}: {exc}") from exc
     if not isinstance(manifest, dict):
-        return {"version": 1, "name": os.path.basename(folder), "segments": [], "bridges": [], "patches": [], "layers": []}
+        raise ValueError(
+            f"Corrupt sequence manifest {manifest_path}: expected a JSON object, got {type(manifest).__name__}."
+        )
     manifest = copy.deepcopy(manifest)
     segments = [s for s in (manifest.get("segments") or []) if isinstance(s, dict)]
     by_box = {}
@@ -312,6 +316,8 @@ def _prepare_manifest_and_audio(
             if isinstance(substituted, dict):
                 view_manifest = substituted
         except Exception:
+            if materialize_stacks:
+                raise
             view_manifest = base_manifest
 
     base_seg_by_box = {
@@ -325,14 +331,12 @@ def _prepare_manifest_and_audio(
         if isinstance(e, dict) and (e.get("timeline") or {}).get("box")
     }
 
-    ti_list = getattr(parsed, "trim_in", None) or []
     st_list = getattr(parsed, "source_take", None) or []
     freeze_list = getattr(parsed, "freeze", None) or []
 
     resolved_segments: list[dict[str, Any]] = []
     for idx, box in enumerate(parsed.boxes):
         needs_comp = _box_needs_composited_stack(parsed, idx)
-        authored_trim_in = int(ti_list[idx] or 0) if idx < len(ti_list) else 0
         freeze_cfg = freeze_list[idx] if idx < len(freeze_list) else None
         pinned_take = st_list[idx] if idx < len(st_list) else None
 
@@ -341,25 +345,16 @@ def _prepare_manifest_and_audio(
 
         if needs_comp:
             v_entry = view_seg_by_box.get(box.id)
-            if isinstance(v_entry, dict) and "stack" in v_entry and isinstance(v_entry.get("video"), dict):
-                cand = os.path.join(folder, v_entry["video"]["file"]) if folder else None
+            if isinstance(v_entry, dict) and bool(v_entry.get("stack")) and isinstance(v_entry.get("video"), dict):
+                v_file = v_entry["video"].get("file")
+                cand = os.path.join(folder, v_file) if (folder and isinstance(v_file, str) and v_file) else None
                 if cand and os.path.isfile(cand):
                     chosen_entry = copy.deepcopy(v_entry)
-            if chosen_entry is None and folder:
-                st_file = f"{_stack_stem(box.id)}.mp4"
-                cand = os.path.join(folder, st_file)
-                if os.path.isfile(cand):
-                    vis_f = rules.visible_frames(parsed, idx)
-                    chosen_entry = {
-                        "index": idx + 1,
-                        "stack": True,
-                        "trim_in": authored_trim_in,
-                        "frames": vis_f,
-                        "context_frames": 0,
-                        "timeline": {"box": box.id},
-                        "video": {"file": st_file, "played_frames": vis_f, "fps": FPS},
-                        "audio_sample_rate": 48000,
-                    }
+            if chosen_entry is None and materialize_stacks:
+                raise ValueError(
+                    f"Clip {box.id!r} requires a composited stack for NLE export, "
+                    "but no validated stack media was materialized."
+                )
 
         if chosen_entry is None:
             if isinstance(freeze_cfg, dict) and freeze_cfg.get("source_take"):
@@ -641,10 +636,12 @@ def export_timeline(
     dest_path = Path(output_path) if output_path is not None else None
 
     if fmt in ("fcpxml", "otio", "edl"):
+        effective_path_mode = str(model.get("media_path_mode") or media_path_mode or "absolute").strip().lower()
+        effective_otio_relative = effective_path_mode == "relative" and not folder
         text = (
             export_fcpxml(model, relative_media=False)
             if fmt == "fcpxml"
-            else export_otio(model, relative_media=False)
+            else export_otio(model, relative_media=effective_otio_relative)
             if fmt == "otio"
             else export_edl(model, relative_media=False)
         )
