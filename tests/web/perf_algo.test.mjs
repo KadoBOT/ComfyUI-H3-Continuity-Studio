@@ -2060,3 +2060,171 @@ test('setFrames and resolveOverlaps with caller-supplied trackIndex reconcile ov
   assert.doesNotThrow(() => tracks.validate(sShrinkResolve, dur(sShrinkResolve)));
 });
 
+test('withoutDisabledRefs, assemblePrompt, and describeBox preserve exact outputs with and without renderIndex across overlaps, audio clips, disabled refs, video_audio, and layers', () => {
+  // 1. Direct withoutDisabledRefs fast-path checks
+  const disabledState = {disabled_refs: ['image3', 'audio2', 'video1']};
+  assert.equal(model.withoutDisabledRefs('', disabledState), '');
+  assert.equal(model.withoutDisabledRefs('Plain text with no mentions.', disabledState), 'Plain text with no mentions.');
+  assert.equal(
+    model.withoutDisabledRefs('Show @image1, @image3, @audio1, @audio2, @video_audio1, @video2.', disabledState),
+    'Show @image1, the described subject, @audio1, the described sound, the described sound, @video2.',
+  );
+
+  // 2. Multi-track state with same-track overlaps, active/inactive audio clips, disabled refs in state.prompt & box.prompt,
+  //    video_audio -> video mapping, and layered clips.
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Shared mood with @image3 and @audio2.',
+    disabled_refs: ['image3'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    audio_clips: [
+      {slot: 'audio1', file: {filename: 'a1.wav', subfolder: '', type: 'input'}, start: 0, source_start: 0, duration: 3, source_duration: 3},
+      {slot: 'audio2', file: {filename: 'a2.wav', subfolder: '', type: 'input'}, start: 6, source_start: 0, duration: 3, source_duration: 3},
+      {slot: 'audio3', file: {filename: 'a3.wav', subfolder: '', type: 'input'}, start: 0, source_start: 0, duration: 10, source_duration: 10},
+    ],
+    boxes: [
+      {
+        id: 'b1', track: 'v1', start: 0, frames: 73, exact: true, cut: true,
+        prompt: 'Shot with @video2, @video_audio1, @video1, @video_audio2, @audio1, @image1.',
+      },
+      {
+        // Overlaps b1 on v1 by 23 frames
+        id: 'b2', track: 'v1', start: 50, frames: 68, exact: true, cut: false,
+        prompt: 'Plain box prompt without any mentions.',
+      },
+      {
+        // Adjacent to b2 on v1 (50 + 68 = 118) with layers
+        id: 'b3', track: 'v1', start: 118, frames: 68, exact: true, cut: false,
+        prompt: 'Main layer @image1 @audio2.',
+        layers: [
+          {id: 'b3_l1', seed: 42, prompt: 'Alt layer @image2 @video_audio1.', first: '', last: '', previews: [], memory: 'off'},
+          {id: 'b3_l2', seed: 43, prompt: '', first: '', last: '', previews: [], memory: 'off'},
+        ],
+        switch: {cuts: [{at: 24, to: 'b3_l1'}, {at: 48, to: 'b3'}], fade: 4, sound: 'screen'},
+      },
+      {
+        id: 'b4', track: 'v2', start: 0, frames: 73, exact: true, cut: true,
+        prompt: 'V2 clip 1 with @audio3 and @image2.',
+      },
+      {
+        // Overlaps b4 on v2 by 13 frames
+        id: 'b5', track: 'v2', start: 60, frames: 68, exact: true, cut: true,
+        prompt: 'V2 clip 2 with @video_audio1.',
+      },
+    ],
+  }));
+
+  const connected = {
+    images: new Set(['image1', 'image2', 'image3']),
+    audios: new Set(['audio1', 'audio2', 'audio3']),
+    videos: new Set(['video1', 'video2']),
+    video_audios: new Set(['video_audio1', 'video_audio2']),
+    problems: new Map(),
+    conflicts: new Map(),
+  };
+
+  const renderIndex = model.buildAudioIndex(state);
+  assert.equal(renderIndex.trackOverlapsByBoxId, null);
+
+  for (let i = 0; i < state.boxes.length; i++) {
+    assert.equal(model.assemblePrompt(state, i, renderIndex), model.assemblePrompt(state, i));
+    const indexed = model.describeBox(state, i, connected, 39, renderIndex);
+    const direct = model.describeBox(state, i, connected, 39);
+    assert.deepEqual(indexed, direct);
+  }
+
+  // Verify shared prompt with @image3 and inactive @audio2 was rewritten on box 0 (b1 at t=0..3s)
+  const b1Prompt = model.assemblePrompt(state, 0, renderIndex);
+  assert.ok(b1Prompt.includes('the described subject'), 'disabled @image3 in shared prompt should be rewritten');
+  assert.ok(b1Prompt.includes('the described sound'), 'inactive @audio2 in shared prompt should be rewritten');
+
+  // Verify overlap index map was populated lazily and reports exact overlap blockers
+  assert.ok(renderIndex.trackOverlapsByBoxId instanceof Map);
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b1'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b2'));
+  assert.ok(!renderIndex.trackOverlapsByBoxId.has('b3'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b4'));
+  assert.ok(renderIndex.trackOverlapsByBoxId.has('b5'));
+
+  // Verify no-@ fast-path in assemblePrompt when neither state.prompt nor box.prompt contains '@'
+  const noAtState = structuredClone(state);
+  noAtState.prompt = 'Warm cinematic light.';
+  const noAtRi = model.buildAudioIndex(noAtState);
+  assert.equal(model.assemblePrompt(noAtState, 1, noAtRi), model.assemblePrompt(noAtState, 1));
+  assert.equal(model.assemblePrompt(noAtState, 1, noAtRi), 'Warm cinematic light.\n\nPlain box prompt without any mentions.');
+
+  // Verify video_audioN -> videoN deduplication order matches exactly
+  const b1Desc = model.describeBox(state, 0, connected, 39, renderIndex);
+  assert.deepEqual(
+    b1Desc.tags.filter((t) => t.name.startsWith('video')).map((t) => t.name),
+    ['video1', 'video2', 'video_audio1', 'video_audio2'],
+  );
+
+  // 3. Verify TimelineEditor.describe, pickedInfo, and mentionInfo with and without explicit renderIndex
+  const fakeEditor = Object.create(TimelineEditor.prototype);
+  fakeEditor.state = state;
+  fakeEditor.selected = 2; // b3 (has layers)
+  fakeEditor.picked = null;
+  fakeEditor.host = {
+    context: () => 39,
+    connected: () => ({
+      images: [{name: 'image1'}, {name: 'image2'}, {name: 'image3'}],
+      audios: [{name: 'audio1'}, {name: 'audio2'}, {name: 'audio3'}],
+      videos: [{name: 'video1'}, {name: 'video2'}],
+      video_audios: [{name: 'video_audio1'}, {name: 'video_audio2'}],
+    }),
+  };
+  assert.deepEqual(
+    fakeEditor.describe(2, connected, 39, renderIndex),
+    fakeEditor.describe(2, connected, 39),
+  );
+  // Picked layer info matches with and without renderIndex
+  fakeEditor.picked = 'b3_l1';
+  assert.deepEqual(
+    fakeEditor.pickedInfo(connected, 39, renderIndex),
+    fakeEditor.pickedInfo(connected, 39),
+  );
+  fakeEditor.picked = null;
+  // mentionInfo matches with and without explicit renderIndex
+  assert.deepEqual(
+    fakeEditor.mentionInfo('image1', renderIndex),
+    fakeEditor.mentionInfo('image1'),
+  );
+
+  // 4. Verify cast-style validation sharing one renderIndex across `now` and `trial` (prompt-only mutation)
+  const trial = structuredClone(state);
+  trial.boxes[0].prompt = 'Updated cast prompt with @image1 and @image2.';
+  const castTi = tracks.buildIndex(state);
+  const castRi = model.buildAudioIndex(state, castTi);
+  assert.deepEqual(
+    model.describeBox(state, 0, connected, 39, castRi).problems,
+    model.describeBox(state, 0, connected, 39).problems,
+  );
+  assert.deepEqual(
+    model.describeBox(trial, 0, connected, 39, castRi).problems,
+    model.describeBox(trial, 0, connected, 39).problems,
+  );
+});
+
+test('describeBox x 100 with renderIndex stays fast on a 100-clip multi-track timeline with audio clips and overlaps', () => {
+  const state = richState({withTracks: true, count: 100});
+  const riWarm = model.buildAudioIndex(state);
+  for (let w = 0; w < 2; w++) {
+    for (let i = 0; i < state.boxes.length; i++) model.describeBox(state, i, CONNECTED, 39, riWarm);
+  }
+  const times = [];
+  for (let r = 0; r < 7; r++) {
+    const ri = model.buildAudioIndex(state);
+    const t0 = performance.now();
+    for (let i = 0; i < state.boxes.length; i++) model.describeBox(state, i, CONNECTED, 39, ri);
+    times.push(performance.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  const medianMs = times[Math.floor(times.length / 2)];
+  assert.ok(medianMs < 15, `describeBox x 100 with renderIndex should stay well under 15ms, got ${medianMs.toFixed(2)}ms`);
+});
+
+

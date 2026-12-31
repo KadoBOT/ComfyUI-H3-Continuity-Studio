@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6f800b646033';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=df6dabcb9f99';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6f800b646033';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=df6dabcb9f99';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -2726,6 +2726,8 @@ export function buildAudioIndex(state, trackIndex = null) {
     sceneStarts: null,
     castAppearances: null,
     platePrefix: null,
+    trackOverlaps: null,
+    trackOverlapsByBoxId: null,
   };
 }
 
@@ -3917,25 +3919,35 @@ export function mentions(text) {
 }
 
 export function assemblePrompt(state, index, renderIndex = null, precomputedActive = null, context = 0) {
-  const audioClips = state.audio_clips ?? [];
-  let view = state;
-  if (audioClips.length) {
-    const active = precomputedActive ?? activeAudioClips(state, index, 0, renderIndex);
-    const inactive = audioClips.filter(clip => !active.includes(clip)).map(clip => clip.slot);
-    if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
-  }
   const box = state.boxes[index];
   const carryMs = record(box?.prompt_spec) && context && !isFresh(state, index, renderIndex?.trackIndex ?? null)
     ? Math.round(context * 1000 / FPS)
     : 0;
   const rawBoxPrompt = record(box?.prompt_spec) ? compilePromptSpec(box.prompt_spec, { carryMs }) : box?.prompt;
-  const [shared, prompt] = [state.prompt, rawBoxPrompt].map((part) => withoutDisabledRefs((part ?? '').trim(), view));
+  const rawShared = (state.prompt ?? '').trim();
+  const rawPrompt = (rawBoxPrompt ?? '').trim();
+  const sharedHasAt = rawShared.includes('@');
+  const promptHasAt = rawPrompt.includes('@');
+  let view = state;
+  const audioClips = state.audio_clips ?? [];
+  if (audioClips.length && (sharedHasAt || promptHasAt)) {
+    const active = precomputedActive ?? activeAudioClips(state, index, 0, renderIndex);
+    const activeSet = active.length ? new Set(active) : null;
+    const inactive = [];
+    for (let i = 0; i < audioClips.length; i++) {
+      const clip = audioClips[i];
+      if (!activeSet || !activeSet.has(clip)) inactive.push(clip.slot);
+    }
+    if (inactive.length) view = {disabled_refs: [...state.disabled_refs ?? [], ...inactive]};
+  }
+  const shared = sharedHasAt ? withoutDisabledRefs(rawShared, view) : rawShared;
+  const prompt = promptHasAt ? withoutDisabledRefs(rawPrompt, view) : rawPrompt;
   if (shared && /^(integrated_multimodal_description:|detailed_description:|subject_definitions:|summary:|retention_analysis:|For the target video,|How the reference pictures align)/.test(prompt)
       && prompt.includes('\noverall_soundscape:') && prompt.includes('\nnon_diegetic_music:')
       && prompt.includes('[Shot 1] ')) {
     return prompt.replace('[Shot 1] ', () => `[Shot 1] ${shared} `);
   }
-  return [shared, prompt].filter(Boolean).join('\n\n');
+  return shared && prompt ? `${shared}\n\n${prompt}` : shared || prompt;
 }
 
 export function referenceEnabled(state, name) {
@@ -4243,7 +4255,7 @@ export function switchReference(state, from, to, pools) {
 }
 
 export function withoutDisabledRefs(text, state) {
-  if (!state?.disabled_refs?.length) return text;
+  if (!text || !text.includes('@') || !state?.disabled_refs?.length) return text;
   return text.replace(/(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi, (tag, kind, number) =>
     referenceEnabled(state, `${kind.toLowerCase()}${Number(number)}`) ? tag
       : ['audio', 'video_audio'].includes(kind.toLowerCase()) ? 'the described sound' : 'the described subject');
@@ -4592,12 +4604,37 @@ export function describeBox(state, index, connected, context, renderIndex = null
   }
   const text = assemblePrompt(state, index, renderIndex, activeZero);
   const found = mentions(text);
-  const images = found.filter((item) => item.kind === 'image').map((item) => item.name);
-  const audios = [...new Set([...found.filter((item) => item.kind === 'audio').map((item) => item.name),
-    ...activeForAudios.map(clip => clip.slot)])];
-  const videoAudios = found.filter(item => item.kind === 'video_audio').map(item => item.name);
-  const videos = [...new Set([...found.filter(item => item.kind === 'video').map(item => item.name),
-    ...videoAudios.map(name => name.replace('video_audio', 'video'))])];
+  const images = [];
+  const audios = [];
+  const videoAudios = [];
+  const videos = [];
+  for (let i = 0; i < found.length; i++) {
+    const item = found[i];
+    if (item.kind === 'image') images.push(item.name);
+    else if (item.kind === 'audio') audios.push(item.name);
+    else if (item.kind === 'video_audio') videoAudios.push(item.name);
+    else if (item.kind === 'video') videos.push(item.name);
+  }
+  if (activeForAudios.length) {
+    if (audios.length + activeForAudios.length > 8) {
+      const seen = new Set(audios);
+      for (let i = 0; i < activeForAudios.length; i++) {
+        const slot = activeForAudios[i].slot;
+        if (!seen.has(slot)) { seen.add(slot); audios.push(slot); }
+      }
+    } else {
+      for (let i = 0; i < activeForAudios.length; i++) {
+        const slot = activeForAudios[i].slot;
+        if (!audios.includes(slot)) audios.push(slot);
+      }
+    }
+  }
+  if (videoAudios.length) {
+    for (let i = 0; i < videoAudios.length; i++) {
+      const vName = videoAudios[i].replace('video_audio', 'video');
+      if (!videos.includes(vName)) videos.push(vName);
+    }
+  }
   const refmodsList = renderIndex ? getEffectiveRefmods(state, renderIndex).refmods : effectiveRefmods(state);
   const mods = renderIndex ? renderIndex.refmodsMap : (refmodsList.length ? new Map(refmodsList.map(ref => [ref.slot, ref])) : EMPTY_MAP);
   const problems = [];
@@ -4732,18 +4769,39 @@ export function describeBox(state, index, connected, context, renderIndex = null
     blockers.push(carryBlocker);
   }
   if (tracks.enabled(state)) {
-    const overlaps = renderIndex
-      ? (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i)))
-      : tracks.findOverlaps(state, (_, i) => visibleFrames(state, i));
-    for (const o of overlaps) {
-      if (o.leftId !== box.id && o.rightId !== box.id) continue;
-      const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
-      const unit = o.overlap === 1 ? 'frame' : 'frames';
-      const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
-      if (!problems.includes(msg)) {
-        problems.push(msg);
-        const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
-        blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+    let boxOverlaps;
+    if (renderIndex) {
+      if (!renderIndex.trackOverlapsByBoxId) {
+        const overlaps = (renderIndex.trackOverlaps ??= tracks.findOverlaps(state, (_, i) => visibleFrames(state, i, ti)));
+        const byId = new Map();
+        for (let i = 0; i < overlaps.length; i++) {
+          const o = overlaps[i];
+          let leftList = byId.get(o.leftId);
+          if (!leftList) { leftList = []; byId.set(o.leftId, leftList); }
+          leftList.push(o);
+          if (o.rightId !== o.leftId) {
+            let rightList = byId.get(o.rightId);
+            if (!rightList) { rightList = []; byId.set(o.rightId, rightList); }
+            rightList.push(o);
+          }
+        }
+        renderIndex.trackOverlapsByBoxId = byId;
+      }
+      boxOverlaps = renderIndex.trackOverlapsByBoxId.get(box.id);
+    } else {
+      boxOverlaps = tracks.findOverlaps(state, (_, i) => visibleFrames(state, i, ti));
+    }
+    if (boxOverlaps) {
+      for (const o of boxOverlaps) {
+        if (o.leftId !== box.id && o.rightId !== box.id) continue;
+        const otherNum = (o.leftId === box.id ? o.rightIndex : o.leftIndex) + 1;
+        const unit = o.overlap === 1 ? 'frame' : 'frames';
+        const msg = `Overlaps Clip ${otherNum} on ${o.trackName} by ${o.overlap} ${unit}. Use Fix overlaps to separate them.`;
+        if (!problems.includes(msg)) {
+          problems.push(msg);
+          const action = { id: 'fix_overlaps', label: 'Fix overlaps', params: { trackId: o.trackId, leftIndex: o.leftIndex, rightIndex: o.rightIndex } };
+          blockers.push({ code: 'track_overlap', message: msg, action, actions: [action] });
+        }
       }
     }
   }
@@ -4768,7 +4826,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
     ? (renderIndex.allowedFxHits ??= fxHits(allowedContext))
     : fxHits(allowedContext);
   const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFxWithAllowed(box.prompt ?? '', allowedFxHits).map((item) => item.message)];
-  const prevIndex = tracks.previousIndex(state, index, true, ti);
+  const prevIndex = (ti || !tracks.enabled(state)) ? prevAdj : tracks.previousIndex(state, index, true, null);
   if (prevIndex != null) {
     const prevBox = state.boxes[prevIndex];
     const continuous = !fresh;
