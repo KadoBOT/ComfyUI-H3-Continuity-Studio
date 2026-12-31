@@ -187,6 +187,7 @@ class NodeWeightSpec:
     scoped_input: str | None = None
     default_scoped: bool = False
     requires_continues: bool = False
+    requires_linked_input: str | None = None
     timeline_json: bool = False
     provenance_bucket: str = "bundled_weights"
     vram_stage: str = "lora"
@@ -273,6 +274,7 @@ NODE_WEIGHT_SPECS: dict[str, tuple[NodeWeightSpec, ...]] = {
             enabled_input="enable_vae_calibrator",
             default_enabled=True,
             filename_input="calibrator_weights",
+            requires_linked_input="vae",
             provenance_bucket="bundled_weights",
             vram_stage="vae",
         ),
@@ -442,7 +444,7 @@ def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | 
 
 
 _WEIGHT_FINGERPRINT_BYTES = 65536
-_WEIGHT_FINGERPRINT_MAX = 256
+_WEIGHT_FINGERPRINT_MAX = 2048
 _WEIGHT_FINGERPRINT_LOCK = threading.Lock()
 _WEIGHT_FINGERPRINT_CACHE: OrderedDict[tuple[str, int, int, int, int], str] = OrderedDict()
 
@@ -589,7 +591,7 @@ def _resolve_bundled_weight_location(kind: str) -> tuple[str, Path]:
     return filename, path
 
 
-def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[str] | None) -> tuple[str, Path]:
+def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[str] | None) -> tuple[str, Path | None]:
     """Resolve a selectable bundled/custom weight filename (e.g. ``calibrator_weights``, ``lora_weights``, ``adapter_weights``).
 
     Empty or ``None`` selections fall back to the default bundled weight for ``kind``.
@@ -609,6 +611,8 @@ def resolve_selectable_weight_location(kind: str, selected: str | os.PathLike[st
     if cand.is_absolute():
         return cand.name or raw, cand
     safe_name = cand.name
+    if not safe_name or safe_name in (".", ".."):
+        return raw, None
     return safe_name, _active_weights_dir() / safe_name
 
 
@@ -763,6 +767,9 @@ def resolve_node_weight(
     """Resolve a single ``NodeWeightSpec`` binding against ``inputs``."""
     if spec.requires_continues and not continues:
         return None
+    if spec.requires_linked_input is not None and not treat_none_as_link:
+        if not is_link(inputs.get(spec.requires_linked_input)):
+            return None
 
     enabled_is_link = False
     if spec.enabled_input is not None:

@@ -170,6 +170,8 @@ class SchemaDriftGuardrailTest(unittest.TestCase):
                     self.assertIn(spec.path_input, schema_set, f"{node_id} missing {spec.path_input}")
                 if spec.scoped_input:
                     self.assertIn(spec.scoped_input, schema_set, f"{node_id} missing {spec.scoped_input}")
+                if spec.requires_linked_input:
+                    self.assertIn(spec.requires_linked_input, schema_set, f"{node_id} missing {spec.requires_linked_input}")
 
             methods = {
                 item.name: item
@@ -193,6 +195,29 @@ class SchemaDriftGuardrailTest(unittest.TestCase):
         for node_id in ("H3C_LearnedContinuity", "H3C_SeamLatentPolish", "H3C_SceneMemoryLoRA"):
             self.assertIn(node_id, vram_fit._KNOWN_LOADERS)
             self.assertIn(node_id, vram_fit.VIDEO_CLASS_TYPES)
+
+    def test_bundled_weight_specs_and_node_weight_specs_parity(self):
+        for kind, bw_spec in continuity_resolution.BUNDLED_WEIGHT_SPECS.items():
+            for node_id in bw_spec.nodes:
+                self.assertIn(
+                    node_id,
+                    continuity_resolution.NODE_WEIGHT_SPECS,
+                    f"Node {node_id} in BUNDLED_WEIGHT_SPECS[{kind!r}] missing from NODE_WEIGHT_SPECS",
+                )
+                matches = [s for s in continuity_resolution.NODE_WEIGHT_SPECS[node_id] if s.kind == kind]
+                self.assertEqual(
+                    len(matches),
+                    1,
+                    f"Expected exactly one NODE_WEIGHT_SPECS entry for ({node_id}, {kind!r})",
+                )
+                nspec = matches[0]
+                self.assertEqual(nspec.node_id, node_id)
+                self.assertEqual(nspec.strength_input, bw_spec.strength_input)
+                self.assertEqual(nspec.enabled_input, bw_spec.enabled_input)
+                self.assertEqual(nspec.scoped_input, bw_spec.scoped_input)
+                self.assertEqual(nspec.requires_continues, bw_spec.requires_continues)
+                self.assertEqual(nspec.provenance_bucket, bw_spec.provenance_bucket)
+                self.assertEqual(nspec.timeline_json, node_id in bw_spec.timeline_json_nodes)
 
 
 class NodeWeightsFingerprintTest(unittest.TestCase):
@@ -328,10 +353,12 @@ class RunRecordLearnedWeightsTest(unittest.TestCase):
 
             prompt = {
                 "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base_h3.safetensors"}},
+                "5": {"class_type": "VAELoader", "inputs": {"vae_name": "base_vae.safetensors"}},
                 "2": {
                     "class_type": "H3C_LearnedContinuity",
                     "inputs": {
                         "model": ["1", 0],
+                        "vae": ["5", 0],
                         "enable_vae_calibrator": True,
                         "calibrator_weights": "my_cal.safetensors",
                         "calibrator_blend": 0.9,
@@ -428,6 +455,38 @@ class RunRecordLearnedWeightsTest(unittest.TestCase):
         self.assertNotIn("bundled_weights", gen)
         self.assertNotIn("fingerprints", gen)
 
+    def test_generation_omits_vae_calibrator_when_learned_continuity_vae_is_unconnected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            (wdir / "my_cal.safetensors").write_bytes(b"cal-data" * 32)
+            (wdir / "my_seam_lora.safetensors").write_bytes(b"lora-data" * 32)
+            prompt = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base_h3.safetensors"}},
+                "2": {
+                    "class_type": "H3C_LearnedContinuity",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "enable_vae_calibrator": True,
+                        "calibrator_weights": "my_cal.safetensors",
+                        "calibrator_blend": 0.9,
+                        "enable_seam_lora": True,
+                        "lora_weights": "my_seam_lora.safetensors",
+                        "seam_lora_strength": 0.65,
+                        "seam_scoped": True,
+                    },
+                },
+            }
+            with mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+                gen = run_record.generation(prompt, "2", continues=True)
+            self.assertEqual(
+                gen["loras"],
+                [{"name": "my_seam_lora.safetensors", "strength": 0.65, "scoped": True}],
+            )
+            self.assertNotIn("bundled_weights", gen)
+            fps = gen.get("fingerprints", {})
+            self.assertIn("my_seam_lora.safetensors", fps)
+            self.assertNotIn("my_cal.safetensors", fps)
+
 
 class VramFitLearnedWeightsTest(unittest.TestCase):
     def test_external_50mib_scene_memory_lora_adds_exact_delta_bytes(self):
@@ -513,14 +572,117 @@ class VramFitLearnedWeightsTest(unittest.TestCase):
                 self.assertFalse(est.unknown)
                 self.assertEqual(est.peak_stage_bytes, 100 * MIB + lora_size + adapter_size)
 
-                # With VAELoader dominating peak stage, calibrator adds to vae_stage.
+                # With VAELoader wired upstream and dominating peak stage, calibrator adds to vae_addon_stage.
                 graph_vae = {
                     **graph,
+                    "2": {
+                        "class_type": "H3C_LearnedContinuity",
+                        "inputs": {
+                            **graph["2"]["inputs"],
+                            "vae": ["4", 0],
+                        },
+                    },
                     "4": {"class_type": "VAELoader", "inputs": {"vae_name": "vid_vae.safetensors"}},
                 }
                 est_vae = vram_fit.estimate_prompt_vram(graph_vae)
                 self.assertFalse(est_vae.unknown)
                 self.assertEqual(est_vae.peak_stage_bytes, 200 * MIB + cal_size)
+
+    def test_upstream_vae_loader_preserves_downstream_vae_addon_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            cal_size = 3 * MIB
+            with open(wdir / "cal.safetensors", "wb") as fh:
+                fh.truncate(cal_size)
+
+            sizes = {"vid_vae.safetensors": 200 * MIB}
+            p_fp, p_size = _patch_fake_models(sizes)
+            with p_fp, p_size, mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+                # "1" (VAELoader) is upstream of "2" (H3C_LearnedContinuity), so _reachable_nodes
+                # visits "2" before "1". vae_addon_stage must not be clobbered by VAELoader's max().
+                graph = {
+                    "1": {"class_type": "VAELoader", "inputs": {"vae_name": "vid_vae.safetensors"}},
+                    "2": {
+                        "class_type": "H3C_LearnedContinuity",
+                        "inputs": {
+                            "vae": ["1", 0],
+                            "enable_vae_calibrator": True,
+                            "calibrator_weights": "cal.safetensors",
+                            "calibrator_blend": 1.0,
+                            "enable_seam_lora": False,
+                        },
+                    },
+                }
+                est = vram_fit.estimate_prompt_vram(graph)
+                self.assertFalse(est.unknown)
+                self.assertEqual(est.peak_stage_bytes, 200 * MIB + cal_size)
+
+    def test_learned_continuity_unconnected_vae_skips_calibrator_vram(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            lora_size = 10 * MIB
+            with open(wdir / "lora.safetensors", "wb") as fh:
+                fh.truncate(lora_size)
+
+            sizes = {"vid_unet.safetensors": 100 * MIB}
+            p_fp, p_size = _patch_fake_models(sizes)
+            with p_fp, p_size, mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+                graph = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                    "2": {
+                        "class_type": "H3C_LearnedContinuity",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "enable_vae_calibrator": True,
+                            "calibrator_weights": "missing_cal.safetensors",
+                            "calibrator_blend": 1.0,
+                            "enable_seam_lora": True,
+                            "lora_weights": "lora.safetensors",
+                            "seam_lora_strength": 0.65,
+                        },
+                    },
+                }
+                est = vram_fit.estimate_prompt_vram(graph)
+                self.assertFalse(est.unknown)
+                self.assertEqual(est.peak_stage_bytes, 100 * MIB + lora_size)
+
+    def test_dot_segment_and_directory_weight_paths_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wdir = Path(tmp)
+            sizes = {"vid_unet.safetensors": 100 * MIB}
+            p_fp, p_size = _patch_fake_models(sizes)
+            with p_fp, p_size, mock.patch.object(continuity_resolution, "WEIGHTS_DIR", wdir):
+                for bad_name in (".", "..", str(wdir)):
+                    graph_sel = {
+                        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                        "2": {
+                            "class_type": "H3C_LearnedContinuity",
+                            "inputs": {
+                                "model": ["1", 0],
+                                "enable_vae_calibrator": False,
+                                "enable_seam_lora": True,
+                                "lora_weights": bad_name,
+                                "seam_lora_strength": 0.65,
+                            },
+                        },
+                    }
+                    est_sel = vram_fit.estimate_prompt_vram(graph_sel)
+                    self.assertTrue(est_sel.unknown, f"Expected unknown=True for lora_weights={bad_name!r}")
+
+                graph_ext_dir = {
+                    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "vid_unet.safetensors"}},
+                    "2": {
+                        "class_type": "H3C_SceneMemoryLoRA",
+                        "inputs": {
+                            "model": ["1", 0],
+                            "enabled": True,
+                            "strength": 0.85,
+                            "lora_path": str(wdir),
+                        },
+                    },
+                }
+                est_ext = vram_fit.estimate_prompt_vram(graph_ext_dir)
+                self.assertTrue(est_ext.unknown, "Expected unknown=True when external lora_path is a directory")
 
     def test_disabled_or_zero_strength_nodes_report_zero_delta(self):
         sizes = {"vid_unet.safetensors": 100 * MIB}

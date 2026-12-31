@@ -7,7 +7,7 @@ import math
 import os
 import re
 
-from . import continuity_resolution, weights_manifest
+from . import continuity_resolution
 
 _log = logging.getLogger(__name__)
 
@@ -738,17 +738,6 @@ def _resolve_lora_stack(prompt: dict, link_val, visited=None) -> tuple[int, str 
     return total, None, visited
 
 
-def _resolve_bundled_seam_lora_size() -> tuple[int | None, str]:
-    filename, weights_path, _entry = weights_manifest.resolve_bundled_weight("seam_lora")
-    try:
-        size = os.path.getsize(weights_path)
-        if size >= 0:
-            return int(size), filename
-    except OSError:
-        pass
-    return _resolve_model_size(filename, ("loras",)), filename
-
-
 _SCENE_LORA_MIB = 1024 ** 2
 _SCENE_LORA_TARGET_FACTORS = {
     "qkv_only": 4,
@@ -842,7 +831,7 @@ def _resolve_registered_node_weights_vram(inputs: dict, class_type: str) -> tupl
             lora_bytes += online_bytes
             continue
         size: int | None = None
-        if bw.path is not None:
+        if bw.path is not None and not os.path.isdir(bw.path):
             try:
                 cand_size = os.path.getsize(bw.path)
                 if cand_size >= 0:
@@ -1025,8 +1014,10 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
     lora_stage = pre_lora_bytes
     controlnet_stage = 0
     vae_stage = 0
+    vae_addon_stage = 0
     checkpoint_stage = 0
     other_stage = 0
+    other_addon_stage = 0
 
     for node, ct in types:
         nid = node_id_by_obj.get(id(node))
@@ -1046,8 +1037,8 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
                 if w_err:
                     return PromptVramEstimate(True, is_video, 0, True, w_err)
                 lora_stage += w_lora
-                vae_stage += w_vae
-                other_stage += w_other
+                vae_addon_stage += w_vae
+                other_addon_stage += w_other
             continue
 
         if ct == "UNETLoader":
@@ -1140,16 +1131,16 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
             if w_err:
                 return PromptVramEstimate(True, is_video, 0, True, w_err)
             lora_stage += tl_bytes + w_lora
-            vae_stage += w_vae
-            other_stage += w_other
+            vae_addon_stage += w_vae
+            other_addon_stage += w_other
 
         elif ct in ("H3C_ContinuationModel", "H3C_LearnedContinuity", "H3C_SeamLatentPolish", "H3C_SceneMemoryLoRA"):
             w_lora, w_vae, w_other, w_err = _resolve_registered_node_weights_vram(inputs, ct)
             if w_err:
                 return PromptVramEstimate(True, is_video, 0, True, w_err)
             lora_stage += w_lora
-            vae_stage += w_vae
-            other_stage += w_other
+            vae_addon_stage += w_vae
+            other_addon_stage += w_other
 
         elif ct in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill"):
             diff_sz, err = _resolve_filename_input(inputs, "diffusion_model", ("diffusion_models",), ct)
@@ -1195,9 +1186,9 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
     peak_stage_bytes = max(
         clip_stage,
         unet_stage + lora_stage + controlnet_stage,
-        vae_stage,
+        vae_stage + vae_addon_stage,
         checkpoint_stage,
-        other_stage,
+        other_stage + other_addon_stage,
     )
     if peak_stage_bytes <= 0:
         return PromptVramEstimate(True, is_video, 0, True, "no known loader weights found")

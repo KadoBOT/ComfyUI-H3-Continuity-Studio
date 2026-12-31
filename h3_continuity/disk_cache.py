@@ -61,10 +61,6 @@ _WEIGHT_INPUT_FOLDERS = {
 }
 _CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
 _LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
-_WEIGHT_FINGERPRINT_BYTES = 65536
-_WEIGHT_FINGERPRINT_CACHE = OrderedDict()
-_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
-_WEIGHT_FINGERPRINT_MAX = 2048
 
 # Per-namespace storage caps and miss-diagnostic scan budget (overridable via environment variables).
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024 * 1024
