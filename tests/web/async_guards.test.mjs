@@ -117,6 +117,8 @@ const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
 const {SceneMapSection} = await import('../../web/h3c_scene_map_panel.mjs');
 const {SceneMapEditor} = await import('../../web/h3c_scene_map_editor.mjs');
 const {PromptPresetsBar} = await import('../../web/h3c_prompt_presets_bar.mjs');
+const {DialoguePanel} = await import('../../web/h3c_dialogue.mjs');
+const {AudioLanes} = await import('../../web/h3c_audio_lanes.mjs');
 
 test('Project panel buttons guard double-clicks and coordinate mutually exclusive mutations via shared lock', async () => {
   const studio = Object.create(Studio.prototype);
@@ -157,22 +159,41 @@ test('Project panel buttons guard double-clicks and coordinate mutually exclusiv
 
   const saveBtn = buttonNamed(studio.projectFiles, 'Save checkpoint…');
   const dupBtn = buttonNamed(studio.projectFiles, 'Duplicate project');
+  const exportArchiveBtn = buttonNamed(studio.projectFiles, 'Export archive');
   const importBtn = buttonNamed(studio.projectFiles, 'Import JSON');
   const deleteStoryBtn = buttonNamed(studio.projectFiles, 'Delete story');
   const exportBtn = buttonNamed(studio.projectFiles, 'Export JSON');
   const migrateBtn = buttonNamed(studio.projectFiles, 'Import legacy stories');
+  const compareBtn = buttonNamed(studio.checkpointList, 'Compare…');
   const restoreBtn = buttonNamed(studio.checkpointList, 'Restore');
   const deleteCpBtn = buttonNamed(studio.checkpointList, 'Delete');
+  const compareFileBtn = buttonNamed(studio.checkpointList, 'Compare .h3c file…');
 
-  // 1. Save checkpoint: rapid double-click triggers 1 request & disables all conflicting mutations
+  // 1. Save checkpoint: opens accessible <dialog> prompt (never globalThis.prompt),
+  // rapid double-click triggers 1 request & disables all conflicting mutations
   const prevPrompt = globalThis.prompt;
-  globalThis.prompt = () => 'Before edit';
+  let promptCalls = 0;
+  globalThis.prompt = () => { promptCalls += 1; return 'SHOULD NOT BE CALLED'; };
   try {
     saveBtn.click();
     saveBtn.click();
+    await flush();
+    assert.equal(promptCalls, 0, 'Save checkpoint must never call globalThis.prompt');
+    const promptDialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-prompt-dialog'));
+    assert.equal(promptDialogs.length, 1, 'rapid double-click must open only one prompt dialog');
+    const nameInput = findAll(promptDialogs[0], (n) => n.tagName === 'INPUT')[0];
+    assert.equal(nameInput.value, 'Demo Story');
+    nameInput.value = 'Before edit';
+    buttonNamed(promptDialogs[0], 'Save checkpoint').click();
+    await flush();
+
+    saveBtn.click();
     dupBtn.click();
+    exportArchiveBtn.click();
+    compareBtn.click();
     restoreBtn.click();
     deleteCpBtn.click();
+    compareFileBtn.click();
     await flush();
 
     assert.equal(counts.save, 1);
@@ -182,10 +203,13 @@ test('Project panel buttons guard double-clicks and coordinate mutually exclusiv
     assert.equal(saveBtn.disabled, true);
     assert.equal(saveBtn.getAttribute('aria-busy'), 'true');
     assert.equal(dupBtn.disabled, true);
+    assert.equal(exportArchiveBtn.disabled, true);
     assert.equal(importBtn.disabled, true);
     assert.equal(deleteStoryBtn.disabled, true);
+    assert.equal(compareBtn.disabled, true);
     assert.equal(restoreBtn.disabled, true);
     assert.equal(deleteCpBtn.disabled, true);
+    assert.equal(compareFileBtn.disabled, true);
 
     saveGate.resolve();
     await flush();
@@ -198,6 +222,7 @@ test('Project panel buttons guard double-clicks and coordinate mutually exclusiv
   assert.equal(saveBtn.getAttribute('aria-busy'), null);
   assert.equal(saveBtn.textContent, 'Save checkpoint…');
   assert.equal(dupBtn.disabled, false);
+  assert.equal(exportArchiveBtn.disabled, false);
   assert.equal(importBtn.disabled, false);
   assert.equal(deleteStoryBtn.disabled, false);
 
@@ -1415,4 +1440,292 @@ test('PromptPresetsBar deduplicates loading live regions, guards save button dur
   assert.equal(presetsBar._loading, false);
   assert.equal(presetsBar._presetsResource.status, 'idle');
   assert.equal(presetsBar._presetsResource.destroyed, true);
+});
+
+test('Project archive export/import, checkpoint compare, and Save checkpoint prompt enforce locks, completion status, and formatUserError', async () => {
+  const studio = Object.create(Studio.prototype);
+  studio.root = document.createElement('div');
+  document.body.append(studio.root);
+  studio.projectFiles = document.createElement('div');
+  studio.projectActionNote = document.createElement('p');
+  studio.checkpointList = document.createElement('div');
+  studio.storySavedList = document.createElement('div');
+  studio.root.append(studio.projectFiles, studio.projectActionNote, studio.checkpointList);
+  studio.refreshProjectTrigger = () => {};
+
+  const exportArchiveGate = deferred();
+  const compareGate = deferred();
+  let exportArchiveCalls = 0;
+  let saveCalls = 0;
+  let compareCalls = 0;
+  let importArchiveResponse = {};
+  let lastPicker = null;
+
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag, ...rest) => {
+    const el = origCreate(tag, ...rest);
+    if (String(tag).toLowerCase() === 'input') {
+      const origClick = el.click.bind(el);
+      el.click = () => { lastPicker = el; origClick(); };
+    }
+    return el;
+  };
+
+  try {
+    studio.host = {
+      project: null,
+      editor: {host: {projectAttached: false}},
+      title: () => 'Harbor Story',
+      sequenceName: () => 'harbor',
+      projectPayload: () => ({title: 'Harbor Story'}),
+      applyLoadedProject: () => {},
+      saved: {flush: async () => {}, cancelPending: () => {}},
+      projectStore: {
+        projectId: 'p1',
+        loadProject: async () => ({checkpoints: [{id: 'cp1', name: 'Draft 1', boxes: 2}]}),
+        saveCheckpoint: async () => { saveCalls += 1; },
+        exportArchive: async () => {
+          exportArchiveCalls += 1;
+          await exportArchiveGate.promise;
+          return {url: '/h3c/projects/p1/export-archive', filename: 'harbor.h3c-archive.zip'};
+        },
+        importArchive: async () => importArchiveResponse,
+        loadCheckpoint: async () => {
+          compareCalls += 1;
+          await compareGate.promise;
+          throw new Error('502 Bad Gateway');
+        },
+      },
+    };
+
+    await studio.refreshProjectActions();
+
+    const saveBtn = buttonNamed(studio.projectFiles, 'Save checkpoint…');
+    const dupBtn = buttonNamed(studio.projectFiles, 'Duplicate project');
+    const exportArchiveBtn = buttonNamed(studio.projectFiles, 'Export archive');
+    const importArchiveBtn = buttonNamed(studio.projectFiles, 'Import archive');
+    const compareBtn = buttonNamed(studio.checkpointList, 'Compare…');
+    const compareFileBtn = buttonNamed(studio.checkpointList, 'Compare .h3c file…');
+
+    // 1. Save checkpoint Escape cancel restores focus and never saves
+    saveBtn.focus();
+    saveBtn.click();
+    await flush();
+    const dlg = findAll(studio.root, (n) => n.tagName === 'DIALOG' && n.classList?.contains('h3cx-prompt-dialog'))[0];
+    assert.ok(dlg, 'Save checkpoint… must open accessible prompt dialog');
+    dlg.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
+    await flush();
+    assert.equal(saveCalls, 0);
+    assert.equal(document.activeElement, saveBtn, 'Escape cancel must restore focus to Save checkpoint…');
+
+    // 2. Export archive holds projectLock, disables siblings, and sets non-pending completion text
+    exportArchiveBtn.click();
+    exportArchiveBtn.click();
+    await flush();
+    assert.equal(exportArchiveCalls, 1);
+    assert.equal(exportArchiveBtn.disabled, true);
+    assert.equal(exportArchiveBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(exportArchiveBtn.textContent, 'Exporting…');
+    assert.equal(saveBtn.disabled, true);
+    assert.equal(dupBtn.disabled, true);
+    assert.equal(importArchiveBtn.disabled, true);
+    assert.equal(compareBtn.disabled, true);
+    assert.equal(compareFileBtn.disabled, true);
+
+    exportArchiveGate.resolve();
+    await flush();
+    await flush();
+
+    assert.equal(exportArchiveBtn.disabled, false);
+    assert.equal(exportArchiveBtn.getAttribute('aria-busy'), null);
+    assert.equal(saveBtn.disabled, false);
+    assert.equal(compareFileBtn.disabled, false);
+    assert.match(studio.projectActionNote.textContent, /Exported project archive \(harbor\.h3c-archive\.zip\)\./);
+    assert.doesNotMatch(studio.projectActionNote.textContent, /Exporting|…/);
+
+    // 3. Import archive returning {} or {project: null} surfaces a clear formatted error
+    for (const emptyPayload of [{}, {project: null}]) {
+      studio.projectActionNote.textContent = '';
+      importArchiveResponse = emptyPayload;
+      lastPicker = null;
+      importArchiveBtn.click();
+      assert.ok(lastPicker, 'Import archive should trigger file picker');
+      lastPicker.files = [{name: 'backup.h3c-archive.zip'}];
+      await lastPicker.onchange();
+      assert.match(studio.projectActionNote.textContent, /Could not import project archive/i);
+    }
+
+    // 4. Compare… respects projectLock, shows Loading…, and formats errors via formatUserError
+    compareBtn.click();
+    compareBtn.click();
+    await flush();
+    assert.equal(compareCalls, 1);
+    assert.equal(compareBtn.disabled, true);
+    assert.equal(compareBtn.getAttribute('aria-busy'), 'true');
+    assert.equal(compareBtn.textContent, 'Loading…');
+    assert.equal(saveBtn.disabled, true);
+    assert.equal(compareFileBtn.disabled, true);
+
+    compareGate.resolve();
+    await flush();
+    await flush();
+
+    assert.equal(compareBtn.disabled, false);
+    assert.equal(compareBtn.getAttribute('aria-busy'), null);
+    assert.equal(compareBtn.textContent, 'Compare…');
+    assert.equal(saveBtn.disabled, false);
+    assert.equal(compareFileBtn.disabled, false);
+    assert.match(studio.projectActionNote.textContent, /invalid response/i);
+    assert.doesNotMatch(studio.projectActionNote.textContent, /502 Bad Gateway/);
+
+    // 5. Compare .h3c file… formats file-read errors via formatUserError
+    lastPicker = null;
+    compareFileBtn.click();
+    await flush();
+    await flush();
+    assert.ok(lastPicker, 'Compare .h3c file… should trigger file picker');
+    lastPicker.files = [{name: 'bad.h3c', text: async () => { throw new Error('502 Bad Gateway'); }}];
+    await lastPicker.onchange();
+    assert.match(studio.projectActionNote.textContent, /invalid response/i);
+    assert.doesNotMatch(studio.projectActionNote.textContent, /502 Bad Gateway/);
+  } finally {
+    document.createElement = origCreate;
+    studio.root.remove();
+  }
+});
+
+test('DialoguePanel.importTranscript shares one in-flight lock across button/drop and formats errors with formatUserError', async () => {
+  const readGate = deferred();
+  let readCalls = 0;
+  const clip = () => ({slot: 'audio4', file: {type: 'input', subfolder: '', filename: 'rec.wav'}, start: 0, duration: 5, source_start: 0});
+  const editor = {
+    state: {audio_clips: [clip()], boxes: [], dialogue: {version: 1, cues: []}},
+    readOnly: [],
+    stale: false,
+    status: {},
+    host: {context: () => 39, connected: () => ({audios: []})},
+    commit() {},
+  };
+
+  const panel = new DialoguePanel(editor);
+  panel.render(true);
+
+  const file1 = {
+    name: 'first.srt',
+    type: 'application/x-subrip',
+    text: async () => {
+      readCalls += 1;
+      await readGate.promise;
+      return '1\n00:00:00,500 --> 00:00:01,500\nElena: First!\n';
+    },
+  };
+  const file2 = {
+    name: 'second.srt',
+    type: 'application/x-subrip',
+    text: async () => {
+      readCalls += 1;
+      return '1\n00:00:02,000 --> 00:00:03,000\nMarcus: Second!\n';
+    },
+  };
+
+  const firstImport = panel.importTranscript(file1);
+  // Drop a second subtitle while the first is still reading -> ignored
+  panel.root.dispatchEvent({
+    type: 'drop',
+    target: panel.root,
+    dataTransfer: {types: ['Files'], files: [file2]},
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await flush();
+
+  assert.equal(readCalls, 1, 'second subtitle import must be ignored while first is in flight');
+  assert.equal(panel.importButton.disabled, true);
+  assert.equal(panel.importButton.getAttribute('aria-busy'), 'true');
+
+  readGate.resolve();
+  await firstImport;
+
+  assert.equal(panel.importButton.disabled, false);
+  assert.equal(panel.importButton.getAttribute('aria-busy'), null);
+  assert.equal(editor.state.dialogue.cues.length, 1);
+  assert.equal(editor.state.dialogue.cues[0].text, 'First!');
+
+  // Raw technical errors are formatted through formatUserError
+  await panel.importTranscript({
+    name: 'network.srt',
+    text: async () => { throw new Error('502 Bad Gateway'); },
+  });
+  assert.match(panel.message.textContent, /invalid response/i);
+  assert.doesNotMatch(panel.message.textContent, /502 Bad Gateway/);
+});
+
+test('AudioLanes.importText shares one in-flight lock across + Text and textLane drop and formats errors with formatUserError', async () => {
+  const readGate = deferred();
+  let readCalls = 0;
+  const encoder = new TextEncoder();
+  const trackEditor = {message: document.createElement('span')};
+  const editor = {
+    state: {version: 1, prompt: '', boxes: [], audio_clips: []},
+    trackEditor,
+    host: {
+      connected: () => ({audios: []}),
+      uploadWhisper: async () => {},
+      undoStep: () => {},
+    },
+    commit() {},
+    inspect() {},
+  };
+
+  const lanes = new AudioLanes(editor);
+  const srtBytes = encoder.encode('1\n00:00:00,500 --> 00:00:01,500\nHello world\n').buffer;
+
+  const file1 = {
+    name: 'first.srt',
+    type: 'application/x-subrip',
+    arrayBuffer: async () => {
+      readCalls += 1;
+      await readGate.promise;
+      return srtBytes;
+    },
+  };
+  const file2 = {
+    name: 'second.srt',
+    type: 'application/x-subrip',
+    arrayBuffer: async () => {
+      readCalls += 1;
+      return srtBytes;
+    },
+  };
+
+  const firstImport = lanes.importText(file1);
+  // Drop a second subtitle onto textLane while first is still reading -> ignored
+  lanes.root.dispatchEvent({
+    type: 'drop',
+    target: lanes.textLane,
+    dataTransfer: {types: ['Files'], files: [file2]},
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await flush();
+
+  assert.equal(readCalls, 1, 'second textLane drop must be ignored while first importText is in flight');
+  assert.equal(lanes.textButton.disabled, true);
+  assert.equal(lanes.textButton.getAttribute('aria-busy'), 'true');
+
+  readGate.resolve();
+  await firstImport;
+
+  assert.equal(lanes.textButton.disabled, false);
+  assert.equal(lanes.textButton.getAttribute('aria-busy'), null);
+
+  // Raw technical errors are formatted through formatUserError on both textMessage and trackEditor.message
+  await lanes.importText({
+    name: 'fail.srt',
+    arrayBuffer: async () => { throw new Error('502 Bad Gateway'); },
+  });
+  assert.match(lanes.textMessage.textContent, /invalid response/i);
+  assert.doesNotMatch(lanes.textMessage.textContent, /502 Bad Gateway/);
+  assert.match(trackEditor.message.textContent, /invalid response/i);
+  assert.doesNotMatch(trackEditor.message.textContent, /502 Bad Gateway/);
 });
