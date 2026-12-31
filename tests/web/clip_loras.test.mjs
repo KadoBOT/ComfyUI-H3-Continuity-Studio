@@ -531,6 +531,126 @@ test('wireClipLoraRouterGraph preserves incoming links to seam_lora_strength and
   assert.equal(router.widgets.find((w) => w.name === 'seam_lora_scoped')?.value, false);
 });
 
+test('wireClipLoraRouterGraph copies all five stg_* widget values from H3C_ContinuationModel', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const baseUnet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [200, 240], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const cont = graph.add(makeNode('H3C_ContinuationModel', {
+    pos: [500, 40],
+    inputs: ['model', 'segment', 'continuation_model'],
+    outputs: ['model'],
+    widgets: [
+      {name: 'seam_lora_strength', value: 0.5},
+      {name: 'seam_lora_scoped', value: true},
+      {name: 'stg_scale', value: 1.1},
+      {name: 'stg_mode', value: 'hybrid'},
+      {name: 'stg_blocks', value: '24-28'},
+      {name: 'stg_start', value: 0.15},
+      {name: 'stg_end', value: 0.45},
+    ],
+  }));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [800, 40], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  baseUnet.connect(0, cont, 0);
+  tl.connect(3, cont, 1);
+  cont.connect(0, guider, 0);
+
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+      widgets: [
+        {name: 'seam_lora_strength', value: 0.0},
+        {name: 'seam_lora_scoped', value: false},
+        {name: 'stg_scale', value: 0.0},
+        {name: 'stg_mode', value: 'context_contrast'},
+        {name: 'stg_blocks', value: '28'},
+        {name: 'stg_start', value: 0.1},
+        {name: 'stg_end', value: 0.38},
+      ],
+    }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  const router = result.router;
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_strength')?.value, 0.5);
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_scoped')?.value, true);
+  assert.equal(router.widgets.find((w) => w.name === 'stg_scale')?.value, 1.1);
+  assert.equal(router.widgets.find((w) => w.name === 'stg_mode')?.value, 'hybrid');
+  assert.equal(router.widgets.find((w) => w.name === 'stg_blocks')?.value, '24-28');
+  assert.equal(router.widgets.find((w) => w.name === 'stg_start')?.value, 0.15);
+  assert.equal(router.widgets.find((w) => w.name === 'stg_end')?.value, 0.45);
+});
+
+test('wireClipLoraRouterGraph preserves incoming links to all five stg_* inputs from H3C_ContinuationModel', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const baseUnet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const scaleNode = graph.add(makeNode('PrimitiveFloat', {pos: [0, 100], outputs: ['FLOAT']}));
+  const modeNode = graph.add(makeNode('PrimitiveString', {pos: [0, 140], outputs: ['COMBO']}));
+  const blocksNode = graph.add(makeNode('PrimitiveString', {pos: [0, 180], outputs: ['STRING']}));
+  const startNode = graph.add(makeNode('PrimitiveFloat', {pos: [0, 220], outputs: ['FLOAT']}));
+  const endNode = graph.add(makeNode('PrimitiveFloat', {pos: [0, 260], outputs: ['FLOAT']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [200, 320], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const cont = graph.add(makeNode('H3C_ContinuationModel', {
+    pos: [500, 40],
+    inputs: ['model', 'segment', 'continuation_model', 'stg_scale', 'stg_mode', 'stg_blocks', 'stg_start', 'stg_end'],
+    outputs: ['model'],
+    widgets: [
+      {name: 'seam_lora_strength', value: 0.0},
+      {name: 'seam_lora_scoped', value: false},
+      {name: 'stg_scale', value: 1.1},
+      {name: 'stg_mode', value: 'hybrid'},
+      {name: 'stg_blocks', value: '28'},
+      {name: 'stg_start', value: 0.10},
+      {name: 'stg_end', value: 0.38},
+    ],
+  }));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [800, 40], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  baseUnet.connect(0, cont, 0);
+  tl.connect(3, cont, 1);
+  scaleNode.connect(0, cont, 3);
+  modeNode.connect(0, cont, 4);
+  blocksNode.connect(0, cont, 5);
+  startNode.connect(0, cont, 6);
+  endNode.connect(0, cont, 7);
+  cont.connect(0, guider, 0);
+
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+      widgets: [
+        {name: 'seam_lora_strength', value: 0.0},
+        {name: 'seam_lora_scoped', value: false},
+        {name: 'stg_scale', value: 0.0},
+        {name: 'stg_mode', value: 'context_contrast'},
+        {name: 'stg_blocks', value: '28'},
+        {name: 'stg_start', value: 0.10},
+        {name: 'stg_end', value: 0.38},
+      ],
+    }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  const router = result.router;
+  for (const [name, srcNode] of [
+    ['stg_scale', scaleNode],
+    ['stg_mode', modeNode],
+    ['stg_blocks', blocksNode],
+    ['stg_start', startNode],
+    ['stg_end', endNode],
+  ]) {
+    const slot = router.inputs.find((p) => p.name === name);
+    assert.ok(slot, `router should have ${name} input slot`);
+    assert.equal(graph.links.get(slot.link)?.origin_id, srcNode.id, `${name} link should preserve origin`);
+  }
+});
+
 test('wireClipLoraRouterGraph falls back safely on nested or ambiguous graphs with toast instructions', () => {
   const {graph, makeNode} = makeFakeGraph();
   const tl = graph.add(makeNode('H3C_Timeline', {pos: [100, 100], size: [400, 200], outputs: ['positive', 'negative', 'latent', 'segment']}));
