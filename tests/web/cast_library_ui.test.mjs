@@ -523,3 +523,212 @@ test('Studio openLibrary wires LibraryManager importCastAsset to editor.cast.imp
   assert.deepEqual(importedCalls, [['asset_maya']]);
   fakeStudio.libraryManager.destroy();
 });
+
+test('CastPage importPicker renders role="alert" error with Retry, disables while loading, restores focus on recovery, and respects importLoadSeq cancellation', async () => {
+  const originalFetch = globalThis.fetch;
+  let attempt = 0;
+  let resolveSlowFetch = null;
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/h3c/cast-assets')) {
+      attempt += 1;
+      if (attempt === 1) {
+        return jsonResponse({ok: false, error: 'Library service unavailable'}, {ok: false, status: 503});
+      }
+      if (attempt === 2) {
+        return jsonResponse({
+          ok: true,
+          assets: [
+            {
+              id: 'asset_maya',
+              name: 'Maya Chen',
+              kind: 'character',
+              description: 'Red raincoat.',
+              pictures: [{filename: 'broken.png', label: 'Hero'}],
+              voice_clip: null,
+            },
+          ],
+        });
+      }
+      return new Promise((resolve) => { resolveSlowFetch = resolve; });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  try {
+    const timeline = {
+      style: '',
+      bible: {style: '', entities: []},
+      pictures: [],
+      voice_clips: [],
+      boxes: [{id: 'b1', prompt: 'p1'}],
+    };
+    const editor = {
+      state: timeline,
+      readOnly: [],
+      host: {
+        canRunStoryCast: () => false,
+        storyReadiness: () => ({ready: false}),
+        undoStep: () => {},
+        bible: async () => ({ok: true}),
+        context: () => ({}),
+      },
+      commit: () => {},
+      renderRefmods: () => {},
+      renderCastChips: () => {},
+    };
+
+    const page = new CastPage(editor);
+    document.body.append(page.root);
+    page.render();
+
+    // 1. Open picker -> initial fetch fails -> renders role="alert" banner with Retry button
+    const openPromise = page.openImportPicker();
+    await openPromise;
+    await flushMicrotasks();
+
+    const alertEl = page.root.querySelector('[role="alert"]');
+    assert.ok(alertEl, 'Expected inline error container with role="alert"');
+    assert.equal(alertEl.classList.contains('h3cc-library-error'), true);
+    assert.match(alertEl.textContent, /Library service unavailable/);
+
+    const retryBtn = alertEl.querySelector('[data-key="cast-library-retry"]');
+    assert.ok(retryBtn, 'Expected Retry button inside role="alert" container');
+    assert.equal(retryBtn.textContent, 'Retry');
+    assert.equal(retryBtn.disabled, false);
+
+    // 2. Retry button is disabled if importLoading is true
+    page.importLoading = true;
+    page.render();
+    const disabledRetry = page.root.querySelector('[data-key="cast-library-retry"]');
+    assert.ok(disabledRetry);
+    assert.equal(disabledRetry.disabled, true);
+    page.importLoading = false;
+    page.render();
+
+    // 3. Click focused Retry -> calls loadImportAssets(), recovers asset list, and moves focus to search input
+    const activeRetry = page.root.querySelector('[data-key="cast-library-retry"]');
+    activeRetry.focus();
+    assert.equal(document.activeElement, activeRetry);
+    activeRetry.click();
+    await flushMicrotasks();
+
+    assert.equal(attempt, 2, 'Clicking Retry should invoke loadImportAssets()');
+    assert.equal(page.importError, '');
+    assert.equal(page.importAssets.length, 1);
+    const searchInput = page.root.querySelector('[data-key="cast-library-search"]');
+    assert.ok(searchInput);
+    assert.equal(document.activeElement, searchInput, 'Focus should move to search input after retry recovery');
+
+    // 4. Closing picker while a retry is in flight cancels it via importLoadSeq and does not steal focus
+    page.importError = 'Transient error';
+    page.render();
+    const retryBtn2 = page.root.querySelector('[data-key="cast-library-retry"]');
+    retryBtn2.focus();
+    retryBtn2.click();
+    assert.equal(attempt, 3);
+    page.closeImportPicker({restoreFocus: true});
+    const importTrigger = page.root.querySelector('[data-key="import-from-library"]');
+    assert.equal(document.activeElement, importTrigger);
+
+    resolveSlowFetch(jsonResponse({ok: true, assets: [{id: 'late', name: 'Late Asset', kind: 'prop', pictures: []}]}));
+    await flushMicrotasks();
+    assert.equal(page.importPickerOpen, false);
+    assert.equal(document.activeElement, importTrigger, 'Cancelled in-flight retry must not steal focus');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('CastPage importPicker and LibraryManager Cast Assets swap broken thumbnail images to placeholder marks once', async () => {
+  const originalFetch = globalThis.fetch;
+  const assets = [
+    {
+      id: 'asset_broken',
+      name: 'Broken Thumb Hero',
+      kind: 'character',
+      description: 'Has missing thumbnail image.',
+      voice: '',
+      tags: [],
+      pictures: [{filename: 'missing.png', label: 'Missing'}],
+      voice_clip: null,
+      updated_at: 1760000000,
+    },
+  ];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/h3c/cast-assets')) {
+      return jsonResponse({ok: true, assets, counts: {all: 1, character: 1, place: 0, prop: 0}});
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  try {
+    // 1. CastPage importPicker thumbnail fallback
+    const editor = {
+      state: {style: '', bible: {style: '', entities: []}, pictures: [], voice_clips: [], boxes: []},
+      readOnly: [],
+      host: {
+        canRunStoryCast: () => false,
+        storyReadiness: () => ({ready: false}),
+        undoStep: () => {},
+        bible: async () => ({ok: true}),
+        context: () => ({}),
+      },
+      commit: () => {},
+      renderRefmods: () => {},
+      renderCastChips: () => {},
+    };
+    const page = new CastPage(editor);
+    document.body.append(page.root);
+    await page.openImportPicker();
+    await flushMicrotasks();
+
+    const castImg = page.root.querySelector('.h3cc-library-thumb');
+    assert.ok(castImg && castImg.tagName === 'IMG', 'Expected img.h3cc-library-thumb in CastPage picker');
+    const castRow = castImg.parentNode;
+    castImg.dispatchEvent({type: 'error', bubbles: false});
+    assert.equal(page.root.querySelector('.h3cc-library-thumb'), null, 'Broken img should be replaced');
+    const castMark = castRow.querySelector('.h3cc-mark');
+    assert.ok(castMark && castMark.tagName === 'SPAN', 'Expected span.h3cc-mark fallback');
+    assert.equal(castMark.textContent, '◇');
+    const replacedCountAfterFirst = castRow.replaced;
+    // Firing error again on detached img must be a no-op
+    castImg.dispatchEvent({type: 'error', bubbles: false});
+    assert.equal(castRow.replaced, replacedCountAfterFirst, 'Fallback listener must not loop on repeated error');
+
+    // 2. LibraryManager Cast Assets thumbnail fallback
+    const mount = document.createElement('div');
+    document.body.append(mount);
+    const mgr = new LibraryManager({
+      mount,
+      request: async () => ({
+        ok: true,
+        projects: [],
+        folders: [],
+        counts: {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0},
+        total_disk_bytes: 0,
+      }),
+      getCurrentProjectId: () => 'p1',
+      openProject: async () => {},
+      createProject: async () => {},
+    });
+    await mgr.open();
+    buttonNamed(mgr.dialog, 'Cast Assets').click();
+    await flushMicrotasks();
+
+    const libImg = mgr.dialog.querySelector('.h3cl-cast-thumb');
+    assert.ok(libImg && libImg.tagName === 'IMG', 'Expected img.h3cl-cast-thumb in LibraryManager Cast list');
+    const libRowTop = libImg.parentNode;
+    libImg.dispatchEvent({type: 'error', bubbles: false});
+    assert.equal(mgr.dialog.querySelector('.h3cl-cast-thumb'), null, 'Broken LibraryManager img should be replaced');
+    const libMark = libRowTop.querySelector('.h3cl-cast-mark');
+    assert.ok(libMark && libMark.tagName === 'SPAN', 'Expected span.h3cl-cast-mark fallback');
+    assert.equal(libMark.textContent, '◇');
+    const libReplacedCount = libRowTop.replaced;
+    libImg.dispatchEvent({type: 'error', bubbles: false});
+    assert.equal(libRowTop.replaced, libReplacedCount, 'LibraryManager fallback listener must not loop on repeated error');
+
+    mgr.destroy();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

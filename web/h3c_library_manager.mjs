@@ -1953,6 +1953,14 @@ export class LibraryManager {
         thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
+        let failed = false;
+        thumb.addEventListener('error', () => {
+          if (failed || !thumb.parentNode) return;
+          failed = true;
+          const fallback = el('span', 'h3cl-cast-mark', '◇');
+          if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
+          else thumb.parentNode.replaceChild(fallback, thumb);
+        }, {once: true});
       } else {
         thumb = el('span', 'h3cl-cast-mark', '◇');
       }
