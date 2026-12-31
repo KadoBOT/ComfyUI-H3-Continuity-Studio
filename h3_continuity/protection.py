@@ -171,9 +171,15 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
     return override
 
 
-def _is_prefixless_patch(segment):
+_PREFIXLESS_MODES = frozenset(('patch_prefixless', 'generative_extend_head'))
+
+
+def _is_prefixless_mode(segment):
     info = getattr(segment, 'protection_source', None) or {}
-    return info.get('mode') == 'patch_prefixless' or info.get('has_prefix_pin') is False
+    return info.get('mode') in _PREFIXLESS_MODES or info.get('has_prefix_pin') is False
+
+
+_is_prefixless_patch = _is_prefixless_mode
 
 
 def effective_protection_source(segment):
@@ -442,6 +448,61 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
         folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
     ):
         info['source_dir'] = base_dir
+    return info
+
+
+def generative_extend_source_info(parsed, index, prior_entry, direction, base_info=None, *,
+                                  prior_dir=None, folder=None):
+    """Build `protection_source` for a Generative Extend run (`head` or `tail`).
+
+    Preserves a ready upstream scene root from `base_info` (e.g. continuing clips), falling back to
+    `prior_entry` as a `same_shot=True` anchor when `base_info` returns `status='skip'` (such as
+    Box 1 or a new-scene root). For `direction == 'head'`, marks the source as suffix-pinned
+    (`mode='generative_extend_head'`, `has_prefix_pin=False`) with late capstone suppression.
+    For `direction == 'tail'` on a same-scene cut (`mode='cut_memory'`), switches to
+    `mode='continuation'` since the tail extension carries prefix video from `prior_entry`.
+    """
+    ge_dir = str(direction or '').strip().lower()
+    if ge_dir not in ('head', 'tail'):
+        raise ValueError(f"{WHO}: invalid generative extend direction {direction!r}; expected 'head' or 'tail'.")
+    if isinstance(base_info, dict) and base_info.get('status') == 'ready':
+        info = copy.deepcopy(base_info)
+    elif isinstance(base_info, dict) and base_info.get('status') == 'error':
+        return copy.deepcopy(base_info)
+    else:
+        if not isinstance(prior_entry, dict):
+            return dict(status='skip', reason='Generative extend has no saved native take to anchor protection.')
+        check_dir = prior_dir if prior_dir is not None else folder
+        if (prior_entry.get('imported')
+                or (prior_entry.get('timeline') or {}).get('imported')
+                or prior_entry.get('has_latents') is False
+                or (check_dir is not None and not store.has_segment_latents(check_dir, prior_entry))):
+            return dict(status='skip', reason='Imported clip has no native H3 latents; protection skipped.')
+        info = dict(
+            status='ready',
+            mode='continuation',
+            same_shot=True,
+            source=copy.deepcopy(prior_entry),
+            context_noise=False if ge_dir == 'head' else bool(getattr(parsed, 'context_noise', False)),
+            capstone_suppressed='',
+        )
+        if prior_dir is not None and (
+            folder is None or os.path.normcase(os.path.abspath(prior_dir)) != os.path.normcase(os.path.abspath(folder))
+        ):
+            info['source_dir'] = prior_dir
+    if ge_dir == 'head':
+        was_cut_memory = info.get('mode') == 'cut_memory'
+        info['mode'] = 'generative_extend_head'
+        info['has_prefix_pin'] = False
+        info['context_noise'] = False
+        if not info.get('capstone_suppressed') or (
+            was_cut_memory and info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.'
+        ):
+            info['capstone_suppressed'] = 'Generative head extend holds the ending.'
+    elif ge_dir == 'tail' and info.get('mode') == 'cut_memory':
+        info['mode'] = 'continuation'
+        if info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.':
+            info['capstone_suppressed'] = ''
     return info
 
 
@@ -2446,10 +2507,15 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         else:
             tail_stats = compute_carried_tail_stats(orig_in)
     end_stats = None
+    wavelet_end_stats = None
     if segment.ending_video is not None and segment.ending_video.shape[2] > 0:
         end_in = core.latent_format.process_in(segment.ending_video[:1].float())
         end_offset = int(prepared['samples'].tensors[0].shape[2]) - int(segment.ending_video.shape[2])
-        end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
+        if wavelet_mode:
+            from . import wavelet_ot
+            wavelet_end_stats = wavelet_ot.compute_ending_head_wavelet_stats(end_in, abs_offset=end_offset)
+        else:
+            end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
     expected_video_t = int(prepared['samples'].tensors[0].shape[2])
     spatial_base_edit_in = None
     spatial_anc_stats = None
@@ -2532,11 +2598,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, video_x0.device, dev_stats_cache)
                 dev_tail = (wavelet_ot.stats_on_device(wavelet_tail_stats, video_x0.device, dev_tail_cache)
                             if wavelet_tail_stats is not None else None)
+                dev_end = (wavelet_ot.stats_on_device(wavelet_end_stats, video_x0.device, dev_end_cache)
+                           if wavelet_end_stats is not None else None)
                 gen = wavelet_ot.stabilize_wavelet_ot(
                     video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
                     strength=detail_w, color_strength=mean_w,
-                    tail_stats=dev_tail, same_shot=same_shot,
+                    tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
                     seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                    end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
                     seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 )
@@ -3229,6 +3298,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
             mode_note = 'video layer'
         elif desc_mode == 'cut_memory':
             mode_note = 'cut memory'
+        elif desc_mode == 'generative_extend_head':
+            mode_note = 'generative head extend'
         elif desc_mode == 'patch_prefixless' or _is_prefixless_patch(owned):
             mode_note = 'prefixless patch'
         else:
