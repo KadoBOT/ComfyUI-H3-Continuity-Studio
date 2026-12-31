@@ -1461,9 +1461,14 @@ SEAM_POLISH_WHO = "H3 Seam Latent Polish"
 
 def list_bundled_safetensors(preferred_first: str | None = VAE_CALIBRATOR_FILENAME) -> list[str]:
     """List bundled `.safetensors` filenames in `h3_continuity/weights/`, placing `preferred_first` at index 0."""
-    found = sorted(p.name for p in WEIGHTS_DIR.glob("*.safetensors") if p.is_file())
+    found = sorted(
+        p.name
+        for p in WEIGHTS_DIR.glob("*.safetensors")
+        if not weights_manifest._is_link_or_junction(p) and p.is_file()
+    )
     for builtin in (VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME):
-        if (WEIGHTS_DIR / builtin).is_file() and builtin not in found:
+        builtin_path = WEIGHTS_DIR / builtin
+        if not weights_manifest._is_link_or_junction(builtin_path) and builtin_path.is_file() and builtin not in found:
             found.append(builtin)
     if not found:
         found = [VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME]
@@ -1475,23 +1480,87 @@ def list_bundled_safetensors(preferred_first: str | None = VAE_CALIBRATOR_FILENA
 
 
 def _resolve_weight_file(selected: str | Path | None, default_filename: str) -> tuple[Path | None, str]:
-    """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
-    default_path = (WEIGHTS_DIR / default_filename).resolve()
-    if selected is None or str(selected).strip() == "":
+    """Resolve a bundled `.safetensors` filename strictly within `WEIGHTS_DIR`.
+
+    Returns `(optional_bundled_path_or_None_for_default_cache, display_name)`.
+    """
+    if selected is None:
         return None, default_filename
-    raw = str(selected).strip()
+    if not isinstance(selected, (str, os.PathLike)):
+        raise ValueError("Bundled H3 continuity weight selection must be a string filename.")
+    raw = os.fspath(selected)
+    if not isinstance(raw, str):
+        raise ValueError("Bundled H3 continuity weight selection must be a string filename.")
+    raw = raw.strip()
+    if raw == "":
+        return None, default_filename
+    if (
+        "\x00" in raw
+        or "/" in raw
+        or "\\" in raw
+        or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
+    ):
+        raise ValueError("Bundled H3 continuity weight must be a bare .safetensors filename.")
     cand = Path(raw)
-    if cand.is_absolute():
-        resolved = cand.resolve()
-    else:
-        # Prevent relative path traversal outside WEIGHTS_DIR
-        safe_name = cand.name
-        resolved = (WEIGHTS_DIR / safe_name).resolve()
+    if (
+        cand.is_absolute()
+        or bool(cand.drive)
+        or raw in (".", "..")
+        or ".." in cand.parts
+        or len(cand.parts) != 1
+        or cand.name != raw
+        or cand.suffix.lower() != ".safetensors"
+    ):
+        raise ValueError("Bundled H3 continuity weight must be a bare .safetensors filename.")
+
+    weights_dir = Path(WEIGHTS_DIR)
+    candidate_path = weights_dir / raw
+    if weights_manifest._is_link_or_junction(candidate_path):
+        raise ValueError("Bundled H3 continuity weight must not be a symlink or junction.")
+
+    canon_root = os.path.normcase(os.path.realpath(weights_dir))
+    canon_cand = os.path.normcase(os.path.realpath(candidate_path))
+    try:
+        contained = os.path.commonpath([canon_root, canon_cand]) == canon_root and canon_cand != canon_root
+    except ValueError:
+        contained = False
+    if not contained:
+        raise ValueError("Bundled H3 continuity weight must reside within the bundled weights directory.")
+
+    resolved = candidate_path.resolve()
     if not resolved.is_file():
-        raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
+        raise FileNotFoundError(f"Trained H3 continuity weights not found: {raw}")
+    default_path = (weights_dir / default_filename).resolve()
     if resolved == default_path:
         return None, resolved.name
     return resolved, resolved.name
+
+
+def _validate_bundled_weight_selection(
+    value: Any,
+    *,
+    label: str,
+    default_filename: str,
+    node: str,
+) -> str | None:
+    """Validate that a ComfyUI node weight input selects a bundled `.safetensors` filename."""
+    if value is None:
+        return None
+    err = f"{node}: {label} must be a bundled .safetensors filename."
+    if not isinstance(value, str):
+        return err
+    raw = value.strip()
+    if raw == "":
+        return None
+    if raw != value:
+        return err
+    if raw not in list_bundled_safetensors(default_filename):
+        return err
+    try:
+        _resolve_weight_file(raw, default_filename)
+    except (ValueError, FileNotFoundError, OSError):
+        return err
+    return None
 
 
 def _weight_stamp(selected: str | Path | None, default_filename: str) -> tuple[str, int, int]:
@@ -1777,10 +1846,22 @@ if _comfy_io is not None:
                     node=LEARNED_CONTINUITY_WHO,
                 ),
             ]
-            if calibrator_weights is not None and not isinstance(calibrator_weights, str):
-                checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
-            if lora_weights is not None and not isinstance(lora_weights, str):
-                checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
+            checks.append(
+                _validate_bundled_weight_selection(
+                    calibrator_weights,
+                    label="calibrator_weights",
+                    default_filename=VAE_CALIBRATOR_FILENAME,
+                    node=LEARNED_CONTINUITY_WHO,
+                )
+            )
+            checks.append(
+                _validate_bundled_weight_selection(
+                    lora_weights,
+                    label="lora_weights",
+                    default_filename=SEAM_LORA_FILENAME,
+                    node=LEARNED_CONTINUITY_WHO,
+                )
+            )
             return validation.first_error(*checks)
 
         @classmethod
@@ -1945,8 +2026,14 @@ if _comfy_io is not None:
                     node=SEAM_POLISH_WHO,
                 ),
             ]
-            if adapter_weights is not None and not isinstance(adapter_weights, str):
-                checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
+            checks.append(
+                _validate_bundled_weight_selection(
+                    adapter_weights,
+                    label="adapter_weights",
+                    default_filename=SEAM_ADAPTER_FILENAME,
+                    node=SEAM_POLISH_WHO,
+                )
+            )
             return validation.first_error(*checks)
 
         @classmethod

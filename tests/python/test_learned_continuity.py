@@ -1812,6 +1812,297 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertIn(content_digest(out_latent["samples"]), receipt.accepted)
         self.assertIn("carryErr=0.0", info)
 
+    def test_resolve_weight_file_and_cache_descriptors_confine_to_weights_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            canary = (tmp_dir / "canary_outside_weights.safetensors").resolve()
+            canary.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}")
+
+            # None and empty/whitespace strings still resolve to the default bundled filename.
+            for empty_sel in (None, "", "   "):
+                self.assertEqual(
+                    lc._resolve_weight_file(empty_sel, lc.VAE_CALIBRATOR_FILENAME),
+                    (None, lc.VAE_CALIBRATOR_FILENAME),
+                )
+
+            # Bundled filenames resolve cleanly, pass SHA-256 verification, and stamp cleanly.
+            for fname in (lc.VAE_CALIBRATOR_FILENAME, lc.SEAM_LORA_FILENAME, lc.SEAM_ADAPTER_FILENAME):
+                self.assertEqual(lc._resolve_weight_file(fname, fname), (None, fname))
+                stamp = lc._weight_stamp(fname, fname)
+                self.assertEqual(stamp[0], fname)
+                self.assertGreater(stamp[2], 0)
+                bundled_path = (lc.WEIGHTS_DIR / fname).resolve()
+                self.assertTrue(lc._should_verify_weight_hash(bundled_path, bundled_path, None))
+                lc._verify_weight_sha256(bundled_path)
+
+            # Selecting a non-default bundled filename inside WEIGHTS_DIR returns its resolved path.
+            other_path, other_name = lc._resolve_weight_file(lc.SEAM_ADAPTER_FILENAME, lc.VAE_CALIBRATOR_FILENAME)
+            self.assertEqual(other_path, (lc.WEIGHTS_DIR / lc.SEAM_ADAPTER_FILENAME).resolve())
+            self.assertEqual(other_name, lc.SEAM_ADAPTER_FILENAME)
+
+            # Reject absolute paths, Windows drive-letter paths, traversal, separators, non-.safetensors, and bad types
+            # BEFORE calling Path.is_file() or Path.stat() on external paths.
+            bad_inputs = (
+                str(canary),
+                canary,
+                r"C:\weights.safetensors",
+                "C:weights.safetensors",
+                r"\\server\share\weights.safetensors",
+                "../canary_outside_weights.safetensors",
+                r"..\canary_outside_weights.safetensors",
+                f"sub/{lc.VAE_CALIBRATOR_FILENAME}",
+                f"./{lc.VAE_CALIBRATOR_FILENAME}",
+                "..",
+                ".",
+                "manifest.json",
+                ".safetensors",
+                "weights.pt",
+                "evil\x00.safetensors",
+                123,
+                True,
+            )
+            orig_is_file = Path.is_file
+            orig_stat = Path.stat
+            canary_str = os.path.normcase(os.path.realpath(canary))
+
+            def _guarded_is_file(self_path: Path, *args, **kwargs):
+                if os.path.normcase(os.path.realpath(self_path)) == canary_str:
+                    raise AssertionError(f"is_file() probed outside canary: {self_path}")
+                return orig_is_file(self_path, *args, **kwargs)
+
+            def _guarded_stat(self_path: Path, *args, **kwargs):
+                follow = kwargs.get("follow_symlinks", True)
+                if follow and os.path.normcase(os.path.realpath(self_path)) == canary_str:
+                    raise AssertionError(f"stat() probed outside canary: {self_path}")
+                return orig_stat(self_path, *args, **kwargs)
+
+            with (
+                mock.patch.object(Path, "is_file", _guarded_is_file),
+                mock.patch.object(Path, "stat", _guarded_stat),
+            ):
+                for bad in bad_inputs:
+                    with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad!r}"):
+                        lc._resolve_weight_file(bad, lc.VAE_CALIBRATOR_FILENAME)
+
+                for bad_str in (str(canary), "../canary_outside_weights.safetensors", r"C:\weights.safetensors"):
+                    with self.assertRaises(ValueError):
+                        lc._weight_stamp(bad_str, lc.VAE_CALIBRATOR_FILENAME)
+                    with self.assertRaises(ValueError):
+                        lc.learned_continuity_cache_descriptor(calibrator_weights=bad_str)
+                    with self.assertRaises(ValueError):
+                        lc.learned_continuity_cache_descriptor(
+                            enable_vae_calibrator=False,
+                            lora_weights=bad_str,
+                        )
+                    with self.assertRaises(ValueError):
+                        lc.seam_polish_cache_descriptor(None, adapter_weights=bad_str)
+
+            # Missing bare .safetensors filename inside WEIGHTS_DIR raises FileNotFoundError without leaking host dir.
+            with self.assertRaises(FileNotFoundError) as fnf_ctx:
+                lc._resolve_weight_file("does_not_exist.safetensors", lc.VAE_CALIBRATOR_FILENAME)
+            self.assertNotIn(str(lc.WEIGHTS_DIR), str(fnf_ctx.exception))
+
+            # Symlink placed inside WEIGHTS_DIR pointing outside WEIGHTS_DIR must be excluded and rejected before stat/is_file.
+            fake_weights_dir = tmp_dir / "weights"
+            fake_weights_dir.mkdir()
+            valid_local = fake_weights_dir / lc.VAE_CALIBRATOR_FILENAME
+            valid_local.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}")
+            symlink_weight = fake_weights_dir / "linked_outside.safetensors"
+            try:
+                os.symlink(canary, symlink_weight)
+            except (OSError, NotImplementedError):
+                return
+
+            with (
+                mock.patch.object(lc, "WEIGHTS_DIR", fake_weights_dir),
+                mock.patch.object(Path, "is_file", _guarded_is_file),
+                mock.patch.object(Path, "stat", _guarded_stat),
+            ):
+                listed = lc.list_bundled_safetensors(lc.VAE_CALIBRATOR_FILENAME)
+                self.assertIn(lc.VAE_CALIBRATOR_FILENAME, listed)
+                self.assertNotIn("linked_outside.safetensors", listed)
+
+                with self.assertRaises(ValueError):
+                    lc._resolve_weight_file("linked_outside.safetensors", lc.VAE_CALIBRATOR_FILENAME)
+                with self.assertRaises(ValueError):
+                    lc._weight_stamp("linked_outside.safetensors", lc.VAE_CALIBRATOR_FILENAME)
+                with self.assertRaises(ValueError):
+                    lc.learned_continuity_cache_descriptor(calibrator_weights="linked_outside.safetensors")
+                with self.assertRaises(ValueError):
+                    lc.seam_polish_cache_descriptor(None, adapter_weights="linked_outside.safetensors")
+
+    def test_comfy_nodes_reject_external_traversal_and_symlink_weight_paths(self) -> None:
+        if not hasattr(lc, "H3C_LearnedContinuity") or not hasattr(lc, "H3C_SeamLatentPolish"):
+            self.skipTest("comfy_api.latest.io not available")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            canary = (tmp_dir / "canary_outside_weights.safetensors").resolve()
+            canary.write_bytes(b"\x02\x00\x00\x00\x00\x00\x00\x00{}")
+
+            # Valid selections pass validate_inputs.
+            self.assertIs(
+                lc.H3C_LearnedContinuity.validate_inputs(
+                    calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+                    lora_weights=lc.SEAM_LORA_FILENAME,
+                ),
+                True,
+            )
+            self.assertIs(
+                lc.H3C_LearnedContinuity.validate_inputs(calibrator_weights="", lora_weights=None),
+                True,
+            )
+            self.assertIs(
+                lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights=lc.SEAM_ADAPTER_FILENAME),
+                True,
+            )
+            self.assertIs(
+                lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights=""),
+                True,
+            )
+
+            # Invalid selections return a uniform error string without leaking resolved paths.
+            bad_values = (
+                str(canary),
+                "../canary_outside_weights.safetensors",
+                r"C:\weights.safetensors",
+                "nonexistent_bundle.safetensors",
+                "manifest.json",
+                f" {lc.VAE_CALIBRATOR_FILENAME} ",
+                123,
+            )
+            cal_errors = set()
+            lora_errors = set()
+            adapter_errors = set()
+            for bad in bad_values:
+                err_cal = lc.H3C_LearnedContinuity.validate_inputs(
+                    calibrator_weights=bad,
+                    lora_weights=lc.SEAM_LORA_FILENAME,
+                )
+                self.assertIsInstance(err_cal, str)
+                self.assertNotIn(str(tmp_dir), err_cal)
+                self.assertNotIn(str(lc.WEIGHTS_DIR), err_cal)
+                cal_errors.add(err_cal)
+
+                err_lora = lc.H3C_LearnedContinuity.validate_inputs(
+                    calibrator_weights=lc.VAE_CALIBRATOR_FILENAME,
+                    lora_weights=bad,
+                )
+                self.assertIsInstance(err_lora, str)
+                self.assertNotIn(str(tmp_dir), err_lora)
+                self.assertNotIn(str(lc.WEIGHTS_DIR), err_lora)
+                lora_errors.add(err_lora)
+
+                err_ad = lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights=bad)
+                self.assertIsInstance(err_ad, str)
+                self.assertNotIn(str(tmp_dir), err_ad)
+                self.assertNotIn(str(lc.WEIGHTS_DIR), err_ad)
+                adapter_errors.add(err_ad)
+
+            self.assertEqual(len(cal_errors), 1, f"Expected uniform calibrator error, got {cal_errors}")
+            self.assertEqual(len(lora_errors), 1, f"Expected uniform lora error, got {lora_errors}")
+            self.assertEqual(len(adapter_errors), 1, f"Expected uniform adapter error, got {adapter_errors}")
+
+            # execute() rejects external and traversal paths without invoking safetensors.torch.load_file.
+            class _StubVAE:
+                def encode(self, px: torch.Tensor) -> torch.Tensor:
+                    return torch.ones(1, 24, 6, 8, 8, dtype=torch.float32) * 0.2
+
+            class _StubModel(torch.nn.Module):
+                def forward(self, x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+                    return x
+
+            class _NestedPair:
+                is_nested = True
+
+                def __init__(self, tensors):
+                    self.tensors = tuple(tensors)
+
+            vid = torch.randn(1, 24, 15, 4, 4, dtype=torch.float32)
+            aud = torch.randn(1, 32, 2, 48, dtype=torch.float32)
+            seg = SimpleNamespace(
+                context_frames=17,
+                carried_video=vid[:, :, :5].clone(),
+                carried_audio=aud[..., :16].clone(),
+                carried_ticks=16,
+                carried_audio_start=0,
+                ending_video=None,
+                ending_audio=None,
+                frames=56,
+                timeline={},
+                sequence=None,
+            )
+            latent = {"samples": _NestedPair((vid.clone(), aud.clone()))}
+
+            with mock.patch.object(lc, "load_file", wraps=lc.load_file) as spy_load:
+                for bad in (str(canary), "../canary_outside_weights.safetensors", r"C:\weights.safetensors"):
+                    with self.assertRaises(ValueError):
+                        lc.H3C_LearnedContinuity.execute(
+                            _StubModel(),
+                            vae=_StubVAE(),
+                            enable_vae_calibrator=True,
+                            calibrator_weights=bad,
+                            enable_seam_lora=False,
+                        )
+                    with self.assertRaises(ValueError):
+                        lc.H3C_LearnedContinuity.execute(
+                            _StubModel(),
+                            vae=None,
+                            enable_vae_calibrator=False,
+                            enable_seam_lora=True,
+                            lora_weights=bad,
+                        )
+                    with self.assertRaises(ValueError):
+                        lc.H3C_SeamLatentPolish.execute(
+                            latent,
+                            segment=seg,
+                            enable_seam_adapter=True,
+                            adapter_weights=bad,
+                        )
+                self.assertEqual(spy_load.call_count, 0, "load_file must not be called for rejected weight paths")
+
+            # Symlinks inside WEIGHTS_DIR are rejected by both validate_inputs and execute.
+            fake_weights_dir = tmp_dir / "weights"
+            fake_weights_dir.mkdir()
+            symlink_weight = fake_weights_dir / "linked_outside.safetensors"
+            try:
+                os.symlink(canary, symlink_weight)
+            except (OSError, NotImplementedError):
+                return
+
+            with (
+                mock.patch.object(lc, "WEIGHTS_DIR", fake_weights_dir),
+                mock.patch.object(lc, "load_file", wraps=lc.load_file) as spy_load_sym,
+            ):
+                self.assertIsInstance(
+                    lc.H3C_LearnedContinuity.validate_inputs(calibrator_weights="linked_outside.safetensors"),
+                    str,
+                )
+                self.assertIsInstance(
+                    lc.H3C_LearnedContinuity.validate_inputs(lora_weights="linked_outside.safetensors"),
+                    str,
+                )
+                self.assertIsInstance(
+                    lc.H3C_SeamLatentPolish.validate_inputs(adapter_weights="linked_outside.safetensors"),
+                    str,
+                )
+                with self.assertRaises(ValueError):
+                    lc.H3C_LearnedContinuity.execute(
+                        _StubModel(),
+                        vae=_StubVAE(),
+                        enable_vae_calibrator=True,
+                        calibrator_weights="linked_outside.safetensors",
+                        enable_seam_lora=False,
+                    )
+                with self.assertRaises(ValueError):
+                    lc.H3C_SeamLatentPolish.execute(
+                        latent,
+                        segment=seg,
+                        enable_seam_adapter=True,
+                        adapter_weights="linked_outside.safetensors",
+                    )
+                self.assertEqual(spy_load_sym.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
