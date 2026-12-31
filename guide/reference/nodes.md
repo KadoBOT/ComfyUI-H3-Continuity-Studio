@@ -134,10 +134,10 @@ Outputs: `model` (`MODEL`), `lora_file` (`STRING`, saved `.safetensors` path or 
 
 ## H3 Learned Continuity (Colab Weights)
 
-Applies Colab-trained MiniMax H3 `.safetensors` continuity weights (`H3C_LearnedContinuity`) shipped under `h3_continuity/weights/`:
+Applies Colab-trained MiniMax H3 `.safetensors` continuity weights (`H3C_LearnedContinuity`) shipped **bundled under `h3_continuity/weights/`** (no separate download required) and mirrored on Hugging Face at **[`rambrogi/ComfyUI-H3-Continuity-Studio`](https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio)**:
 
-1. **`h3_vae_roundtrip_calibrator_v1.safetensors`** (`CalibratedVAEWrapper` + `H3LatentRoundtripCalibrator` + `PhasePhotometricProjector`): wraps the connected Video `VAE` so `encode()` compensates cumulative 5/10/20-hop 24-channel round-trip blur, contrast loss, and CIELAB drift while leaving `decode()` untouched.
-2. **`h3_seam_continuity_lora_v1.safetensors`** (Rank-4 H3 DiT continuation LoRA across mid-late attention blocks `20, 24, 28, 32, 36, 40, 44, 47`): patches `model` either via quantized-safe `seam_scoped = true` FP32 sidecar hooks concentrated across continuing clips' post-carry seam tokens (keeping unmasked Clip 1 bit-identical) or via standard global `ModelPatcher` weight patches (`seam_scoped = false`).
+1. **`h3_vae_roundtrip_calibrator_v1.safetensors`** (`75 KB`, `CalibratedVAEWrapper` + `H3LatentRoundtripCalibrator` + `PhasePhotometricProjector`): wraps the connected Video `VAE` so `encode()` compensates cumulative 5/10/20-hop 24-channel round-trip blur, contrast loss, and CIELAB drift while leaving `decode()` untouched.
+2. **`h3_seam_continuity_lora_v1.safetensors`** (`2.53 MB`, Rank-4 H3 DiT continuation LoRA across mid-late attention blocks `20, 24, 28, 32, 36, 40, 44, 47`): patches `model` either via quantized-safe `seam_scoped = true` FP32 sidecar hooks concentrated across continuing clips' post-carry seam tokens (keeping unmasked Clip 1 bit-identical) or via standard global `ModelPatcher` weight patches (`seam_scoped = false`). Can also be placed in `ComfyUI/models/loras/` for standalone `LoraLoaderModelOnly` graphs.
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -158,7 +158,7 @@ Outputs: `model` (`MODEL`), `vae` (`VAE`), `info` (`STRING`).
 
 Post-sampler latent continuity polisher (`H3C_SeamLatentPolish`) placed between `SamplerCustomAdvanced` and `H3C_DiskCache` / `H3C_SaveSegment`. Operates on H3 nested `(video, audio)` latents (passing non-nested latents through untouched) while keeping all frozen carried video tokens (`:ctx_tok`), frozen ending pins, and carried 40 Hz audio ticks bit-identical (`carryErr == 0.0`) and preserving `H3C_ContinuityProtection` receipts:
 
-1. **Colab Seam Transition Adapter (`h3_seam_transition_adapter_v1.safetensors`):** Low-rank phase-aware kinematic velocity & statistical transition smoother across post-carry `[ctx_tok : ctx_tok + 6]` tokens when `ctx_tok > 0`.
+1. **Colab Seam Transition Adapter (`h3_seam_transition_adapter_v1.safetensors`, `24 KB`):** Bundled in `h3_continuity/weights/` and mirrored on **[Hugging Face](https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio)**; low-rank phase-aware kinematic velocity & statistical transition smoother across post-carry `[ctx_tok : ctx_tok + 6]` tokens when `ctx_tok > 0`.
 2. **Phase-0 Pulse Notch & Zero-Phase RTS Photometric Deflicker:** Removes H3's 5-token `(1, 4, 4, 4, 4)` Phase-0 breathing and exposure jitter strictly inside the 3D linear-RGB subspace (`0.0` spatial blur, 21-D geometry/motion nullspace preserved).
 3. **40 Hz BigVGAN Audio Latent Drift Stabilizer:** Anchors `[p10..p45]` background noise-floor quantiles and upper HF tick overshoot to the clean scene-root audio latent while leaving speech/transient peaks (`> p60`) uncompressed.
 

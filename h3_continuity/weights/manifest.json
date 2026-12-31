@@ -1,12 +1,14 @@
 {
   "manifest_version": 1,
   "bundled_budget_bytes": 5242880,
+  "huggingface_repo": "rambrogi/ComfyUI-H3-Continuity-Studio",
   "artifacts": {
     "h3_vae_roundtrip_calibrator_v1.safetensors": {
       "filename": "h3_vae_roundtrip_calibrator_v1.safetensors",
       "kind": "vae_calibrator",
       "version": "v1",
       "storage": "bundled",
+      "download_url": "https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio/resolve/main/h3_vae_roundtrip_calibrator_v1.safetensors",
       "recipe": "configs/training/vae_roundtrip_calibrator.yaml",
       "base_checkpoints": {
         "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
@@ -35,6 +37,7 @@
       "kind": "dit_lora",
       "version": "v1",
       "storage": "bundled",
+      "download_url": "https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio/resolve/main/h3_seam_continuity_lora_v1.safetensors",
       "recipe": "configs/training/seam_continuity_lora.yaml",
       "base_checkpoints": {
         "dit": "Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors",
@@ -68,6 +71,7 @@
       "kind": "seam_adapter",
       "version": "v1",
       "storage": "bundled",
+      "download_url": "https://huggingface.co/rambrogi/ComfyUI-H3-Continuity-Studio/resolve/main/h3_seam_transition_adapter_v1.safetensors",
       "recipe": "configs/training/seam_transition_adapter.yaml",
       "base_checkpoints": {
         "vae": "Comfy-Org/MiniMax-H3:vae/minimax_h3_video_vae_fp16.safetensors"
