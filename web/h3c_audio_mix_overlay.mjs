@@ -374,7 +374,21 @@ export function addAudioClipKeyframe(editor, slot, tSec, gainDb, { onCommit, max
   return true;
 }
 
-export function addAudioClipKeyframeAtPlayhead(editor, slot, { onCommit, playheadFrame } = {}) {
+export function resolveAudioKeyframeLocalSec(live, { playheadFrame, clipStartSec, maxDuration } = {}) {
+  const frame = Number.isFinite(Number(playheadFrame)) ? Number(playheadFrame) : 0;
+  const playheadSec = Math.max(0, frame / model.FPS);
+  const clipStart = Number.isFinite(Number(clipStartSec))
+    ? Number(clipStartSec)
+    : (Number.isFinite(Number(live?.start)) ? Number(live.start) : 0);
+  const clipDur = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0
+    ? Number(maxDuration)
+    : (Number.isFinite(Number(live?.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0);
+  const rawLocal = playheadSec - clipStart;
+  const clampedLocal = clipDur > 0 ? Math.max(0, Math.min(clipDur, rawLocal)) : Math.max(0, rawLocal);
+  return { clampedLocal, clipDur };
+}
+
+export function addAudioClipKeyframeAtPlayhead(editor, slot, { onCommit, playheadFrame, clipStartSec, maxDuration } = {}) {
   if (!editor || isEditorReadOnly(editor)) return false;
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live) return false;
@@ -383,11 +397,11 @@ export function addAudioClipKeyframeAtPlayhead(editor, slot, { onCommit, playhea
   const frame = Number.isFinite(Number(playheadFrame))
     ? Number(playheadFrame)
     : (Number.isFinite(Number(editor.playheadFrame)) ? Number(editor.playheadFrame) : 0);
-  const playheadSec = Math.max(0, frame / model.FPS);
-  const clipStart = Number.isFinite(Number(live.start)) ? Number(live.start) : 0;
-  const clipDur = Number.isFinite(Number(live.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0;
-  const rawLocal = playheadSec - clipStart;
-  const clampedLocal = clipDur > 0 ? Math.max(0, Math.min(clipDur, rawLocal)) : Math.max(0, rawLocal);
+  const { clampedLocal, clipDur } = resolveAudioKeyframeLocalSec(live, {
+    playheadFrame: frame,
+    clipStartSec,
+    maxDuration,
+  });
   const baseGain = Number.isFinite(Number(live.gain_db)) ? Number(live.gain_db) : 0;
   const normalizedKfs = existing.length > 0
     ? model.normalizeVolumeKeyframes(existing, clipDur > 0 ? clipDur : null)
@@ -397,6 +411,30 @@ export function addAudioClipKeyframeAtPlayhead(editor, slot, { onCommit, playhea
     onCommit,
     maxDuration: clipDur > 0 ? clipDur : undefined,
   });
+}
+
+export function highlightAudioKeyframeNode(container, live, slot, { targetSec, playheadFrame, clipStartSec, maxDuration, durationMs = 900 } = {}) {
+  if (!container?.querySelectorAll || !live) return null;
+  const kfs = Array.isArray(live.volume_keyframes) ? live.volume_keyframes : [];
+  if (!kfs.length) return null;
+  const targetT = Number.isFinite(Number(targetSec))
+    ? Number(targetSec)
+    : resolveAudioKeyframeLocalSec(live, { playheadFrame, clipStartSec, maxDuration }).clampedLocal;
+  let bestIdx = kfs.length - 1;
+  let bestDist = Infinity;
+  for (let i = 0; i < kfs.length; i += 1) {
+    const dist = Math.abs((Number(kfs[i]?.t_sec) || 0) - targetT);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  const nodes = [...(container.querySelectorAll('.h3ct-audio-kf-node') ?? [])];
+  const match = nodes.find((n) => n.dataset?.audioSlot === slot && Number(n.dataset?.kfIndex) === bestIdx);
+  if (!match?.classList) return null;
+  match.classList.add('is-highlight');
+  setTimeout(() => { match.classList?.remove('is-highlight'); }, durationMs);
+  return match;
 }
 
 export function removeAudioClipKeyframe(editor, slot, index, { onCommit } = {}) {

@@ -25,7 +25,9 @@ import {
   nudgeAudioClipFade,
   addAudioClipKeyframeAtPlayhead,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=eee17e5d28ff';
+  commitAudioMixEdit,
+  highlightAudioKeyframeNode,
+} from './h3c_audio_mix_overlay.mjs?v=7b47ba6ffc26';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -799,39 +801,46 @@ export class AudioLanes {
     nudgeAudioClipFade(this.editor, slot, field, deltaSec, { onCommit: () => this.commitUndoStep(), maxDuration });
   }
 
-  addKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
-    const added = addAudioClipKeyframeAtPlayhead(this.editor, slot, {
-      playheadFrame,
-      onCommit: () => this.commitUndoStep(),
-    });
-    if (added) this._highlightLatestKeyframe(slot);
-    return added;
-  }
-
-  _highlightLatestKeyframe(slot) {
-    const live = this.clips.find((c) => c.slot === slot);
-    const kfs = Array.isArray(live?.volume_keyframes) ? live.volume_keyframes : [];
-    if (!kfs.length || !this.lanes?.querySelectorAll) return;
-    const frame = Number.isFinite(Number(this.editor?.playheadFrame)) ? Number(this.editor.playheadFrame) : 0;
-    const clipStart = Number.isFinite(Number(live?.start)) ? Number(live.start) : 0;
-    const clipDur = Number.isFinite(Number(live?.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0;
-    const targetT = clipDur > 0
-      ? Math.max(0, Math.min(clipDur, Math.max(0, frame / model.FPS) - clipStart))
-      : Math.max(0, Math.max(0, frame / model.FPS) - clipStart);
-    let bestIdx = kfs.length - 1;
-    let bestDist = Infinity;
-    for (let i = 0; i < kfs.length; i += 1) {
-      const dist = Math.abs((Number(kfs[i]?.t_sec) || 0) - targetT);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        bestIdx = i;
+  _resolveClipKeyframeSpan(clip) {
+    if (!clip) return { clipStartSec: 0, maxDuration: 0 };
+    if (clip.box_windows) {
+      const spans = model.audioBoxSpans(this.editor.state);
+      const windows = resolveWindows(clip, spans);
+      if (windows.length > 0) {
+        const segSpanStart = Math.min(...windows.map((w) => Number(w.start) || 0));
+        const segSpanEnd = Math.max(...windows.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
+        return { clipStartSec: segSpanStart, maxDuration: Math.max(0, segSpanEnd - segSpanStart) };
       }
     }
-    const nodes = [...(this.lanes.querySelectorAll('.h3ct-audio-kf-node') ?? [])];
-    const match = nodes.find((n) => n.dataset?.audioSlot === slot && Number(n.dataset?.kfIndex) === bestIdx);
-    if (!match?.classList) return;
-    match.classList.add('is-highlight');
-    setTimeout(() => { match.classList?.remove('is-highlight'); }, 900);
+    const clipStartSec = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
+    const maxDuration = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
+    return { clipStartSec, maxDuration };
+  }
+
+  addKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
+    const live = this.clips.find((c) => c.slot === slot);
+    const frame = Number.isFinite(Number(playheadFrame))
+      ? Number(playheadFrame)
+      : (Number.isFinite(Number(this.editor?.playheadFrame)) ? Number(this.editor.playheadFrame) : 0);
+    const { clipStartSec, maxDuration } = this._resolveClipKeyframeSpan(live);
+    const added = addAudioClipKeyframeAtPlayhead(this.editor, slot, {
+      playheadFrame: frame,
+      clipStartSec,
+      maxDuration: maxDuration > 0 ? maxDuration : undefined,
+      onCommit: () => commitAudioMixEdit(this.editor),
+    });
+    if (added) {
+      const updated = this.clips.find((c) => c.slot === slot);
+      const container = this.editor?.expandedTimeline?.active && this.editor.expandedTimeline.audioTrack
+        ? this.editor.expandedTimeline.audioTrack
+        : this.lanes;
+      highlightAudioKeyframeNode(container, updated, slot, {
+        playheadFrame: frame,
+        clipStartSec,
+        maxDuration: maxDuration > 0 ? maxDuration : undefined,
+      });
+    }
+    return added;
   }
 
   _syncInspectorMixInput(slot, key, value) {
@@ -985,6 +994,11 @@ export class AudioLanes {
     if (this.settingsKey === signature && this.settingsClip === clip) return;
     this.settingsState = this.editor.state;
     this.settingsKey = signature; this.settingsClip = clip;
+    const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const prevHandleKey = prevActive && this.settings.contains?.(prevActive) ? (prevActive.dataset?.handleKey ?? null) : null;
+    let renderedAddKfBtn = null;
+    let renderedClearKfsBtn = null;
+    preserveHandleFocus(this.settings, () => {
     this.settings.replaceChildren(node('summary', null, clip?.box_windows?'Audio settings · audio ranges follow clips':'Audio settings · move clips and trim their edges above the clips'));
     this.settings.hidden = !this.clips.length;
     if (!clip) return;
@@ -1165,17 +1179,21 @@ export class AudioLanes {
       const clearKfsBtn = node('button', 'h3ct-button h3ct-btn', `Clear ${kfCount} kf`);
       clearKfsBtn.type = 'button';
       clearKfsBtn.disabled = isReadOnly;
+      clearKfsBtn.dataset.audioSlot = clip.slot;
+      clearKfsBtn.dataset.handleKey = `audio-settings-kf-clear-${clip.slot}`;
       clearKfsBtn.title = 'Remove all volume keyframes from this audio clip';
       clearKfsBtn.setAttribute('aria-label', `Clear ${kfCount} volume keyframes`);
       clearKfsBtn.addEventListener('click', () => {
         clearAudioClipKeyframes(this.editor, clip.slot, { onCommit: () => this.commitUndoStep() });
       });
+      renderedClearKfsBtn = clearKfsBtn;
       kfActions.append(clearKfsBtn);
     }
     const addKfBtn = node('button', 'h3ct-button h3ct-primary h3ct-audio-kf-add-btn', '+ Add keyframe');
     addKfBtn.type = 'button';
     addKfBtn.disabled = isReadOnly || atMaxKfs;
     addKfBtn.dataset.audioSlot = clip.slot;
+    addKfBtn.dataset.handleKey = `audio-settings-kf-add-${clip.slot}`;
     addKfBtn.title = atMaxKfs
       ? `Maximum ${model.AUDIO_VOLUME_KEYFRAMES_MAX} volume keyframes reached`
       : 'Add a volume keyframe at the current playhead time (or Alt/Option-click curve)';
@@ -1183,6 +1201,7 @@ export class AudioLanes {
     addKfBtn.addEventListener('click', () => {
       this.addKeyframeAtPlayhead(clip.slot);
     });
+    renderedAddKfBtn = addKfBtn;
     kfActions.append(addKfBtn);
     mixRow.append(kfActions);
     this.settings.append(mixRow);
@@ -1197,6 +1216,14 @@ export class AudioLanes {
     this.settings.append(node('div', 'h3ct-hint', (reference?.replaced ? 'Replaced source · current clip timing preserved. ' : (sourceDuration === null ? 'Source duration unavailable; source trimming is disabled until the audio file can be read. ' : `${sourceDuration.toFixed(3)} s source · original playback speed. `))
       + (clip.box_windows?'Audio ranges follow their clips. Unlock before moving or trimming this recording. ':'Shift-drag the clip to change its source window. ')
       + (clip.start > 0 || clip.start + clip.duration < video ? 'Uncovered time uses silence in this reference.' : '')));
+    });
+    if (clip && prevHandleKey) {
+      if (prevHandleKey === `audio-settings-kf-clear-${clip.slot}` && !renderedClearKfsBtn && renderedAddKfBtn && !renderedAddKfBtn.disabled) {
+        renderedAddKfBtn.focus?.({ preventScroll: true });
+      } else if (prevHandleKey === `audio-settings-kf-add-${clip.slot}` && renderedAddKfBtn?.disabled && renderedClearKfsBtn && !renderedClearKfsBtn.disabled) {
+        renderedClearKfsBtn.focus?.({ preventScroll: true });
+      }
+    }
   }
 
   renderPlayer(file, clip) {

@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6f800b646033';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d94c8c2c207a';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=77d90c37269b';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=adc7ce075df7';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=8aefd58eab35';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -19,12 +19,13 @@ import {
   attachAudioMixOverlay,
   commitAudioMixEdit,
   createAudioLaneControls,
+  highlightAudioKeyframeNode,
   nudgeAudioClipFade,
   nudgeAudioClipGain,
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=eee17e5d28ff';
+} from './h3c_audio_mix_overlay.mjs?v=7b47ba6ffc26';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=31d1eed92e92';
@@ -60,7 +61,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
-import { placeClip } from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import { placeClip } from './h3c_track_editor.mjs?v=b229bfd2e3ff';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1469,8 +1470,9 @@ const CSS = `
 .h3cet-audio-row { display: flex; min-height: 60px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 3px; gap: 5px; }
 .h3cet-audio-lane-head { position: relative; width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: space-between; gap: 0; box-sizing: border-box; }
+.h3cet-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; }
 .h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { color: #8f9ead; }
-.h3cet-audio-rail-slot { font-size: 9.5px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 26px); }
+.h3cet-audio-rail-slot { flex: 1 1 auto; min-width: 0; font-size: 9.5px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
@@ -1502,7 +1504,6 @@ const CSS = `
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add { background: rgba(245, 158, 11, 0.18); border-color: #f59e0b; color: #ffd166; font-size: 9.5px; letter-spacing: -0.04em; }
 .h3cet-root .h3ct-audio-lane-btn.h3ct-audio-kf-add:hover:not(:disabled) { background: rgba(245, 158, 11, 0.32); border-color: #ffd166; color: #fff3c4; }
 .h3cet-root .h3ct-audio-lane-btn:disabled { opacity: 0.42; cursor: default; }
-.h3cet-audio-lane-head .h3ct-audio-lane-btn.h3ct-audio-kf-add { position: absolute; top: 0; right: 0; }
 .h3cet-root .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3cet-root .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3cet-root .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: 0.92; }
@@ -6697,11 +6698,40 @@ export class ExpandedTimeline {
     this._hideMemoryPool(pool, pathCount, pillCount);
   }
 
+  addAudioKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
+    const editorRef = this.editor;
+    if (!editorRef) return false;
+    const frame = Number.isFinite(Number(playheadFrame))
+      ? Number(playheadFrame)
+      : (Number.isFinite(Number(this._playheadFrame))
+        ? Number(this._playheadFrame)
+        : (Number.isFinite(Number(editorRef.playheadFrame)) ? Number(editorRef.playheadFrame) : 0));
+    const span = this._audioLaneSpans?.get?.(slot) ?? null;
+    const clipStartSec = span?.clipStartSec;
+    const maxDuration = span?.maxDuration;
+    const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, {
+      playheadFrame: frame,
+      clipStartSec,
+      maxDuration,
+      onCommit: () => commitAudioMixEdit(editorRef),
+    });
+    if (added && this.audioTrack?.querySelectorAll) {
+      const live = (editorRef.state?.audio_clips ?? []).find((c) => c.slot === slot);
+      highlightAudioKeyframeNode(this.audioTrack, live, slot, {
+        playheadFrame: frame,
+        clipStartSec,
+        maxDuration,
+      });
+    }
+    return added;
+  }
+
   _renderAudioLane(state, spans, layout, selIdx, renderIndex, connected) {
     const clips = Array.isArray(state.audio_clips) ? state.audio_clips : [];
     setText(this.audioRailSub, clips.length ? `${clips.length} ${clips.length === 1 ? 'clip' : 'clips'}` : 'Empty');
     if (!clips.length) {
       this._audioStructKey = '';
+      this._audioLaneSpans = new Map();
       this._audioLayoutState = null;
       this.audioRail?.classList?.remove('has-lanes');
       this.audioRail?.replaceChildren(this.audioRailTitle, this.audioRailSub);
@@ -6788,17 +6818,28 @@ export class ExpandedTimeline {
 
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
+      this._audioLaneSpans = new Map();
       const lanes = [];
       const railHeads = [];
       const laneRecords = [];
       const anySolo = clipModels.some((m) => m.clip.solo === true);
       const editorRef = this.editor;
       for (const m of clipModels) {
+        const segSpanStart = m.segments.length > 0 ? Math.min(...m.segments.map((s) => Number(s.start) || 0)) : 0;
+        const segSpanEnd = m.segments.length > 0
+          ? Math.max(...m.segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
+          : 0;
+        const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
+        this._audioLaneSpans.set(m.clip.slot, {
+          clipStartSec: m.segments.length > 0 ? segSpanStart : undefined,
+          maxDuration: totalSpanDuration > 0 ? totalSpanDuration : undefined,
+        });
         const laneHead = el('div', 'h3cet-audio-lane-head');
         laneHead.dataset.audioSlot = m.clip.slot;
         applyAudioLaneMixClasses(laneHead, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
-        laneHead.append(el('span', 'h3cet-audio-rail-slot', `@${m.clip.slot}`));
-        const { controls: laneControls } = createAudioLaneControls({
+        const headTop = el('div', 'h3cet-audio-lane-head-top');
+        headTop.append(el('span', 'h3cet-audio-rail-slot', `@${m.clip.slot}`));
+        const { controls: laneControls, kfBtn } = createAudioLaneControls({
           slot: m.clip.slot,
           muted: m.clip.muted === true,
           solo: m.clip.solo === true,
@@ -6807,47 +6848,16 @@ export class ExpandedTimeline {
           handleKeyPrefix: 'expanded-audio',
           onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
           onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
-          onAddKeyframe: (slot) => {
-            const playheadFrame = this._playheadFrame ?? editorRef?.playheadFrame ?? 0;
-            const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, { playheadFrame });
-            if (added && this.audioTrack?.querySelectorAll) {
-              const live = (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot);
-              const kfs = Array.isArray(live?.volume_keyframes) ? live.volume_keyframes : [];
-              const clipStart = Number.isFinite(Number(live?.start)) ? Number(live.start) : 0;
-              const clipDur = Number.isFinite(Number(live?.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0;
-              const targetT = clipDur > 0
-                ? Math.max(0, Math.min(clipDur, Math.max(0, playheadFrame / model.FPS) - clipStart))
-                : Math.max(0, Math.max(0, playheadFrame / model.FPS) - clipStart);
-              let bestIdx = kfs.length - 1;
-              let bestDist = Infinity;
-              for (let i = 0; i < kfs.length; i += 1) {
-                const dist = Math.abs((Number(kfs[i]?.t_sec) || 0) - targetT);
-                if (dist <= bestDist) {
-                  bestDist = dist;
-                  bestIdx = i;
-                }
-              }
-              const nodes = [...(this.audioTrack.querySelectorAll('.h3ct-audio-kf-node') ?? [])];
-              const match = nodes.find((n) => n.dataset?.audioSlot === slot && Number(n.dataset?.kfIndex) === bestIdx);
-              if (match?.classList) {
-                match.classList.add('is-highlight');
-                setTimeout(() => { match.classList?.remove('is-highlight'); }, 900);
-              }
-            }
-          },
+          onAddKeyframe: (slot) => this.addAudioKeyframeAtPlayhead(slot),
         });
-        laneHead.append(laneControls);
+        headTop.append(kfBtn);
+        laneHead.append(headTop, laneControls);
         railHeads.push(laneHead);
 
         const lane = el('div', 'h3cet-audio-lane');
         lane.dataset.audioSlot = m.clip.slot;
         applyAudioLaneMixClasses(lane, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
         const barEntries = [];
-        const segSpanStart = m.segments.length > 0 ? Math.min(...m.segments.map((s) => Number(s.start) || 0)) : 0;
-        const segSpanEnd = m.segments.length > 0
-          ? Math.max(...m.segments.map((s) => (Number(s.start) || 0) + (Number(s.duration) || 0)))
-          : 0;
-        const totalSpanDuration = Math.max(0, segSpanEnd - segSpanStart);
         for (let segIdx = 0; segIdx < m.segments.length; segIdx += 1) {
           const seg = m.segments[segIdx];
           const bar = el('div', 'h3cet-audio-clip');

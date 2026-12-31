@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
-import {TrackEditor} from './h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=b229bfd2e3ff';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=605c9c356611';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
@@ -13,7 +13,7 @@ import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=77d90c37269b';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=adc7ce075df7';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6f800b646033';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=9e6844e7936b';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=f340d62c8579';
@@ -38,7 +38,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=fafac065d12a';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a3c51e946d28';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e6e8a6451ff5';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7545ecc8e3f9';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2ca861a5979e';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=b5fc802fb25b';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=1e640b051fde';
@@ -313,6 +313,7 @@ const CSS = `
 .h3ct-link[hidden] { display: none; }
 .h3ct-lane { position: relative; overflow-x: auto; flex-shrink: 0; background: #101218; border: 1px solid var(--border-color, #333); border-radius: 6px; --h3ct-playhead-offset: 0px; }
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
+.h3ct-lane.h3ct-has-audio-head { --h3ct-track-head: 92px; }
 .h3ct-lane.h3ct-has-audio-head > .h3ct-track,
 .h3ct-lane.h3ct-has-audio-head > .h3ct-stack:not(.h3ct-stack-tray) { margin-left: var(--h3ct-track-head, 68px); width: calc(100% * var(--h3ct-zoom, 1) - var(--h3ct-track-head, 68px)); }
 .h3ct-lane.h3ct-has-audio-head > .h3ct-track::before { content: ''; position: sticky; display: block; left: 0; margin-left: calc(-1 * var(--h3ct-track-head, 68px)); width: var(--h3ct-track-head, 68px); height: 100%; background: #1c2227; border-right: 1px solid #2c313c; z-index: 7; pointer-events: none; box-sizing: border-box; }
@@ -461,13 +462,13 @@ const CSS = `
 .h3ct-audio-lanes > .h3ct-audio-lane:not(.h3ct-row) { margin-left: var(--h3ct-track-head, 68px); width: calc(100% - var(--h3ct-track-head, 68px)); overflow: visible; }
 .h3ct-audio-lane-head { position: sticky; left: 0; margin-left: calc(-1 * var(--h3ct-track-head, 68px)); width: var(--h3ct-track-head, 68px); height: 100%; z-index: 7; box-sizing: border-box;
   display: flex; flex-direction: column; justify-content: space-between; gap: 0; padding: 0 3px; background: #1c2227; border-right: 1px solid #2c313c; overflow: hidden; }
-.h3ct-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; min-height: 24px; height: 24px; padding-right: 26px; box-sizing: border-box; }
+.h3ct-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; min-height: 16px; height: auto; box-sizing: border-box; }
 .h3ct-audio-lane-slot { font-size: 9.5px; font-weight: 600; color: #9eb3b6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
 .h3ct-audio-lane-head .h3ct-lane-header.in-audio-head { position: static; margin-left: 0; width: 100%; min-height: var(--h3c-target-min, 24px); height: auto; padding: 0; border-right: 0; background: transparent; z-index: auto; overflow: visible; }
-.h3ct-independent .h3ct-audio-lane { height: 54px; }
-.h3ct-independent .h3ct-audio-clip { height: 50px; }
+.h3ct-independent .h3ct-audio-lane { height: 56px; }
+.h3ct-independent .h3ct-audio-clip { height: 52px; }
 .h3ct-independent .h3ct-audio-lane-head { padding: 2px 3px; gap: 2px; }
-.h3ct-independent .h3ct-audio-lane-head-top { min-height: var(--h3c-target-min, 24px); padding-right: 26px; }
+.h3ct-independent .h3ct-audio-lane-head-top { min-height: var(--h3c-target-min, 24px); }
 .h3ct-audio-video { position: absolute; inset: 0 auto 0 0; border-right: 1px dashed #aaa; background: #283339; }
 .h3ct-audio-clip { position: absolute; height: 44px; top: 2px; min-width: 4px; border: 1px solid #72b8ad;
   background: #205d54; border-radius: 3px; cursor: grab; touch-action: none; user-select: none; overflow: hidden; isolation: isolate; }
@@ -510,8 +511,6 @@ const CSS = `
 .h3ct-audio-lane-btn.h3ct-audio-kf-add { background: rgba(245, 158, 11, 0.18); border-color: #f59e0b; color: #ffd166; font-size: 9.5px; letter-spacing: -0.04em; }
 .h3ct-audio-lane-btn.h3ct-audio-kf-add:hover:not(:disabled) { background: rgba(245, 158, 11, 0.32); border-color: #ffd166; color: #fff3c4; }
 .h3ct-audio-lane-btn:disabled { opacity: 0.42; cursor: default; }
-.h3ct-audio-lane-head .h3ct-audio-lane-btn.h3ct-audio-kf-add { position: absolute; top: 0; right: 3px; }
-.h3ct-independent .h3ct-audio-lane-head .h3ct-audio-lane-btn.h3ct-audio-kf-add { top: 2px; }
 .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: .92; }

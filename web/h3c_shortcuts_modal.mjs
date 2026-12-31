@@ -7,7 +7,7 @@ import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=92d3d00667f0';
 import { AUDIO_VOLUME_KEYFRAMES_MAX, FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6f800b646033';
-import { addAudioClipKeyframeAtPlayhead } from './h3c_audio_mix_overlay.mjs?v=eee17e5d28ff';
+import { addAudioClipKeyframeAtPlayhead, commitAudioMixEdit, highlightAudioKeyframeNode } from './h3c_audio_mix_overlay.mjs?v=7b47ba6ffc26';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {
   SHORTCUT_MODE_OPTIONS,
@@ -1582,6 +1582,7 @@ export function buildStudioCommands(studio) {
       isEnabled: () => {
         if (!isWritable()) return false;
         const editor = studio?.host?.editor;
+        if (editor?.promptDraftsReady?.() === false) return false;
         const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
         if (!clips.length) return false;
         const selectedSlot = editor?.audioLanes?.selected;
@@ -1592,16 +1593,33 @@ export function buildStudioCommands(studio) {
       run: (s) => {
         ensureViewerActive(s);
         const editor = s.host?.editor;
+        if (editor?.promptDraftsReady?.() === false) return;
         const clips = Array.isArray(editor?.state?.audio_clips) ? editor.state.audio_clips : [];
         if (!clips.length) return;
         const selectedSlot = editor?.audioLanes?.selected;
         const target = clips.find((c) => c.slot === selectedSlot) ?? clips[0];
         if (!target) return;
         const playheadFrame = s.currentPlayheadFrame?.() ?? editor?.playheadFrame ?? 0;
-        if (typeof editor?.audioLanes?.addKeyframeAtPlayhead === 'function') {
+        if (editor?.expandedTimeline?.active) {
+          if (typeof editor.expandedTimeline.addAudioKeyframeAtPlayhead === 'function') {
+            editor.expandedTimeline.addAudioKeyframeAtPlayhead(target.slot, { playheadFrame });
+          } else {
+            const added = addAudioClipKeyframeAtPlayhead(editor, target.slot, {
+              playheadFrame,
+              onCommit: () => commitAudioMixEdit(editor),
+            });
+            if (added && editor.expandedTimeline.audioTrack) {
+              const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === target.slot);
+              highlightAudioKeyframeNode(editor.expandedTimeline.audioTrack, live, target.slot, { playheadFrame });
+            }
+          }
+        } else if (typeof editor?.audioLanes?.addKeyframeAtPlayhead === 'function') {
           editor.audioLanes.addKeyframeAtPlayhead(target.slot, { playheadFrame });
         } else {
-          addAudioClipKeyframeAtPlayhead(editor, target.slot, { playheadFrame });
+          addAudioClipKeyframeAtPlayhead(editor, target.slot, {
+            playheadFrame,
+            onCommit: () => commitAudioMixEdit(editor),
+          });
         }
       },
     },

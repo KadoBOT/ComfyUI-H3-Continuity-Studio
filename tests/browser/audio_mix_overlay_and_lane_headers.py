@@ -262,11 +262,78 @@ def main():
                 assert not rects_overlap(m["kfAddRect"], m["muteRect"]), f"Compact +◆ overlaps Mute: {m}"
                 assert not rects_overlap(m["kfAddRect"], m["soloRect"]), f"Compact +◆ overlaps Solo: {m}"
                 assert m["kfAddRect"]["right"] <= m["headRect"]["right"] + 0.5, f"Compact +◆ clipped/overflows head: {m}"
+                assert m["kfAddRect"]["bottom"] <= m["headRect"]["bottom"] + 0.5, f"Compact +◆ vertically clipped: {m}"
+                assert m["muteRect"]["left"] < m["soloRect"]["left"] < m["kfAddRect"]["left"], f"Compact M/S/+◆ visual order mismatches DOM order: {m}"
                 assert "h3ct-audio-kf-add" in m["hitKfAdd"], f"Compact +◆ hit intercepted: {m['hitKfAdd']}"
                 assert not rects_overlap(m["headRect"], m["fadeInRect"]), f"Compact head overlaps fade-in: {m}"
                 if m["slot"] == "audio1":
                     assert "h3ct-audio-fade-handle" in m["hitFadeIn"], f"t=0 fade-in hit intercepted: {m['hitFadeIn']}"
                     assert "h3ct-audio-handle" in m["hitTrimLeft"], f"t=0 left-trim hit intercepted: {m['hitTrimLeft']}"
+
+            # --- 1b. Multi-track (.h3ct-independent) Compact Timeline lane header geometry ---
+            indep_metrics = page.evaluate("""async () => {
+              const tracks = await import('/web/h3c_tracks.mjs');
+              tracks.enableTracks(window.editor.state);
+              window.editor.commit();
+              document.querySelector('.h3ct-audio-lanes')?.scrollIntoView?.({ block: 'nearest' });
+              const rect = (el) => {
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+              };
+              const isIndependent = window.editor.laneEl.classList.contains('h3ct-independent');
+              const lanes = [...document.querySelectorAll('.h3ct-audio-lanes > .h3ct-audio-lane:not(.h3ct-row)')];
+              return {
+                isIndependent,
+                lanes: lanes.map((lane) => {
+                  const head = lane.querySelector('.h3ct-audio-lane-head');
+                  const trackName = head?.querySelector('.h3ct-track-name');
+                  const delBtn = head?.querySelector('.h3ct-lane-delete');
+                  const mute = head?.querySelector('.h3ct-audio-mute');
+                  const solo = head?.querySelector('.h3ct-audio-solo');
+                  const kfAdd = head?.querySelector('.h3ct-audio-kf-add');
+                  const clip = lane.querySelector('.h3ct-audio-clip');
+                  const kfRect = rect(kfAdd);
+                  const hitKfAdd = kfRect ? document.elementFromPoint(kfRect.left + 12, kfRect.top + 12)?.className ?? '' : '';
+                  return {
+                    slot: lane.dataset.audioSlot,
+                    headRect: rect(head),
+                    trackNameRect: rect(trackName),
+                    delRect: rect(delBtn),
+                    muteRect: rect(mute),
+                    soloRect: rect(solo),
+                    kfAddRect: kfRect,
+                    clipRect: rect(clip),
+                    hitKfAdd,
+                  };
+                }),
+              };
+            }""")
+            assert indep_metrics["isIndependent"] is True, "Expected .h3ct-independent mode to be active"
+            assert len(indep_metrics["lanes"]) == 2, f"Expected 2 independent audio lanes: {indep_metrics}"
+            for m in indep_metrics["lanes"]:
+                assert m["trackNameRect"] and m["trackNameRect"]["width"] >= 30, f"Independent track name/icon crushed: {m}"
+                assert m["delRect"] and m["delRect"]["width"] >= 24 and m["delRect"]["height"] >= 24, f"Independent delete < 24px: {m}"
+                assert m["muteRect"]["width"] >= 24 and m["muteRect"]["height"] >= 24, f"Independent Mute < 24px: {m}"
+                assert m["soloRect"]["width"] >= 24 and m["soloRect"]["height"] >= 24, f"Independent Solo < 24px: {m}"
+                assert m["kfAddRect"]["width"] >= 24 and m["kfAddRect"]["height"] >= 24, f"Independent +◆ < 24px: {m}"
+                assert m["kfAddRect"]["right"] <= m["headRect"]["right"] + 0.5, f"Independent +◆ overflows head right: {m}"
+                assert m["kfAddRect"]["bottom"] <= m["headRect"]["bottom"] + 0.5, f"Independent +◆ vertically clipped: {m}"
+                assert m["delRect"]["bottom"] <= m["muteRect"]["top"] + 0.5, f"Independent delete overlaps bottom controls: {m}"
+                assert not rects_overlap(m["trackNameRect"], m["delRect"]), f"Independent track name overlaps delete: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["delRect"]), f"Independent +◆ overlaps delete: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["muteRect"]), f"Independent +◆ overlaps Mute: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["soloRect"]), f"Independent +◆ overlaps Solo: {m}"
+                assert not rects_overlap(m["kfAddRect"], m["clipRect"]), f"Independent +◆ overlaps clip: {m}"
+                assert m["muteRect"]["left"] < m["soloRect"]["left"] < m["kfAddRect"]["left"], f"Independent visual order mismatch: {m}"
+                assert "h3ct-audio-kf-add" in m["hitKfAdd"], f"Independent +◆ hit intercepted: {m['hitKfAdd']}"
+            # Revert to single-track mode before continuing single-track inspector tests
+            page.evaluate("""() => {
+              delete window.editor.state.tracks;
+              for (const b of window.editor.state.boxes) { delete b.track; delete b.start; }
+              for (const a of window.editor.state.audio_clips) { delete a.track; }
+              window.editor.commit();
+            }""")
 
             # Verify Audio Inspector + Add keyframe click, Clear 1 kf reveal, and single-step undo
             page.evaluate("() => window.editor.setPlayhead(60)")

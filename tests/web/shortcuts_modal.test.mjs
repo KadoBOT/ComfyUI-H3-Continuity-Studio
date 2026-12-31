@@ -1068,6 +1068,38 @@ test('ShortcutsModal registers Add volume keyframe at playhead command, document
   assert.equal(clip.volume_keyframes[0].t_sec, 2);
   assert.equal(clip.volume_keyframes[0].gain_db, -3);
 
+  // Disabled when promptDraftsReady() returns false
+  const origDraftsReady = editor.promptDraftsReady;
+  editor.promptDraftsReady = () => false;
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const draftItems = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(draftItems.length, 1);
+  assert.equal(draftItems[0].disabled, true, 'command disabled when promptDraftsReady() is false');
+  studio.shortcutsModal.close();
+  editor.promptDraftsReady = origDraftsReady;
+
+  // When Expanded Timeline is active, executing command delegates to expandedTimeline.addAudioKeyframeAtPlayhead with explicit playheadFrame
+  let expCalled = null;
+  const origExpanded = editor.expandedTimeline;
+  editor.expandedTimeline = {
+    active: true,
+    placePlayhead() {},
+    addAudioKeyframeAtPlayhead(slot, opts) {
+      expCalled = { slot, playheadFrame: opts?.playheadFrame };
+      return true;
+    },
+  };
+  studio.seekTimeline(72); // 3.0 s
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const expItems = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(expItems.length, 1);
+  assert.equal(expItems[0].disabled, false);
+  expItems[0].click();
+  assert.deepEqual(expCalled, { slot: 'audio1', playheadFrame: 72 }, 'Expanded Timeline receives explicit playheadFrame');
+  editor.expandedTimeline = origExpanded;
+
   // Disabled when editor is read-only
   editor.state.requires = ['future-feature'];
   studio.shortcutsModal.open();
