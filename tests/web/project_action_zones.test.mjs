@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {installDom, findAll} from './fake_dom.mjs';
 
 installDom();
@@ -153,3 +154,31 @@ test('Include archived takes in Backups & transfers controls includeArchivedTake
   assert.equal(calls[0].opts.includeArchivedTakes, true);
   assert.match(studio.projectActionNote.textContent, /with archived takes/i);
 });
+
+test('Project & Checkpoints disclosure summary uses canonical focus-visible tokens and backups secondary row wraps left-aligned', () => {
+  const studioSource = readFileSync(new URL('../../web/h3c_studio.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(
+    studioSource,
+    /--h3c-focus-ring\b/,
+    'h3c_studio.mjs must not reference undefined --h3c-focus-ring token',
+  );
+  assert.match(
+    studioSource,
+    /\.h3cx-project-disclosure-summary:focus-visible\{[^}]*outline:\s*var\(--h3c-focus-width,\s*2px\)\s+solid\s+var\(--h3c-focus-color,\s*#8fbcff\);[^}]*outline-offset:\s*var\(--h3c-focus-offset-inset,\s*-2px\)/,
+    'Advanced & maintenance summary uses canonical focus-visible ring tokens',
+  );
+  assert.match(
+    studioSource,
+    /\.h3cx-project-backups\s+\.h3cx-project-zone-actions\{[^}]*justify-content:\s*space-between/,
+    'Backups & transfers action row uses justify-content: space-between',
+  );
+  assert.doesNotMatch(
+    studioSource,
+    /\.h3cx-project-backups-secondary\{[^}]*margin-left:\s*auto/,
+    'Backups secondary group does not use margin-left: auto so wrapped buttons left-align',
+  );
+
+  const studio = makeStudioFixture({attached: false});
+  assert.equal('projectFileNote' in studio, false, 'Unused projectFileNote property is removed');
+});
+

@@ -31,7 +31,7 @@ import {StageTransport} from './h3c_transport.mjs?v=ea4973d533ce';
 import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3a29701f51c7';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a3c51e946d28';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=ae0131d90ad3';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=30b63392566e';
 import {NLE_EXPORT_URL, buildNleExportPayload} from './h3c_nle_export.mjs?v=75b685d2abc9';
 import {executeMatchFrame, resolveLivePlayheadMatch} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -291,15 +291,16 @@ const CSS = `
 .h3cx-project-zone-title{margin:0;font-size:13px;font-weight:600;color:var(--h3c-text-strong)}
 .h3cx-project-zone-desc{margin:0;font-size:12px;color:var(--h3c-text-muted);line-height:1.45}
 .h3cx-project-zone-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3cx-project-backups .h3cx-project-zone-actions{justify-content:space-between}
 .h3cx-project-backups-primary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:10px}
-.h3cx-project-backups-secondary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.h3cx-project-backups-secondary{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px}
 .h3cx-project-disclosure{border:1px solid var(--h3c-border);border-radius:8px;background:var(--h3c-surface);overflow:hidden}
 .h3cx-project-disclosure-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;padding:8px 14px;font-size:13px;font-weight:600;color:var(--h3c-text-strong);cursor:pointer;list-style:none}
 .h3cx-project-disclosure-summary::-webkit-details-marker{display:none}
 .h3cx-project-disclosure-summary::after{content:'▸';font-size:12px;color:var(--h3c-text-muted);transition:transform .15s}
 .h3cx-project-disclosure[open]>.h3cx-project-disclosure-summary::after{transform:rotate(90deg)}
 .h3cx-project-disclosure-summary:hover{background:var(--h3b-hover)}
-.h3cx-project-disclosure-summary:focus-visible{outline:2px solid var(--h3c-focus-ring);outline-offset:-2px}
+.h3cx-project-disclosure-summary:focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset-inset,-2px)}
 .h3cx-project-disclosure-body{display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;border-top:1px solid var(--h3c-border)}
 .h3cx-project-danger-zone{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--h3c-danger-surface-border);border-radius:8px;background:var(--h3c-danger-surface)}
 .h3cx-project-danger-zone .h3cx-project-zone-title{color:var(--h3c-danger-text)}
@@ -741,8 +742,6 @@ const CSS = `
 @media(max-width:480px) {
  .h3c-dialog-head.h3cx-shortcuts-header { padding:12px 12px 8px; }
  .h3c-dialog-body.h3cx-shortcuts-body { padding:10px 12px 14px; }
- .h3cx-shortcuts-list { grid-template-columns:minmax(0,1fr); }
- .h3cx-shortcuts-row { grid-column:auto; grid-template-columns:minmax(0,1fr); align-items:start; row-gap:4px; }
  .h3cx-shortcuts-desc { text-align:left; }
 }
 @media(max-height:500px) {
@@ -2312,7 +2311,6 @@ export class Studio {
     this.archiveIncludeTakesInput.setAttribute('aria-label', 'Include archived takes');
     this.archiveIncludeTakesRow = el('label', 'h3cx-autosave-row');
     this.archiveIncludeTakesRow.append(this.archiveIncludeTakesInput, el('span', null, 'Include archived takes'));
-    this.projectFileNote = el('p', 'h3cx-note', 'Portable .h3c-archive.zip backups (with takes, audio, stills, and scene maps), lightweight JSON export, duplicate, and instant checkpoints.');
     this.checkpointList = el('div');
     this.projectActionNote = el('p', 'h3cx-note');
     this.projectActionNote.setAttribute('aria-live', 'polite');
