@@ -313,17 +313,18 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         seg_tokens = 12
         played = 24
 
-        # 4 segments across 2 scenes:
-        # Scene 1 (segs 1-2): dark neutral (100,100,100) -> (94,94,94), quiet audio (amp 0.05)
-        # Scene 2 (segs 3-4): sharp new_scene cut to bright magenta (235,45,215) -> (231,45,211), loud audio (amp 0.8)
+        # 5 segments across 2 unequal-length scenes (3 vs 2) so weighted != unweighted slope mean:
+        # Scene 1 (segs 1-3): dark neutral (104,104,104) -> (96,96,96) -> (88,88,88), quiet audio (amp 0.05)
+        # Scene 2 (segs 4-5): sharp new_scene cut to bright magenta (235,45,215) -> (233,45,213), loud audio (amp 0.8)
         specs = [
-            {"rgb": (100, 100, 100), "new_scene": False, "ctx": 0, "amp": 0.05, "noise": 0.0},
-            {"rgb": (94, 94, 94), "new_scene": False, "ctx": context_frames, "amp": 0.05, "noise": 0.5},
+            {"rgb": (104, 104, 104), "new_scene": False, "ctx": 0, "amp": 0.05, "noise": 0.0},
+            {"rgb": (96, 96, 96), "new_scene": False, "ctx": context_frames, "amp": 0.05, "noise": 0.5},
+            {"rgb": (88, 88, 88), "new_scene": False, "ctx": context_frames, "amp": 0.05, "noise": 0.5},
             {"rgb": (235, 45, 215), "new_scene": True, "ctx": 0, "amp": 0.80, "noise": 0.0},
-            {"rgb": (231, 45, 211), "new_scene": False, "ctx": context_frames, "amp": 0.80, "noise": 0.5},
+            {"rgb": (233, 45, 213), "new_scene": False, "ctx": context_frames, "amp": 0.80, "noise": 0.5},
         ]
 
-        t_total = np.arange(timing.sample_at_frame(160, sr), dtype=np.float64) / sr
+        t_total = np.arange(timing.sample_at_frame(200, sr), dtype=np.float64) / sr
         base_chirp = np.sin(2.0 * np.pi * (220.0 + 250.0 * t_total) * t_total).astype(np.float32)
 
         segments = []
@@ -385,11 +386,11 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
 
         report = benchmark.evaluate_sequence(folder, every=4)
         segs = report["segments"]
-        self.assertEqual([s["new_scene"] for s in segs], [False, False, True, False])
-        self.assertEqual([s["joined"] for s in segs], [False, True, False, True])
+        self.assertEqual([s["new_scene"] for s in segs], [False, False, False, True, False])
+        self.assertEqual([s["joined"] for s in segs], [False, True, True, False, True])
 
-        # Segment 3 (new_scene cut) has unavailable seam payloads and None scalar seam steps.
-        s3_seam = segs[2]["seam"]
+        # Segment 4 (new_scene cut) has unavailable seam payloads and None scalar seam steps.
+        s4_seam = segs[3]["seam"]
         for scalar_key in (
             "vignette_step",
             "adjacent_luma_step",
@@ -397,7 +398,7 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             "seam_freeze",
             "motion_speed_ratio",
         ):
-            self.assertIsNone(s3_seam[scalar_key])
+            self.assertIsNone(s4_seam[scalar_key])
         for check_key in (
             "video_join",
             "audio_join",
@@ -405,13 +406,13 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             "phase_drift",
             "latent_overlap_mismatch",
         ):
-            self.assertEqual(s3_seam[check_key]["status"], "unavailable")
-            self.assertIn("new scene", s3_seam[check_key]["reason"].lower())
+            self.assertEqual(s4_seam[check_key]["status"], "unavailable")
+            self.assertIn("new scene", s4_seam[check_key]["reason"].lower())
 
-        # Summary seam maxima and flag counts reflect ONLY joined within-scene seams (segs 2 & 4).
+        # Summary seam maxima and flag counts reflect ONLY joined within-scene seams (segs 2, 3, & 5).
         summary = report["summary"]
-        self.assertEqual(summary["segment_count"], 4)
-        self.assertEqual(summary["evaluated_seam_count"], 2)
+        self.assertEqual(summary["segment_count"], 5)
+        self.assertEqual(summary["evaluated_seam_count"], 3)
         self.assertEqual(summary["seam_flash_count"], 0)
         self.assertEqual(summary["seam_freeze_count"], 0)
         self.assertEqual(summary["seam_chroma_flag_count"], 0)
@@ -422,19 +423,23 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         self.assertLess(summary["max_audio_rms_step_db"], 3.0)
 
         # Per-scene summaries & segment-weighted slopes reflect within-scene darkening (negative L* slope)
-        # instead of being inverted by the bright scene-3 jump.
+        # with 3:2 weighting (distinct from the unweighted mean) instead of being inverted by the scene-4 jump.
         self.assertEqual(len(report["scenes"]), 2)
         sc1, sc2 = report["scenes"]
         self.assertEqual(sc1["anchor_segment"], 1)
-        self.assertEqual(sc1["segments"], [1, 2])
-        self.assertEqual(sc1["summary"]["evaluated_seam_count"], 1)
-        self.assertEqual(sc2["anchor_segment"], 3)
-        self.assertEqual(sc2["segments"], [3, 4])
+        self.assertEqual(sc1["segments"], [1, 2, 3])
+        self.assertEqual(sc1["segment_count"], 3)
+        self.assertEqual(sc1["summary"]["evaluated_seam_count"], 2)
+        self.assertEqual(sc2["anchor_segment"], 4)
+        self.assertEqual(sc2["segments"], [4, 5])
+        self.assertEqual(sc2["segment_count"], 2)
         self.assertEqual(sc2["summary"]["evaluated_seam_count"], 1)
         self.assertLess(sc1["slopes"]["lightness"], 0.0)
         self.assertLess(sc2["slopes"]["lightness"], 0.0)
-        expected_luma_slope = round((2 * sc1["slopes"]["lightness"] + 2 * sc2["slopes"]["lightness"]) / 4.0, 6)
-        self.assertAlmostEqual(report["slopes"]["lightness"], expected_luma_slope, places=5)
+        expected_weighted_luma = round((3 * sc1["slopes"]["lightness"] + 2 * sc2["slopes"]["lightness"]) / 5.0, 6)
+        unweighted_luma = round((sc1["slopes"]["lightness"] + sc2["slopes"]["lightness"]) / 2.0, 6)
+        self.assertNotAlmostEqual(expected_weighted_luma, unweighted_luma, places=2)
+        self.assertAlmostEqual(report["slopes"]["lightness"], expected_weighted_luma, places=5)
         self.assertLess(report["slopes"]["lightness"], 0.0)
 
         # Tight seam gates pass because cross-scene jumps were gated out.
@@ -455,9 +460,55 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
 
         # Markdown report clearly labels the new_scene cut row.
         md = benchmark.format_markdown(report)
-        self.assertIn("| Evaluated Seams | 2 |", md)
-        self.assertIn("| 3 (new scene) |", md)
+        self.assertIn("| Evaluated Seams | 3 |", md)
+        self.assertIn("| 4 (new scene) |", md)
         self.assertIn("| scene cut | scene cut |", md)
+
+    def test_opening_segment_new_scene_true_not_formatted_as_scene_cut(self):
+        folder = self.tmp / "seq_opening_new_scene"
+        folder.mkdir(parents=True, exist_ok=True)
+        specs = [
+            {"rgb": (110, 110, 110), "new_scene": True, "ctx": 0},
+            {"rgb": (108, 108, 108), "new_scene": False, "ctx": 22},
+            {"rgb": (220, 60, 180), "new_scene": True, "ctx": 0},
+        ]
+        segments = []
+        for idx, spec in enumerate(specs, start=1):
+            st = store.stem(idx)
+            vid_name = f"{st}.mp4"
+            _write_rgb_mp4(folder / vid_name, _moving_color_frames(24, base_rgb=spec["rgb"], seed=50 + idx), fps=24)
+            segments.append({
+                "index": idx,
+                "stem": st,
+                "frames": 24 + spec["ctx"],
+                "played": 24,
+                "context_frames": spec["ctx"],
+                "carried_audio": False,
+                "audio_sample_rate": None,
+                "video": {"file": vid_name, "fps": 24, "frames": 24, "width": 96, "height": 64},
+                "timeline": {"box": f"b{idx:03d}", "new_scene": spec["new_scene"]},
+            })
+        (folder / "manifest.json").write_text(
+            json.dumps({"version": 1, "name": "opening-new-scene", "segments": segments, "takes": []}, indent=2),
+            encoding="utf-8",
+        )
+
+        report = benchmark.evaluate_sequence(folder, every=4)
+        self.assertTrue(report["segments"][0]["new_scene"])
+        self.assertFalse(report["segments"][0]["joined"])
+        self.assertEqual(
+            report["segments"][0]["seam"]["video_join"]["reason"],
+            "First segment has no predecessor.",
+        )
+
+        md = benchmark.format_markdown(report)
+        row1 = next(line for line in md.splitlines() if line.startswith("| 1 "))
+        row3 = next(line for line in md.splitlines() if line.startswith("| 3 "))
+        self.assertNotIn("(new scene)", row1)
+        self.assertNotIn("scene cut", row1)
+        self.assertIn("| unavailable | unavailable |", row1)
+        self.assertIn("| 3 (new scene) |", row3)
+        self.assertIn("| scene cut | scene cut |", row3)
 
     def test_all_cut_and_unjoined_hard_cut_sequences_skip_seams_and_fail_closed_in_gates(self):
         # All-cut sequence: every segment after segment 1 is a new_scene with context_frames=0.

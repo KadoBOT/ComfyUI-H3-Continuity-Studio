@@ -773,12 +773,10 @@ def _aggregate_scene_slopes(
     scene_summaries: list[dict[str, Any]] = []
 
     for scene_idx, scene_rows in enumerate(scene_groups, start=1):
-        raw_slopes: dict[str, float | None] = {}
         rounded_slopes: dict[str, float | None] = {}
         weight = len(scene_rows)
         for key, getter, digits in _SLOPE_METRICS:
             val = linear_slope([getter(r) for r in scene_rows]) if weight >= 2 else None
-            raw_slopes[key] = val
             rounded_slopes[key] = _round_or_none(val, digits)
             if weight >= 2 and val is not None and math.isfinite(float(val)):
                 weighted_terms[key].append((weight, float(val)))
@@ -870,7 +868,7 @@ def evaluate_sequence(
 
         joined = (
             (not is_new_scene)
-            and bool(entry.get("context_frames"))
+            and int(entry.get("context_frames") or 0) > 0
             and prev_entry is not None
             and prev_tail is not None
             and len(prev_tail) > 0
@@ -1612,9 +1610,9 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         vj = seam.get("video_join") or {}
         aj = seam.get("audio_join") or {}
         lom = seam.get("latent_overlap_mismatch") or {}
-        is_new_scene = bool(seg.get("new_scene"))
-        is_unjoined_cut = (not is_new_scene) and (seg.get("joined") is False) and seg_pos > 0
-        if is_new_scene:
+        is_scene_cut = bool(seg.get("new_scene")) and seg_pos > 0
+        is_unjoined_cut = (not is_scene_cut) and (seg.get("joined") is False) and seg_pos > 0
+        if is_scene_cut:
             seg_label = f"{seg['segment']} (new scene)"
         elif is_unjoined_cut:
             seg_label = f"{seg['segment']} (cut)"
@@ -1625,7 +1623,7 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         lstep = seam.get("adjacent_luma_step")
         audio_status = aj.get("status", "unavailable")
         latent_status = lom.get("status", "unavailable")
-        if is_new_scene:
+        if is_scene_cut:
             if audio_status == "unavailable":
                 audio_status = "scene cut"
             if latent_status == "unavailable":
