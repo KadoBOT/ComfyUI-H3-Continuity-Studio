@@ -40,7 +40,7 @@ def _weight_fingerprint_for_path(path):
     try:
         from . import disk_cache
     except ImportError:
-        return None
+        return continuity_resolution.weight_fingerprint_for_path(path)
     return disk_cache.weight_fingerprint_for_path(path)
 
 
@@ -154,13 +154,17 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None, prote
         for bw in continuity_resolution.resolve_node_bundled_weights(
             node.get("class_type"), inputs, continues=continues
         ):
-            if bw.kind == "seam_adapter" and protection_active is False:
+            if (
+                bw.kind == "seam_adapter"
+                and node.get("class_type") == "H3C_ContinuityProtection"
+                and protection_active is False
+            ):
                 continue
             entry = bw.run_record_entry()
             if entry is None:
                 continue
             spec = continuity_resolution.BUNDLED_WEIGHT_SPECS.get(bw.kind)
-            bucket = spec.provenance_bucket if spec is not None else "bundled_weights"
+            bucket = bw.provenance_bucket or (spec.provenance_bucket if spec is not None else "bundled_weights")
             if bucket == "loras":
                 if entry not in loras:
                     loras.append(entry)

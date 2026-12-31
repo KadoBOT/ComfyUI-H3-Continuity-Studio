@@ -548,6 +548,17 @@ def _router_is_safely_bypassable(api, router_id):
                 return False
         except (TypeError, ValueError):
             return False
+    stg = inputs.get("stg_scale")
+    if stg is not None:
+        if _is_valid_link(stg, api):
+            return False
+        if isinstance(stg, bool):
+            return False
+        try:
+            if float(stg) != 0.0:
+                return False
+        except (TypeError, ValueError):
+            return False
     for other_node in api.values():
         if not isinstance(other_node, dict):
             continue
