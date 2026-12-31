@@ -1064,6 +1064,7 @@ export class CastPage {
     this.importQuery = '';
     this.importKind = '';
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importSearchTimer = null;
     this.importLoadSeq = 0;
     this.castAssist = new CastFieldAssist(this);
@@ -2629,6 +2630,7 @@ export class CastPage {
     if (this.busy || this.aiBusy || this.editor.readOnly?.length) return;
     this.importPickerOpen = true;
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importError = '';
     this.render();
     this.root.querySelector?.('[data-key="cast-library-search"]')?.focus?.();
@@ -2643,6 +2645,7 @@ export class CastPage {
     this.importLoadSeq += 1;
     this.importPickerOpen = false;
     this.importSelected = new Set();
+    this.importFailedThumbs = new Set();
     this.importError = '';
     this.importLoading = false;
     this.render();
@@ -2659,6 +2662,7 @@ export class CastPage {
     const seq = ++this.importLoadSeq;
     this.importLoading = true;
     this.importError = '';
+    this.importFailedThumbs = new Set();
     this.render();
     try {
       const data = await fetchCastAssets(this._castLibraryFetch(), {
@@ -2713,6 +2717,7 @@ export class CastPage {
       this.viewSignature = null;
       this.importPickerOpen = false;
       this.importSelected = new Set();
+      this.importFailedThumbs = new Set();
       if (res?.imported?.[0]?.entity_id) this.selectedId = res.imported[0].entity_id;
       this.note = formatImportSummary(res?.imported);
       this.editor.commit();
@@ -2822,21 +2827,25 @@ export class CastPage {
       const firstPic = Array.isArray(asset.pictures) ? asset.pictures[0] : null;
       const thumbUrl = firstPic?.media_url || (firstPic?.filename ? castAssetMediaUrl(asset.id, firstPic.filename) : '');
       let thumb;
-      if (thumbUrl) {
+      if (thumbUrl && !this.importFailedThumbs.has(thumbUrl)) {
         thumb = el('img', 'h3cc-library-thumb');
-        thumb.src = thumbUrl;
         thumb.alt = '';
         thumb.loading = 'lazy';
         let failed = false;
         thumb.addEventListener('error', () => {
-          if (failed || !thumb.parentNode) return;
+          if (failed) return;
           failed = true;
+          this.importFailedThumbs.add(thumbUrl);
+          if (!thumb.parentNode) return;
           const fallback = el('span', 'h3cc-mark', '◇');
+          fallback.setAttribute('aria-hidden', 'true');
           if (typeof thumb.replaceWith === 'function') thumb.replaceWith(fallback);
           else thumb.parentNode.replaceChild(fallback, thumb);
         }, {once: true});
+        thumb.src = thumbUrl;
       } else {
         thumb = el('span', 'h3cc-mark', '◇');
+        thumb.setAttribute('aria-hidden', 'true');
       }
 
       const info = el('div', 'h3cc-library-info');
