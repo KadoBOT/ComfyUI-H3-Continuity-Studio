@@ -1780,8 +1780,14 @@ def _unwrap(group, lazy):
     """Key values by name. check_lazy_status receives each dynamic input as (value, path)."""
     if not isinstance(group, dict):
         return {}
-    return {name: (value[0] if lazy and isinstance(value, tuple) and len(value) == 2 else value)
-            for name, value in group.items()}
+    return {
+        name: (
+            value[0]
+            if lazy and isinstance(value, tuple) and len(value) == 2 and value[1] == f"{KEY_GROUP}.{name}"
+            else value
+        )
+        for name, value in group.items()
+    }
 
 
 class H3C_DiskCache(io.ComfyNode):

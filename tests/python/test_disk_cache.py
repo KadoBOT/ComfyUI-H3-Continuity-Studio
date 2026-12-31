@@ -226,6 +226,98 @@ class KeyTest(unittest.TestCase):
         self.assertIn("minimax_keyframes[0].image", why)
         self.assertNotIn("key1", why)
 
+    def test_unwrap_only_strips_comfy_lazy_dynamic_input_wrappers(self):
+        self.assertEqual(disk_cache._unwrap(None, lazy=True), {})
+        self.assertEqual(disk_cache._unwrap(["not", "a", "dict"], lazy=True), {})
+
+        # Raw 2-tuples must stay intact under both lazy=True and lazy=False.
+        raw = {"key0": (1280, 720), "key1": ("a", "b")}
+        self.assertEqual(disk_cache._unwrap(raw, lazy=True), raw)
+        self.assertEqual(disk_cache._unwrap(raw, lazy=False), raw)
+
+        # ComfyUI lazy-wrapped dynamic inputs (inner, "keys.<name>") unwrap once under lazy=True.
+        wrapped = {
+            "key0": (42, "keys.key0"),
+            "key1": ((1280, 720), "keys.key1"),
+            "key2": (("a", "b"), "keys.key2"),
+        }
+        self.assertEqual(
+            disk_cache._unwrap(wrapped, lazy=True),
+            {"key0": 42, "key1": (1280, 720), "key2": ("a", "b")},
+        )
+        # Under lazy=False, values are returned unchanged even if shaped like a wrapper.
+        self.assertEqual(disk_cache._unwrap(wrapped, lazy=False), wrapped)
+
+        # Mismatched dynamic paths or non-2-tuples must not be unwrapped under lazy=True.
+        mismatched = {
+            "key0": (42, "keys.key1"),
+            "key1": (1280, 720, "keys.key1"),
+            "key2": ("keys.key2",),
+        }
+        self.assertEqual(disk_cache._unwrap(mismatched, lazy=True), mismatched)
+
+    def test_check_lazy_status_and_execute_compute_identical_keys_for_2tuple_inputs(self):
+        root = tempfile.mkdtemp(prefix="h3c-disk-cache-")
+        self.addCleanup(shutil.rmtree, root, True)
+        dynprompt = DynamicPrompt({
+            "1": {"class_type": "TestTimeline", "inputs": {}},
+            "2": {"class_type": "Sampler", "inputs": {"size": ["1", 0], "pair": ["1", 1]}},
+            "3": {"class_type": "H3C_DiskCache", "inputs": {
+                "result": ["2", 0], "keys.key0": ["1", 0], "keys.key1": ["1", 1],
+            }},
+        })
+        hidden = types.SimpleNamespace(dynprompt=dynprompt, unique_id="3", execution_list=None)
+        raw_keys = {"key0": (1280, 720), "key1": ("a", "b")}
+        wrapped_keys = {"key0": ((1280, 720), "keys.key0"), "key1": (("a", "b"), "keys.key1")}
+        changed_second_elem = {"key0": (1280, 721), "key1": ("a", "b")}
+        sample = latent_for(1)
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache, "cache_root", lambda: root), \
+                mock.patch.object(disk_cache.H3C_DiskCache, "hidden", hidden, create=True):
+            # Cache miss before saving.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=raw_keys, mode="use", namespace="ns"),
+                ["result"],
+            )
+            # Save via execute (uses _unwrap(..., lazy=False)).
+            disk_cache.H3C_DiskCache.execute(result=sample, keys=raw_keys, mode="use", namespace="ns")
+
+            # Both raw 2-tuples and ComfyUI lazy-wrapped 2-tuples must hit the saved entry.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=raw_keys, mode="use", namespace="ns"),
+                [],
+            )
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(result=None, keys=wrapped_keys, mode="use", namespace="ns"),
+                [],
+            )
+            # Changing the second tuple element must still miss the cache.
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys=changed_second_elem, mode="use", namespace="ns",
+                ),
+                ["result"],
+            )
+            # Execute with result=None loads the saved entry.
+            loaded_out = disk_cache.H3C_DiskCache.execute(result=None, keys=raw_keys, mode="use", namespace="ns")
+            self.assertIn("Loaded saved result", loaded_out.args[1])
+
+            # ExecutionBlocker detection still works for both wrapped and unwrapped values.
+            blocker = disk_cache.ExecutionBlocker(None)
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys={"key0": (blocker, "keys.key0"), "key1": ("a", "b")}, mode="use", namespace="ns",
+                ),
+                [],
+            )
+            self.assertEqual(
+                disk_cache.H3C_DiskCache.check_lazy_status(
+                    result=None, keys={"key0": blocker, "key1": ("a", "b")}, mode="use", namespace="ns",
+                ),
+                [],
+            )
+
 
 class GuideFrameTest(unittest.TestCase):
     def test_the_guide_is_the_last_played_frame_of_the_latent(self):
