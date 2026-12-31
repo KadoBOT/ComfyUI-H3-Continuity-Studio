@@ -30,8 +30,11 @@ MANIFEST_PATH = ROOT / "h3_continuity" / "weights" / "manifest.json"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import render_scene  # noqa: E402
-import side_by_side  # noqa: E402
+if __package__:
+    from . import render_scene, side_by_side  # noqa: E402
+else:
+    import render_scene  # noqa: E402
+    import side_by_side  # noqa: E402
 
 DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" / "canonical_h3_api.json"
 
@@ -81,7 +84,7 @@ def _selector_targets_base_checkpoint_loader(selector):
     return False
 
 
-def extract_typed_weight_references(spec, *, arms=None):
+def extract_typed_weight_references(spec, *, arms=None, root=ROOT):
     """Return sorted unique ``.safetensors`` filenames partitioned into ``managed`` and ``base_checkpoint``."""
     managed = set()
     base_checkpoint = set()
@@ -107,6 +110,8 @@ def extract_typed_weight_references(spec, *, arms=None):
                 _add_weight(override.get("lora_name"), is_base_checkpoint=False)
 
     scene = spec.get("scene") if isinstance(spec, dict) else None
+    if isinstance(scene, str):
+        scene = load_scene(spec, root=root)
     if isinstance(scene, dict):
         scene_timeline = scene.get("timeline")
         if isinstance(scene_timeline, dict) and isinstance(scene_timeline.get("boxes"), list):
@@ -172,9 +177,9 @@ def extract_typed_weight_references(spec, *, arms=None):
     }
 
 
-def extract_weight_references(spec, *, arms=None):
+def extract_weight_references(spec, *, arms=None, root=ROOT):
     """Return sorted unique ``.safetensors`` filenames referenced across expanded arms."""
-    typed = extract_typed_weight_references(spec, arms=arms)
+    typed = extract_typed_weight_references(spec, arms=arms, root=root)
     return sorted(set(typed["managed"]) | set(typed["base_checkpoint"]))
 
 
@@ -202,7 +207,7 @@ def validate_spec_weights(
         verify_external_weight_entry,
     )
 
-    typed = extract_typed_weight_references(spec, arms=arms)
+    typed = extract_typed_weight_references(spec, arms=arms, root=root)
     managed_refs = typed["managed"]
     base_refs = typed["base_checkpoint"]
     if not managed_refs and not base_refs:
