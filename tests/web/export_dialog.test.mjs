@@ -2431,7 +2431,7 @@ test('_teardownExportUi clears and hides shell export toast without flashing out
 });
 
 test('Reopen -> Close restores keyboard focus back to exportReopenBtn', () => {
-  const {studio, editor} = makeRealExportToastStudio({
+  const {studio} = makeRealExportToastStudio({
     ok: true,
     delivery_video: {building: true},
   });
@@ -2440,19 +2440,42 @@ test('Reopen -> Close restores keyboard focus back to exportReopenBtn', () => {
   assert.equal(studio.exportStatus.hidden, false);
   assert.equal(studio.exportReopenBtn.hidden, false);
 
-  // Focus Reopen button and activate it
-  studio.exportReopenBtn.focus();
-  assert.equal(document.activeElement, studio.exportReopenBtn);
-  clickEl(studio.exportReopenBtn);
-  assert.ok(studio.exportDialog, 'Reopen opens export dialog');
-  assert.equal(studio.exportStatus.hidden, true, 'toast hides while export dialog is open');
-  assert.notEqual(document.activeElement, studio.exportReopenBtn, 'focus moves inside export dialog');
+  // Simulate real browser <dialog>.showModal() synchronously shifting focus inside the dialog
+  const prevCreateElement = document.createElement;
+  let showModalCalled = false;
+  document.createElement = tag => {
+    const node = prevCreateElement(tag);
+    if (tag === 'dialog') {
+      node.showModal = () => {
+        showModalCalled = true;
+        node.open = true;
+        const firstInside = node.querySelector('button') ?? node;
+        document.activeElement = firstInside;
+      };
+      node.close = () => {
+        node.open = false;
+      };
+    }
+    return node;
+  };
+  try {
+    // Focus Reopen button and activate it
+    studio.exportReopenBtn.focus();
+    assert.equal(document.activeElement, studio.exportReopenBtn);
+    clickEl(studio.exportReopenBtn);
+    assert.ok(showModalCalled, 'native dialog.showModal() should be invoked');
+    assert.ok(studio.exportDialog, 'Reopen opens export dialog');
+    assert.equal(studio.exportStatus.hidden, true, 'toast hides while export dialog is open');
+    assert.notEqual(document.activeElement, studio.exportReopenBtn, 'focus moves inside export dialog');
 
-  // Closing the dialog must unhide exportReopenBtn before restoring focus to it
-  studio.closeExportDialog();
-  assert.equal(studio.exportStatus.hidden, false);
-  assert.equal(studio.exportReopenBtn.hidden, false);
-  assert.equal(document.activeElement, studio.exportReopenBtn, 'focus must return to exportReopenBtn on close');
+    // Closing the dialog must unhide exportReopenBtn before restoring focus to it
+    studio.closeExportDialog();
+    assert.equal(studio.exportStatus.hidden, false);
+    assert.equal(studio.exportReopenBtn.hidden, false);
+    assert.equal(document.activeElement, studio.exportReopenBtn, 'focus must return to exportReopenBtn on close');
+  } finally {
+    document.createElement = prevCreateElement;
+  }
 });
 
 test('Delivery toast text does not leak into fullButton.title or empty Full-view stage message', () => {

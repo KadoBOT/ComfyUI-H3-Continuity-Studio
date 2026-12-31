@@ -7492,6 +7492,7 @@ export class Studio {
       fallbackFocus: () => this.exportMenuButton ?? this.exportDialogButton ?? this.root,
     });
     this._exportDialogFocus = focusManager;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
     this.root?.append?.(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
@@ -7499,7 +7500,7 @@ export class Studio {
     updateRangeReadiness();
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
-    focusManager.activate({initialFocus: initialFocusTarget});
+    focusManager.activate({previousFocus, initialFocus: initialFocusTarget});
     this._resyncExportToast?.();
     return dialog;
   }
