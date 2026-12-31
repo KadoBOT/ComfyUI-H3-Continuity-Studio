@@ -491,11 +491,13 @@ with sync_playwright() as p:
                         if (rr.bottom > bodyRect.bottom + 1 || rr.top < bodyRect.top - 1) clippedRows += 1;
                         const dt = row.querySelector('.h3cx-shortcuts-keys');
                         const dd = row.querySelector('.h3cx-shortcuts-desc');
-                        if (dt && dd && window.innerWidth > 480) {
-                            const dtr = dt.getBoundingClientRect();
+                        if (dd) {
                             const ddr = dd.getBoundingClientRect();
-                            if (ddr.top >= dtr.bottom - 1) {
-                                orphanRows.push(dd.innerText.trim());
+                            if (dt && window.innerWidth > 560) {
+                                const dtr = dt.getBoundingClientRect();
+                                if (ddr.top >= dtr.bottom - 1) {
+                                    orphanRows.push(dd.innerText.trim());
+                                }
                             }
                             descLefts.push(Math.round(ddr.left));
                             if (ddr.width < minDescWidth) minDescWidth = ddr.width;
@@ -631,11 +633,14 @@ with sync_playwright() as p:
             f"Expected PageDown to scroll focused .h3cx-shortcuts-body further: arrow={after_arrow}, pagedown={after_pagedown}"
         )
 
-        # Narrow 2-column & sub-breakpoint widths (840x768, 481x720): aligned columns and non-starved descriptions
-        for vp_w, vp_h, min_expected_desc in ((840, 768, 160), (481, 720, 180)):
+        # Narrow 2-column & stacked mobile widths (840x768, 481x720, 390x844): aligned columns, non-starved descriptions, compact header
+        for vp_w, vp_h, min_expected_desc in ((840, 768, 160), (481, 720, 180), (390, 844, 180)):
             page.set_viewport_size(dict(width=vp_w, height=vp_h))
             page.wait_for_timeout(120)
             narrow_state = inspect_shortcuts(0)
+            assert narrow_state['scrollWidth'] <= narrow_state['clientWidth'], (
+                f"dialog.h3cx-shortcuts horizontal overflow at {vp_w}x{vp_h}: {narrow_state}"
+            )
             assert narrow_state['bodyScrollWidth'] <= narrow_state['bodyClientWidth'], (
                 f".h3cx-shortcuts-body horizontal overflow at {vp_w}x{vp_h}: {narrow_state}"
             )
@@ -645,6 +650,10 @@ with sync_playwright() as p:
             assert (narrow_state['minDescWidth'] or 0) >= min_expected_desc, (
                 f"Description column starved at {vp_w}x{vp_h}: {narrow_state}"
             )
+            if vp_w <= 560:
+                assert narrow_state['headerHeight'] <= 240, (
+                    f"Shortcuts header too tall on narrow viewport {vp_w}x{vp_h}: {narrow_state}"
+                )
 
         # Short-landscape viewports (<= 500px tightens header; <= 440px unpins to whole-dialog scroll)
         page.set_viewport_size(dict(width=800, height=480))

@@ -100,26 +100,29 @@ def _should_verify_weight_hash(
     if verify_hash is not None:
         return bool(verify_hash)
     if entry is not None:
-        return (
-            str(entry.get("storage") or "bundled") == "bundled"
-            and isinstance(entry.get("sha256"), str)
-            and bool(entry["sha256"].strip())
-        )
-    if not _is_bundled_weight_path(src):
-        return False
+        sha = entry.get("sha256")
+        if not (isinstance(sha, str) and bool(sha.strip())):
+            return False
+        storage = str(entry.get("storage") or "bundled")
+        if storage == "external":
+            return True
+        return _is_bundled_weight_path(src)
     manifest_path = Path(WEIGHTS_DIR) / MANIFEST_FILENAME
     if not manifest_path.is_file():
         return False
     try:
         manifest = load_weights_manifest(manifest_path)
         candidate = _find_manifest_artifact(manifest, src.name)
-        return (
-            isinstance(candidate, dict)
-            and str(candidate.get("storage") or "bundled") == "bundled"
-            and isinstance(candidate.get("sha256"), str)
-            and bool(candidate["sha256"].strip())
-        )
-    except (OSError, ValueError):
+        if not isinstance(candidate, dict):
+            return False
+        sha = candidate.get("sha256")
+        if not (isinstance(sha, str) and bool(sha.strip())):
+            return False
+        storage = str(candidate.get("storage") or "bundled")
+        if storage == "external":
+            return True
+        return _is_bundled_weight_path(src)
+    except (OSError, ValueError, TypeError):
         return False
 
 
@@ -1459,46 +1462,237 @@ LEARNED_CONTINUITY_WHO = "H3 Learned Continuity (Colab Weights)"
 SEAM_POLISH_WHO = "H3 Seam Latent Polish"
 
 
-def list_bundled_safetensors(preferred_first: str | None = VAE_CALIBRATOR_FILENAME) -> list[str]:
-    """List bundled `.safetensors` filenames in `h3_continuity/weights/`, placing `preferred_first` at index 0."""
-    found = sorted(p.name for p in WEIGHTS_DIR.glob("*.safetensors") if p.is_file())
-    for builtin in (VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME):
-        if (WEIGHTS_DIR / builtin).is_file() and builtin not in found:
+_BUILTIN_KINDS_BY_FILENAME: dict[str, str] = {
+    VAE_CALIBRATOR_FILENAME: "vae_calibrator",
+    SEAM_LORA_FILENAME: "dit_lora",
+    SEAM_ADAPTER_FILENAME: "seam_adapter",
+}
+_COMFY_WEIGHT_FOLDER_NAMES: tuple[str, ...] = (
+    "loras",
+    "vae",
+    "checkpoints",
+    "diffusion_models",
+    "unet",
+    "vae_approx",
+)
+
+
+def _normalize_weight_kind(kind: str | None) -> str | None:
+    if not isinstance(kind, str) or not kind.strip():
+        return None
+    cleaned = kind.strip()
+    return weights_manifest._KIND_ALIASES.get(cleaned, cleaned)
+
+
+def _manifest_artifact_kinds() -> dict[str, str]:
+    """Return ``{filename: normalized_kind}`` from ``manifest.json``, falling back to built-in defaults."""
+    kinds = dict(_BUILTIN_KINDS_BY_FILENAME)
+    try:
+        manifest = load_weights_manifest()
+    except (OSError, ValueError, TypeError):
+        return kinds
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    if not isinstance(artifacts, dict):
+        return kinds
+    for key, entry in artifacts.items():
+        if not isinstance(entry, dict):
+            continue
+        norm_kind = _normalize_weight_kind(entry.get("kind"))
+        if not norm_kind:
+            continue
+        if isinstance(key, str) and key.strip():
+            kinds[key.strip()] = norm_kind
+        fname = entry.get("filename")
+        if isinstance(fname, str) and fname.strip():
+            kinds[fname.strip()] = norm_kind
+    return kinds
+
+
+def _allowed_weight_roots() -> list[Path]:
+    """Return allowed canonical root directories for node-selected continuity weights."""
+    raw_roots: list[Path] = [Path(WEIGHTS_DIR)]
+    try:
+        import folder_paths  # type: ignore[import-not-found]
+    except ImportError:
+        folder_paths = None
+
+    if folder_paths is not None:
+        get_folder_paths = getattr(folder_paths, "get_folder_paths", None)
+        folder_map = getattr(folder_paths, "folder_names_and_paths", None)
+        if isinstance(folder_map, dict):
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
+                spec = folder_map.get(name)
+                if isinstance(spec, (tuple, list)) and spec and isinstance(spec[0], (list, tuple)):
+                    for dir_entry in spec[0]:
+                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
+                            raw_roots.append(Path(dir_entry))
+        if callable(get_folder_paths):
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
+                try:
+                    dirs = get_folder_paths(name)
+                except Exception:
+                    continue
+                if isinstance(dirs, (list, tuple)):
+                    for dir_entry in dirs:
+                        if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
+                            raw_roots.append(Path(dir_entry))
+        models_dir = getattr(folder_paths, "models_dir", None)
+        if isinstance(models_dir, (str, os.PathLike)) and str(models_dir).strip():
+            raw_roots.append(Path(models_dir))
+
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for root in raw_roots:
+        try:
+            canon = os.path.normcase(os.path.realpath(root))
+        except OSError:
+            continue
+        if canon not in seen:
+            seen.add(canon)
+            deduped.append(root)
+    return deduped
+
+
+def list_bundled_safetensors(
+    preferred_first: str | None = VAE_CALIBRATOR_FILENAME,
+    kind: str | None = None,
+) -> list[str]:
+    """List bundled `.safetensors` filenames in `h3_continuity/weights/`, optionally filtered by manifest `kind`."""
+    expected_kind = _normalize_weight_kind(kind)
+    artifact_kinds = _manifest_artifact_kinds() if expected_kind is not None else {}
+
+    def _matches_kind(filename: str) -> bool:
+        if expected_kind is None:
+            return True
+        declared = artifact_kinds.get(filename)
+        # Allow custom unmanifested .safetensors files in WEIGHTS_DIR alongside matching manifested weights.
+        return declared is None or declared == expected_kind
+
+    found = sorted(
+        p.name
+        for p in WEIGHTS_DIR.glob("*.safetensors")
+        if p.is_file() and not weights_manifest._is_link_or_junction(p) and _matches_kind(p.name)
+    )
+    if expected_kind is not None:
+        default_for_kind = weights_manifest.DEFAULT_FILENAMES_BY_KIND.get(expected_kind)
+        builtins: tuple[str, ...] = (default_for_kind,) if default_for_kind else ()
+    else:
+        builtins = (VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME)
+
+    for builtin in builtins:
+        builtin_path = WEIGHTS_DIR / builtin
+        if (
+            builtin_path.is_file()
+            and not weights_manifest._is_link_or_junction(builtin_path)
+            and _matches_kind(builtin)
+            and builtin not in found
+        ):
             found.append(builtin)
+
     if not found:
-        found = [VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME]
-    if preferred_first and preferred_first in found:
-        found = [preferred_first] + [name for name in found if name != preferred_first]
-    elif preferred_first:
-        found = [preferred_first] + found
+        if builtins:
+            found = list(builtins)
+        elif preferred_first:
+            found = [preferred_first]
+        else:
+            found = [VAE_CALIBRATOR_FILENAME, SEAM_LORA_FILENAME, SEAM_ADAPTER_FILENAME]
+
+    if preferred_first and _matches_kind(preferred_first):
+        if preferred_first in found:
+            found = [preferred_first] + [name for name in found if name != preferred_first]
+        else:
+            found = [preferred_first] + found
     return found
 
 
-def _resolve_weight_file(selected: str | Path | None, default_filename: str) -> tuple[Path | None, str]:
+def _resolve_weight_file(
+    selected: str | Path | None,
+    default_filename: str,
+    *,
+    expected_kind: str | None = None,
+) -> tuple[Path | None, str]:
     """Resolve a combo/path weight selection to `(optional_custom_path_or_None_for_default_cache, display_name)`."""
-    default_path = (WEIGHTS_DIR / default_filename).resolve()
+    default_path = Path(os.path.realpath(WEIGHTS_DIR / default_filename))
     if selected is None or str(selected).strip() == "":
         return None, default_filename
     raw = str(selected).strip()
     cand = Path(raw)
+    if ".." in cand.parts:
+        raise ValueError(f"H3 continuity weight path must not contain '..' segments: {raw!r}")
     if cand.is_absolute():
-        resolved = cand.resolve()
+        target = cand
     else:
-        # Prevent relative path traversal outside WEIGHTS_DIR
-        safe_name = cand.name
-        resolved = (WEIGHTS_DIR / safe_name).resolve()
+        has_win_drive = bool(cand.drive) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
+        if len(cand.parts) != 1 or "/" in raw or "\\" in raw or has_win_drive:
+            raise ValueError(f"Relative H3 continuity weight selection must be a plain filename: {raw!r}")
+        target = WEIGHTS_DIR / cand.parts[0]
+
+    if target.suffix.lower() != ".safetensors":
+        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {raw!r}")
+    if weights_manifest._is_link_or_junction(target):
+        raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {target}")
+
+    canon_target = os.path.normcase(os.path.realpath(target))
+    matched_root: Path | None = None
+    for root in _allowed_weight_roots():
+        canon_root = os.path.normcase(os.path.realpath(root))
+        try:
+            contained = os.path.commonpath([canon_root, canon_target]) == canon_root
+        except ValueError:
+            contained = False
+        if contained and canon_target != canon_root:
+            matched_root = root
+            break
+    if matched_root is None:
+        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
+
+    # Reject symlinks or NTFS junctions on intermediate components below the matched root.
+    abs_target = Path(os.path.abspath(target))
+    base_root: Path | None = None
+    rel_parts: tuple[str, ...] = ()
+    for candidate_root in (Path(os.path.abspath(matched_root)), Path(os.path.realpath(matched_root))):
+        try:
+            rel_parts = abs_target.relative_to(candidate_root).parts
+            base_root = candidate_root
+            break
+        except ValueError:
+            continue
+    if base_root is None:
+        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
+    cur = base_root
+    for part in rel_parts:
+        cur = cur / part
+        if weights_manifest._is_link_or_junction(cur):
+            raise ValueError(f"H3 continuity weight file must not be a symlink or junction: {cur}")
+
+    resolved = Path(os.path.realpath(target))
+    if resolved.suffix.lower() != ".safetensors":
+        raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {resolved}")
     if not resolved.is_file():
         raise FileNotFoundError(f"Trained H3 continuity weights not found: {resolved}")
-    if resolved == default_path:
+
+    norm_expected = _normalize_weight_kind(expected_kind)
+    if norm_expected is not None:
+        declared_kind = _manifest_artifact_kinds().get(resolved.name)
+        if declared_kind is not None and declared_kind != norm_expected:
+            raise ValueError(
+                f"Weight file {resolved.name!r} has manifest kind {declared_kind!r}, expected {norm_expected!r}."
+            )
+
+    if os.path.normcase(str(resolved)) == os.path.normcase(str(default_path)):
         return None, resolved.name
     return resolved, resolved.name
 
 
-def _weight_stamp(selected: str | Path | None, default_filename: str) -> tuple[str, int, int]:
-    custom_path, name = _resolve_weight_file(selected, default_filename)
+def _weight_stamp(
+    selected: str | Path | None,
+    default_filename: str,
+    *,
+    expected_kind: str | None = None,
+) -> tuple[str, int | None, int | None, int | None, int | None]:
+    custom_path, _name = _resolve_weight_file(selected, default_filename, expected_kind=expected_kind)
     target = custom_path if custom_path is not None else (WEIGHTS_DIR / default_filename)
-    st = target.stat()
-    return (name, int(st.st_mtime_ns), int(st.st_size))
+    return weights_manifest.file_stat_key(target)
 
 
 def _extract_trailing_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int) -> int:
@@ -1595,11 +1789,19 @@ def learned_continuity_cache_descriptor(
     desc: dict[str, Any] = {
         "cal_on": cal_on,
         "cal_blend": round(float(calibrator_blend), 6) if cal_on else 0.0,
-        "cal_stamp": _weight_stamp(calibrator_weights, VAE_CALIBRATOR_FILENAME) if cal_on else None,
+        "cal_stamp": (
+            _weight_stamp(calibrator_weights, VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator")
+            if cal_on
+            else None
+        ),
         "lora_on": lora_on,
         "lora_strength": round(float(seam_lora_strength), 6) if lora_on else 0.0,
         "lora_scoped": bool(seam_scoped) if lora_on else False,
-        "lora_stamp": _weight_stamp(lora_weights, SEAM_LORA_FILENAME) if lora_on else None,
+        "lora_stamp": (
+            _weight_stamp(lora_weights, SEAM_LORA_FILENAME, expected_kind="dit_lora")
+            if lora_on
+            else None
+        ),
     }
     if continues is not None:
         desc["continues"] = bool(continues)
@@ -1654,7 +1856,11 @@ def seam_polish_cache_descriptor(
         "c_start": c_start,
         "ad_on": ad_on,
         "ad_strength": round(float(seam_adapter_strength), 6) if ad_on else 0.0,
-        "ad_stamp": _weight_stamp(adapter_weights, SEAM_ADAPTER_FILENAME) if ad_on else None,
+        "ad_stamp": (
+            _weight_stamp(adapter_weights, SEAM_ADAPTER_FILENAME, expected_kind="seam_adapter")
+            if ad_on
+            else None
+        ),
         "df_on": df_on,
         "df_strength": round(float(deflicker_strength), 6) if df_on else 0.0,
         "au_on": au_on,
@@ -1676,8 +1882,8 @@ if _comfy_io is not None:
 
         @classmethod
         def define_schema(cls):
-            cal_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME)
-            lora_opts = list_bundled_safetensors(SEAM_LORA_FILENAME)
+            cal_opts = list_bundled_safetensors(VAE_CALIBRATOR_FILENAME, kind="vae_calibrator")
+            lora_opts = list_bundled_safetensors(SEAM_LORA_FILENAME, kind="dit_lora")
             return _comfy_io.Schema(
                 node_id="H3C_LearnedContinuity",
                 display_name=LEARNED_CONTINUITY_WHO,
@@ -1777,11 +1983,57 @@ if _comfy_io is not None:
                     node=LEARNED_CONTINUITY_WHO,
                 ),
             ]
-            if calibrator_weights is not None and not isinstance(calibrator_weights, str):
-                checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
-            if lora_weights is not None and not isinstance(lora_weights, str):
-                checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
+            if calibrator_weights is not None:
+                if not isinstance(calibrator_weights, str):
+                    checks.append(f"{LEARNED_CONTINUITY_WHO}: calibrator_weights must be a string.")
+                elif calibrator_weights.strip():
+                    checks.append(
+                        validation.validate_callable(
+                            _resolve_weight_file,
+                            calibrator_weights,
+                            VAE_CALIBRATOR_FILENAME,
+                            expected_kind="vae_calibrator",
+                        )
+                    )
+            if lora_weights is not None:
+                if not isinstance(lora_weights, str):
+                    checks.append(f"{LEARNED_CONTINUITY_WHO}: lora_weights must be a string.")
+                elif lora_weights.strip():
+                    checks.append(
+                        validation.validate_callable(
+                            _resolve_weight_file,
+                            lora_weights,
+                            SEAM_LORA_FILENAME,
+                            expected_kind="dit_lora",
+                        )
+                    )
             return validation.first_error(*checks)
+
+        @classmethod
+        def fingerprint_inputs(
+            cls,
+            enable_vae_calibrator=True,
+            calibrator_weights=VAE_CALIBRATOR_FILENAME,
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights=SEAM_LORA_FILENAME,
+            seam_lora_strength=0.65,
+            seam_scoped=True,
+            **kwargs,
+        ):
+            from . import continuity_resolution
+            return continuity_resolution.node_weights_fingerprint(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": enable_vae_calibrator,
+                    "calibrator_weights": calibrator_weights,
+                    "calibrator_blend": calibrator_blend,
+                    "enable_seam_lora": enable_seam_lora,
+                    "lora_weights": lora_weights,
+                    "seam_lora_strength": seam_lora_strength,
+                    "seam_scoped": seam_scoped,
+                },
+            )
 
         @classmethod
         def execute(
@@ -1808,7 +2060,9 @@ if _comfy_io is not None:
                 out_vae = None
                 vae_msg = "vae=unconnected"
             elif enable_vae_calibrator and cal_blend > 0.0:
-                cal_path, cal_name = _resolve_weight_file(calibrator_weights, VAE_CALIBRATOR_FILENAME)
+                cal_path, cal_name = _resolve_weight_file(
+                    calibrator_weights, VAE_CALIBRATOR_FILENAME, expected_kind="vae_calibrator"
+                )
                 base_vae = vae._vae if isinstance(vae, CalibratedVAEWrapper) else vae
                 out_vae = wrap_vae_with_calibrator(base_vae, strength=cal_blend, path=cal_path)
                 vae_msg = f"vae=CalibratedVAEWrapper({cal_name}, blend={cal_blend:.2f})"
@@ -1817,7 +2071,9 @@ if _comfy_io is not None:
                 vae_msg = "vae=passthrough"
 
             if enable_seam_lora and lora_str > 0.0:
-                lora_path, lora_name = _resolve_weight_file(lora_weights, SEAM_LORA_FILENAME)
+                lora_path, lora_name = _resolve_weight_file(
+                    lora_weights, SEAM_LORA_FILENAME, expected_kind="dit_lora"
+                )
                 out_model = apply_seam_continuity_lora(
                     model,
                     strength=lora_str,
@@ -1844,7 +2100,7 @@ if _comfy_io is not None:
 
         @classmethod
         def define_schema(cls):
-            adapter_opts = list_bundled_safetensors(SEAM_ADAPTER_FILENAME)
+            adapter_opts = list_bundled_safetensors(SEAM_ADAPTER_FILENAME, kind="seam_adapter")
             return _comfy_io.Schema(
                 node_id="H3C_SeamLatentPolish",
                 display_name=SEAM_POLISH_WHO,
@@ -1945,9 +2201,37 @@ if _comfy_io is not None:
                     node=SEAM_POLISH_WHO,
                 ),
             ]
-            if adapter_weights is not None and not isinstance(adapter_weights, str):
-                checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
+            if adapter_weights is not None:
+                if not isinstance(adapter_weights, str):
+                    checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
+                elif adapter_weights.strip():
+                    checks.append(
+                        validation.validate_callable(
+                            _resolve_weight_file,
+                            adapter_weights,
+                            SEAM_ADAPTER_FILENAME,
+                            expected_kind="seam_adapter",
+                        )
+                    )
             return validation.first_error(*checks)
+
+        @classmethod
+        def fingerprint_inputs(
+            cls,
+            enable_seam_adapter=True,
+            adapter_weights=SEAM_ADAPTER_FILENAME,
+            seam_adapter_strength=0.60,
+            **kwargs,
+        ):
+            from . import continuity_resolution
+            return continuity_resolution.node_weights_fingerprint(
+                "H3C_SeamLatentPolish",
+                {
+                    "enable_seam_adapter": enable_seam_adapter,
+                    "adapter_weights": adapter_weights,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            )
 
         @classmethod
         def execute(
@@ -2109,7 +2393,9 @@ if _comfy_io is not None:
             free_video_tokens = t_tok - ctx_tok - end_tok
             if not is_audio_only and enable_seam_adapter and sa_str > 0.0:
                 if ctx_tok >= 2 and free_video_tokens > 0:
-                    ad_path, ad_name = _resolve_weight_file(adapter_weights, SEAM_ADAPTER_FILENAME)
+                    ad_path, ad_name = _resolve_weight_file(
+                        adapter_weights, SEAM_ADAPTER_FILENAME, expected_kind="seam_adapter"
+                    )
                     video_out = smooth_continuation_seam(
                         video_out,
                         ctx_tok,
