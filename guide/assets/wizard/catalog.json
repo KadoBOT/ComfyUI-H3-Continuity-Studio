@@ -726,6 +726,46 @@
           "advanced": true,
           "lazy": false,
           "note": "Apply seam LoRA via quantized-safe seam-window-scoped FP32 sidecar hooks."
+        },
+        {
+          "name": "stg_scale",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (0.0 = off, exact pass-through)."
+        },
+        {
+          "name": "stg_mode",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "context_contrast (prefix-continuity contrast), temporal_skip (classic video STG), or hybrid."
+        },
+        {
+          "name": "stg_blocks",
+          "type": "STRING",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "DiT double_block indices or ranges perturbed during STG (default '28')."
+        },
+        {
+          "name": "stg_start",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "Normalized sampling progress where STG starts (default 0.10)."
+        },
+        {
+          "name": "stg_end",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "Normalized sampling progress where STG ends (default 0.38)."
         }
       ],
       "outputs": [

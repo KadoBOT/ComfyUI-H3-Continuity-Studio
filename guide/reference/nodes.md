@@ -84,7 +84,7 @@ Picks the model the sampler uses for this run (`H3C_ContinuationModel`): `contin
 
 ## H3 Clip LoRA Router
 
-Routes fresh vs. continuing models like **H3 Continuation Model** (`H3C_ClipLoraRouter`) and applies an optional base `LORA_STACK` followed by the active clip's per-box LoRA overrides (`boxes[].lora_overrides`) without mutating the shared base model or CLIP.
+Routes fresh vs. continuing models like **H3 Continuation Model** (`H3C_ClipLoraRouter`)—including FreeNoise rescheduling when `segment.freenoise_window > 0` and optional Veda-compatible Context-Contrastive STG when `stg_scale > 0`—and applies an optional base `LORA_STACK` followed by the active clip's per-box LoRA overrides (`boxes[].lora_overrides`) without mutating the shared base model or CLIP.
 
 | Input | Type | Notes |
 | --- | --- | --- |
@@ -95,6 +95,10 @@ Routes fresh vs. continuing models like **H3 Continuation Model** (`H3C_ClipLora
 | `lora_stack` | LORA_STACK, optional | Optional base LoRA stack applied before per-clip overrides. |
 | `seam_lora_strength` | float, advanced | Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes (`0`–`2`, default `0.0`). |
 | `seam_lora_scoped` | bool, advanced | When `seam_lora_strength > 0`, apply via quantized-safe seam-window-scoped FP32 sidecar hooks instead of global `ModelPatcher` weight patching. |
+| `stg_scale` | float, advanced | Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 (`0.0` = off, exact pass-through; try `0.5`–`1.2`). |
+| `stg_mode` | combo, advanced | `context_contrast` (default; prefix-continuity contrast), `temporal_skip` (classic video STG residual skip), or `hybrid`. |
+| `stg_blocks` | string, advanced | DiT `double_block` indices or ranges perturbed during STG (default `"28"`). |
+| `stg_start`, `stg_end` | float, advanced | Normalized step/sigma progress in `[0.0, 1.0]` gating active STG steps (defaults `0.10` and `0.38`). |
 
 Outputs: `model` (`MODEL`), `clip` (`CLIP`).
 
