@@ -9,11 +9,11 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=904210522991';
-import * as tracks from './h3c_tracks.mjs?v=2b9254fe9749';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=2b865caa7113';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=f91ecb556067';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=904210522991';
+import * as model from './h3c_timeline_model.mjs?v=6605343bcec5';
+import * as tracks from './h3c_tracks.mjs?v=61fed9a9414f';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=96151d4f1c38';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=d8702c3f3dba';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=6605343bcec5';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -664,29 +664,28 @@ export function resolveSequenceMatchFrame(state, {
         : seamFrame;
       const prevIdx = tracks.previousIndex(state, boxIndex, bMode === 'edit', trackIndex);
       let underlyingBoxIndex = boxIndex;
-      let underlyingClipFrame = Number.isInteger(boxes[boxIndex].trim_in) && boxes[boxIndex].trim_in > 0
-        ? boxes[boxIndex].trim_in : 0;
+      let underlyingVisibleOffset = 0;
       if (bMode === 'edit' && prevIdx != null) {
         const left = Math.max(0, Math.round(Number(bridge.left) || 0));
         if (bridgeFrame < left) {
           underlyingBoxIndex = prevIdx;
           const prevBox = boxes[prevIdx];
           const prevPlacement = trackIndex.placementById.get(prevBox.id);
-          const prevTrimIn = Number.isInteger(prevBox.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
           const prevVis = prevPlacement ? prevPlacement.end - prevPlacement.start : model.visibleFrames(state, prevIdx);
-          underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - left + bridgeFrame);
+          underlyingVisibleOffset = Math.max(0, prevVis - left + bridgeFrame);
         } else {
           underlyingBoxIndex = boxIndex;
-          const afterTrimIn = Number.isInteger(boxes[boxIndex].trim_in) && boxes[boxIndex].trim_in > 0 ? boxes[boxIndex].trim_in : 0;
-          underlyingClipFrame = afterTrimIn + (bridgeFrame - left);
+          underlyingVisibleOffset = Math.max(0, bridgeFrame - left);
         }
       } else if (prevIdx != null && bridgeFrame < Math.floor(totalBridgeFrames / 2)) {
         underlyingBoxIndex = prevIdx;
-        const prevBox = boxes[prevIdx];
-        const prevTrimIn = Number.isInteger(prevBox.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
         const prevVis = model.visibleFrames(state, prevIdx);
-        underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - 1);
+        underlyingVisibleOffset = Math.max(0, prevVis - 1);
       }
+      const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+        visibleOffset: underlyingVisibleOffset,
+        stacked: true,
+      }).sourceFrame;
       return {
         kind: 'bridge',
         bridgeBeforeId: beforeId,
@@ -779,17 +778,17 @@ export function resolveSequenceMatchFrame(state, {
 
   if (chosenPiece.kind === 'insert_bridge') {
     const ib = chosenPiece.ib;
-    const afterBox = boxes[ib.boxIndex];
-    const afterTrimIn = Number.isInteger(afterBox?.trim_in) && afterBox.trim_in > 0 ? afterBox.trim_in : 0;
     let underlyingBoxIndex = ib.boxIndex;
-    let underlyingClipFrame = afterTrimIn;
+    let underlyingVisibleOffset = 0;
     if (ib.prevIndex != null && pieceOffset < Math.floor(ib.frames / 2)) {
       underlyingBoxIndex = ib.prevIndex;
-      const prevBox = boxes[ib.prevIndex];
-      const prevTrimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
       const prevVis = model.visibleFrames(state, ib.prevIndex);
-      underlyingClipFrame = Math.max(0, prevTrimIn + prevVis - 1);
+      underlyingVisibleOffset = Math.max(0, prevVis - 1);
     }
+    const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+      visibleOffset: underlyingVisibleOffset,
+      stacked: true,
+    }).sourceFrame;
     return {
       kind: 'bridge',
       bridgeBeforeId: ib.boxId,
@@ -815,20 +814,20 @@ export function resolveSequenceMatchFrame(state, {
     const bridgeFrame = chosenPiece.sourceStartFrames + pieceOffset;
     const tf = chosenPiece.timelineStart + pieceOffset;
     let underlyingBoxIndex;
-    let underlyingClipFrame;
+    let underlyingVisibleOffset;
     if (tf < eb.seamFrame) {
       underlyingBoxIndex = eb.beforeIndex;
-      const prevBox = boxes[eb.beforeIndex];
       const prevPlacement = seq.trackIndex.placementById.get(eb.beforeId);
-      const prevTrimIn = Number.isInteger(prevBox?.trim_in) && prevBox.trim_in > 0 ? prevBox.trim_in : 0;
-      underlyingClipFrame = prevTrimIn + (tf - prevPlacement.start);
+      underlyingVisibleOffset = Math.max(0, tf - (prevPlacement?.start ?? 0));
     } else {
       underlyingBoxIndex = eb.afterIndex;
-      const afterBox = boxes[eb.afterIndex];
       const afterPlacement = seq.trackIndex.placementById.get(eb.afterId);
-      const afterTrimIn = Number.isInteger(afterBox?.trim_in) && afterBox.trim_in > 0 ? afterBox.trim_in : 0;
-      underlyingClipFrame = afterTrimIn + (tf - afterPlacement.start);
+      underlyingVisibleOffset = Math.max(0, tf - (afterPlacement?.start ?? 0));
     }
+    const underlyingClipFrame = model.projectClipFrame(state, underlyingBoxIndex, {
+      visibleOffset: underlyingVisibleOffset,
+      stacked: true,
+    }).sourceFrame;
     return {
       kind: 'bridge',
       bridgeBeforeId: eb.afterId,

@@ -264,13 +264,7 @@ export function visibleSpans(state, durationOrIndex = null) {
 }
 export function isClipVisibleAtFrame(state, boxId, frame, durationOrIndex = null) {
   if (!boxId || !Number.isFinite(frame) || frame < 0) return false;
-  const spans = visibleSpans(state, durationOrIndex);
-  for (let i = 0; i < spans.length; i++) {
-    const s = spans[i];
-    if (frame < s.start) return false;
-    if (frame < s.end) return s.id === boxId;
-  }
-  return false;
+  return visibleClipAt(state, frame, durationOrIndex) === boxId;
 }
 export function trackIndices(state, index, trackIndex = null) {
   if (trackIndex?.byTrack) return trackIndex.byTrack.get(enabled(state) ? state.boxes[index]?.track : 'legacy') ?? [];

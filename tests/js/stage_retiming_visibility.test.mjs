@@ -184,6 +184,118 @@ test('projectClipFrame and resolveSequenceMatchFrame project reversed, 2x speed,
   }));
   assert.equal(model.projectClipFrame(snappedState, 0, { visibleOffset: 5, inclusive: true }).sourceFrame, 50);
   assert.equal(model.projectClipFrame(snappedState, 0, { visibleOffset: 5, inclusive: false }).sourceFrame, 51);
+
+  // Bridge-adjacent retimed clips: view === 'bridge', insert_bridge, and edit_bridge project underlyingClipFrame
+  // Clip 1: 48f exact reversed (trim_in=0, visible=48; visibleOffset 0 -> source 47, visibleOffset 47 -> source 0)
+  // Clip 2: 96f exact 2x speed (trim_in=8, trim_out=88, visible=40; visibleOffset 0 -> source 8, visibleOffset 4 -> source 16)
+  const editBridgeState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 48, exact: true, reverse: true, prompt: 'Rev before' },
+      { id: 'b2', frames: 96, exact: true, cut: true, trim_in: 8, trim_out: 88, speed: 2, prompt: '2x after' },
+    ],
+    bridges: [{ before: 'b2', mode: 'edit', left: 8, right: 8, frames: 16 }],
+  }));
+  const editBridgeStatus = {
+    boxes: [
+      { id: 'b1', status: 'done', has_video: true, frames: 48, video: mediaFile('b1.mp4') },
+      { id: 'b2', status: 'done', has_video: true, frames: 96, video: mediaFile('b2.mp4') },
+    ],
+    bridges: [{ box: 'b2', status: 'done', has_video: true, frames: 16, video: mediaFile('br_edit.mp4') }],
+  };
+  // Standalone bridge view ('edit' mode): left side (bridgeFrame=2 => prevVis 48 - 8 + 2 = 42 => rev source 47 - 42 = 5)
+  const brEditLeft = resolveSequenceMatchFrame(editBridgeState, {
+    status: editBridgeStatus,
+    view: 'bridge',
+    activeBridgeBeforeId: 'b2',
+    outputFrame: 2,
+  });
+  assert.equal(brEditLeft.kind, 'bridge');
+  assert.equal(brEditLeft.underlyingBoxId, 'b1');
+  assert.equal(brEditLeft.underlyingClipFrame, 5);
+  // Standalone bridge view ('edit' mode): right side (bridgeFrame=12 => offset 4 in 2x clip => 8 + 4*2 = 16)
+  const brEditRight = resolveSequenceMatchFrame(editBridgeState, {
+    status: editBridgeStatus,
+    view: 'bridge',
+    activeBridgeBeforeId: 'b2',
+    outputFrame: 12,
+  });
+  assert.equal(brEditRight.kind, 'bridge');
+  assert.equal(brEditRight.underlyingBoxId, 'b2');
+  assert.equal(brEditRight.underlyingClipFrame, 16);
+
+  // Full sequence edit_bridge: timelineFrame 42 (before seam 48) => visibleOffset 42 in rev b1 => source 5
+  const fullEditLeft = resolveSequenceMatchFrame(editBridgeState, {
+    status: editBridgeStatus,
+    view: 'full',
+    timelineFrame: 42,
+  });
+  assert.equal(fullEditLeft.kind, 'bridge');
+  assert.equal(fullEditLeft.underlyingBoxId, 'b1');
+  assert.equal(fullEditLeft.underlyingClipFrame, 5);
+  // Full sequence edit_bridge: timelineFrame 52 (after seam 48) => visibleOffset 4 in 2x b2 => source 16
+  const fullEditRight = resolveSequenceMatchFrame(editBridgeState, {
+    status: editBridgeStatus,
+    view: 'full',
+    timelineFrame: 52,
+  });
+  assert.equal(fullEditRight.kind, 'bridge');
+  assert.equal(fullEditRight.underlyingBoxId, 'b2');
+  assert.equal(fullEditRight.underlyingClipFrame, 16);
+
+  // Insert bridge: first half maps to last visible frame of reversed i1 (source 0); second half maps to first visible frame of reversed i2 (source 47)
+  const insertBridgeState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'i1', frames: 48, exact: true, reverse: true, prompt: 'Rev before' },
+      { id: 'i2', frames: 48, exact: true, cut: true, reverse: true, prompt: 'Rev after' },
+    ],
+    bridges: [{ before: 'i2', mode: 'insert', frames: 16 }],
+  }));
+  const insertBridgeStatus = {
+    boxes: [
+      { id: 'i1', status: 'done', has_video: true, frames: 48, video: mediaFile('i1.mp4') },
+      { id: 'i2', status: 'done', has_video: true, frames: 48, video: mediaFile('i2.mp4') },
+    ],
+    bridges: [{ box: 'i2', status: 'done', has_video: true, frames: 16, video: mediaFile('br_ins.mp4') }],
+  };
+  // Standalone insert bridge view
+  const brInsFirst = resolveSequenceMatchFrame(insertBridgeState, {
+    status: insertBridgeStatus,
+    view: 'bridge',
+    activeBridgeBeforeId: 'i2',
+    outputFrame: 2,
+  });
+  assert.equal(brInsFirst.underlyingBoxId, 'i1');
+  assert.equal(brInsFirst.underlyingClipFrame, 0);
+  const brInsSecond = resolveSequenceMatchFrame(insertBridgeState, {
+    status: insertBridgeStatus,
+    view: 'bridge',
+    activeBridgeBeforeId: 'i2',
+    outputFrame: 10,
+  });
+  assert.equal(brInsSecond.underlyingBoxId, 'i2');
+  assert.equal(brInsSecond.underlyingClipFrame, 47);
+
+  // Full sequence insert_bridge (i1 occupies output 0..47, insert bridge occupies output 48..63)
+  const fullInsFirst = resolveSequenceMatchFrame(insertBridgeState, {
+    status: insertBridgeStatus,
+    view: 'full',
+    outputFrame: 50,
+  });
+  assert.equal(fullInsFirst.kind, 'bridge');
+  assert.equal(fullInsFirst.underlyingBoxId, 'i1');
+  assert.equal(fullInsFirst.underlyingClipFrame, 0);
+  const fullInsSecond = resolveSequenceMatchFrame(insertBridgeState, {
+    status: insertBridgeStatus,
+    view: 'full',
+    outputFrame: 58,
+  });
+  assert.equal(fullInsSecond.kind, 'bridge');
+  assert.equal(fullInsSecond.underlyingBoxId, 'i2');
+  assert.equal(fullInsSecond.underlyingClipFrame, 47);
 });
 
 test('resolvePrecedingLeadIn skips disabled clips in single-track and multi-track timelines and projects retimed windows', () => {
@@ -378,6 +490,11 @@ test('TakeCompareModal plays retimed lead-in at clip playbackRate and steps reve
     assert.equal(modalRev.leadVideoA.currentTime, 2.5);
     modalRev.play();
     assert.equal(modalRev.inLeadInPhase, true);
+    // Regression: syncFromMedia() must not race with _leadReverseStepper when leadVideoA.currentTime is stale (e.g. 0 before loadedmetadata seek commits)
+    modalRev.leadVideoA.currentTime = 0;
+    modalRev.syncFromMedia();
+    assert.equal(modalRev.inLeadInPhase, true, 'syncFromMedia must not prematurely exit lead-in while _leadReverseStepper is running');
+    assert.equal(modalRev.cursorSec, 0, 'syncFromMedia must not jitter cursorSec while _leadReverseStepper is running');
     // Step 500ms at 2x reverse => 1.0 source second backward: 2.5s -> 1.5s, cursorSec = 0.5s
     tickRaf(500);
     assert.ok(Math.abs(modalRev.leadVideoA.currentTime - 1.5) < 1e-5);
