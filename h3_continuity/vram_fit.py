@@ -7,7 +7,7 @@ import math
 import os
 import re
 
-from . import weights_manifest
+from . import continuity_resolution
 
 _log = logging.getLogger(__name__)
 
@@ -25,6 +25,9 @@ VIDEO_CLASS_TYPES = frozenset({
     "H3C_Continue",
     "H3C_ContinuationModel",
     "H3C_ClipLoraRouter",
+    "H3C_LearnedContinuity",
+    "H3C_SeamLatentPolish",
+    "H3C_SceneMemoryLoRA",
     "H3C_ContextWindows",
     "H3C_SaveSegment",
     "MiniMaxH3ImageToVideo",
@@ -87,6 +90,9 @@ _KNOWN_LOADERS = frozenset({
     "H3C_MiniMaxH3ImageStill",
     "H3C_ClipLoraRouter",
     "H3C_ContinuationModel",
+    "H3C_LearnedContinuity",
+    "H3C_SeamLatentPolish",
+    "H3C_SceneMemoryLoRA",
 })
 
 _GPU_EXPLICIT_TYPES = _KNOWN_LOADERS | frozenset({
@@ -732,47 +738,123 @@ def _resolve_lora_stack(prompt: dict, link_val, visited=None) -> tuple[int, str 
     return total, None, visited
 
 
-def _resolve_bundled_seam_lora_size() -> tuple[int | None, str]:
-    filename, weights_path, _entry = weights_manifest.resolve_bundled_weight("seam_lora")
-    try:
-        size = os.path.getsize(weights_path)
-        if size >= 0:
-            return int(size), filename
-    except OSError:
-        pass
-    return _resolve_model_size(filename, ("loras",)), filename
+_SCENE_LORA_MIB = 1024 ** 2
+_SCENE_LORA_TARGET_FACTORS = {
+    "qkv_only": 4,
+    "attn": 6,
+    "attn_mlp": 14,
+}
+_SCENE_LORA_DEFAULT_BLOCKS = "24-44"
+_SCENE_LORA_DEFAULT_RANK = 4
+_SCENE_LORA_DEFAULT_SPATIAL_CROP = 24
+_SCENE_LORA_HIDDEN_DIM = 3072
+_SCENE_LORA_OPT_BYTES_PER_PARAM = 16  # FP32 params + grads + AdamW exp_avg + exp_avg_sq
+
+
+def _parse_block_count(text) -> int | None:
+    if isinstance(text, (list, tuple, set, frozenset)) and not isinstance(text, (str, bytes)):
+        try:
+            blocks = {int(b) for b in text}
+        except (TypeError, ValueError):
+            return None
+        return len(blocks) if blocks and all(b >= 0 for b in blocks) else None
+    if not isinstance(text, str):
+        return None
+    blocks: set[int] = set()
+    for part in text.replace(";", ",").split(","):
+        ends = [end.strip() for end in part.split("-")]
+        if ends == [""]:
+            continue
+        if len(ends) > 2 or not all(end.isdigit() for end in ends):
+            return None
+        lo, hi = min(map(int, ends)), max(map(int, ends))
+        blocks.update(range(lo, hi + 1))
+    return len(blocks) if blocks else None
+
+
+def _estimate_scene_lora_online_vram(inputs: dict) -> tuple[int, str | None]:
+    """Conservatively estimate online TTT adaptation headroom for H3C_SceneMemoryLoRA when lora_path is blank."""
+    for key in ("rank", "steps", "blocks", "targets", "spatial_crop"):
+        val = inputs.get(key)
+        if _is_link(val) or isinstance(val, (list, tuple)):
+            return 0, f"linked online adaptation parameter H3C_SceneMemoryLoRA.{key}"
+
+    raw_rank = inputs.get("rank", _SCENE_LORA_DEFAULT_RANK)
+    if isinstance(raw_rank, bool) or not isinstance(raw_rank, (int, float)) or not math.isfinite(raw_rank) or int(raw_rank) <= 0:
+        return 0, "invalid rank on H3C_SceneMemoryLoRA"
+    rank = int(raw_rank)
+
+    raw_blocks = inputs.get("blocks", _SCENE_LORA_DEFAULT_BLOCKS)
+    n_blocks = _parse_block_count(raw_blocks)
+    if n_blocks is None:
+        return 0, "invalid blocks on H3C_SceneMemoryLoRA"
+
+    raw_targets = inputs.get("targets", "attn")
+    target_factor = _SCENE_LORA_TARGET_FACTORS.get(raw_targets) if isinstance(raw_targets, str) else None
+    if target_factor is None:
+        return 0, "invalid targets on H3C_SceneMemoryLoRA"
+
+    raw_crop = inputs.get("spatial_crop", _SCENE_LORA_DEFAULT_SPATIAL_CROP)
+    if isinstance(raw_crop, bool) or not isinstance(raw_crop, (int, float)) or not math.isfinite(raw_crop) or int(raw_crop) < 0:
+        return 0, "invalid spatial_crop on H3C_SceneMemoryLoRA"
+    spatial_crop = int(raw_crop)
+
+    adapter_opt_bytes = n_blocks * target_factor * rank * _SCENE_LORA_HIDDEN_DIM * _SCENE_LORA_OPT_BYTES_PER_PARAM
+    if spatial_crop == 0:
+        activation_bytes = 512 * _SCENE_LORA_MIB
+    else:
+        scaled = int(64 * _SCENE_LORA_MIB * ((spatial_crop / 24.0) ** 2))
+        activation_bytes = max(64 * _SCENE_LORA_MIB, min(512 * _SCENE_LORA_MIB, scaled))
+    return int(adapter_opt_bytes + activation_bytes), None
+
+
+def _resolve_registered_node_weights_vram(inputs: dict, class_type: str) -> tuple[int, int, int, str | None]:
+    """Resolve active weights from ``continuity_resolution.NODE_WEIGHT_SPECS`` into ``(lora_bytes, vae_bytes, other_bytes, err)``."""
+    lora_bytes = 0
+    vae_bytes = 0
+    other_bytes = 0
+    active_weights = continuity_resolution.resolve_node_bundled_weights(
+        class_type,
+        inputs,
+        continues=True,
+        include_invalid=True,
+    )
+    for bw in active_weights:
+        if bw.invalid_input is not None:
+            return 0, 0, 0, f"invalid {bw.invalid_input} on {class_type}"
+        if bw.path_is_link:
+            return 0, 0, 0, f"linked weight input on {class_type}"
+        if bw.online_adaptation:
+            online_bytes, online_err = _estimate_scene_lora_online_vram(inputs)
+            if online_err:
+                return 0, 0, 0, online_err
+            lora_bytes += online_bytes
+            continue
+        size: int | None = None
+        if bw.path is not None and not os.path.isdir(bw.path):
+            try:
+                cand_size = os.path.getsize(bw.path)
+                if cand_size >= 0:
+                    size = int(cand_size)
+            except OSError:
+                size = None
+        if size is None and (bw.is_external or bw.kind == "seam_lora") and bw.name:
+            size = _resolve_model_size(bw.name, ("loras",))
+        if size is None:
+            label = "external lora" if bw.is_external else f"bundled {bw.kind}"
+            return 0, 0, 0, f"unresolved {label} {bw.name}"
+        if bw.vram_stage == "vae":
+            vae_bytes += size
+        elif bw.vram_stage == "other":
+            other_bytes += size
+        else:
+            lora_bytes += size
+    return lora_bytes, vae_bytes, other_bytes, None
 
 
 def _resolve_seam_lora_bytes(inputs: dict, class_type: str) -> tuple[int, str | None]:
-    raw_strength = inputs.get("seam_lora_strength", 0.0)
-    if raw_strength is None:
-        return 0, None
-    active = False
-    if _is_link(raw_strength) or isinstance(raw_strength, (list, tuple)):
-        active = True
-    elif isinstance(raw_strength, bool):
-        return 0, f"invalid seam_lora_strength on {class_type}"
-    elif isinstance(raw_strength, (int, float)):
-        if not math.isfinite(raw_strength):
-            return 0, f"invalid seam_lora_strength on {class_type}"
-        active = raw_strength > 0
-    elif isinstance(raw_strength, str):
-        try:
-            parsed = float(raw_strength)
-        except ValueError:
-            return 0, f"invalid seam_lora_strength on {class_type}"
-        if not math.isfinite(parsed):
-            return 0, f"invalid seam_lora_strength on {class_type}"
-        active = parsed > 0
-    else:
-        return 0, f"invalid seam_lora_strength on {class_type}"
-
-    if not active:
-        return 0, None
-    size, filename = _resolve_bundled_seam_lora_size()
-    if size is None:
-        return 0, f"unresolved bundled seam lora {filename}"
-    return size, None
+    lora_bytes, _vae_bytes, _other_bytes, err = _resolve_registered_node_weights_vram(inputs, class_type)
+    return lora_bytes, err
 
 
 def _resolve_inline_lora_stack(raw_stack) -> tuple[int, str | None]:
@@ -932,8 +1014,10 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
     lora_stage = pre_lora_bytes
     controlnet_stage = 0
     vae_stage = 0
+    vae_addon_stage = 0
     checkpoint_stage = 0
     other_stage = 0
+    other_addon_stage = 0
 
     for node, ct in types:
         nid = node_id_by_obj.get(id(node))
@@ -943,12 +1027,19 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
         if _is_unknown_loader(ct):
             return PromptVramEstimate(True, is_video, 0, True, f"unrecognized loader: {ct}")
 
-        if ct not in _KNOWN_LOADERS:
-            continue
-
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             inputs = {}
+
+        if ct not in _KNOWN_LOADERS:
+            if ct in continuity_resolution.NODE_WEIGHT_SPECS:
+                w_lora, w_vae, w_other, w_err = _resolve_registered_node_weights_vram(inputs, ct)
+                if w_err:
+                    return PromptVramEstimate(True, is_video, 0, True, w_err)
+                lora_stage += w_lora
+                vae_addon_stage += w_vae
+                other_addon_stage += w_other
+            continue
 
         if ct == "UNETLoader":
             size, err = _resolve_filename_input(inputs, "unet_name", ("diffusion_models", "unet"), ct)
@@ -1036,16 +1127,20 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
             tl_bytes, tl_err = _resolve_timeline_lora_overrides(prompt, inputs)
             if tl_err:
                 return PromptVramEstimate(True, is_video, 0, True, tl_err)
-            seam_bytes, seam_err = _resolve_seam_lora_bytes(inputs, ct)
-            if seam_err:
-                return PromptVramEstimate(True, is_video, 0, True, seam_err)
-            lora_stage += tl_bytes + seam_bytes
+            w_lora, w_vae, w_other, w_err = _resolve_registered_node_weights_vram(inputs, ct)
+            if w_err:
+                return PromptVramEstimate(True, is_video, 0, True, w_err)
+            lora_stage += tl_bytes + w_lora
+            vae_addon_stage += w_vae
+            other_addon_stage += w_other
 
-        elif ct == "H3C_ContinuationModel":
-            seam_bytes, seam_err = _resolve_seam_lora_bytes(inputs, ct)
-            if seam_err:
-                return PromptVramEstimate(True, is_video, 0, True, seam_err)
-            lora_stage += seam_bytes
+        elif ct in ("H3C_ContinuationModel", "H3C_LearnedContinuity", "H3C_SeamLatentPolish", "H3C_SceneMemoryLoRA"):
+            w_lora, w_vae, w_other, w_err = _resolve_registered_node_weights_vram(inputs, ct)
+            if w_err:
+                return PromptVramEstimate(True, is_video, 0, True, w_err)
+            lora_stage += w_lora
+            vae_addon_stage += w_vae
+            other_addon_stage += w_other
 
         elif ct in ("H3C_PH3ImageStill", "H3C_MiniMaxH3ImageStill"):
             diff_sz, err = _resolve_filename_input(inputs, "diffusion_model", ("diffusion_models",), ct)
@@ -1091,9 +1186,9 @@ def estimate_prompt_vram(prompt, partial_execution_targets=None) -> PromptVramEs
     peak_stage_bytes = max(
         clip_stage,
         unet_stage + lora_stage + controlnet_stage,
-        vae_stage,
+        vae_stage + vae_addon_stage,
         checkpoint_stage,
-        other_stage,
+        other_stage + other_addon_stage,
     )
     if peak_stage_bytes <= 0:
         return PromptVramEstimate(True, is_video, 0, True, "no known loader weights found")

@@ -653,6 +653,110 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotEqual(h_cont_global, h_cont_v2)
 
+    def test_clip_lora_router_freenoise_and_stg_resolution_and_hashing(self):
+        # 1. resolve_clip_lora_router drops stg_* when stg_scale == 0.0 and retains them when active/linked.
+        base_inputs = {
+            "model": ["base", 0],
+            "segment": ["tl", 3],
+            "stg_scale": 0.0,
+            "stg_mode": "hybrid",
+            "stg_blocks": "24-28",
+            "stg_start": 0.15,
+            "stg_end": 0.45,
+        }
+        res_off = continuity_resolution.resolve_clip_lora_router(base_inputs, continues=True)
+        self.assertIsNotNone(res_off)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertNotIn(key, res_off.inputs)
+
+        active_inputs = dict(base_inputs, stg_scale=1.1)
+        res_on = continuity_resolution.resolve_clip_lora_router(active_inputs, continues=True)
+        self.assertIsNotNone(res_on)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertEqual(res_on.inputs[key], active_inputs[key])
+
+        linked_inputs = dict(base_inputs, stg_scale=["stg_src", 0])
+        res_link = continuity_resolution.resolve_clip_lora_router(linked_inputs, continues=True)
+        self.assertIsNotNone(res_link)
+        self.assertEqual(res_link.inputs["stg_scale"], ["stg_src", 0])
+        self.assertEqual(res_link.inputs["stg_mode"], "hybrid")
+
+        # 2. GraphHasher invalidates on freenoise_window > 0 and any active stg_* change.
+        def graph(**stg_overrides):
+            router_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
+            router_inputs.update(stg_overrides)
+            return {
+                "base": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            }
+
+        seg_fn0 = types.SimpleNamespace(carried_video=object(), freenoise_window=0, lora_overrides=[])
+        seg_fn22 = types.SimpleNamespace(carried_video=object(), freenoise_window=22, lora_overrides=[])
+        seg_fn39 = types.SimpleNamespace(carried_video=object(), freenoise_window=39, lora_overrides=[])
+
+        h_default = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn0])})
+        h_stg_zero = self._hash_node(
+            graph(stg_scale=0.0, stg_mode="hybrid", stg_blocks="24-28", stg_start=0.2, stg_end=0.5),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertEqual(h_default, h_stg_zero)
+
+        # FreeNoise window changes invalidate cache hash.
+        h_fn22 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn22])})
+        h_fn39 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn39])})
+        self.assertNotEqual(h_default, h_fn22)
+        self.assertNotEqual(h_fn22, h_fn39)
+
+        # Active STG settings invalidate cache hash on every stg_* parameter.
+        h_stg_base = self._hash_node(
+            graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertNotEqual(h_default, h_stg_base)
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=1.1, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="hybrid", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="24-28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.15, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.45),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+
     def test_run_record_generation_records_and_omits_bundled_seam_lora_on_clip_lora_router(self):
         seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-prov-v1" * 16)
         style_file = self._write_file("loras/style.safetensors", b"style-prov-v1" * 16)
@@ -2045,7 +2149,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
 
         for py_path in sorted(h3_dir.glob("*.py")):
             tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
-            for stmt in tree.body:
+            for stmt in ast.walk(tree):
                 if not isinstance(stmt, ast.ClassDef) or not stmt.name.startswith("H3C_"):
                     continue
                 node_classes[stmt.name] = (py_path, stmt)
@@ -2056,30 +2160,29 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                                 for elt in sub.value.elts:
                                     if isinstance(elt, ast.Call) and elt.args and isinstance(elt.args[0], ast.Constant):
                                         inp_name = str(elt.args[0].value)
-                                        if inp_name.endswith("_strength"):
+                                        if inp_name.endswith(("_lora_strength", "_adapter_strength", "_calibrator_strength")):
                                             discovered_strength_inputs.append((stmt.name, inp_name))
 
         # 1. Every H3C_* node with a bundled weight *_strength schema input must be registered.
         self.assertTrue(discovered_strength_inputs, "Expected at least one bundled weight *_strength input")
         for node_id, inp_name in discovered_strength_inputs:
-            kinds = continuity_resolution.BUNDLED_WEIGHT_NODES.get(node_id, ())
+            node_specs = continuity_resolution.NODE_WEIGHT_SPECS.get(node_id, ())
             self.assertTrue(
-                kinds,
-                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.BUNDLED_WEIGHT_NODES",
+                node_specs,
+                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.NODE_WEIGHT_SPECS",
             )
-            matching_specs = [
-                continuity_resolution.BUNDLED_WEIGHT_SPECS[k]
-                for k in kinds
-                if continuity_resolution.BUNDLED_WEIGHT_SPECS[k].strength_input == inp_name
-            ]
+            matching_specs = [s for s in node_specs if s.strength_input == inp_name]
             self.assertEqual(
                 len(matching_specs),
                 1,
-                f"Node {node_id} input {inp_name!r} must map to exactly one BundledWeightSpec, got {matching_specs}",
+                f"Node {node_id} input {inp_name!r} must map to exactly one NodeWeightSpec, got {matching_specs}",
             )
 
-        # 2. Every registered bundled weight node must define fingerprint_inputs stamping the weight.
-        for node_id, kinds in continuity_resolution.BUNDLED_WEIGHT_NODES.items():
+        # 2. Every registered weight node must define fingerprint_inputs stamping the weight.
+        all_registered_nodes = set(continuity_resolution.BUNDLED_WEIGHT_NODES) | set(
+            continuity_resolution.NODE_WEIGHT_SPECS
+        )
+        for node_id in sorted(all_registered_nodes):
             self.assertIn(node_id, node_classes, f"Registered node {node_id} not found in h3_continuity/*.py")
             py_path, cls_node = node_classes[node_id]
             methods = {
@@ -2094,9 +2197,11 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             )
             fp_src = ast.unparse(methods["fingerprint_inputs"])
             self.assertTrue(
-                "bundled_weight_fingerprint" in fp_src or "_seam_lora_fingerprint" in fp_src,
-                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its bundled weight via "
-                "disk_cache.bundled_weight_fingerprint",
+                "bundled_weight_fingerprint" in fp_src
+                or "_seam_lora_fingerprint" in fp_src
+                or "node_weights_fingerprint" in fp_src,
+                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its weights via "
+                "disk_cache.bundled_weight_fingerprint or disk_cache.node_weights_fingerprint",
             )
 
         # 3. Every BundledWeightSpec filename must match h3_continuity/learned_continuity.py constants.
