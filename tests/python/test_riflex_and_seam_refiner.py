@@ -252,6 +252,70 @@ class RiflexMathAndPatcherTests(unittest.TestCase):
             self.assertEqual(used_on["riflex_mode"], expected_mode)
             self.assertIn("h3c_riflex", m_on.model_options)
 
+    def test_context_windows_execute_single_window_riflex_without_core(self):
+        base_patcher = _make_patcher()
+        orig_core = windows._core
+        windows._core = lambda: (_ for _ in ()).throw(AssertionError("_core must not be called on window skip"))
+        try:
+            # 1. Single-window 498f clip (context_length=515) with "auto" and "on" skips windowing and attaches RIFLEx.
+            for mode in ("auto", "on"):
+                out = windows.H3C_ContextWindows.execute(
+                    base_patcher,
+                    515,
+                    39,
+                    "pyramid",
+                    True,
+                    False,
+                    segment=types.SimpleNamespace(frames=498),
+                    min_frames=0,
+                    riflex_extrapolation=mode,
+                )
+                patched_model, info = out.args
+                self.assertIsNot(patched_model, base_patcher)
+                self.assertNotIn("h3c_riflex", base_patcher.model_options)
+                self.assertIn("h3c_riflex", patched_model.model_options)
+                self.assertEqual(patched_model.model_options["h3c_riflex"]["mode"], mode)
+                self.assertIn("skipped", info)
+                self.assertIn(f"RIFLEx={mode}", info)
+
+            # 2. min_frames skip on 498f clip with riflex_extrapolation="on" still attaches RIFLEx.
+            out_min = windows.H3C_ContextWindows.execute(
+                base_patcher,
+                124,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=498),
+                min_frames=600,
+                riflex_extrapolation="on",
+            )
+            min_model, min_info = out_min.args
+            self.assertIsNot(min_model, base_patcher)
+            self.assertNotIn("h3c_riflex", base_patcher.model_options)
+            self.assertIn("h3c_riflex", min_model.model_options)
+            self.assertEqual(min_model.model_options["h3c_riflex"]["mode"], "on")
+            self.assertIn("RIFLEx=on", min_info)
+
+            # 3. Short 200f clip with riflex_extrapolation="auto" skips both sliding windows and RIFLEx.
+            out_short = windows.H3C_ContextWindows.execute(
+                base_patcher,
+                515,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=200),
+                min_frames=0,
+                riflex_extrapolation="auto",
+            )
+            short_model, short_info = out_short.args
+            self.assertIs(short_model, base_patcher)
+            self.assertNotIn("h3c_riflex", short_model.model_options)
+            self.assertNotIn("RIFLEx", short_info)
+        finally:
+            windows._core = orig_core
+
 
 class SeamRefinerMathAndIntegrationTests(unittest.TestCase):
     def _build_three_segment_chain(self, dtype: torch.dtype = torch.float32):

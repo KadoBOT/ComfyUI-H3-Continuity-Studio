@@ -67,7 +67,9 @@ class H3C_ContextWindows(io.ComfyNode):
             description="Sample a box longer than one window in overlapping H3 context windows. Wraps ComfyUI's "
                         "MiniMax H3 Context Windows, which keeps video, audio, first/last-frame guides and "
                         "references in step per window, and snaps length and overlap to H3's 17k+5 frame grid. "
-                        "Connect segment to automatically skip windowing on clips that fit in one window.",
+                        "Connect segment to automatically skip windowing on clips that fit in one window "
+                        "(RIFLEx extrapolation still applies when enabled on skipped single-window clips longer "
+                        "than 362 frames).",
             inputs=[
                 io.Model.Input("model"),
                 io.Int.Input("context_length", default=124, min=22, max=1000, step=17,
@@ -82,14 +84,17 @@ class H3C_ContextWindows(io.ComfyNode):
                 io.Boolean.Input("split_conds_to_windows", default=False, advanced=True),
                 SegmentType.Input("segment", optional=True,
                                   tooltip="Optional H3 segment plan; when connected, skips context windows for "
-                                          "clips that fit inside one window or at most min_frames."),
+                                          "clips that fit inside one window or at most min_frames (RIFLEx "
+                                          "extrapolation still runs when enabled and segment.frames > 362)."),
                 io.Int.Input("min_frames", default=0, min=0, max=10000, step=1, optional=True, advanced=True,
                              tooltip="Skip context windows when segment is connected and segment.frames <= min_frames "
-                                     "(0 = skip whenever the clip fits inside one context window)."),
+                                     "(0 = skip whenever the clip fits inside one context window); RIFLEx "
+                                     "extrapolation still runs if enabled and segment.frames > 362."),
                 io.Combo.Input("riflex_extrapolation", options=list(riflex.RIFLEX_COMBO_OPTIONS),
                                default="off", optional=True, advanced=True,
-                               tooltip="Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation when window "
-                                       "duration exceeds H3's 362-frame native training horizon."),
+                               tooltip="Opt-in RIFLEx temporal RoPE intrinsic-frequency extrapolation when clip or "
+                                       "window duration exceeds H3's 362-frame native training horizon; also applies "
+                                       "on skipped single-window clips longer than 362 frames."),
             ],
             outputs=[io.Model.Output(), io.String.Output(display_name="info")],
         )
@@ -128,19 +133,27 @@ class H3C_ContextWindows(io.ComfyNode):
         riflex_extrapolation="off",
     ):
         frames = getattr(segment, "frames", None) if segment is not None else None
+        skip_reason = None
         if isinstance(frames, int) and not isinstance(frames, bool) and frames > 0:
             threshold = int(min_frames or 0)
             if threshold > 0 and frames <= threshold:
+                skip_reason = f"<= min_frames {threshold}"
+            else:
+                length, overlap = timing.window_settings(context_length, context_overlap)
+                if timing.window_count(frames, length, overlap) <= 1:
+                    skip_reason = f"fits in 1 window of {length} frames"
+        if skip_reason is not None:
+            riflex_mode = riflex.normalize_riflex_mode(riflex_extrapolation)
+            if riflex_mode != "off" and frames > riflex.DEFAULT_TRAIN_FRAMES:
+                model, _receipt = riflex.patch_model(model, mode=riflex_mode)
                 return io.NodeOutput(
                     model,
-                    f"H3 context windows: skipped for {frames}-frame clip (<= min_frames {threshold}).",
+                    f"H3 context windows: skipped for {frames}-frame clip ({skip_reason}), RIFLEx={riflex_mode}.",
                 )
-            length, overlap = timing.window_settings(context_length, context_overlap)
-            if timing.window_count(frames, length, overlap) <= 1:
-                return io.NodeOutput(
-                    model,
-                    f"H3 context windows: skipped for {frames}-frame clip (fits in 1 window of {length} frames).",
-                )
+            return io.NodeOutput(
+                model,
+                f"H3 context windows: skipped for {frames}-frame clip ({skip_reason}).",
+            )
         model, used = apply(
             model,
             context_length,
