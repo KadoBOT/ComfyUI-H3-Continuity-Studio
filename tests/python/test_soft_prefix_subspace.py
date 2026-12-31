@@ -499,7 +499,9 @@ class SubspaceDriftDamperTests(unittest.TestCase):
         self.assertEqual(work_base.model_options["transformer_options"].get("wrappers", {}), work_wrappers_before)
 
         # Re-applying apply_subspace_drift_damper unwraps prior _h3c_subspace_damper without stacking duplicates.
-        repatched, receipt2 = sps.apply_subspace_drift_damper(patched, rank=10, damping=0.65, blocks=(1, 2))
+        repatched, receipt2 = sps.apply_subspace_drift_damper(
+            patched, rank=10, damping=0.65, blocks=(1, 2), collect_telemetry=True
+        )
         dit_rep = repatched.model_options["transformer_options"]["patches_replace"]["dit"]
         self.assertIs(dit_rep[("double_block", 1)].previous, third_party_patch)
         self.assertIsNone(dit_rep[("double_block", 2)].previous)
@@ -785,7 +787,7 @@ class SubspaceDriftDamperTests(unittest.TestCase):
 
         bf16_rec = sps.SubspaceDamperReceipt()
         bf16_damper = sps.SubspaceDriftDamper(
-            0, rank=6, damping=0.65, prefix_tokens=2, ending_tokens=1, receipt=bf16_rec
+            0, rank=6, damping=0.65, prefix_tokens=2, ending_tokens=1, collect_telemetry=True, receipt=bf16_rec
         )
         res_bf16 = bf16_damper({"img": h_bf16.clone(), "layout": layout}, {"original_block": inplace_bf16_block})
         ref_bf16 = inplace_bf16_block({"img": h_orig_bf16.clone()})["img"]
@@ -964,6 +966,194 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             c_ticks = int(prot_seg.carried_audio.shape[-1])
             self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
+
+    def test_pause_malloc_graph_guards_svd_and_device_transfers_with_nullcontext_fallback(self):
+        import sys
+
+        layout = PackedLayout(4, 5, 4, 6, 6)
+        h_in = torch.randn(layout.seq_len, 64, dtype=torch.float32)
+
+        def simple_block(args):
+            x = args["img"]
+            return {"img": x + 0.25 * torch.sin(x)}
+
+        events: list[str] = []
+
+        class _PauseSpy:
+            def __enter__(self):
+                events.append("enter")
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                events.append("exit")
+                return False
+
+        fake_prefetch = types.SimpleNamespace(pause_malloc_graph=lambda *a, **k: _PauseSpy())
+        real_compute = sps.compute_anchor_subspace
+
+        def wrapped_compute(*args, **kwargs):
+            self.assertEqual(events[-1:], ["enter"], "compute_anchor_subspace must run inside pause_malloc_graph")
+            events.append("svd")
+            return real_compute(*args, **kwargs)
+
+        damper = sps.SubspaceDriftDamper(0, rank=6, damping=0.5, prefix_tokens=2)
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+            with mock.patch.object(sps, "compute_anchor_subspace", side_effect=wrapped_compute):
+                damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+        self.assertEqual(events, ["enter", "svd", "exit"])
+
+        # Cross-device AnchorSubspace transfer must also execute inside pause_malloc_graph()
+        real_sub = damper._cached_subspace
+        assert real_sub is not None
+        transfer_events: list[str] = []
+
+        class _FakeRemoteTensor:
+            device = torch.device("meta")
+
+            def __init__(self, inner: torch.Tensor):
+                self._inner = inner
+
+            def to(self, *, device=None, dtype=None):
+                transfer_events.append("to")
+                self.assert_in_pause()
+                return self._inner.to(device=device, dtype=dtype)
+
+            def assert_in_pause(self):
+                assert events and events[-1] == "enter", "AnchorSubspace.to() must run inside pause_malloc_graph"
+
+        damper._cached_subspace = sps.AnchorSubspace(
+            basis=_FakeRemoteTensor(real_sub.basis),  # type: ignore[arg-type]
+            mean=_FakeRemoteTensor(real_sub.mean),  # type: ignore[arg-type]
+            std=_FakeRemoteTensor(real_sub.std),  # type: ignore[arg-type]
+            singular_values=_FakeRemoteTensor(real_sub.singular_values),  # type: ignore[arg-type]
+            anchor_count=real_sub.anchor_count,
+        )
+        events.clear()
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": fake_prefetch}):
+            damper({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+        self.assertEqual(events, ["enter", "exit"])
+        self.assertEqual(len(transfer_events), 4)
+        self.assertEqual(damper._cached_subspace.basis.device, torch.device("cpu"))
+
+        # Offline fallback when comfy.model_prefetch is unavailable returns nullcontext without raising
+        with mock.patch.dict(sys.modules, {"comfy.model_prefetch": None}):
+            with sps._pause_malloc_graph():
+                pass
+
+    def test_outer_sample_wrapper_clears_caches_in_finally_and_stages_prefix_on_cpu(self):
+        base = make_tiny_patcher(num_layers=3, hidden_size=256)
+        text = torch.randn(1, 5, 64)
+        src = make_h3_av_latent(tokens=7, h=4, w=6, seed=61)
+        tgt = make_h3_av_latent(tokens=12, h=4, w=6, seed=62)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+        cont, carried_v, carried_a, _ = latents.build_continuation(tgt, src_v, src_a, 22, True)
+        end_v = carried_v[:, :, :1].clone()
+        end_a = carried_a[..., :2].clone()
+
+        patched, _rec = sps.apply_subspace_drift_damper(
+            base,
+            rank=8,
+            damping=0.50,
+            blocks=(1, 2),
+            carried_video=carried_v,
+            carried_audio=carried_a,
+            ending_video=end_v,
+            ending_audio=end_a,
+        )
+        dit_patches = patched.model_options["transformer_options"]["patches_replace"]["dit"]
+        patches = [dit_patches[("double_block", 1)], dit_patches[("double_block", 2)]]
+
+        # Verify closure-staged carried/ending tensors reside on CPU
+        outer_wrappers = patched.model_options["transformer_options"]["wrappers"]["outer_sample"][sps.METHOD]
+        self.assertEqual(len(outer_wrappers), 1)
+        wrapper_fn = outer_wrappers[0]
+        closure_tensors = [
+            cell.cell_contents
+            for cell in (wrapper_fn.__closure__ or ())
+            if torch.is_tensor(cell.cell_contents)
+        ]
+        self.assertEqual(len(closure_tensors), 4)
+        for t in closure_tensors:
+            self.assertEqual(t.device.type, "cpu")
+
+        # 1. Normal completion clears every patch's _cached_subspace
+        guider = RealTinyGuider(patched, text)
+        noise = types.SimpleNamespace(
+            seed=7,
+            generate_noise=lambda lat: NestedTensor([torch.randn_like(t) for t in lat["samples"].tensors]),
+        )
+        sigmas = torch.linspace(1.0, 0.0, 3)
+        SamplerCustomAdvanced.execute(noise, guider, object(), sigmas, cont)
+        for p in patches:
+            self.assertIsNone(p._cached_subspace)
+
+        # 2. Exception inside executor still clears every patch's _cached_subspace via finally
+        dummy_sub = sps.compute_anchor_subspace(torch.randn(16, 32), rank=4)
+        assert dummy_sub is not None
+
+        def _failing_executor(*args, **kwargs):
+            for p in patches:
+                p._cached_subspace = dummy_sub
+            raise RuntimeError("simulated interrupt")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated interrupt"):
+            wrapper_fn(_failing_executor, None, None, None, None)
+        for p in patches:
+            self.assertIsNone(p._cached_subspace)
+
+    def test_opt_in_telemetry_gates_projections_and_item_syncs(self):
+        layout = PackedLayout(4, 5, 4, 6, 6)
+        h_in = torch.randn(layout.seq_len, 64, dtype=torch.float32)
+
+        def simple_block(args):
+            x = args["img"]
+            return {"img": x + 0.3 * torch.sin(x)}
+
+        # Default collect_telemetry=False: only 1 project_subspace_residual call (inside damp_orthogonal_residual),
+        # 0 telemetry .item() calls, while block_calls and damped_blocks remain accurate.
+        rec_default = sps.SubspaceDamperReceipt()
+        damper_default = sps.SubspaceDriftDamper(2, rank=6, damping=0.60, prefix_tokens=2, receipt=rec_default)
+        self.assertFalse(damper_default.collect_telemetry)
+
+        proj_calls_default = 0
+        real_proj = sps.project_subspace_residual
+
+        def _count_proj(*args, **kwargs):
+            nonlocal proj_calls_default
+            proj_calls_default += 1
+            return real_proj(*args, **kwargs)
+
+        with mock.patch.object(sps, "project_subspace_residual", side_effect=_count_proj):
+            out_default = damper_default({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+
+        self.assertEqual(proj_calls_default, 1)
+        self.assertEqual(rec_default.block_calls, 1)
+        self.assertEqual(rec_default.damped_blocks, {2})
+        self.assertEqual(rec_default.last_in_subspace_error, 0.0)
+        self.assertEqual(rec_default.last_perp_ratio, 1.0)
+
+        # Opt-in collect_telemetry=True: computes telemetry projections and populates exact metrics,
+        # while producing bit-identical damped output.
+        rec_tel = sps.SubspaceDamperReceipt()
+        damper_tel = sps.SubspaceDriftDamper(
+            2, rank=6, damping=0.60, prefix_tokens=2, collect_telemetry=True, receipt=rec_tel
+        )
+        proj_calls_tel = 0
+
+        def _count_proj_tel(*args, **kwargs):
+            nonlocal proj_calls_tel
+            proj_calls_tel += 1
+            return real_proj(*args, **kwargs)
+
+        with mock.patch.object(sps, "project_subspace_residual", side_effect=_count_proj_tel):
+            out_tel = damper_tel({"img": h_in.clone(), "layout": layout}, {"original_block": simple_block})
+
+        self.assertEqual(proj_calls_tel, 3)
+        self.assertEqual(rec_tel.block_calls, 1)
+        self.assertEqual(rec_tel.damped_blocks, {2})
+        self.assertLess(rec_tel.last_in_subspace_error, 1e-5)
+        self.assertLess(rec_tel.last_perp_ratio, 1.0)
+        self.assertTrue(torch.equal(out_default["img"], out_tel["img"]))
 
 
 if __name__ == "__main__":

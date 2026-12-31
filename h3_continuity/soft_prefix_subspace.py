@@ -22,6 +22,7 @@ Addresses exponential 15-50+ clip autoregressive error accumulation from two com
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
@@ -711,6 +712,18 @@ def _infer_video_spans_from_mod_segments(
     return ctx_tok, clean_ctx_tok, end_tok
 
 
+def _pause_malloc_graph():
+    """Pause ComfyUI's aimdo allocation graph when caching persistent device tensors inside forward hooks."""
+    try:
+        import comfy.model_prefetch as cmp  # type: ignore[import-not-found]
+        pause_fn = getattr(cmp, "pause_malloc_graph", None)
+        if callable(pause_fn):
+            return pause_fn()
+    except Exception:
+        pass
+    return nullcontext()
+
+
 def _anchor_probe(tokens_2d: torch.Tensor) -> tuple[int, int, float, float, float]:
     """Fast O(1) probe fingerprint detecting whether anchor inputs changed across standalone forward calls."""
     n, d = int(tokens_2d.shape[0]), int(tokens_2d.shape[1])
@@ -744,6 +757,7 @@ class SubspaceDriftDamper:
         lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
         envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
         cache_across_steps: bool = True,
+        collect_telemetry: bool = False,
         receipt: SubspaceDamperReceipt | None = None,
         previous=None,
         _mask_state: _ForwardMaskState | None = None,
@@ -762,6 +776,7 @@ class SubspaceDriftDamper:
         self.lf_ratio = float(lf_ratio)
         self.envelope_sigma = float(envelope_sigma)
         self.cache_across_steps = bool(cache_across_steps)
+        self.collect_telemetry = bool(collect_telemetry)
         self.receipt = receipt if receipt is not None else SubspaceDamperReceipt()
         self.previous = previous
         self._mask_state = _mask_state
@@ -886,9 +901,10 @@ class SubspaceDriftDamper:
                     need_rebuild = True
 
             if need_rebuild:
-                anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
-                anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
-                subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
+                with _pause_malloc_graph():
+                    anc_chunks = [h_view_out[a:b].detach() for a, b in anchor_ranges]
+                    anc_tokens = anc_chunks[0] if len(anc_chunks) == 1 else torch.cat(anc_chunks, dim=0)
+                    subspace = compute_anchor_subspace(anc_tokens, rank=self.rank)
                 self._cached_subspace = subspace
                 self._cached_key = (cur_epoch, tuple(sig), tuple(anchor_ranges), pre_probe)
                 if subspace is not None:
@@ -901,13 +917,14 @@ class SubspaceDriftDamper:
             subspace = self._cached_subspace
             if subspace is None or subspace.basis.device != h_view_out.device:
                 if subspace is not None:
-                    subspace = AnchorSubspace(
-                        basis=subspace.basis.to(device=h_view_out.device),
-                        mean=subspace.mean.to(device=h_view_out.device),
-                        std=subspace.std.to(device=h_view_out.device),
-                        singular_values=subspace.singular_values.to(device=h_view_out.device),
-                        anchor_count=subspace.anchor_count,
-                    )
+                    with _pause_malloc_graph():
+                        subspace = AnchorSubspace(
+                            basis=subspace.basis.to(device=h_view_out.device),
+                            mean=subspace.mean.to(device=h_view_out.device),
+                            std=subspace.std.to(device=h_view_out.device),
+                            singular_values=subspace.singular_values.to(device=h_view_out.device),
+                            anchor_count=subspace.anchor_count,
+                        )
                     self._cached_subspace = subspace
                 else:
                     return res
@@ -927,15 +944,16 @@ class SubspaceDriftDamper:
                 h_in_gen=gen_in_f,
             )
 
-            # Telemetry: verify in-subspace preservation & out-of-subspace energy reduction
-            u_r = subspace.basis
-            in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
-            _, perp_before = project_subspace_residual(delta_gen, subspace)
-            _, perp_after = project_subspace_residual(delta_damped, subspace)
-            norm_before = float(perp_before.norm().item())
-            norm_after = float(perp_after.norm().item())
-            self.receipt.last_in_subspace_error = in_err
-            self.receipt.last_perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
+            if self.collect_telemetry:
+                # Telemetry: verify in-subspace preservation & out-of-subspace energy reduction
+                u_r = subspace.basis
+                in_err = float(((delta_damped - delta_gen) @ u_r).abs().max().item())
+                _, perp_before = project_subspace_residual(delta_gen, subspace)
+                _, perp_after = project_subspace_residual(delta_damped, subspace)
+                norm_before = float(perp_before.norm().item())
+                norm_after = float(perp_after.norm().item())
+                self.receipt.last_in_subspace_error = in_err
+                self.receipt.last_perp_ratio = (norm_after / norm_before) if norm_before > 1e-8 else 1.0
             self.receipt.block_calls += 1
             self.receipt.damped_blocks.add(self.block_index)
 
@@ -1000,6 +1018,7 @@ def apply_subspace_drift_damper(
     lf_ratio: float = DEFAULT_SUBSPACE_LF_RATIO,
     envelope_sigma: float = DEFAULT_SUBSPACE_ENVELOPE_SIGMA,
     cache_across_steps: bool = True,
+    collect_telemetry: bool = False,
     carried_video: torch.Tensor | None = None,
     carried_audio: torch.Tensor | None = None,
     audio_start: int = 0,
@@ -1073,6 +1092,7 @@ def apply_subspace_drift_damper(
                 lf_ratio=lf_ratio,
                 envelope_sigma=envelope_sigma,
                 cache_across_steps=cache_across_steps,
+                collect_telemetry=collect_telemetry,
                 receipt=receipt,
                 previous=prev,
                 _mask_state=mask_state,
@@ -1127,10 +1147,10 @@ def apply_subspace_drift_damper(
 
     needs_restore = any(t is not None for t in (carried_video, carried_audio, ending_video, ending_audio))
     if needs_restore or installed_patches:
-        c_vid = carried_video.detach().clone() if carried_video is not None else None
-        c_aud = carried_audio.detach().clone() if carried_audio is not None else None
-        e_vid = ending_video.detach().clone() if ending_video is not None else None
-        e_aud = ending_audio.detach().clone() if ending_audio is not None else None
+        c_vid = carried_video.detach().cpu().clone() if carried_video is not None else None
+        c_aud = carried_audio.detach().cpu().clone() if carried_audio is not None else None
+        e_vid = ending_video.detach().cpu().clone() if ending_video is not None else None
+        e_aud = ending_audio.detach().cpu().clone() if ending_audio is not None else None
         a_start = int(audio_start)
 
         def _outer_sample_wrapper(
@@ -1166,31 +1186,35 @@ def apply_subspace_drift_damper(
                     callback(step, restored_x0, x, total)
                 wrapped_cb = _restored_cb
 
-            result = executor(
-                noise,
-                latent_image,
-                sampler,
-                sigmas,
-                denoise_mask,
-                wrapped_cb,
-                disable_pbar,
-                seed,
-                latent_shapes=latent_shapes,
-            )
-            if needs_restore:
-                result = restore_exact_carried_prefix(
-                    result,
-                    c_vid,
-                    c_aud,
-                    audio_start=a_start,
-                    ending_video=e_vid,
-                    ending_audio=e_aud,
+            try:
+                result = executor(
+                    noise,
+                    latent_image,
+                    sampler,
+                    sigmas,
+                    denoise_mask,
+                    wrapped_cb,
+                    disable_pbar,
+                    seed,
                     latent_shapes=latent_shapes,
-                    core=core,
-                    internal=False,
                 )
-                receipt.restored_samples += 1
-            return result
+                if needs_restore:
+                    result = restore_exact_carried_prefix(
+                        result,
+                        c_vid,
+                        c_aud,
+                        audio_start=a_start,
+                        ending_video=e_vid,
+                        ending_audio=e_aud,
+                        latent_shapes=latent_shapes,
+                        core=core,
+                        internal=False,
+                    )
+                    receipt.restored_samples += 1
+                return result
+            finally:
+                for patch in installed_patches:
+                    patch.clear_cache()
 
         pe.add_wrapper_with_key(
             pe.WrappersMP.OUTER_SAMPLE, METHOD, _outer_sample_wrapper, m.model_options, is_model_options=True
