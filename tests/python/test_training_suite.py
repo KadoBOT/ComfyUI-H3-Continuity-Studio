@@ -2049,6 +2049,176 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
 
+    def test_package_artifact_defaults_weights_dir_from_manifest_path(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        tracked_weight = WEIGHTS_DIR / recipe.artifact_filename
+        tracked_sha_before = train_pkg.sha256_file(tracked_weight)
+        tracked_files_before = sorted(p.name for p in WEIGHTS_DIR.iterdir())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            staged_dir = tmp_dir / "staged"
+            m_path = staged_dir / "manifest.json"
+            src_lora = tmp_dir / "trained.safetensors"
+            modules = {
+                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+
+            # Omitting weights_dir must copy beside manifest_path, not into repo-global WEIGHTS_DIR
+            entry = train_pkg.package_artifact(
+                recipe,
+                src_lora,
+                manifest_path=m_path,
+                metrics={"val_rf_velocity_mse_after": 7.04},
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            copied = staged_dir / recipe.artifact_filename
+            self.assertTrue(copied.is_file())
+            self.assertEqual(entry["sha256"], train_pkg.sha256_file(copied))
+            self.assertEqual(train_pkg.sha256_file(tracked_weight), tracked_sha_before)
+            self.assertEqual(sorted(p.name for p in WEIGHTS_DIR.iterdir()), tracked_files_before)
+            self.assertTrue(train_pkg.verify_manifest(m_path, root=REPO_ROOT)["ok"])
+
+            # Symlink guard remains active in the derived manifest_path.parent directory
+            copied.unlink()
+            outside = tmp_dir / "outside.safetensors"
+            outside.write_bytes(src_lora.read_bytes())
+            copied.symlink_to(outside)
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    recipe,
+                    src_lora,
+                    manifest_path=m_path,
+                    metrics={"val_rf_velocity_mse_after": 7.04},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # Relative manifest path whose parent resolves to current working directory
+            rel_dir = tmp_dir / "rel_cwd"
+            rel_dir.mkdir()
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(rel_dir)
+                rel_entry = train_pkg.package_artifact(
+                    recipe,
+                    src_lora,
+                    manifest_path="manifest.json",
+                    metrics={"val_rf_velocity_mse_after": 7.04},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+                rel_copied = rel_dir / recipe.artifact_filename
+                self.assertTrue(rel_copied.is_file())
+                self.assertEqual(rel_entry["sha256"], train_pkg.sha256_file(rel_copied))
+                self.assertTrue(train_pkg.verify_manifest("manifest.json", root=REPO_ROOT)["ok"])
+            finally:
+                os.chdir(prev_cwd)
+
+    def test_package_cli_custom_manifest_and_weights_dir_flag(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        cfg_path = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        tracked_weight = WEIGHTS_DIR / recipe.artifact_filename
+        tracked_sha_before = train_pkg.sha256_file(tracked_weight)
+        tracked_manifest_before = MANIFEST_PATH.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_lora = tmp_dir / "trained.safetensors"
+            modules = {
+                (b, p): (torch.randn(4, 16), torch.randn(16, 4), 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(src_lora))
+            metrics_path = tmp_dir / "metrics.json"
+            metrics_path.write_text(json.dumps({"val_rf_velocity_mse_after": 7.04}), encoding="utf-8")
+
+            # 1. Custom --manifest with --copy-bundled stages beside the manifest and verifies cleanly
+            staged_dir = tmp_dir / "staged"
+            staged_manifest = staged_dir / "manifest.json"
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                rc_pkg = train_pkg.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--artifact",
+                        str(src_lora),
+                        "--metrics-json",
+                        str(metrics_path),
+                        "--manifest",
+                        str(staged_manifest),
+                        "--copy-bundled",
+                    ]
+                )
+            self.assertEqual(rc_pkg, 0)
+            self.assertTrue((staged_dir / recipe.artifact_filename).is_file())
+            self.assertEqual(
+                train_pkg.sha256_file(staged_dir / recipe.artifact_filename),
+                train_pkg.sha256_file(src_lora),
+            )
+            self.assertEqual(train_pkg.sha256_file(tracked_weight), tracked_sha_before)
+            self.assertEqual(MANIFEST_PATH.read_text(encoding="utf-8"), tracked_manifest_before)
+
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                self.assertEqual(train_pkg.main(["--verify", "--manifest", str(staged_manifest)]), 0)
+                self.assertEqual(training_cli.main(["verify-manifest", "--manifest", str(staged_manifest)]), 0)
+
+            # 2. Explicit --weights-dir overrides both copy destination and verification directory
+            manifest_only_dir = tmp_dir / "manifest_only"
+            override_manifest = manifest_only_dir / "manifest.json"
+            override_weights_dir = tmp_dir / "override_weights"
+            with mock.patch("sys.stdout", new=io.StringIO()):
+                rc_override = train_pkg.main(
+                    [
+                        "--config",
+                        str(cfg_path),
+                        "--artifact",
+                        str(src_lora),
+                        "--metrics-json",
+                        str(metrics_path),
+                        "--manifest",
+                        str(override_manifest),
+                        "--weights-dir",
+                        str(override_weights_dir),
+                        "--copy-bundled",
+                    ]
+                )
+            self.assertEqual(rc_override, 0)
+            self.assertTrue((override_weights_dir / recipe.artifact_filename).is_file())
+            self.assertFalse((manifest_only_dir / recipe.artifact_filename).exists())
+
+            with mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+                self.assertEqual(train_pkg.main(["--verify", "--manifest", str(override_manifest)]), 1)
+                self.assertEqual(
+                    train_pkg.main(
+                        [
+                            "--verify",
+                            "--manifest",
+                            str(override_manifest),
+                            "--weights-dir",
+                            str(override_weights_dir),
+                        ]
+                    ),
+                    0,
+                )
+                self.assertEqual(
+                    training_cli.main(
+                        [
+                            "verify-manifest",
+                            "--manifest",
+                            str(override_manifest),
+                            "--weights-dir",
+                            str(override_weights_dir),
+                        ]
+                    ),
+                    0,
+                )
+
     def test_package_artifact_validates_and_rejects_bad_artifacts_for_all_kinds(self) -> None:
         from h3_continuity import learned_continuity as lc
 
