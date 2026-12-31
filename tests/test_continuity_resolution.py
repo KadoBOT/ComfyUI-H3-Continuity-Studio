@@ -653,6 +653,110 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotEqual(h_cont_global, h_cont_v2)
 
+    def test_clip_lora_router_freenoise_and_stg_resolution_and_hashing(self):
+        # 1. resolve_clip_lora_router drops stg_* when stg_scale == 0.0 and retains them when active/linked.
+        base_inputs = {
+            "model": ["base", 0],
+            "segment": ["tl", 3],
+            "stg_scale": 0.0,
+            "stg_mode": "hybrid",
+            "stg_blocks": "24-28",
+            "stg_start": 0.15,
+            "stg_end": 0.45,
+        }
+        res_off = continuity_resolution.resolve_clip_lora_router(base_inputs, continues=True)
+        self.assertIsNotNone(res_off)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertNotIn(key, res_off.inputs)
+
+        active_inputs = dict(base_inputs, stg_scale=1.1)
+        res_on = continuity_resolution.resolve_clip_lora_router(active_inputs, continues=True)
+        self.assertIsNotNone(res_on)
+        for key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            self.assertEqual(res_on.inputs[key], active_inputs[key])
+
+        linked_inputs = dict(base_inputs, stg_scale=["stg_src", 0])
+        res_link = continuity_resolution.resolve_clip_lora_router(linked_inputs, continues=True)
+        self.assertIsNotNone(res_link)
+        self.assertEqual(res_link.inputs["stg_scale"], ["stg_src", 0])
+        self.assertEqual(res_link.inputs["stg_mode"], "hybrid")
+
+        # 2. GraphHasher invalidates on freenoise_window > 0 and any active stg_* change.
+        def graph(**stg_overrides):
+            router_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
+            router_inputs.update(stg_overrides)
+            return {
+                "base": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            }
+
+        seg_fn0 = types.SimpleNamespace(carried_video=object(), freenoise_window=0, lora_overrides=[])
+        seg_fn22 = types.SimpleNamespace(carried_video=object(), freenoise_window=22, lora_overrides=[])
+        seg_fn39 = types.SimpleNamespace(carried_video=object(), freenoise_window=39, lora_overrides=[])
+
+        h_default = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn0])})
+        h_stg_zero = self._hash_node(
+            graph(stg_scale=0.0, stg_mode="hybrid", stg_blocks="24-28", stg_start=0.2, stg_end=0.5),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertEqual(h_default, h_stg_zero)
+
+        # FreeNoise window changes invalidate cache hash.
+        h_fn22 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn22])})
+        h_fn39 = self._hash_node(graph(), "router", {"tl": (None, None, None, [seg_fn39])})
+        self.assertNotEqual(h_default, h_fn22)
+        self.assertNotEqual(h_fn22, h_fn39)
+
+        # Active STG settings invalidate cache hash on every stg_* parameter.
+        h_stg_base = self._hash_node(
+            graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+            "router",
+            {"tl": (None, None, None, [seg_fn0])},
+        )
+        self.assertNotEqual(h_default, h_stg_base)
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=1.1, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="hybrid", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="24-28", stg_start=0.10, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.15, stg_end=0.38),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+        self.assertNotEqual(
+            h_stg_base,
+            self._hash_node(
+                graph(stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.45),
+                "router",
+                {"tl": (None, None, None, [seg_fn0])},
+            ),
+        )
+
     def test_run_record_generation_records_and_omits_bundled_seam_lora_on_clip_lora_router(self):
         seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-prov-v1" * 16)
         style_file = self._write_file("loras/style.safetensors", b"style-prov-v1" * 16)
