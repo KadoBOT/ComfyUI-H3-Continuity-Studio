@@ -61,10 +61,6 @@ _WEIGHT_INPUT_FOLDERS = {
 }
 _CLIP_INPUT = re.compile(r"clip_name(?:_?\d+)?")
 _LORA_INPUT = re.compile(r"lora(?:_name)?(_?\d+)?")
-_WEIGHT_FINGERPRINT_BYTES = 65536
-_WEIGHT_FINGERPRINT_CACHE = OrderedDict()
-_WEIGHT_FINGERPRINT_LOCK = threading.Lock()
-_WEIGHT_FINGERPRINT_MAX = 2048
 
 # Per-namespace storage caps and miss-diagnostic scan budget (overridable via environment variables).
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024 * 1024
@@ -196,41 +192,9 @@ def _resolve_weight_path(filename, folders=WEIGHT_FOLDERS):
 
 def weight_fingerprint_for_path(path):
     """Short fingerprint of a weight file at `path` on disk (stat + header/tail SHA-256), or None if missing/unreadable."""
-    if path is None:
-        return None
-    try:
-        path_str = os.fspath(path)
-    except TypeError:
-        return None
-    if not path_str or not os.path.isfile(path_str):
-        return None
-    try:
-        st = os.stat(path_str)
-    except OSError:
-        return None
-    key = (os.path.normcase(os.path.abspath(path_str)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
-    with _WEIGHT_FINGERPRINT_LOCK:
-        cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
-        if cached is not None:
-            _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
-            return cached
-    h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
-    try:
-        with open(path_str, "rb") as handle:
-            h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
-            if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
-                tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
-                handle.seek(tail_offset)
-                h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
-    except OSError:
-        return None
-    digest = h.hexdigest()[:16]
-    with _WEIGHT_FINGERPRINT_LOCK:
-        _WEIGHT_FINGERPRINT_CACHE[key] = digest
-        _WEIGHT_FINGERPRINT_CACHE.move_to_end(key)
-        if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
-            _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
-    return digest
+    from . import continuity_resolution
+
+    return continuity_resolution.weight_fingerprint_for_path(path)
 
 
 def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
@@ -276,6 +240,13 @@ def bundled_weight_fingerprint(
         return (tag, resolved_name, fp)
 
     return validation.safe_fingerprint(_compute)
+
+
+def node_weights_fingerprint(class_type: str, inputs: dict):
+    """Compute a deterministic cache fingerprint for a node registered in ``continuity_resolution.NODE_WEIGHT_SPECS``."""
+    from . import continuity_resolution
+
+    return continuity_resolution.node_weights_fingerprint(class_type, inputs)
 
 
 def _combine_lora_fingerprints(lora_items, single_value=False):
@@ -763,6 +734,7 @@ class GraphHasher:
             inputs = {key: value for key, value in inputs.items()
                       if key not in ('segment', 'enabled', 'strength', 'rank', 'steps', 'lr',
                                      'blocks', 'targets', 'spatial_crop', 'lora_path')}
+            skip_is_changed = True
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
@@ -779,6 +751,13 @@ class GraphHasher:
         elif class_type == "H3C_ClipLoraRouter":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
+            fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (
+                isinstance(stg_raw, (int, float)) and not isinstance(stg_raw, bool) and float(stg_raw) > 0.0
+            )
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
             resolved = continuity_resolution.resolve_clip_lora_router(
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )

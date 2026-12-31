@@ -1255,6 +1255,43 @@ class ClipLoraRouterTest(unittest.TestCase):
                 disk_cache.describe_key(self._graph(), "cache", "ns", {"key0": latent_for(1)},
                                         self._exec_list(object()))
 
+    def test_hashes_freenoise_window_and_active_stg_settings(self):
+        self._write_lora("stack_s1.safetensors", b"stack-s1" * 16)
+        cont_fn0 = types.SimpleNamespace(carried_video=torch.zeros(1), freenoise_window=0, lora_overrides=[])
+        cont_fn39 = types.SimpleNamespace(carried_video=torch.zeros(1), freenoise_window=39, lora_overrides=[])
+
+        def graph_with_stg(**stg_inputs):
+            g = self._graph()
+            g.get_node("router")["inputs"].update(stg_inputs)
+            return g
+
+        with mock.patch.object(disk_cache, "node_class", lambda name: None), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve):
+            k_base = disk_cache.describe_key(
+                graph_with_stg(), "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0)
+            )[0]
+            k_stg_off = disk_cache.describe_key(
+                graph_with_stg(stg_scale=0.0, stg_mode="hybrid", stg_blocks="24-28"),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            self.assertEqual(k_base, k_stg_off)
+
+            k_fn39 = disk_cache.describe_key(
+                graph_with_stg(), "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn39)
+            )[0]
+            self.assertNotEqual(k_base, k_fn39)
+
+            k_stg_on = disk_cache.describe_key(
+                graph_with_stg(stg_scale=1.1, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            k_stg_hybrid = disk_cache.describe_key(
+                graph_with_stg(stg_scale=1.1, stg_mode="hybrid", stg_blocks="28", stg_start=0.10, stg_end=0.38),
+                "cache", "ns", {"key0": latent_for(1)}, self._exec_list(cont_fn0),
+            )[0]
+            self.assertNotEqual(k_base, k_stg_on)
+            self.assertNotEqual(k_stg_on, k_stg_hybrid)
+
 
 class ContinuitySchemaDriftTest(unittest.TestCase):
     def test_every_continuity_node_schema_input_is_classified_by_shared_resolver(self):
