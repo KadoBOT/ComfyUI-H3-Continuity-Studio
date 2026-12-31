@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=99d2d8e386bc';
+import { studio } from './h3c_studio.mjs?v=d760765382bd';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -4672,9 +4672,14 @@ export class TimelineHost {
       );
       if (status?.ok) {
         if (buildRequest === this.videoBuildRequest && unchanged()) {
+          if (this.statusInFlight || this.statusAbort) {
+            this.request = (this.request || 0) + 1;
+            this.statusAbort?.abort?.();
+            this.statusAbort = null;
+            this.statusInFlight = null;
+          }
           this.editor.setStatus(status);
-          const hasActiveRefresh = Boolean(this.timer || (this.statusInFlight && !this.statusAbort?.signal?.aborted));
-          if (building && !hasActiveRefresh) {
+          if (building && !this.timer) {
             this.schedule(15000, {force: true});
           }
         }
