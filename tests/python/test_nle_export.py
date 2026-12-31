@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -535,6 +537,89 @@ class NleExportFormatsTest(unittest.TestCase):
                 hashlib.sha256(b"ARCHIVED_SPLIT_TAKE_BYTES").hexdigest(),
             )
 
+    def test_zip_stream_to_file_and_non_download_disk_staging(self) -> None:
+        # Reference in-memory export for exact SHA-256 parity
+        ref = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            return_bytes=True,
+        )
+
+        # 1. stream_to_file=True without output_path stages a temp file under temp_dir with cleanup_temp=True
+        staged = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            stream_to_file=True,
+            temp_dir=self.seq_root,
+        )
+        self.assertNotIn("raw_bytes", staged)
+        self.assertTrue(staged["cleanup_temp"])
+        archive_path = Path(staged["archive_path"])
+        try:
+            self.assertTrue(archive_path.is_file())
+            self.assertEqual(archive_path.parent, self.seq_root)
+            self.assertEqual(staged["size"], archive_path.stat().st_size)
+            self.assertEqual(staged["sha256"], ref["sha256"])
+            self.assertEqual(staged["size"], ref["size"])
+        finally:
+            archive_path.unlink(missing_ok=True)
+
+        # 2. stream_to_file=True with explicit output_path writes directly to dest_path with cleanup_temp=False
+        explicit_zip = self.root / "exports" / "explicit_stream.zip"
+        staged_explicit = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            output_path=explicit_zip,
+            stream_to_file=True,
+            temp_dir=self.seq_root,
+        )
+        self.assertNotIn("raw_bytes", staged_explicit)
+        self.assertFalse(staged_explicit["cleanup_temp"])
+        self.assertEqual(staged_explicit["archive_path"], str(explicit_zip))
+        self.assertEqual(staged_explicit["saved_path"], str(explicit_zip))
+        self.assertEqual(staged_explicit["sha256"], ref["sha256"])
+        self.assertTrue(explicit_zip.is_file())
+
+        # 3. Non-download JSON metadata call (return_bytes=False, output_path=None) stages to disk,
+        # includes content_base64 when <= threshold, omits it when > threshold, and cleans up temp files.
+        small_meta = nle_export.export_timeline(
+            self.timeline,
+            format="zip",
+            include_media=True,
+            folder=str(self.seq_dir),
+            audio_roots={"input": str(self.input_dir)},
+            temp_dir=self.seq_root,
+        )
+        self.assertNotIn("raw_bytes", small_meta)
+        self.assertNotIn("archive_path", small_meta)
+        self.assertNotIn("cleanup_temp", small_meta)
+        self.assertEqual(small_meta["sha256"], ref["sha256"])
+        self.assertEqual(base64.b64decode(small_meta["content_base64"]), ref["raw_bytes"])
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+        with mock.patch.object(nle_export, "_ZIP_INLINE_BASE64_MAX_BYTES", 16):
+            large_meta = nle_export.export_timeline(
+                self.timeline,
+                format="zip",
+                include_media=True,
+                folder=str(self.seq_dir),
+                audio_roots={"input": str(self.input_dir)},
+                temp_dir=self.seq_root,
+            )
+        self.assertNotIn("content_base64", large_meta)
+        self.assertEqual(large_meta["sha256"], ref["sha256"])
+        self.assertEqual(large_meta["size"], ref["size"])
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
 
 class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
@@ -654,6 +739,139 @@ class NleExportRouteIntegrationTest(unittest.IsolatedAsyncioTestCase):
             resp_503 = await routes.timeline_export_nle(_FakeJsonRequest(direct_body))
             self.assertEqual(resp_503.status, 503)
             self.assertIn("Retry-After", resp_503.headers)
+
+    def _seed_media_sequence(self, seq_name: str = "stream_seq", payload: bytes = b"STREAM_MEDIA_BYTES" * 1024) -> dict:
+        seq_dir = self.seq_root / seq_name
+        seq_dir.mkdir(parents=True, exist_ok=True)
+        (seq_dir / "seg_0001.mp4").write_bytes(payload)
+        manifest = {
+            "version": 1,
+            "name": seq_name,
+            "segments": [
+                {
+                    "index": 1,
+                    "stem": "seg_0001",
+                    "frames": 48,
+                    "context_frames": 0,
+                    "created": "2026-12-25T10:00:00Z",
+                    "audio_sample_rate": 48000,
+                    "timeline": {"box": "a", "seed": 1},
+                    "video": {"file": "seg_0001.mp4", "played_frames": 48, "width": 1280, "height": 720, "fps": 24},
+                }
+            ],
+            "bridges": [],
+            "patches": [],
+        }
+        (seq_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return {
+            "name": seq_name,
+            "timeline": json.dumps({
+                "version": 1,
+                "story": {"title": "Streamed Bundle"},
+                "boxes": [{"id": "a", "frames": 48, "exact": True, "cut": True, "seed": 1, "prompt": "Hello"}],
+            }),
+            "settings": {"width": 1280, "height": 720},
+            "format": "zip",
+            "include_media": True,
+            "download": True,
+        }
+
+    async def test_route_zip_download_streams_with_headers_and_cleans_up_temp(self) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        media_bytes = b"FAKE_MP4_PAYLOAD_" * 4096
+        zip_body = self._seed_media_sequence("stream_seq", media_bytes)
+
+        app = web.Application()
+        app.router.add_post("/h3c/timeline/export-nle", routes.timeline_export_nle)
+        async with TestClient(TestServer(app)) as client:
+            async with client.post("/h3c/timeline/export-nle", json=zip_body) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.content_type, "application/zip")
+                self.assertEqual(
+                    resp.headers.get("Content-Disposition"),
+                    'attachment; filename="Streamed_Bundle_nle_bundle.zip"',
+                )
+                self.assertEqual(resp.headers.get("X-H3C-Export-Filename"), "Streamed_Bundle_nle_bundle.zip")
+                raw = await resp.read()
+                self.assertEqual(resp.headers.get("Content-Length"), str(len(raw)))
+                self.assertEqual(resp.headers.get("X-H3C-Export-SHA256"), hashlib.sha256(raw).hexdigest())
+
+        with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+            self.assertIn("Streamed_Bundle.fcpxml", zf.namelist())
+            self.assertEqual(zf.read("media/seg_0001.mp4"), media_bytes)
+
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+    async def test_route_zip_download_disconnect_cleans_temp_and_preserves_output_path(self) -> None:
+        zip_body = self._seed_media_sequence("cancel_seq", b"CANCEL_MEDIA_" * 2048)
+
+        class _FailingStreamResponse:
+            def __init__(self, *, status=200, headers=None, exc_to_raise=None):
+                self.status = status
+                self.headers = dict(headers or {})
+                self._exc_to_raise = exc_to_raise
+                self.prepared = False
+                self.written = bytearray()
+
+            async def prepare(self, request):
+                self.prepared = True
+
+            async def write(self, chunk):
+                if self._exc_to_raise is not None:
+                    raise self._exc_to_raise
+                self.written.extend(chunk)
+
+            async def write_eof(self):
+                return None
+
+        # 1. Client cancellation without output_path removes temp file
+        with mock.patch.object(
+            routes.web,
+            "StreamResponse",
+            side_effect=lambda **kw: _FailingStreamResponse(exc_to_raise=asyncio.CancelledError(), **kw),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await routes.timeline_export_nle(_FakeJsonRequest(zip_body))
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+        # 2. Client disconnect (ConnectionResetError) without output_path returns prepared response and removes temp file
+        with mock.patch.object(
+            routes.web,
+            "StreamResponse",
+            side_effect=lambda **kw: _FailingStreamResponse(exc_to_raise=ConnectionResetError("client gone"), **kw),
+        ):
+            resp_reset = await routes.timeline_export_nle(_FakeJsonRequest(zip_body))
+            self.assertTrue(resp_reset.prepared)
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+        # 3. Client cancellation WITH explicit output_path preserves output_path (cleanup_temp=False)
+        kept_zip = self.out_dir / "exports" / "kept_on_cancel.zip"
+        with mock.patch("folder_paths.get_output_directory", return_value=str(self.out_dir)), mock.patch.object(
+            routes.web,
+            "StreamResponse",
+            side_effect=lambda **kw: _FailingStreamResponse(exc_to_raise=asyncio.CancelledError(), **kw),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await routes.timeline_export_nle(_FakeJsonRequest({**zip_body, "output_path": str(kept_zip)}))
+        self.assertTrue(kept_zip.is_file())
+        with zipfile.ZipFile(kept_zip, "r") as zf:
+            self.assertIn("media/seg_0001.mp4", zf.namelist())
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
+
+    async def test_route_zip_non_download_omits_internal_keys_and_cleans_up_temp(self) -> None:
+        zip_body = {**self._seed_media_sequence("meta_seq", b"META_MEDIA_" * 512), "download": False}
+        resp = await routes.timeline_export_nle(_FakeJsonRequest(zip_body))
+        self.assertEqual(resp.status, 200)
+        payload = json.loads(resp.body.decode("utf-8"))
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["format"], "zip")
+        self.assertIn("content_base64", payload)
+        self.assertNotIn("raw_bytes", payload)
+        self.assertNotIn("archive_path", payload)
+        self.assertNotIn("cleanup_temp", payload)
+        self.assertEqual(list(self.seq_root.glob(".nle_export_*.zip")), [])
 
 
 if __name__ == "__main__":

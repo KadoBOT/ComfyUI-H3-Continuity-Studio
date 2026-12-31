@@ -741,24 +741,133 @@ async def timeline_export_nle(request):
         return web.json_response({"ok": False, "error": "H3 Timeline: NLE export requires a JSON object"}, status=400)
     query = getattr(request, "query", None) or {}
     want_download = bool(body.get("download", False)) or str(query.get("download", "")).strip().lower() in ("1", "true", "yes")
+    archive_path = None
+    cleanup_temp = False
+    prepared = False
+    resp = None
+    pending_export = None
+    pending_open = None
     try:
-        result = await _run(_SEQUENCE_EXECUTOR, nle_export.handle_export_request, body, download=want_download)
+        pending_export = _run(
+            _SEQUENCE_EXECUTOR,
+            nle_export.handle_export_request,
+            body,
+            download=want_download,
+            stream_to_file=want_download,
+        )
+        try:
+            result = await asyncio.shield(pending_export)
+            pending_export = None
+        except asyncio.CancelledError:
+            def _cleanup_orphaned_nle_export(fut):
+                if not fut.cancelled() and fut.exception() is None:
+                    res = fut.result()
+                    if isinstance(res, dict) and res.get("cleanup_temp") and res.get("archive_path"):
+                        _SEQUENCE_EXECUTOR.submit(_cleanup_import_upload_temp, res["archive_path"])
+            pending_export.add_done_callback(_cleanup_orphaned_nle_export)
+            raise
+
+        archive_path = result.get("archive_path") if isinstance(result.get("archive_path"), str) else None
+        cleanup_temp = bool(result.get("cleanup_temp", False))
+
+        if want_download and archive_path:
+            file_size = result.get("size")
+            if not isinstance(file_size, int):
+                file_size = await _run(_FAST_EXECUTOR, os.path.getsize, archive_path)
+            headers = {
+                "Content-Type": result["mime_type"],
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "Content-Length": str(file_size),
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            resp = web.StreamResponse(status=200, headers=headers)
+            await resp.prepare(request)
+            prepared = True
+            pending_open = _run(_SEQUENCE_EXECUTOR, open, archive_path, "rb")
+            try:
+                handle = await asyncio.shield(pending_open)
+                pending_open = None
+            except asyncio.CancelledError:
+                def _close_orphaned_nle_handle(fut, path=archive_path, should_cleanup=cleanup_temp):
+                    if not fut.cancelled() and fut.exception() is None:
+                        h = fut.result()
+                        def _close_and_maybe_unlink():
+                            try:
+                                h.close()
+                            finally:
+                                if should_cleanup:
+                                    _cleanup_import_upload_temp(path)
+                        _SEQUENCE_EXECUTOR.submit(_close_and_maybe_unlink)
+                pending_open.add_done_callback(_close_orphaned_nle_handle)
+                raise
+            pending_read = None
+            try:
+                while True:
+                    pending_read = _run(_SEQUENCE_EXECUTOR, handle.read, 1024 * 1024)
+                    chunk = await asyncio.shield(pending_read)
+                    pending_read = None
+                    if not chunk:
+                        break
+                    await resp.write(chunk)
+            finally:
+                if pending_read is not None and not pending_read.done():
+                    try:
+                        await asyncio.shield(pending_read)
+                    except BaseException:
+                        pass
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, handle.close))
+                except BaseException:
+                    pass
+            await resp.write_eof()
+            return resp
+
+        if want_download and isinstance(result.get("raw_bytes"), bytes):
+            raw_bytes = result["raw_bytes"]
+            headers = {
+                "Content-Disposition": f'attachment; filename="{result["filename"]}"',
+                "X-H3C-Export-Filename": result["filename"],
+                "X-H3C-Export-SHA256": result["sha256"],
+            }
+            return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
+
+        result.pop("raw_bytes", None)
+        result.pop("archive_path", None)
+        result.pop("cleanup_temp", None)
+        return web.json_response(result)
+    except ConnectionResetError:
+        if prepared:
+            return resp
+        return web.json_response({"ok": False, "error": "Client connection reset during NLE export."}, status=499)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        if prepared:
+            raise
         return _storage_error_response(error, route="timeline_export_nle")
     except APIError as error:
+        if prepared:
+            raise
         return web.json_response(error.response(), status=error.status)
     except (ValueError, TypeError, KeyError, OSError) as error:
+        if prepared:
+            raise
         return web.json_response({"ok": False, "error": str(error)}, status=400)
-    if want_download and isinstance(result.get("raw_bytes"), bytes):
-        raw_bytes = result["raw_bytes"]
-        headers = {
-            "Content-Disposition": f'attachment; filename="{result["filename"]}"',
-            "X-H3C-Export-Filename": result["filename"],
-            "X-H3C-Export-SHA256": result["sha256"],
-        }
-        return web.Response(body=raw_bytes, content_type=result["mime_type"], headers=headers)
-    result.pop("raw_bytes", None)
-    return web.json_response(result)
+    finally:
+        if pending_open is not None:
+            try:
+                orphan_handle = await asyncio.shield(pending_open)
+            except BaseException:
+                orphan_handle = None
+            if orphan_handle is not None:
+                try:
+                    await asyncio.shield(_run(_SEQUENCE_EXECUTOR, orphan_handle.close))
+                except BaseException:
+                    pass
+        if cleanup_temp and archive_path:
+            try:
+                await asyncio.shield(_run(_SEQUENCE_EXECUTOR, _cleanup_import_upload_temp, archive_path))
+            except BaseException:
+                pass
 
 
 async def timeline_identity_matrix(request):

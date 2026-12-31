@@ -20,6 +20,7 @@ import json
 import os
 import re
 import struct
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -577,6 +578,10 @@ def model_summary(model: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_ZIP_STREAM_CHUNK_BYTES = 1024 * 1024
+_ZIP_INLINE_BASE64_MAX_BYTES = 16 * 1024 * 1024
+
+
 def _atomic_write_bytes(dest_path: Path, data: bytes) -> str:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
@@ -584,6 +589,52 @@ def _atomic_write_bytes(dest_path: Path, data: bytes) -> str:
             out_f.write(data)
             out_f.flush()
     return str(dest_path)
+
+
+def _hash_file_chunks(path: str | Path, chunk_size: int = _ZIP_STREAM_CHUNK_BYTES) -> tuple[int, str]:
+    hasher = hashlib.sha256()
+    total_size = 0
+    with open(path, "rb") as stream:
+        while True:
+            chunk = stream.read(chunk_size)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            hasher.update(chunk)
+    return total_size, hasher.hexdigest()
+
+
+def _resolve_zip_stage_dir(temp_dir: str | Path | None = None) -> str:
+    if temp_dir is not None:
+        stage_dir = str(temp_dir)
+    else:
+        stage_dir = ""
+        try:
+            from . import nodes as continuity
+            cand = continuity.sequences_root()
+            if cand:
+                stage_dir = str(cand)
+        except Exception:
+            stage_dir = ""
+        if not stage_dir:
+            stage_dir = tempfile.gettempdir()
+    os.makedirs(stage_dir, exist_ok=True)
+    return stage_dir
+
+
+def _create_temp_zip_path(stage_dir: str) -> str:
+    fd, tmp_path = tempfile.mkstemp(dir=stage_dir, prefix=".nle_export_", suffix=".zip")
+    os.close(fd)
+    return tmp_path
+
+
+def _unlink_quietly(path: str | Path | None) -> None:
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def export_timeline(
@@ -600,6 +651,8 @@ def export_timeline(
     audio_roots: dict[str, str] | None = None,
     output_path: str | Path | None = None,
     return_bytes: bool = False,
+    stream_to_file: bool = False,
+    temp_dir: str | Path | None = None,
     output_fps: float | int | None = None,
     media_path_mode: str = "absolute",
     start_tc_frames: int = DEFAULT_RECORD_START_FRAMES,
@@ -667,33 +720,96 @@ def export_timeline(
             res["raw_bytes"] = raw_bytes
         return res
 
-    # ZIP bundle export (streams directly to disk via atomic_io.atomic_write_path when output_path is given and return_bytes=False)
-    if dest_path is not None and not return_bytes:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
-            with zipfile.ZipFile(tmp_path, mode="w") as zf:
+    # ZIP bundle export:
+    # 1. Disk-staged streaming mode (stream_to_file=True): write directly to dest_path or a temp file under sequences_root()
+    if stream_to_file:
+        if dest_path is not None:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
+                with zipfile.ZipFile(tmp_path, mode="w") as zf:
+                    archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
+            total_size, sha256_hex = _hash_file_chunks(dest_path)
+            return {
+                "ok": True,
+                "format": "zip",
+                "filename": filename,
+                "mime_type": mime_type,
+                "size": total_size,
+                "sha256": sha256_hex,
+                "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
+                "archive_files": archive_files,
+                "saved_path": str(dest_path),
+                "archive_path": str(dest_path),
+                "cleanup_temp": False,
+            }
+
+        stage_dir = _resolve_zip_stage_dir(temp_dir)
+        staged_path = _create_temp_zip_path(stage_dir)
+        try:
+            with zipfile.ZipFile(staged_path, mode="w") as zf:
                 archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
-        hasher = hashlib.sha256()
-        total_size = 0
-        with open(dest_path, "rb") as verify_f:
-            while True:
-                chunk = verify_f.read(1024 * 1024)
-                if not chunk:
-                    break
-                total_size += len(chunk)
-                hasher.update(chunk)
+            total_size, sha256_hex = _hash_file_chunks(staged_path)
+        except BaseException:
+            _unlink_quietly(staged_path)
+            raise
         return {
             "ok": True,
             "format": "zip",
             "filename": filename,
             "mime_type": mime_type,
             "size": total_size,
-            "sha256": hasher.hexdigest(),
+            "sha256": sha256_hex,
+            "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
+            "archive_files": archive_files,
+            "archive_path": staged_path,
+            "cleanup_temp": True,
+        }
+
+    # 2. Direct-to-disk save (output_path given and return_bytes=False)
+    if dest_path is not None and not return_bytes:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with atomic_io.atomic_write_path(str(dest_path)) as tmp_path:
+            with zipfile.ZipFile(tmp_path, mode="w") as zf:
+                archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
+        total_size, sha256_hex = _hash_file_chunks(dest_path)
+        return {
+            "ok": True,
+            "format": "zip",
+            "filename": filename,
+            "mime_type": mime_type,
+            "size": total_size,
+            "sha256": sha256_hex,
             "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
             "archive_files": archive_files,
             "saved_path": str(dest_path),
         }
 
+    # 3. Non-download JSON metadata call with no output_path: stage on disk so large archives stay O(1) RAM
+    if not return_bytes:
+        stage_dir = _resolve_zip_stage_dir(temp_dir)
+        staged_path = _create_temp_zip_path(stage_dir)
+        try:
+            with zipfile.ZipFile(staged_path, mode="w") as zf:
+                archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
+            total_size, sha256_hex = _hash_file_chunks(staged_path)
+            zip_res: dict[str, Any] = {
+                "ok": True,
+                "format": "zip",
+                "filename": filename,
+                "mime_type": mime_type,
+                "size": total_size,
+                "sha256": sha256_hex,
+                "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
+                "archive_files": archive_files,
+            }
+            if total_size <= _ZIP_INLINE_BASE64_MAX_BYTES:
+                with open(staged_path, "rb") as read_f:
+                    zip_res["content_base64"] = base64.b64encode(read_f.read()).decode("ascii")
+            return zip_res
+        finally:
+            _unlink_quietly(staged_path)
+
+    # 4. Direct Python caller requesting in-memory raw_bytes (return_bytes=True, stream_to_file=False)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w") as zf:
         archive_files, reloc = _write_zip_archive(zf, model, include_media=include_media, slug=file_slug)
@@ -701,7 +817,7 @@ def export_timeline(
     sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
     saved_str = _atomic_write_bytes(dest_path, raw_bytes) if dest_path is not None else None
 
-    zip_res: dict[str, Any] = {
+    zip_res = {
         "ok": True,
         "format": "zip",
         "filename": filename,
@@ -710,13 +826,10 @@ def export_timeline(
         "sha256": sha256_hex,
         "summary": {**summary, "bundled_media_files": reloc["bundled_media_files"]},
         "archive_files": archive_files,
+        "raw_bytes": raw_bytes,
     }
-    if not return_bytes and len(raw_bytes) <= 16 * 1024 * 1024:
-        zip_res["content_base64"] = base64.b64encode(raw_bytes).decode("ascii")
     if saved_str is not None:
         zip_res["saved_path"] = saved_str
-    if return_bytes:
-        zip_res["raw_bytes"] = raw_bytes
     return zip_res
 
 
@@ -757,6 +870,7 @@ def handle_export_request(
     body: Any,
     *,
     download: bool = False,
+    stream_to_file: bool = False,
     server_instance: Any = None,
 ) -> dict[str, Any]:
     """Resolve native/managed ``target`` or direct Studio request body and run ``export_timeline``."""
@@ -885,6 +999,8 @@ def handle_export_request(
         materialize_stacks=True,
         output_path=out_dest,
         return_bytes=want_download,
+        stream_to_file=bool(stream_to_file and want_download),
+        temp_dir=seq_root,
         output_fps=output_fps,
         media_path_mode=media_path_mode,
         start_tc_frames=start_tc_frames,
