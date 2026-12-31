@@ -2084,19 +2084,24 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             self.assertTrue(train_pkg.verify_manifest(m_path, root=REPO_ROOT)["ok"])
 
             # Symlink guard remains active in the derived manifest_path.parent directory
+            # (skip symlink creation on hosts without privilege, e.g. unprivileged Windows)
             copied.unlink()
             outside = tmp_dir / "outside.safetensors"
             outside.write_bytes(src_lora.read_bytes())
-            copied.symlink_to(outside)
-            with self.assertRaises(ValueError):
-                train_pkg.package_artifact(
-                    recipe,
-                    src_lora,
-                    manifest_path=m_path,
-                    metrics={"val_rf_velocity_mse_after": 7.04},
-                    copy_to_weights_dir=True,
-                    root=REPO_ROOT,
-                )
+            try:
+                copied.symlink_to(outside)
+            except OSError:
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    train_pkg.package_artifact(
+                        recipe,
+                        src_lora,
+                        manifest_path=m_path,
+                        metrics={"val_rf_velocity_mse_after": 7.04},
+                        copy_to_weights_dir=True,
+                        root=REPO_ROOT,
+                    )
 
             # Relative manifest path whose parent resolves to current working directory
             rel_dir = tmp_dir / "rel_cwd"
