@@ -668,7 +668,11 @@ test('ShortcutsModal (? / Ctrl+/ / Cmd+/ / header button): capture-phase Escape 
   assert.equal(document.activeElement, studio.shortcutsModal.searchInput);
   assert.notEqual(studio.shortcutsModal.bodyEl.getAttribute('role'), 'listbox', 'Body avoids invalid aria-required-children listbox role');
   assert.equal(studio.shortcutsModal.searchInput.type, 'text', 'Uses type="text" with conditional clear button instead of native search ×');
-  assert.ok(studio.shortcutsModal.diagnosticsButton, 'Unified dialog preserves #529 Diagnostics Bundle button');
+  assert.equal(studio.shortcutsModal.diagnosticsButton, null, 'Unified dialog header omits Download diagnostics button (moved to Project settings)');
+  assert.ok(
+    shortcutsMod.buildStudioCommands(studio).some((cmd) => cmd.id === 'download-diagnostics'),
+    'Command palette preserves Download diagnostics bundle command',
+  );
   assert.ok(studio.shortcutsModal.modeGroup, 'Unified dialog preserves WCAG 2.1.4 Shortcut Mode radio group');
 
   // All 4 required NLE categories render in exact order
