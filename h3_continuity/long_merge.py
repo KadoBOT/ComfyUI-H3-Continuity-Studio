@@ -112,6 +112,7 @@ def merge_chain_latents(parts, *, deflicker=False, deflicker_hook=None):
                     "accel_noise",
                     "freeze_start",
                     "freeze_end",
+                    "phase0_baseline",
                 )
                 if k in cfg
             }
