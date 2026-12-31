@@ -301,12 +301,14 @@ class SoftPrefixConditioningTests(unittest.TestCase):
             os.makedirs(folder, exist_ok=True)
             seq = nodes.SequenceRef("soft_seq", folder, 2, {"index": 1, "created": "2026-12-26T00:00:00"}, src_v, src_a)
 
-            frozen_lat, _, _, frozen_plan, _ = nodes.H3C_Continue.execute(
+            frozen_lat, _, _, frozen_plan, _, frozen_model = nodes.H3C_Continue.execute(
                 seq, tgt, "22", True, soft_prefix_sigma=0.0
             ).args
-            soft_lat, _, _, soft_plan, soft_info = nodes.H3C_Continue.execute(
+            self.assertIsNone(frozen_model)
+            soft_lat, _, _, soft_plan, soft_info, soft_model = nodes.H3C_Continue.execute(
                 seq, tgt, "22", True, soft_prefix_sigma=0.06, soft_prefix_tail_tokens=3
             ).args
+            self.assertIsNone(soft_model)
             self.assertIn("Soft-prefix micro-uncertainty 0.060 on last 3 prefix tokens.", soft_info)
             self.assertIsNotNone(soft_plan.soft_prefix)
 
@@ -351,9 +353,10 @@ class SoftPrefixConditioningTests(unittest.TestCase):
             self.assertGreater(float((vel_soft[:, :, 7:] - vel_frozen[:, :, 7:]).abs().max().item()), 1e-5)
 
             # Simulate sampler perturbation on tail prefix tokens and save via H3C_SaveSegment:
-            # verify H3C_SaveSegment restores bit-exact carried_video (carryErr == 0.0, no drift warning).
+            # verify H3C_SaveSegment restores bit-exact carried_video (carryErr == 0.0 on disk)
+            # AND emits a clear warning that decoded MP4 frames came from drifted prefix tokens.
             sampled_v = v_in.clone()
-            sampled_v[:, :, 4:7] += 0.04  # would trigger > 1e-3 drift warning without restoration!
+            sampled_v[:, :, 4:7] += 0.04  # triggers > 1e-3 soft-prefix MP4 mismatch warning!
             sampled_v[:, :, 7:] = torch.randn_like(sampled_v[:, :, 7:])
             sampled_lat = {"samples": NestedTensor((sampled_v, a_in.clone()))}
 
@@ -363,6 +366,8 @@ class SoftPrefixConditioningTests(unittest.TestCase):
                 )
             save_msg = save_out.args[0]
             self.assertNotIn("Warning: the carried frames changed", save_msg)
+            self.assertIn("Warning: soft-prefix carried tokens drifted before save", save_msg)
+            self.assertIn("decoded MP4 frames came from drifted prefix tokens", save_msg)
 
             manifest = store.load_manifest(folder)
             saved_v, saved_a = store.load_segment_latents(folder, manifest["segments"][-1])
@@ -836,10 +841,11 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             store.write_manifest(folder, {"version": 1, "name": "soft_prot_seq", "segments": [entry1], "takes": []})
 
             seq = nodes.SequenceRef("soft_prot_seq", folder, 2, entry1, src_v, src_a)
-            soft_lat, _, _, soft_plan, _ = nodes.H3C_Continue.execute(
-                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3
+            soft_lat, _, _, soft_plan, _, cont_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.05, soft_prefix_tail_tokens=3, model=patcher
             ).args
             self.assertIsNotNone(soft_plan.soft_prefix)
+            self.assertIsNot(cont_model, patcher)
 
             # Negative check: non-zero mask inside clean leading prefix must still be rejected by prepare_latent
             bad_lat = dict(soft_lat)
@@ -849,8 +855,10 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mask"):
                 protection.prepare_latent(bad_lat, soft_plan)
 
+            # Downstream H3C_ContinuityProtection must cleanly replace H3C_Continue's OUTER_SAMPLE restorer
+            # without double-failing receipt digests.
             prot_model, prot_lat, prot_seg, prot_info = protection.H3C_ContinuityProtection.execute(
-                patcher, soft_lat, soft_plan, enabled=True, strength=0.70, mode="wavelet_ot"
+                cont_model, soft_lat, soft_plan, enabled=True, strength=0.70, mode="wavelet_ot"
             ).args
             self.assertIn("mode wavelet_ot", prot_info)
             self.assertIn("Subspace drift damper active", prot_info)
@@ -964,6 +972,61 @@ class SubspaceDriftDamperTests(unittest.TestCase):
             c_ticks = int(prot_seg.carried_audio.shape[-1])
             self.assertEqual(float((saved_a[..., c_start : c_start + c_ticks] - prot_seg.carried_audio).abs().max().item()), 0.0)
             self.assertEqual((entry2.get("timeline") or {}).get("degradation_protection", {}).get("soft_prefix_sigma"), 0.05)
+
+    def test_unprotected_soft_prefix_with_continue_model_restores_at_sampler_exit(self):
+        """Unprotected soft-prefix run with model wired through H3C_Continue yields drift == 0.0 before VAEDecode."""
+        patcher = make_tiny_patcher(num_layers=3, hidden_size=256)
+        src = make_h3_av_latent(tokens=12, h=4, w=6, seed=51)
+        tgt = make_h3_av_latent(tokens=17, h=4, w=6, seed=52)
+        src_v, src_a = latents.split_h3_latent(src, "test")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            folder = os.path.join(tmpdir, "unprot_soft_seq")
+            os.makedirs(folder, exist_ok=True)
+            seq = nodes.SequenceRef("unprot_soft_seq", folder, 2, {"index": 1, "created": "2026-12-30T00:00:00"}, src_v, src_a)
+
+            # soft_prefix_sigma == 0.0 passes model through untouched with zero wrapper overhead.
+            _, _, _, zero_plan, _, zero_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.0, model=patcher
+            ).args
+            self.assertIsNone(zero_plan.soft_prefix)
+            self.assertIs(zero_model, patcher)
+
+            # soft_prefix_sigma > 0.0 with model connected attaches lightweight OUTER_SAMPLE restorer.
+            soft_lat, _, _, soft_plan, soft_info, restorer_model = nodes.H3C_Continue.execute(
+                seq, tgt, "22", True, soft_prefix_sigma=0.06, soft_prefix_tail_tokens=3, model=patcher
+            ).args
+            self.assertIsNotNone(soft_plan.soft_prefix)
+            self.assertIsNot(restorer_model, patcher)
+            self.assertIn("Sampler-exit prefix restoration attached.", soft_info)
+            dit_patches = ((restorer_model.model_options.get("transformer_options") or {}).get("patches_replace") or {}).get("dit") or {}
+            self.assertEqual(len(dit_patches), 0)
+
+            guider = RealTinyGuider(restorer_model, torch.randn(1, 5, 64))
+            sampler = comfy.samplers.ksampler("euler")
+            sigmas = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
+
+            class _Noise:
+                def generate_noise(self, input_latent):
+                    s = input_latent["samples"]
+                    gen = torch.Generator("cpu").manual_seed(91)
+                    return NestedTensor(tuple(torch.randn(t.shape, generator=gen, dtype=t.dtype) for t in s.tensors))
+
+            sampled_out = SamplerCustomAdvanced.execute(
+                _Noise(), guider, sampler, sigmas, soft_lat
+            ).args[0]
+            out_v, out_a = latents.split_h3_latent(sampled_out, "test")
+            drift = latents.carried_difference(
+                out_v, out_a, soft_plan.carried_video, soft_plan.carried_audio,
+                audio_start=soft_plan.carried_audio_start,
+            )
+            self.assertEqual(drift, 0.0)
+
+            with mock.patch("h3_continuity.timeline_api.service.authorize_sequence"):
+                save_info = nodes.H3C_SaveSegment.execute(
+                    soft_plan, sampled_out, 24.0, False, 16, images=None, audio=None
+                ).args[0]
+            self.assertNotIn("Warning:", save_info)
 
 
 if __name__ == "__main__":

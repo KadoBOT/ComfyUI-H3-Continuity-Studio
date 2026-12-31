@@ -469,9 +469,11 @@ class H3C_Continue(io.ComfyNode):
                 io.Combo.Input('audio_continuation', options=['freeze', 'guide'], default='freeze', optional=True,
                                tooltip='freeze: freeze carried audio in the target latent. guide: keep target audio free (audio_mask=1.0) and condition via native cond_audio keyframe.'),
                 io.Float.Input('soft_prefix_sigma', optional=True, default=0.0, min=0.0, max=0.08, step=0.005,
-                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Exact carried prefix latents are restored on save.'),
+                               tooltip='Opt-in CausVid / Diffusion-Forcing monotone tail-ramped prefix micro-uncertainty (0.0 = exact frozen pass-through; try 0.02-0.05 on long chains). Connect model (or use H3C_ContinuityProtection or H3C_SeamLatentPolish before VAEDecode) so carried prefix tokens are restored before decoding and decoded video frames match saved latents.'),
                 io.Int.Input('soft_prefix_tail_tokens', optional=True, default=3, min=1, max=16,
                              tooltip='Trailing carried prefix video tokens ramped smoothly up to soft_prefix_sigma while leading anchor tokens stay frozen at 0.0.'),
+                io.Model.Input('model', optional=True,
+                               tooltip='Optional model pass-through. When soft_prefix_sigma > 0, attaches a lightweight OUTER_SAMPLE wrapper that restores exact carried prefix tokens immediately after sampling so VAEDecode and H3C_SeamLatentPolish see zero prefix drift. Passed through untouched when soft_prefix_sigma == 0.0.'),
             ],
             outputs=[
                 io.Latent.Output(display_name="latent"),
@@ -479,6 +481,7 @@ class H3C_Continue(io.ComfyNode):
                 io.Conditioning.Output(display_name="negative"),
                 SegmentType.Output(display_name="segment"),
                 io.String.Output(display_name="info"),
+                io.Model.Output(display_name="model"),
             ],
         )
 
@@ -500,16 +503,17 @@ class H3C_Continue(io.ComfyNode):
     @classmethod
     def execute(cls, sequence, latent, context_frames, carry_audio, positive=None, negative=None,
                 audio_context_frames=0, audio_continuation="freeze",
-                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3) -> io.NodeOutput:
+                soft_prefix_sigma=0.0, soft_prefix_tail_tokens=3, model=None) -> io.NodeOutput:
         out, positive, negative, plan, removed = prepare_segment(
             sequence, latent, context_frames, carry_audio, positive, negative,
             audio_context_frames=audio_context_frames, audio_continuation=audio_continuation,
             soft_prefix_sigma=soft_prefix_sigma, soft_prefix_tail_tokens=soft_prefix_tail_tokens)
+        out_model = model
         frames = plan.frames
         if sequence.video is None:
             info = (f"Segment {sequence.index}: first segment, nothing carried; "
                     f"{frames} frames ({timing.seconds(frames):.2f} s).")
-            return io.NodeOutput(out, positive, negative, plan, info)
+            return io.NodeOutput(out, positive, negative, plan, info, out_model)
         context, ticks = plan.context_frames, plan.carried_ticks
         new = frames - context
         info = (f"Segment {sequence.index}: carrying the last {context} frames ({timing.seconds(context):.2f} s)"
@@ -522,7 +526,18 @@ class H3C_Continue(io.ComfyNode):
         if plan.soft_prefix is not None:
             tail_n = plan.soft_prefix.effective_tail_tokens
             info += f" Soft-prefix micro-uncertainty {plan.soft_prefix.sigma:.3f} on last {tail_n} prefix {_plural(tail_n, 'token')}."
-        return io.NodeOutput(out, positive, negative, plan, info)
+            if model is not None:
+                from . import soft_prefix_subspace
+                out_model, _ = soft_prefix_subspace.attach_soft_prefix_restorer(
+                    model,
+                    carried_video=plan.carried_video,
+                    carried_audio=plan.carried_audio,
+                    audio_start=plan.carried_audio_start,
+                    ending_video=plan.ending_video,
+                    ending_audio=plan.ending_audio,
+                )
+                info += " Sampler-exit prefix restoration attached."
+        return io.NodeOutput(out, positive, negative, plan, info, out_model)
 
 
 _UNSET = object()
@@ -1061,13 +1076,6 @@ class H3C_SaveSegment(io.ComfyNode):
             raise ValueError(f"H3 Save Segment: this latent ({frames} frames) does not match the one H3 Continue or "
                              f"H3 Timeline prepared ({segment.frames} frames). Connect the output of the sampler that "
                              "received its latent.")
-        if getattr(segment, "soft_prefix", None) is not None:
-            from . import soft_prefix_subspace
-            latent = soft_prefix_subspace.restore_exact_carried_prefix(
-                latent, segment.carried_video, segment.carried_audio,
-                audio_start=segment.carried_audio_start,
-                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
-            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
         notes = []
         if video.shape[0] > 1:
             notes.append(f"Batch of {video.shape[0]}: saved the first item only.")
@@ -1076,7 +1084,22 @@ class H3C_SaveSegment(io.ComfyNode):
                                           audio_start=segment.carried_audio_start)
         drift = max(drift, latents.carried_difference(video, audio_latent, segment.ending_video,
                                                     segment.ending_audio, at_end=True))
-        if drift > 1e-3:
+        if getattr(segment, "soft_prefix", None) is not None:
+            from . import soft_prefix_subspace
+            latent = soft_prefix_subspace.restore_exact_carried_prefix(
+                latent, segment.carried_video, segment.carried_audio,
+                audio_start=segment.carried_audio_start,
+                ending_video=segment.ending_video, ending_audio=segment.ending_audio)
+            video, audio_latent = latents.split_h3_latent(latent, "H3 Save Segment")
+            video, audio_latent = video[:1], audio_latent[:1]
+            if drift > 1e-3:
+                notes.append(
+                    f"Warning: soft-prefix carried tokens drifted before save (max difference {drift:.3g}); "
+                    "the saved latent was restored to exact carried anchors, but decoded MP4 frames came from drifted "
+                    "prefix tokens. Connect H3 Continue's model output, H3C_ContinuityProtection, or "
+                    "H3C_SeamLatentPolish before VAEDecode to keep decoded video and saved latents synchronized."
+                )
+        elif drift > 1e-3:
             notes.append(f"Warning: the carried frames changed during sampling (max difference {drift:.3g}). "
                          "Make sure the sampler gets its latent from H3 Continue or H3 Timeline.")
         waveform = sample_rate = None

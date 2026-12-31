@@ -32,6 +32,7 @@ import torch.nn.functional as F
 WHO = "H3 Soft-Prefix & Subspace Damper"
 METHOD = "h3c_soft_prefix_subspace"
 SOFT_PREFIX_META_KEY = "_h3c_soft_prefix"
+SOFT_PREFIX_CARRIED_KEY = "_h3c_soft_prefix_carried_video"
 
 DEFAULT_SOFT_PREFIX_SIGMA = 0.0
 MAX_SOFT_PREFIX_SIGMA = 0.08
@@ -326,6 +327,7 @@ def build_soft_prefix_latent(
     out["samples"] = comfy.nested_tensor.NestedTensor((video_out, audio.clone()))
     out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
     out[SOFT_PREFIX_META_KEY] = cfg
+    out[SOFT_PREFIX_CARRIED_KEY] = base_prefix.detach().cpu().clone()
     return out, cfg
 
 
@@ -1197,3 +1199,31 @@ def apply_subspace_drift_damper(
         )
 
     return m, receipt
+
+
+def attach_soft_prefix_restorer(
+    model,
+    *,
+    carried_video: torch.Tensor | None = None,
+    carried_audio: torch.Tensor | None = None,
+    audio_start: int = 0,
+    ending_video: torch.Tensor | None = None,
+    ending_audio: torch.Tensor | None = None,
+) -> tuple[object, SubspaceDamperReceipt]:
+    """Attach only the lightweight `OUTER_SAMPLE` exact carried-prefix restoration wrapper to a cloned model.
+
+    Installs zero `double_block` patches and zero `DIFFUSION_MODEL` wrappers, so it adds no per-step
+    overhead while guaranteeing `carryErr == 0.0` immediately after sampling and before `VAEDecode`.
+    Uses the same `METHOD` wrapper key as `apply_subspace_drift_damper`, so downstream
+    `H3C_ContinuityProtection` cleanly replaces it without stacking duplicate wrappers.
+    """
+    return apply_subspace_drift_damper(
+        model,
+        damping=0.0,
+        blocks=(),
+        carried_video=carried_video,
+        carried_audio=carried_audio,
+        audio_start=audio_start,
+        ending_video=ending_video,
+        ending_audio=ending_audio,
+    )
