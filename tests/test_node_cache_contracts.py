@@ -52,6 +52,9 @@ FINGERPRINTED_NODES = {
     "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
     "H3C_ContextAVDecode",
+    "H3C_LearnedContinuity",
+    "H3C_SeamLatentPolish",
+    "H3C_SceneMemoryLoRA",
 }
 
 NOT_IDEMPOTENT_NODES = {
@@ -72,9 +75,6 @@ PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_PH3StillSize",
     "H3C_MiniMaxH3ImageStill",
     "H3C_MiniMaxPromptCaption",
-    "H3C_SceneMemoryLoRA",
-    "H3C_LearnedContinuity",
-    "H3C_SeamLatentPolish",
 }
 
 

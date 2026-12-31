@@ -3572,6 +3572,52 @@ test('Clip color serialization, malformed hex fallback, split inheritance, Expan
   }
 });
 
+test('Composer splits parameter chips from action bar, standardizes 28px chips, 24px targets, and separates empty lane hints', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+  const et = editor.expandedTimeline;
+
+  try {
+    const css = document.getElementById('h3cet-style')?.textContent ?? '';
+    assert.match(css, /\.h3cet-comp-controls\s*\{[^}]*flex-direction:\s*column/i, 'Composer controls stack chips row above action bar');
+    assert.match(css, /\.h3cet-comp-actions\s*\{[^}]*justify-content:\s*space-between[^}]*border-top:/i, 'Action bar sits below hairline divider');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-chip-speed\s*\{[^}]*min-height:\s*max\(28px/i, 'Default speed chip matches 28px chip height');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-chip-speed\.is-retimed\s*\{[^}]*min-height:\s*max\(28px/i, 'Retimed speed chip matches 28px chip height');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-link\s*\{[^}]*display:\s*inline-flex[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i, '.h3cet-link meets 24px min-height');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-shot-tag\s*\{[^}]*display:\s*inline-flex[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i, '.h3cet-shot-tag meets 24px min-height');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-chip-length\s+input\s*\{[^}]*min-width:\s*24px/i, 'Length input meets 24px min-width');
+    assert.match(css, /\.h3cet-empty-lane-sticky\s*\{[^}]*gap:\s*10px/i, 'Empty lane sticky container uses explicit flex gap');
+    assert.match(css, /\.h3cet-root\s+\.h3cet-empty-lane-btn\s*\{[^}]*flex-shrink:\s*0/i, 'Empty lane button sets flex-shrink: 0');
+    assert.match(css, /\.h3cet-empty-lane-hint\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/i, 'Empty lane hint protects against overflow');
+
+    et.openClipComposer(1);
+    assert.ok(et._composerEl, 'Floating Composer opens for Clip 2');
+    const controls = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-comp-controls'))[0];
+    const chipsRow = findAll(controls, (n) => n.classList?.contains('h3cet-chips-row'))[0];
+    const actionsBar = findAll(controls, (n) => n.classList?.contains('h3cet-comp-actions'))[0];
+    assert.ok(controls && chipsRow && actionsBar, 'Composer renders stacked chips row and action bar');
+    assert.ok(findAll(chipsRow, (n) => n.dataset?.durInput === 'c2').length === 1, 'Length input is in chips row');
+    assert.ok(findAll(chipsRow, (n) => n.dataset?.speedClip === 'c2').length === 1, 'Speed chip is in chips row');
+    assert.ok(findAll(chipsRow, (n) => n.dataset?.camClip === 'c2').length === 1, 'Camera chip is in chips row');
+    assert.ok(findAll(chipsRow, (n) => n.dataset?.memClip === 'c2').length === 1, 'Memory chip is in chips row');
+    assert.ok(findAll(chipsRow, (n) => n.dataset?.batchClip === 'c2').length === 1, 'Take count chip is in chips row');
+    assert.equal(findAll(chipsRow, (n) => n.dataset?.action === 'toggle-more').length, 0, 'More button moved out of chips row');
+    assert.equal(findAll(chipsRow, (n) => n.dataset?.goClip === 'c2').length, 0, 'Generate/Try again button moved out of chips row');
+    assert.equal(findAll(actionsBar, (n) => n.dataset?.action === 'toggle-more').length, 1, 'More button sits in action bar');
+    assert.equal(findAll(actionsBar, (n) => n.dataset?.goClip === 'c2').length, 1, 'Generate/Try again button sits in action bar');
+  } finally {
+    et.closeComposer();
+    studio.root.hidden = true;
+    editor.destroy();
+  }
+});
+
 
 
 
