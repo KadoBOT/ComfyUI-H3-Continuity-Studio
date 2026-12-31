@@ -1456,7 +1456,7 @@ def _active_transitions(windows, transitions):
 def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, seams=None, transitions=None,
                      preset="medium", report=None, color_match="off", window_scenes=None, codec=None,
                      container_format=None, video_bitrate=None, audio_format="aac", audio_bitrate=None,
-                     caption_burn_in=None, check_cancel=None):
+                     caption_burn_in=None, check_cancel=None, stage_only=False):
     """Concatenate segment videos into `path` with `audio` = (waveform, sample_rate) or None. Each video is a path, or
     (path, first frame, frames) for a window of it.
     Videos may differ in frame rate, size, aspect ratio, colour space and codec: the join takes
@@ -1472,6 +1472,8 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
     Packets are copied when every file has the same encoding, every window starts at its first frame, no seam
     blending or visual transitions are needed, and the requested output is standard MP4 with matching codec and
     default AAC audio; otherwise the frames are re-encoded in the requested codec (or the first video's codec).
+    When `stage_only=True`, leaves the muxed output in the temporary file instead of calling `_replace(temporary, path)`
+    and returns `(temporary_path, note)` so the caller can promote or discard it under lock.
     Returns (written path or None, note)."""
     if check_cancel is not None:
         check_cancel()
@@ -1833,7 +1835,10 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                 _mux_audio(container, audio_stream, *audio, audio_format=target_audio_fmt)
         if check_cancel is not None:
             check_cancel()
-        written, note = _replace(temporary, path)
+        if stage_only:
+            written, note = temporary, ""
+        else:
+            written, note = _replace(temporary, path)
         temporary = None
     finally:
         if temporary and os.path.exists(temporary):

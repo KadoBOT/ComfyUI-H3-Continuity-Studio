@@ -231,7 +231,7 @@ def _build_audio(folder, parsed, source, found, soundtrack, *, clip_protect=True
 
 
 def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
-                    *, blend_seams=True, preset="medium", temporary=None, mastering=None):
+                    *, blend_seams=True, preset="medium", temporary=None, mastering=None, stage_only=False):
     opts = sequence_mastering.normalize_options(mastering)
     audio = _build_audio(
         folder,
@@ -303,6 +303,8 @@ def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerp
         kwargs["window_scenes"] = sequence_mastering.window_scenes_for_partial(
             found, window_part_indices, timeline=parsed
         )
+    if stage_only:
+        kwargs["stage_only"] = True
     written, note = media.build_full_video(os.path.join(folder, f"{name}_partial.mp4"), windows, audio, crf, **kwargs)
     if written is None:
         return None, f"Partial video skipped: {note.removeprefix('Full video skipped: ')}"
@@ -378,37 +380,46 @@ def start_build(folder, name, parsed, manifest, done, soundtrack, crf, *, blend_
 
         def run():
             error = None
+            staged = None
+            discard = False
             try:
                 temporary = os.path.join(folder, f"{name}_partial.{threading.get_ident()}.tmp.mp4")
                 built, err = _encode_partial(folder, name, parsed, snap_source, snap_found, rendered_count,
                                              fingerprint, snap_soundtrack, crf, blend_seams=blend_seams, preset=preset,
-                                             temporary=temporary, mastering=opts)
+                                             temporary=temporary, mastering=opts, stage_only=True)
                 if built is None:
                     error = err or "Partial video could not be saved."
                 else:
-                    written_path = os.path.join(folder, built["file"])
-                    discard = False
+                    staged = os.path.join(folder, built["file"])
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         check_manifest = restack(folder, latest, crf, make=False) if callable(restack) else latest
                         _, _, _, current_fp, _ = _prepare(folder, parsed, check_manifest, snap_done, snap_soundtrack,
                                                           blend_seams=blend_seams)
                         if current_fp == fingerprint:
+                            written, _ = media._replace(staged, os.path.join(folder, f"{name}_partial.mp4"))
+                            staged = None
+                            built["file"] = os.path.basename(written)
                             latest["partial_video"] = built
                             store.write_manifest(folder, latest)
                         else:
                             discard = True
-                    if discard:
-                        try:
-                            os.remove(written_path)
-                        except OSError:
-                            pass
-                    else:
+                    if not discard:
                         _prune_video_files(folder, name, "_partial.mp4", keep_file=built["file"])
             except Exception as failure:
                 error = f"Partial video could not be saved: {failure}"
+            finally:
+                if staged and os.path.exists(staged):
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
             with _LOCK:
-                _JOBS[job_key] = {"fingerprint": build_fp, "thread": None, "error": error}
+                if discard:
+                    if (_JOBS.get(job_key) or {}).get("thread") is thread:
+                        _JOBS.pop(job_key, None)
+                else:
+                    _JOBS[job_key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(name)
 
         thread = threading.Thread(target=run, name=f"h3c-partial-video-{name}", daemon=True)

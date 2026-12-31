@@ -3334,6 +3334,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
 _BUILDS = {}
 _BUILDS_LOCK = threading.Lock()
 BUILDING = "The full video is being built in the background."
+_STALE_FULL_VIDEO = "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
 VIDEO_KINDS = {
     "full": ("full_video", "_full.mp4"),
     "draft": ("draft_video", "_draft.mp4"),
@@ -3463,13 +3464,22 @@ def _start_full_video(plan):
             return build["error"]  # the same segments failed already; a change to them tries again
 
         def run():
+            stale = False
             try:
                 note = _finish_full_video(plan)
-                error = None if note.startswith("Full video:") else note
+                if note == _STALE_FULL_VIDEO or note.startswith("Full video not recorded:"):
+                    stale = True
+                    error = None
+                else:
+                    error = None if note.startswith("Full video:") else note
             except Exception as failure:  # an encode error must not kill ComfyUI's server thread
                 error = f"Full video could not be saved: {failure}"
             with _BUILDS_LOCK:
-                _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
+                if stale:
+                    if (_BUILDS.get(key) or {}).get("thread") is thread:
+                        _BUILDS.pop(key, None)
+                else:
+                    _BUILDS[key] = {"fingerprint": build_fp, "thread": None, "error": error}
             _notify(plan["name"])
 
         thread = threading.Thread(target=run, name=f"h3c-{plan.get('kind', 'full')}-video-{plan['name']}", daemon=True)
@@ -3833,110 +3843,105 @@ def _finish_full_video(plan):
         kwargs["caption_burn_in"] = caption_renderer
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
-    written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
-                                           plan["crf"], **kwargs)
-    if written is None:
-        return note
+    staged = None
+    written = None
     subtitles_out = []
-    if spec.get("export_subtitles") and plan.get("timeline") is not None:
-        subtitles_out = _subtitles.export_delivery_subtitles(
-            folder,
-            f"{name}_{plan['fingerprint'][:8]}",
-            plan["timeline"],
-            spec,
-            active_bridges=plan.get("active_bridges"),
-        )
-    promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
-                and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
-                and plan.get("master_fingerprint") is not None)
-    expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
-    verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
-    target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
     discarded_written = False
+    superseded_existing = None
     record = None
     kept_stems = set()
     kept_subtitles = set()
-    with sequence_lock(folder):
-        latest = store.load_manifest(folder)
-        restack = plan.get("restack")
-        view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
-        plan_indices = plan.get("segment_indices")
-        if plan_indices is not None:
-            index_set = set(plan_indices)
-            joined = [entry for entry in view["segments"] if entry["index"] in index_set]
-        else:
-            joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
-        if (joined != plan["segments"] or store.full_video_fingerprint(
-                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
-            discarded_written = True
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
-        elif kind == "draft" and store.current_full_video(
-                folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
-                key="full_video", blend_seams=True, loop_trim=loop_trim,
-                mastering=mastering_opts, cut_transitions=ct_fp) is not None:
-            discarded_written = True
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
-            existing = latest["full_video"]["file"]
-            try:
-                os.remove(written)
-            except OSError:
-                pass
-            for s in stems:
-                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
-                    try:
-                        os.remove(os.path.join(folder, s["file"]))
-                    except OSError:
-                        pass
-            for s in subtitles_out:
-                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
-                    try:
-                        os.remove(os.path.join(folder, s["file"]))
-                    except OSError:
-                        pass
-            return f"Full video: {os.path.join(folder, existing)}."
-        else:
-            if promoted:
-                written, replace_note = media._replace(written, os.path.join(folder, f"{name}{target_suffix}"))
+    pruned_superseded_master = False
+    try:
+        staged, note = media.build_full_video(
+            os.path.join(folder, f"{name}{suffix}"),
+            plan["windows"],
+            audio,
+            plan["crf"],
+            stage_only=True,
+            **kwargs,
+        )
+        if staged is None:
+            return note
+        if spec.get("export_subtitles") and plan.get("timeline") is not None:
+            subtitles_out = _subtitles.export_delivery_subtitles(
+                folder,
+                f"{name}_{plan['fingerprint'][:8]}",
+                plan["timeline"],
+                spec,
+                active_bridges=plan.get("active_bridges"),
+            )
+        promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
+                    and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
+                    and plan.get("master_fingerprint") is not None)
+        expected_fp = plan["master_fingerprint"] if promoted else plan["fingerprint"]
+        verify_blend = True if promoted else plan.get("blend_seams", kind == "full")
+        target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
+        with sequence_lock(folder):
+            latest = store.load_manifest(folder)
+            restack = plan.get("restack")
+            view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
+            plan_indices = plan.get("segment_indices")
+            if plan_indices is not None:
+                index_set = set(plan_indices)
+                joined = [entry for entry in view["segments"] if entry["index"] in index_set]
+            else:
+                joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+            if (joined != plan["segments"] or store.full_video_fingerprint(
+                    folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                    blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
+                discarded_written = True
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+            elif kind == "draft" and store.current_full_video(
+                    folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
+                    key="full_video", blend_seams=True, loop_trim=loop_trim,
+                    mastering=mastering_opts, cut_transitions=ct_fp) is not None:
+                superseded_existing = latest["full_video"]["file"]
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+            else:
+                dest_path = os.path.join(folder, f"{name}{target_suffix}")
+                written, replace_note = media._replace(staged, dest_path)
+                staged = None
                 if replace_note:
                     note = (note + " " + replace_note).strip()
-            key, suffix = target_key, target_suffix
-            record = {"file": os.path.basename(written), "sources": expected_fp}
-            if sequence_mastering.is_active(mastering_opts):
-                record["mastering"] = mastering_opts
-            if isinstance(report.get("frames"), int) and report["frames"] > 0:
-                record["output_frames"] = int(report["frames"])
-            if key == "preview_video":
-                record["boxes"] = len(plan["segments"])
-            if not spec.get("is_default_mp4", True):
-                record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
-            if loudness_report:
-                record["loudness"] = dict(loudness_report)
-            if stems:
-                record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
-            if subtitles_out:
-                record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
-            latest[key] = record
-            pruned_superseded_master = False
-            if key == "full_video":
-                latest.pop("draft_video", None)
-                plan["manifest"].pop("draft_video", None)
-            elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
-                if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
-                    latest.pop("full_video", None)
-                    plan["manifest"].pop("full_video", None)
-                    pruned_superseded_master = True
-            store.write_manifest(folder, latest)
-            plan["manifest"][key] = record
-            kept_stems = _kept_manifest_stems(latest)
-            kept_subtitles = _kept_manifest_subtitles(latest)
-    if discarded_written:
-        try:
-            os.remove(written)
-        except OSError:
-            pass
+                key, suffix = target_key, target_suffix
+                record = {"file": os.path.basename(written), "sources": expected_fp}
+                if sequence_mastering.is_active(mastering_opts):
+                    record["mastering"] = mastering_opts
+                if isinstance(report.get("frames"), int) and report["frames"] > 0:
+                    record["output_frames"] = int(report["frames"])
+                if key == "preview_video":
+                    record["boxes"] = len(plan["segments"])
+                if not spec.get("is_default_mp4", True):
+                    record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+                if loudness_report:
+                    record["loudness"] = dict(loudness_report)
+                if stems:
+                    record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
+                if subtitles_out:
+                    record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
+                latest[key] = record
+                if key == "full_video":
+                    latest.pop("draft_video", None)
+                    plan["manifest"].pop("draft_video", None)
+                elif key == "draft_video" and isinstance(latest.get("full_video"), dict):
+                    if not sequence_mastering.options_match(latest["full_video"].get("mastering"), mastering_opts):
+                        latest.pop("full_video", None)
+                        plan["manifest"].pop("full_video", None)
+                        pruned_superseded_master = True
+                store.write_manifest(folder, latest)
+                plan["manifest"][key] = record
+                kept_stems = _kept_manifest_stems(latest)
+                kept_subtitles = _kept_manifest_subtitles(latest)
+    finally:
+        if staged and os.path.exists(staged):
+            try:
+                os.remove(staged)
+            except OSError:
+                pass
+    if discarded_written or superseded_existing is not None:
         for s in stems:
             if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
                 try:
@@ -3949,7 +3954,9 @@ def _finish_full_video(plan):
                     os.remove(os.path.join(folder, s["file"]))
                 except OSError:
                     pass
-        return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
+        if superseded_existing is not None:
+            return f"Full video: {os.path.join(folder, superseded_existing)}."
+        return _STALE_FULL_VIDEO
     if kind != "delivery":
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
