@@ -242,6 +242,8 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+PROMPT_PRESET_APPLY_ROUTE = "/h3c/prompt-presets/apply"
+PROMPT_PRESET_MEDIA_ROUTE = "/h3c/prompt-presets/{id}/media/{filename}"
 CAST_ASSETS_ROUTE = "/h3c/cast-assets"
 CAST_ASSET_ITEM_ROUTE = "/h3c/cast-assets/{id}"
 CAST_ASSET_IMPORT_ROUTE = "/h3c/cast-assets/import"
@@ -2803,6 +2805,8 @@ async def prompt_presets_create(request):
             lambda: prompt_presets.create_preset(
                 title=body.get("title", ""),
                 fields=body.get("fields"),
+                style_images=body.get("style_images"),
+                clip_loras=body.get("clip_loras"),
                 category=body.get("category", "look"),
                 description=body.get("description", ""),
                 preset_id=body.get("id"),
@@ -2829,6 +2833,8 @@ async def prompt_presets_update(request):
                 preset_id,
                 title=body.get("title") if "title" in body else None,
                 fields=body.get("fields") if "fields" in body else None,
+                style_images=body.get("style_images") if "style_images" in body else None,
+                clip_loras=body.get("clip_loras") if "clip_loras" in body else None,
                 category=body.get("category") if "category" in body else None,
                 description=body.get("description") if "description" in body else None,
             ),
@@ -2853,6 +2859,52 @@ async def prompt_presets_delete(request):
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_apply(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.apply_preset(
+                preset_id=body.get("preset_id") or body.get("id") or "",
+                timeline=body.get("timeline"),
+                box_ids=body.get("box_ids"),
+            ),
+        )
+        return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_apply")
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_media(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        filename = request.match_info.get("filename", "")
+        content_type = prompt_presets.media_content_type(filename)
+        if content_type is None:
+            raise web.HTTPNotFound()
+        found = await _run(_FAST_EXECUTOR, lambda: prompt_presets.resolve_preset_media_path(preset_id, filename))
+        if found:
+            safe_name = os.path.basename(found)
+            return web.FileResponse(
+                found,
+                headers={
+                    "Content-Type": content_type,
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; sandbox",
+                    "Content-Disposition": f'inline; filename="{safe_name}"',
+                },
+            )
+    except (ValueError, OSError):
+        pass
+    raise web.HTTPNotFound()
 
 
 async def diagnostics_bundle(request):
@@ -3099,8 +3151,10 @@ def register():
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
     routes.get(PROMPT_PRESETS_ROUTE)(prompt_presets_list)
     routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
+    routes.post(PROMPT_PRESET_APPLY_ROUTE)(prompt_presets_apply)
     routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
     routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
+    routes.get(PROMPT_PRESET_MEDIA_ROUTE)(prompt_presets_media)
     routes.get(CAST_ASSETS_ROUTE)(cast_assets_list)
     routes.post(CAST_ASSETS_ROUTE)(cast_assets_create)
     routes.post(CAST_ASSET_IMPORT_ROUTE)(cast_assets_import)

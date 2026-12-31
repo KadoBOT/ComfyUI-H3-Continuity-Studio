@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=e878ae02d85d';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=91af392df1a6';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=680da01961b7';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=5b2d58412d89';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import * as videoLayers from './h3c_layers.mjs?v=6f800b646033';
@@ -107,7 +107,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=240aef8680d1';
+} from './h3c_bulk_inspector.mjs?v=daf4f814d268';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2408,6 +2408,7 @@ export class TimelineEditor {
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
     this.promptPresetsBar?.destroy?.();
+    this.bulkInspector?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.stillBatch?.destroy?.();
@@ -8414,7 +8415,10 @@ export class TimelineEditor {
     const restoreFocusFromBulk = Boolean(
       !isBulk && box && bulkRoot && !bulkRoot.hidden && activeEl && bulkRoot.contains?.(activeEl),
     );
-    if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
+    if (this.bulkInspector) {
+      this.bulkInspector.root.hidden = !isBulk;
+      if (!isBulk) this.bulkInspector.moodboardBar?.close?.();
+    }
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
     if (isBulk) {

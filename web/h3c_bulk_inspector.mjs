@@ -17,6 +17,7 @@ import {
   resolveLoraOptions,
   syncLoraSelectOptions,
 } from './h3c_lora_controls.mjs?v=54d8aa26e1c2';
+import { PromptPresetsBar } from './h3c_prompt_presets_bar.mjs?v=5b2d58412d89';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -1193,7 +1194,16 @@ export class BulkInspector {
       this.loraRouterWrap,
     );
 
-    grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
+    // 6. Visual Look / Moodboards
+    const moodboardSec = el('section', 'h3ct-bulk-section');
+    moodboardSec.append(el('div', 'h3ct-bulk-section-title', 'Visual look / Moodboards'));
+    this.moodboardBar = new PromptPresetsBar(this.editor, { bulk: true });
+    moodboardSec.append(
+      this.moodboardBar.root,
+      el('p', 'h3ct-bulk-hint', 'Applies style, lighting, framing, camera, reference images, and clip LoRAs without overwriting subject state, actions, or dialogue.'),
+    );
+
+    grid.append(lengthSec, joinSec, seedSec, contSec, loraSec, moodboardSec);
 
     this.excludedNote = el('p', 'h3ct-bulk-hint',
       'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
@@ -1621,5 +1631,10 @@ export class BulkInspector {
       this.loraRouterWrap.hidden = true;
       syncChildren(this.loraRouterWrap, []);
     }
+    this.moodboardBar?.render?.();
+  }
+
+  destroy() {
+    this.moodboardBar?.destroy?.();
   }
 }
