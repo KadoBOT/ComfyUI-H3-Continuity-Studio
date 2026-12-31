@@ -1,6 +1,8 @@
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=b4fb6bcf4dda';
+import * as tracks from './h3c_tracks.mjs?v=11ce68b5e9ad';
+import {icon} from './h3c_icons.mjs?v=191a65ea3000';
 import {attachAccessibleSlider, closeHandleStepper, getActiveHandleStepper} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=0e778da35ea4';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -190,21 +192,24 @@ export function updateMixOverlay(
   }
 }
 
-export function applyAudioLaneMixClasses(targetEl, { muted = false, solo = false, anySolo = false } = {}) {
+export function applyAudioLaneMixClasses(targetEl, { muted = false, solo = false, anySolo = false, locked = false } = {}) {
   if (!targetEl?.classList) return;
   targetEl.classList.toggle('is-muted', muted === true);
   targetEl.classList.toggle('is-solo', solo === true);
   targetEl.classList.toggle('is-dimmed', anySolo === true && solo !== true);
+  targetEl.classList.toggle('is-locked', locked === true);
 }
 
 export function createAudioLaneControls({
   slot,
   muted = false,
   solo = false,
+  locked = false,
   disabled = false,
   handleKeyPrefix = 'audio',
   onToggleMute,
   onToggleSolo,
+  onToggleLock,
 } = {}) {
   const controls = createNode('div', 'h3ct-audio-lane-controls');
   controls.dataset.audioSlot = slot;
@@ -239,8 +244,28 @@ export function createAudioLaneControls({
     onToggleSolo?.(slot);
   });
 
-  controls.append(muteBtn, soloBtn);
-  return { controls, muteBtn, soloBtn };
+  let lockBtn = null;
+  if (typeof onToggleLock === 'function') {
+    lockBtn = createNode('button', 'h3ct-audio-lane-btn h3ct-audio-lock');
+    lockBtn.type = 'button';
+    lockBtn.disabled = Boolean(disabled);
+    lockBtn.dataset.audioSlot = slot;
+    lockBtn.dataset.handleKey = `${handleKeyPrefix}-lock-${slot}`;
+    lockBtn.classList.toggle('is-active', locked === true);
+    lockBtn.setAttribute('aria-pressed', String(locked === true));
+    lockBtn.setAttribute('aria-label', locked === true ? `Unlock @${slot} audio track` : `Lock @${slot} audio track`);
+    lockBtn.title = locked === true ? `Unlock @${slot} track` : `Lock @${slot} track`;
+    lockBtn.append(icon(locked === true ? 'lock' : 'unlock'));
+    lockBtn.addEventListener('pointerdown', (event) => event.stopPropagation?.());
+    lockBtn.addEventListener('click', (event) => {
+      event.stopPropagation?.();
+      onToggleLock(slot);
+    });
+    controls.append(muteBtn, soloBtn, lockBtn);
+  } else {
+    controls.append(muteBtn, soloBtn);
+  }
+  return { controls, muteBtn, soloBtn, lockBtn };
 }
 
 export function syncAudioMixInspectorInput(editor, slot, key, value) {
@@ -302,10 +327,26 @@ export function toggleAudioClipSolo(editor, slot, { onCommit } = {}) {
   return true;
 }
 
+export function toggleAudioTrackLock(editor, slot, { onCommit } = {}) {
+  if (!editor || isEditorReadOnly(editor)) return false;
+  if (!tracks.enabled(editor.state)) tracks.enableTracks(editor.state);
+  const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
+  if (!live?.track) return false;
+  const nextLocked = !tracks.isTrackLocked(editor.state, live.track);
+  tracks.setTrackLocked(editor.state, live.track, nextLocked);
+  if (onCommit) onCommit();
+  else commitAudioMixEdit(editor);
+  return true;
+}
+
 export function nudgeAudioClipGain(editor, slot, deltaDb, { onCommit } = {}) {
   if (!editor || isEditorReadOnly(editor) || !deltaDb) return false;
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live) return false;
+  if (tracks.isAudioClipOnLockedTrack(editor.state, live)) {
+    editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, live.track));
+    return false;
+  }
   const prev = Number.isFinite(Number(live.gain_db)) ? Number(live.gain_db) : 0;
   const next = Math.max(model.AUDIO_GAIN_MIN_DB, Math.min(model.AUDIO_GAIN_MAX_DB, Number((prev + deltaDb).toFixed(3))));
   if (Math.abs(next - prev) < 1e-6) return false;
@@ -319,6 +360,10 @@ export function nudgeAudioClipFade(editor, slot, field, deltaSec, { onCommit, ma
   if (!editor || isEditorReadOnly(editor) || !deltaSec) return false;
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live) return false;
+  if (tracks.isAudioClipOnLockedTrack(editor.state, live)) {
+    editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, live.track));
+    return false;
+  }
   const prev = Number.isFinite(Number(live[field])) ? Number(live[field]) : 0;
   const dur = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0
     ? Number(maxDuration)

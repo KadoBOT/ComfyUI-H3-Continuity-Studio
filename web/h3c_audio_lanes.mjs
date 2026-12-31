@@ -1,16 +1,16 @@
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=8aefd58eab35';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=29fe207693ac';
+import * as tracks from './h3c_tracks.mjs?v=11ce68b5e9ad';
+import * as model from './h3c_timeline_model.mjs?v=b4fb6bcf4dda';
+import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=b709340530a6';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=c35047fdcf76';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=07682f0adb7b';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=623d7a13445c';
-import {freeAudioSlot} from './h3c_voices.mjs?v=8df6cc6b532b';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=34ad125257fa';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import {freeAudioSlot} from './h3c_voices.mjs?v=7722387bad26';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=a9cf6d6b9a36';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=bfa3f3df4118';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=0e778da35ea4';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -21,10 +21,11 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
+  toggleAudioTrackLock,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=446b3b21107a';
+} from './h3c_audio_mix_overlay.mjs?v=c9872a13c371';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -70,6 +71,10 @@ export function removeAudioClip(editor, slot, audioLanes = editor?.audioLanes ??
   const clips = Array.isArray(editor.state?.audio_clips) ? editor.state.audio_clips : [];
   const clip = clips.find((c) => c.slot === slot);
   if (!clip) return false;
+  if (tracks.isAudioClipOnLockedTrack(editor.state, clip)) {
+    editor.host?.showToast?.(tracks.trackLockedMessage(editor.state, clip.track));
+    return false;
+  }
   editor.state.audio_clips = clips.filter((c) => c !== clip);
   if (clip.file) {
     editor.state.disabled_refs = [...new Set([...(editor.state.disabled_refs ?? []), clip.slot])];
@@ -512,7 +517,7 @@ export class AudioLanes {
     const refs = this.editor.host.connected().audios;
     const key = JSON.stringify([this.clips, this.clips.map(clip => {
       const reference = refs.find(ref => ref.name === clip.slot);
-      return [reference?.replaced, reference?.title, this.sourceUrl(clip)];
+      return [reference?.replaced, reference?.title, this.sourceUrl(clip), tracks.isAudioClipOnLockedTrack(this.editor.state, clip)];
     }), model.audioBoxSpans(this.editor.state), this.span, laneWidth, this.editor.state.disabled_refs,
     tracks.enabled(this.editor.state), globalThis.devicePixelRatio]);
     if (this.lanesState === this.editor.state && this.lanesKey === key) return;
@@ -530,23 +535,26 @@ export class AudioLanes {
       const clip=recording;
       const reference = this.editor.host.connected().audios.find(ref => ref.name === clip.slot);
       const title = reference?.replaced ? reference.title || 'Replacement unavailable' : clip.title || 'Audio';
+      const trackLocked = tracks.isAudioClipOnLockedTrack(this.editor.state, recording);
       const lane = node('div', 'h3ct-audio-lane');
       lane.dataset.audioSlot = clip.slot;
-      applyAudioLaneMixClasses(lane, { muted: recording.muted === true, solo: recording.solo === true, anySolo });
+      applyAudioLaneMixClasses(lane, { muted: recording.muted === true, solo: recording.solo === true, anySolo, locked: trackLocked });
       lane.setAttribute('aria-label', `Audio lane @${clip.slot}`);
       const laneHead = node('div', 'h3ct-audio-lane-head');
       laneHead.dataset.audioSlot = clip.slot;
-      applyAudioLaneMixClasses(laneHead, { muted: recording.muted === true, solo: recording.solo === true, anySolo });
+      applyAudioLaneMixClasses(laneHead, { muted: recording.muted === true, solo: recording.solo === true, anySolo, locked: trackLocked });
       const headTop = node('div', 'h3ct-audio-lane-head-top');
       headTop.append(node('span', 'h3ct-audio-lane-slot', `@${clip.slot}`));
       const { controls: laneControls } = createAudioLaneControls({
         slot: clip.slot,
         muted: recording.muted === true,
         solo: recording.solo === true,
+        locked: trackLocked,
         disabled: isReadOnly,
         handleKeyPrefix: 'audio',
         onToggleMute: (slot) => this.toggleLaneMute(slot),
         onToggleSolo: (slot) => this.toggleLaneSolo(slot),
+        onToggleLock: (slot) => this.toggleLaneLock(slot),
       });
       laneHead.append(headTop, laneControls);
       lane._audioHead = laneHead;
@@ -649,7 +657,7 @@ export class AudioLanes {
         segmentIndex: segIdx,
         touchesPrevSegment,
         handleKeyPrefix: mixHandlePrefix,
-        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false || tracks.isAudioClipOnLockedTrack(this.editor.state, recording),
         getClip: (s) => this.clips.find(c => c.slot === s),
         getFallbackWidth: (dur) => ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1),
         dragTarget: this.root,
@@ -677,7 +685,7 @@ export class AudioLanes {
           handleKey: `audio-trim-${edge}-${slot}`,
           label: `Audio @${slot} trim ${edge}`,
           hintKind: 'audio',
-          isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+          isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false || tracks.isAudioClipOnLockedTrack(this.editor.state, recording),
           getMin: () => {
             const live = this.clips.find(c => c.slot === slot);
             if (!live) return 0;
@@ -747,6 +755,10 @@ export class AudioLanes {
           event.preventDefault();
           event.stopPropagation();
           const live = this.clips.find(c => c.slot === recording.slot) ?? clip;
+          if (tracks.isAudioClipOnLockedTrack(this.editor.state, live)) {
+            this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, live.track));
+            return;
+          }
           Object.assign(live, model.editAudioClip(live, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
           this.commitUndoStep();
         }
@@ -771,6 +783,10 @@ export class AudioLanes {
     if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false || !deltaFrames) return;
     const live = this.clips.find(c => c.slot === slot);
     if (!live || live.box_windows || model.audioSourceDuration(live) === null) return;
+    if (tracks.isAudioClipOnLockedTrack(this.editor.state, live)) {
+      this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, live.track));
+      return;
+    }
     const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     this.editor.host?.undoStep?.();
@@ -785,6 +801,15 @@ export class AudioLanes {
 
   toggleLaneSolo(slot) {
     toggleAudioClipSolo(this.editor, slot, { onCommit: () => this.commitUndoStep() });
+  }
+
+  toggleLaneLock(slot) {
+    const ok = toggleAudioTrackLock(this.editor, slot, { onCommit: () => this.commitUndoStep() });
+    if (ok) {
+      const live = this.clips.find(c => c.slot === slot);
+      const track = live?.track ? tracks.findTrack(this.editor.state, live.track) : null;
+      if (track) this.editor.host?.showToast?.(track.locked ? `Locked ${track.name}` : `Unlocked ${track.name}`);
+    }
   }
 
   nudgeAudioGain(slot, deltaDb) {
@@ -825,6 +850,10 @@ export class AudioLanes {
 
   drag(event, clip, mode, itemEl = null) {
     if (this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    if (tracks.isAudioClipOnLockedTrack(this.editor.state, clip)) {
+      this.editor.host?.showToast?.(tracks.trackLockedMessage(this.editor.state, clip.track));
+      return;
+    }
     if (clip.box_windows || (mode !== 'move' && model.audioSourceDuration(clip) === null)) return;
     if (event.button !== 0 || (event.pointerType === 'touch' && !['left', 'right'].includes(mode)
       && getComputedStyle(this.root).touchAction.includes('pan-x'))) return;

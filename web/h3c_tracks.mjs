@@ -602,6 +602,7 @@ export function validate(state, duration = length) {
   const identity = id => { if (typeof id !== 'string' || !id || ids.has(id)) fail('IDs must be nonempty and unique'); ids.add(id); };
   for (const track of list(state.tracks)) {
     if (!track || !TYPES.includes(track.type) || typeof track.name !== 'string') fail('invalid track');
+    if ('locked' in track && typeof track.locked !== 'boolean') fail('track locked must be a boolean');
     identity(track.id); tracks.set(track.id, track.type);
   }
   const type = (id, wanted) => { if (tracks.get(id) !== wanted) fail(`unknown or wrong-type ${wanted} track ${id}`); };
@@ -671,7 +672,41 @@ export function addTrack(state, type) {
 export function trackContents(state, id) {
   return {clips:state.boxes.filter(b=>b.track===id).length,audio:(state.audio_clips??[]).filter(c=>c.track===id).length,text:(state.text_lanes??[]).filter(t=>t.track===id).length};
 }
+export function findTrack(state, id) {
+  if (!state || !Array.isArray(state.tracks) || !id) return null;
+  return state.tracks.find((t) => t && t.id === id) ?? null;
+}
+export function isTrackLocked(state, id) {
+  return findTrack(state, id)?.locked === true;
+}
+export function setTrackLocked(state, id, locked) {
+  const track = findTrack(state, id);
+  if (!track) fail(`unknown track ${id}`);
+  if (typeof locked !== 'boolean') fail('track locked must be a boolean');
+  if (locked) track.locked = true;
+  else delete track.locked;
+  return track.locked === true;
+}
+export function trackForBox(state, boxOrId) {
+  const box = typeof boxOrId === 'string' ? state?.boxes?.find((b) => b?.id === boxOrId) : boxOrId;
+  return box?.track ? findTrack(state, box.track) : null;
+}
+export function isBoxOnLockedTrack(state, boxOrId) {
+  return trackForBox(state, boxOrId)?.locked === true;
+}
+export function trackForAudioClip(state, clipOrSlot) {
+  const clip = typeof clipOrSlot === 'string' ? state?.audio_clips?.find((c) => c?.slot === clipOrSlot) : clipOrSlot;
+  return clip?.track ? findTrack(state, clip.track) : null;
+}
+export function isAudioClipOnLockedTrack(state, clipOrSlot) {
+  return trackForAudioClip(state, clipOrSlot)?.locked === true;
+}
+export function trackLockedMessage(state, id, fallback = 'This track') {
+  const name = findTrack(state, id)?.name || fallback;
+  return `${name} is locked. Unlock it to edit.`;
+}
 export function removeTrack(state, id) {
+  if (isTrackLocked(state, id)) fail(trackLockedMessage(state, id));
   const gone=new Set(state.boxes.filter(b=>b.track===id).map(b=>b.id));
   state.tracks=state.tracks.filter(t=>t.id!==id); state.boxes=state.boxes.filter(b=>!gone.has(b.id));
   if (state.audio_clips) {

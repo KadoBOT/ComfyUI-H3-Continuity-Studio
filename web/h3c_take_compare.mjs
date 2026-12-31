@@ -10,11 +10,11 @@ import {
   matchesAltShortcut,
   matchesCharacterShortcut,
   normalizeShortcutMode,
-} from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+} from './h3c_shortcuts.mjs?v=62b097868bb8';
+import * as model from './h3c_timeline_model.mjs?v=b4fb6bcf4dda';
+import * as tracks from './h3c_tracks.mjs?v=11ce68b5e9ad';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {decorateIcon} from './h3c_icons.mjs?v=191a65ea3000';
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 
 export const COMPARE_MODES = ['side', 'wipe', 'flip'];
