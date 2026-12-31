@@ -277,7 +277,7 @@ const {
   sanitizeReportImageSrc,
 } = await import('../../web/h3c_continuity_sheet.mjs?v=5957f35bb182');
 const { CheckPanel } = await import('../../web/h3c_check.mjs?v=efd34db96e44');
-const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=6400d6298a4e');
+const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs?v=14103c0847ba');
 const { Studio } = await import('../../web/h3c_studio.mjs?v=caccaae22b92');
 
 const thumbFile = (filename, v = '2026-12-26T05:00:00') => ({
