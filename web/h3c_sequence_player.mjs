@@ -9,14 +9,14 @@ import {
   AUDIO_VOLUME_KEYFRAMES_MAX,
   keptCutTransitions,
   isCutTransitionAudioActive,
-} from './h3c_timeline_model.mjs?v=6f800b646033';
-import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=92d3d00667f0';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
+} from './h3c_timeline_model.mjs?v=32aac461d6ae';
+import {applyVideoPitchPreserve} from './h3c_partial_video.mjs?v=a2f9db4fe4e5';
+import * as tracks from './h3c_tracks.mjs?v=ca10f9a992d3';
+import {timelineAudioParts, resolveWindows, indexAudioParts, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=3a60f8de64b2';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=07682f0adb7b';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=4a7a0dbf353f';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=9417079248d4';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -685,6 +685,8 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
 
   const boxSpans = buildAudioBoxSpans(state, trackIndex);
   const fullParts = !tracks.enabled(state) ? (isTimelineParts ? parts : timelineAudioParts(state)) : null;
+  const partsIndex = indexAudioParts(parts);
+  const fullPartsIndex = fullParts ? (fullParts === parts ? partsIndex : indexAudioParts(fullParts)) : null;
   const audioTracks = [];
   for (const clip of marked) {
     const file = resolveSoundtrackFile(state, status, clip);
@@ -692,9 +694,9 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     const url = viewUrl(file);
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
-    const projected = coalesceWindows(outputWindows(clip, resolved, parts));
+    const projected = coalesceWindows(outputWindows(clip, resolved, parts, partsIndex));
     const fullProjected = fullParts
-      ? (fullParts === parts ? projected : coalesceWindows(outputWindows(clip, resolved, fullParts)))
+      ? (fullParts === parts ? projected : coalesceWindows(outputWindows(clip, resolved, fullParts, fullPartsIndex)))
       : null;
     const useFull = Boolean(fullProjected && fullProjected.length > 0);
     const {spanStartSec, spanEndSec} = computeUnslicedSpanSec(
@@ -819,6 +821,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   const durationFn = (box, index, partialIndex) => visibleFrames(state, index, partialIndex);
   const trackIndex = tracks.buildIndex(state, durationFn);
   const rawSpans = tracks.visibleSpans(state, trackIndex);
+  trackIndex.visibleSpans = rawSpans;
 
   // 1. Collect contiguous rendered prefix along playback order.
   const prefixSpans = [];
