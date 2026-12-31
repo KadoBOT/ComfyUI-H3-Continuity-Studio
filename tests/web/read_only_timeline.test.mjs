@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
 import {installDom} from './fake_dom.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
@@ -297,10 +298,12 @@ test('AudioLanes locks mutating header, audio settings, and timed text controls 
     assert.equal(inDisabledFieldset(ctrl), true, `${aria} must be inside a disabled fieldset`);
   }
 
-  // Timed text settings: mutating controls live inside a disabled fieldset; summary and TranscriptPanel stay outside.
+  // Timed text settings: mutating controls live inside a disabled fieldset; summary and TranscriptPanel search/export/seek stay outside.
   const textFieldsets = findAll(lanes.textSettings, (n) => n.tagName === 'FIELDSET');
-  assert.equal(textFieldsets.length, 1);
-  assert.equal(textFieldsets[0].disabled, true);
+  assert.equal(textFieldsets.length, 2);
+  assert.ok(textFieldsets.every((fs) => fs.disabled === true));
+  assert.equal(lanes.textEditFieldset.disabled, true);
+  assert.equal(lanes.transcriptPanel.actionsFieldset.disabled, true);
   const removeTextBtn = findAll(lanes.textSettings, (n) => n.tagName === 'BUTTON' && n.textContent === 'Remove text')[0];
   assert.ok(removeTextBtn && inDisabledFieldset(removeTextBtn));
   for (const aria of ['Enable timed text', 'Sync text to audio', 'Text audio lane', 'Text video start (s)', 'Text direction']) {
@@ -308,24 +311,70 @@ test('AudioLanes locks mutating header, audio settings, and timed text controls 
     assert.ok(ctrl && inDisabledFieldset(ctrl), `${aria} must be inside a disabled fieldset`);
   }
   assert.equal(inDisabledFieldset(lanes.transcriptPanel.root), false);
-  const searchInput = findAll(lanes.transcriptPanel.root, (n) => n.tagName === 'INPUT' && n.classList.contains('h3ctp-search'))[0];
+  const tp = lanes.transcriptPanel;
+  for (const paperBtn of [tp.aiEditBtn, tp.muteBtn, tp.duckBtn, tp.splitBtn]) {
+    assert.ok(paperBtn && inDisabledFieldset(paperBtn), 'TranscriptPanel paper-edit button must be inside a disabled fieldset');
+  }
+  const searchInput = findAll(tp.root, (n) => n.tagName === 'INPUT' && n.classList.contains('h3ctp-search'))[0];
+  const wordBtn = findAll(tp.root, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3ctp-word'))[0];
+  const clipJumpBtn = findAll(tp.root, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3ctp-clip-jump'))[0];
   assert.ok(searchInput && !inDisabledFieldset(searchInput) && !searchInput.disabled);
+  assert.ok(!inDisabledFieldset(tp.exportSrtBtn) && !tp.exportSrtBtn.disabled);
+  assert.ok(!inDisabledFieldset(tp.exportVttBtn) && !tp.exportVttBtn.disabled);
+  assert.ok(wordBtn && !inDisabledFieldset(wordBtn) && !wordBtn.disabled);
+  assert.ok(clipJumpBtn && !inDisabledFieldset(clipJumpBtn) && !clipJumpBtn.disabled);
 
   // Switching read-only off re-enables all fieldsets immediately (cache keys include read-only state).
   editor.setReadOnly([]);
   lanes.render(142, 800);
   assert.equal(lanes.audioImportFieldset.disabled, false);
   assert.equal(lanes.textImportFieldset.disabled, false);
+  assert.equal(lanes.textEditFieldset.disabled, false);
+  assert.equal(tp.actionsFieldset.disabled, false);
   assert.ok(findAll(lanes.settings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === false));
   assert.ok(findAll(lanes.textSettings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === false));
 
-  // Unready prompt drafts also lock all audio and timed-text fieldsets.
-  editor.setDraftsReady(false);
+  // Unready prompt drafts also lock all audio, timed-text, and TranscriptPanel paper-edit fieldsets even while focus is inside TranscriptPanel.
+  const prevActive = document.activeElement;
+  document.activeElement = searchInput;
+  try {
+    editor.setDraftsReady(false);
+    lanes.render(142, 800);
+    assert.equal(lanes.audioImportFieldset.disabled, true);
+    assert.equal(lanes.textImportFieldset.disabled, true);
+    assert.equal(lanes.textEditFieldset.disabled, true);
+    assert.equal(tp.actionsFieldset.disabled, true);
+    assert.ok(findAll(lanes.settings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === true));
+    assert.ok(findAll(lanes.textSettings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === true));
+  } finally {
+    document.activeElement = prevActive;
+  }
+});
+
+test('TranscriptPanel paper-edit methods refuse mutations when read-only or promptDraftsReady() is false', () => {
+  const {editor, lanes} = makeAudioEditor({readOnly: ['video-layers-99'], draftsReady: true});
   lanes.render(142, 800);
-  assert.equal(lanes.audioImportFieldset.disabled, true);
-  assert.equal(lanes.textImportFieldset.disabled, true);
-  assert.ok(findAll(lanes.settings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === true));
-  assert.ok(findAll(lanes.textSettings, (n) => n.tagName === 'FIELDSET').every((fs) => fs.disabled === true));
+  const tp = lanes.transcriptPanel;
+  tp.selectWordRange(0, 0);
+  assert.equal(tp.actionsFieldset.disabled, true);
+
+  const before = JSON.stringify(editor.state);
+  assert.deepEqual(tp.aiEditSelection(), {routed: 'none', reason: 'readonly'});
+  assert.deepEqual(tp.audioPatchSelection('mute'), {routed: 'none', reason: 'readonly'});
+  assert.deepEqual(tp.audioPatchSelection('duck', {gainDb: -12}), {routed: 'none', reason: 'readonly'});
+  assert.equal(tp.splitAtSelection('auto'), null);
+  assert.equal(JSON.stringify(editor.state), before);
+
+  // Also refuse when readOnly is empty but promptDraftsReady() returns false.
+  editor.setReadOnly([]);
+  editor.setDraftsReady(false);
+  tp.selectWordRange(0, 0);
+  assert.equal(tp.actionsFieldset.disabled, true);
+  assert.deepEqual(tp.aiEditSelection(), {routed: 'none', reason: 'readonly'});
+  assert.deepEqual(tp.audioPatchSelection('mute'), {routed: 'none', reason: 'readonly'});
+  assert.deepEqual(tp.audioPatchSelection('duck', {gainDb: -12}), {routed: 'none', reason: 'readonly'});
+  assert.equal(tp.splitAtSelection('auto'), null);
+  assert.equal(JSON.stringify(editor.state), before);
 });
 
 test('AudioLanes ignores file drops and blocks setBoxLock without uploads or dialogs when read-only', async () => {
@@ -384,5 +433,144 @@ test('TrackEditor disables empty audio and timed-text lane upload buttons when r
   trackEditor.render(142);
   assert.equal(findAll(trackEditor.rows, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Import timed text into Text 1')[0].disabled, false);
   assert.equal(findAll(trackEditor.rows, (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-label') === 'Add audio to Audio 2')[0].disabled, false);
+});
+
+const hostComfyMock = globalThis.__h3cReadOnlyHostMock = {
+  fetchCalls: [],
+  fetchHandler: null,
+  confirmCalls: 0,
+  reset() {
+    this.fetchCalls = [];
+    this.fetchHandler = null;
+    this.confirmCalls = 0;
+  },
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('/scripts/app.js')) return {shortCircuit: true, url: 'h3c-readonly-mock://app.js'};
+    if (specifier.endsWith('/scripts/api.js')) return {shortCircuit: true, url: 'h3c-readonly-mock://api.js'};
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'h3c-readonly-mock://app.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          const m = globalThis.__h3cReadOnlyHostMock;
+          export const app = {
+            rootGraph: null,
+            graph: null,
+            canvas: { pause_rendering: false, setDirty() {} },
+            ui: { settings: { getSettingValue() { return false; }, setSettingValue() {} } },
+            extensionManager: { dialog: { async confirm() { m.confirmCalls += 1; return true; } } },
+            registerExtension() {},
+            graphToPrompt: async () => ({output: {}, workflow: {nodes: []}}),
+          };
+        `,
+      };
+    }
+    if (url === 'h3c-readonly-mock://api.js') {
+      return {
+        shortCircuit: true,
+        format: 'module',
+        source: `
+          const m = globalThis.__h3cReadOnlyHostMock;
+          export const api = {
+            clientId: 'test-readonly',
+            apiURL(path) { return path; },
+            addEventListener() {},
+            removeEventListener() {},
+            async fetchApi(url, options = {}) {
+              m.fetchCalls.push({url, options});
+              if (m.fetchHandler) return m.fetchHandler(url, options);
+              return { ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}' };
+            },
+          };
+        `,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const {TimelineHost} = await import('../../web/h3c_timeline.js');
+
+function makeReadOnlyHost({withProject = false} = {}) {
+  const host = Object.create(TimelineHost.prototype);
+  host.widget = {value: NEWER};
+  host.node = {properties: {}};
+  host.project = withProject ? {project: {timeline: {}}} : null;
+  return host;
+}
+
+test('TimelineHost uploadAudio, uploadWhisper, uploadProjectAsset, and confirmAudioUnlock block read-only timelines without network requests or dialogs', async () => {
+  hostComfyMock.reset();
+  const note = model.readOnlyNote(['video-layers-99']);
+  const audioFile = new File(['abc'], 'clip.wav', {type: 'audio/wav'});
+  const srtFile = new File(['1\n00:00:00,000 --> 00:00:01,000\nHi\n'], 'sub.srt', {type: 'text/plain'});
+
+  for (const withProject of [false, true]) {
+    const host = makeReadOnlyHost({withProject});
+    await assert.rejects(() => host.uploadAudio(audioFile), {message: note});
+    await assert.rejects(() => host.uploadWhisper(srtFile, 'a'.repeat(64)), {message: note});
+    await assert.rejects(() => host.uploadProjectAsset(audioFile, 'audio'), {message: note});
+    assert.equal(await host.confirmAudioUnlock(), false);
+  }
+  assert.equal(hostComfyMock.fetchCalls.length, 0);
+  assert.equal(hostComfyMock.confirmCalls, 0);
+});
+
+test('TimelineHost.registerProjectFiles uses internal _uploadProjectAsset without opening an async bypass window on public uploadProjectAsset', async () => {
+  hostComfyMock.reset();
+  const note = model.readOnlyNote(['video-layers-99']);
+  const host = makeReadOnlyHost({withProject: true});
+
+  let releaseUpload;
+  const uploadStarted = new Promise((resolve) => {
+    hostComfyMock.fetchHandler = async (url) => {
+      if (url.startsWith('/view?')) {
+        return {ok: true, status: 200, blob: async () => new Blob(['audio-bytes'], {type: 'audio/wav'})};
+      }
+      if (url === '/h3c/api/v1/assets') {
+        resolve();
+        await new Promise((r) => { releaseUpload = r; });
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            id: 'asset-1',
+            files: {audio: {filename: 'score.wav', subfolder: 'h3_audio', type: 'input'}},
+          }),
+        };
+      }
+      return {ok: true, status: 200, text: async () => '{}', json: async () => ({})};
+    };
+  });
+
+  const body = {
+    timeline: {
+      version: 1,
+      requires: ['video-layers-99'],
+      audio_clips: [{slot: 'audio4', file: {filename: 'score.wav', subfolder: 'h3_audio', type: 'input'}}],
+      boxes: [],
+    },
+    assets: [],
+  };
+
+  const regPromise = host.registerProjectFiles(body);
+  await uploadStarted;
+
+  // While registerProjectFiles is awaiting an internal asset upload, public uploadProjectAsset MUST still reject!
+  const injectedFile = new File(['evil'], 'injected.wav', {type: 'audio/wav'});
+  await assert.rejects(() => host.uploadProjectAsset(injectedFile, 'audio'), {message: note});
+  await assert.rejects(() => host.uploadAudio(injectedFile), {message: note});
+
+  releaseUpload();
+  await regPromise;
+  // Exactly one /h3c/api/v1/assets upload occurred (from registerProjectFiles, none from the blocked public calls).
+  const assetUploads = hostComfyMock.fetchCalls.filter((c) => c.url === '/h3c/api/v1/assets');
+  assert.equal(assetUploads.length, 1);
 });
 

@@ -1,7 +1,7 @@
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
 import { MAX_SUBTITLE_BYTES, importSubtitles, isSubtitleFile, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=8aefd58eab35';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=29fe207693ac';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=c6157b5fba92';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -360,6 +360,7 @@ export class AudioLanes {
   renderText() {
     const state = this.editor.state, value = this.text, isReadOnly = this.isReadOnly();
     this.textImportFieldset.disabled = isReadOnly;
+    if (this.textEditFieldset) this.textEditFieldset.disabled = isReadOnly;
     if (!this.transcriptPanel) {
       this.transcriptPanel = new TranscriptPanel(this.editor, {getClips: () => this.clips});
       this.textSummary = this.transcriptPanel.root;
@@ -375,6 +376,7 @@ export class AudioLanes {
       this.textKey = signature; this.textState = state; this.textValue = value;
       const editFields = node('fieldset', 'h3ct-audio-fieldset');
       editFields.disabled = isReadOnly;
+      this.textEditFieldset = editFields;
       editFields.append(button('Remove text', () => {
         if (this.isReadOnly()) return;
         this.text = null; this.textMessage.textContent = ''; this.commitUndoStep(); this.editor.inspectClip();
@@ -1107,7 +1109,7 @@ export class AudioLanes {
       input.disabled = isReadOnly;
       markCommittedNumberInput(input);
       input.addEventListener('change', () => {
-        if (isReadOnly) return;
+        if (this.isReadOnly()) return;
         const raw = Number(input.value);
         if (!Number.isFinite(raw)) {
           input.value = String(Number((Number(clip[key]) || 0).toFixed(4)));
@@ -1130,7 +1132,7 @@ export class AudioLanes {
     muteInput.disabled = isReadOnly;
     muteInput.setAttribute('aria-label', 'Mute clip');
     muteInput.addEventListener('change', () => {
-      if (isReadOnly) return;
+      if (this.isReadOnly()) return;
       model.setAudioClipMix(clip, { muted: muteInput.checked });
       this.commitUndoStep();
     });
@@ -1142,7 +1144,7 @@ export class AudioLanes {
     soloInput.disabled = isReadOnly;
     soloInput.setAttribute('aria-label', 'Solo clip');
     soloInput.addEventListener('change', () => {
-      if (isReadOnly) return;
+      if (this.isReadOnly()) return;
       model.setAudioClipMix(clip, { solo: soloInput.checked });
       this.commitUndoStep();
     });
@@ -1156,6 +1158,7 @@ export class AudioLanes {
       clearKfsBtn.title = 'Remove all volume keyframes from this audio clip';
       clearKfsBtn.setAttribute('aria-label', `Clear ${kfCount} volume keyframes`);
       clearKfsBtn.addEventListener('click', () => {
+        if (this.isReadOnly()) return;
         clearAudioClipKeyframes(this.editor, clip.slot, { onCommit: () => this.commitUndoStep() });
       });
       mixRow.append(clearKfsBtn);

@@ -50,7 +50,7 @@ import { studio } from './h3c_studio.mjs?v=86b8749c975c';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=acc81c6ef816';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3f592489bc19';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6f800b646033';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=3b79e4feb587';
 import { pictureRefs } from './h3c_pictures.mjs?v=53ec2dca1924';
@@ -3272,8 +3272,8 @@ export class TimelineHost {
   }
 
   async uploadAudio(file) {
-    if (this.project) return this.uploadProjectAsset(file, 'audio');
     if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    if (this.project) return this.uploadProjectAsset(file, 'audio');
     const body = new FormData();
     body.append('image', file);
     body.append('type', 'input');
@@ -4928,8 +4928,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
-    if (!this._registeringProjectFiles && this.hasUnknownFeatures()) throw this.readOnlyError();
+  async _uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -4941,20 +4940,20 @@ export class TimelineHost {
       ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
+    if (this.hasUnknownFeatures()) throw this.readOnlyError();
+    return this._uploadProjectAsset(file, kind, expectedHash, {probeAudio});
+  }
+
   async registerProjectFiles(body) {
     let bindings = cloneJSON(body.assets ?? []);
-    this._registeringProjectFiles = (this._registeringProjectFiles ?? 0) + 1;
-    try {
-      await registerProjectAssets(body, {
-        bindings,
-        priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
-        uploadedAssets: this.node.properties.h3c_uploaded_assets,
-        fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
-        uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
-      });
-    } finally {
-      this._registeringProjectFiles -= 1;
-    }
+    await registerProjectAssets(body, {
+      bindings,
+      priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
+      uploadedAssets: this.node.properties.h3c_uploaded_assets,
+      fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
+      uploadAsset: (file, role) => this._uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+    });
   }
 }
 

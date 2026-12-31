@@ -167,22 +167,28 @@ with sync_playwright() as p:
      const choose=al.settings.querySelector('select[aria-label="Selected audio clip"]');
      const player=al.settings.querySelector('audio');
      const audioInspect=Boolean(choose&&!choose.matches(':disabled')&&player&&player.controls&&!al.beatButton.matches(':disabled')&&!al.snapInput.matches(':disabled'));
+     const tp=al.transcriptPanel;
+     tp.selectWordRange(0,0);
+     const paperEditButtons=[tp.aiEditBtn,tp.muteBtn,tp.duckBtn,tp.splitBtn];
+     const paperEditLocked=paperEditButtons.every(b=>b&&b.matches(':disabled'));
      const textLocked=['button','input','select','textarea'].every(tag=>{
       for(const el of al.textSettings.querySelectorAll(tag)){
-       if(al.transcriptPanel.root.contains(el))continue;
+       if(tp.root.contains(el)&&!tp.actionsFieldset.contains(el))continue;
        if(!el.matches(':disabled'))return false;
       }
       return true;
      });
-     const search=al.transcriptPanel.root.querySelector('input.h3ctp-search');
-     const textSearch=Boolean(search&&!search.matches(':disabled'));
+     const search=tp.root.querySelector('input.h3ctp-search');
+     const wordBtn=tp.root.querySelector('button.h3ctp-word');
+     const clipJumpBtn=tp.root.querySelector('button.h3ctp-clip-jump');
+     const textSearch=Boolean(search&&!search.matches(':disabled')&&!tp.exportSrtBtn.matches(':disabled')&&!tp.exportVttBtn.matches(':disabled')&&wordBtn&&!wordBtn.matches(':disabled')&&clipJumpBtn&&!clipJumpBtn.matches(':disabled'));
      // Drop audio and subtitle files onto AudioLanes.root when read-only.
      const dtAudio=new DataTransfer();dtAudio.items.add(new File(['abc'],'drop.wav',{type:'audio/wav'}));
      al.root.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dtAudio}));
      const dtSrt=new DataTransfer();dtSrt.items.add(new File(['1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n'],'drop.srt',{type:'text/plain'}));
      al.textLane.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dtSrt}));
      const dropsBlocked=window.editorUploadCalls.audio===0&&window.editorUploadCalls.whisper===0&&stored()===NEWER;
-     return {headerLocked,audioLocked,audioInspect,textLocked,textSearch,dropsBlocked};
+     return {headerLocked,audioLocked,audioInspect,paperEditLocked,textLocked,textSearch,dropsBlocked};
     }''')
     tracks_empty_locked=page.evaluate('checkTracksReadOnly()')
     page.evaluate('openStudio()')
@@ -215,25 +221,31 @@ with sync_playwright() as p:
      const audioInspect=Boolean(choose&&!choose.matches(':disabled')&&player&&player.controls&&!al.beatButton.matches(':disabled')&&!al.snapInput.matches(':disabled'));
      return {audioLocked,audioInspect};
     }''')
-    page.screenshot(path='/tmp/read-only-audio-studio.png')
+    page.screenshot(path=str(ROOT / '.tmp' / 'read-only-audio-studio.png'))
     studio_text_search=page.evaluate('''()=>{
      const al=editor.audioLanes;
      al.selectText();
+     const tp=al.transcriptPanel;
+     tp.selectWordRange(0,0);
+     const paperEditLocked=[tp.aiEditBtn,tp.muteBtn,tp.duckBtn,tp.splitBtn].every(b=>b&&b.matches(':disabled'));
      const textLocked=['button','input','select','textarea'].every(tag=>{
       for(const el of al.textSettings.querySelectorAll(tag)){
-       if(al.transcriptPanel.root.contains(el))continue;
+       if(tp.root.contains(el)&&!tp.actionsFieldset.contains(el))continue;
        if(!el.matches(':disabled'))return false;
       }
       return true;
      });
-     const search=al.transcriptPanel.root.querySelector('input.h3ctp-search');
-     if(!search||search.matches(':disabled'))return {textLocked,searchWorks:false};
+     const search=tp.root.querySelector('input.h3ctp-search');
+     const wordBtn=tp.root.querySelector('button.h3ctp-word');
+     const clipJumpBtn=tp.root.querySelector('button.h3ctp-clip-jump');
+     const inspectEnabled=Boolean(search&&!search.matches(':disabled')&&!tp.exportSrtBtn.matches(':disabled')&&!tp.exportVttBtn.matches(':disabled')&&wordBtn&&!wordBtn.matches(':disabled')&&clipJumpBtn&&!clipJumpBtn.matches(':disabled'));
+     if(!inspectEnabled)return {paperEditLocked,textLocked,inspectEnabled,searchWorks:false};
      search.value='Second';
      search.dispatchEvent(new Event('input',{bubbles:true}));
-     const matched=al.transcriptPanel.root.querySelectorAll('.h3ctp-word.is-match').length;
-     return {textLocked,searchWorks:matched>0&&stored()===NEWER};
+     const matched=tp.root.querySelectorAll('.h3ctp-word.is-match').length;
+     return {paperEditLocked,textLocked,inspectEnabled,searchWorks:matched>0&&stored()===NEWER};
     }''')
-    page.screenshot(path='/tmp/read-only-text-studio.png')
+    page.screenshot(path=str(ROOT / '.tmp' / 'read-only-text-studio.png'))
     page.evaluate("()=>{studio.openFocus('story');studio._storyInputs.title.value='Edited';studio._storyInputs.title.dispatchEvent(new Event('change'));studio.backToViewer();}")
     story_kept=page.evaluate('stored()===NEWER')
     page.screenshot(path=str(ROOT/'.tmp'/'read-only-timeline-1440.png'))

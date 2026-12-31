@@ -419,10 +419,10 @@ test('registerProjectFiles skips /h3c/audio/info while direct uploadAudio preser
   // uploadProjectAsset accepts probeAudio defaulting to true and gates audioInfo on it
   assert.match(source, /async uploadProjectAsset\(file,\s*kind,\s*expectedHash,\s*\{probeAudio\s*=\s*true\}\s*=\s*\{\}\)/);
   assert.match(source, /kind === 'audio' && probeAudio \? await this\.audioInfo\(sourceFile\) : \{\}/);
-  // registerProjectFiles disables audioInfo probing
-  assert.match(source, /this\.uploadProjectAsset\(file,\s*role,\s*undefined,\s*\{probeAudio:\s*false\}\)/);
+  // registerProjectFiles disables audioInfo probing via internal _uploadProjectAsset
+  assert.match(source, /this\._uploadProjectAsset\(file,\s*role,\s*undefined,\s*\{probeAudio:\s*false\}\)/);
   // uploadAudio keeps default probeAudio = true
-  assert.match(source, /async uploadAudio\(file\)\s*\{\s*if \(this\.project\) return this\.uploadProjectAsset\(file,\s*'audio'\);/);
+  assert.match(source, /async uploadAudio\(file\)\s*\{[\s\S]*?if \(this\.project\) return this\.uploadProjectAsset\(file,\s*'audio'\);/);
 });
 
 test('registerProjectAssets aborts cleanly and propagates errors without mutating body.assets or authored files', async () => {
