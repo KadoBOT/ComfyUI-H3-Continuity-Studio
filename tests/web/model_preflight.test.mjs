@@ -1616,3 +1616,227 @@ test('Studio failure actions guard stale project/close toasts, confirm ok model 
     else delete globalThis.navigator;
   }
 });
+
+test('TimelineHost.recheckModelPreflight fallback queue() action honors proceedWithoutModelPreflight under 503 without leaking option keys', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: false });
+  const liveOutput = structuredClone(starterOutput);
+  let promptCounter = 0;
+  let objectInfoStatus = 200;
+  const promptCalls = [];
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
+  const rootGraph = {
+    id: 'g-proceed-503-test',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+  };
+  const sharedApp = globalThis.__H3C_TEST_APP__;
+  const sharedApi = globalThis.__H3C_TEST_API__;
+  const origApp = {
+    rootGraph: sharedApp.rootGraph,
+    graph: sharedApp.graph,
+    graphToPrompt: sharedApp.graphToPrompt,
+  };
+  const origFetchApi = sharedApi.fetchApi;
+
+  sharedApp.rootGraph = rootGraph;
+  sharedApp.graph = rootGraph;
+  sharedApp.graphToPrompt = async () => ({
+    output: structuredClone(liveOutput),
+    workflow: structuredClone(workflow),
+  });
+  sharedApi.fetchApi = async (url, init = {}) => {
+    if (url === '/object_info') {
+      if (objectInfoStatus !== 200) {
+        return {
+          ok: false,
+          status: objectInfoStatus,
+          text: async () => 'Service Unavailable',
+          json: async () => ({ error: 'Service Unavailable' }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED };
+    }
+    if (url === '/prompt') {
+      promptCounter += 1;
+      promptCalls.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ prompt_id: `p503-${promptCounter}` }),
+        json: async () => ({ prompt_id: `p503-${promptCounter}` }),
+      };
+    }
+    if (url.startsWith('/h3c/timeline/batches')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) };
+  };
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const tlWidget = { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] };
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [tlWidget, { name: 'name', value: 'proceed_503_seq' }, { name: 'context_frames', value: 39 }],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+  try {
+    // 1) Queue clip 1 via queue(), then fail it with execution_error so _pendingPreflightAction is null.
+    await host.queue(1, 1);
+    assert.equal(promptCalls.length, 1);
+    sharedApi.emit('execution_start', { prompt_id: 'p503-1' });
+    sharedApi.emit('execution_error', {
+      prompt_id: 'p503-1',
+      node_id: '1',
+      node_type: 'UNETLoader',
+      exception_message: "Value not in list: unet_name: 'missing.safetensors'",
+    });
+    assert.equal(host.canRetrySingleClipFailure(), true);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 2) Now /object_info returns 503; clicking Check models (recheckModelPreflight) produces an
+    //    unavailable preflight report with the fallback queue() pendingAction.
+    objectInfoStatus = 503;
+    const report = await host.recheckModelPreflight({ retry: false });
+    assert.equal(report.unavailable, true);
+    assert.equal(host.hasPendingPreflightAction(), true);
+
+    // 3) Clicking Proceed anyway must queue /prompt (not re-block on 503) and must not leak
+    //    skipPreflight / skipIfUnavailable into _lastDirectRender.args[6].
+    await host.proceedWithoutModelPreflight();
+    assert.equal(promptCalls.length, 2, 'proceedWithoutModelPreflight must queue failed clip while /object_info returns 503');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+    const savedOpts = host._lastDirectRender?.args?.[6] ?? {};
+    assert.equal('skipPreflight' in savedOpts, false, 'unprefixed skipPreflight must not leak into _lastDirectRender.args[6]');
+    assert.equal('skipIfUnavailable' in savedOpts, false, 'unprefixed skipIfUnavailable must not leak into _lastDirectRender.args[6]');
+    assert.equal('_skipPreflight' in savedOpts, false, '_skipPreflight must be stripped from _lastDirectRender.args[6]');
+    assert.equal('_skipIfUnavailable' in savedOpts, false, '_skipIfUnavailable must be stripped from _lastDirectRender.args[6]');
+  } finally {
+    sharedApp.rootGraph = origApp.rootGraph;
+    sharedApp.graph = origApp.graph;
+    sharedApp.graphToPrompt = origApp.graphToPrompt;
+    sharedApi.fetchApi = origFetchApi;
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});
+
+test('TimelineHost.recheckModelPreflight bails without resurrecting stale banner or pendingAction after _resetBatchState', async () => {
+  setupStudioDom();
+  const { workflow, output: starterOutput } = loadStarterWorkflowPrompt({ mismatchLoaders: true });
+  const liveOutput = structuredClone(starterOutput);
+  const graphNodes = new Map(workflow.nodes.map((n) => [n.id, { id: n.id, type: n.type, title: n.title }]));
+  const rootGraph = {
+    id: 'g-stale-recheck-test',
+    getNodeById(id) { return graphNodes.get(Number(id)) ?? graphNodes.get(id) ?? null; },
+  };
+  const sharedApp = globalThis.__H3C_TEST_APP__;
+  const sharedApi = globalThis.__H3C_TEST_API__;
+  const origApp = {
+    rootGraph: sharedApp.rootGraph,
+    graph: sharedApp.graph,
+    graphToPrompt: sharedApp.graphToPrompt,
+  };
+  const origFetchApi = sharedApi.fetchApi;
+
+  const objectInfoDeferreds = [];
+  sharedApp.rootGraph = rootGraph;
+  sharedApp.graph = rootGraph;
+  sharedApp.graphToPrompt = async () => ({
+    output: structuredClone(liveOutput),
+    workflow: structuredClone(workflow),
+  });
+  sharedApi.fetchApi = (url) => {
+    if (url === '/object_info') {
+      return new Promise((resolve, reject) => {
+        objectInfoDeferreds.push({ resolve, reject });
+      });
+    }
+    if (url.startsWith('/h3c/timeline/batches')) {
+      return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, batches: [], active_batch_id: null }), json: async () => ({ ok: true, batches: [], active_batch_id: null }) });
+    }
+    return Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true }), json: async () => ({ ok: true }) });
+  };
+
+  const { TimelineHost } = await import('../../web/h3c_timeline.js');
+  const tlWidget = { name: 'timeline', value: liveOutput['5'].inputs.timeline, computeSize: () => [200, 20] };
+  const node = {
+    id: 5,
+    graph: rootGraph,
+    properties: {},
+    widgets: [tlWidget, { name: 'name', value: 'stale_recheck_seq' }, { name: 'context_frames', value: 39 }],
+    inputs: [],
+    outputs: [],
+    size: [440, 320],
+    addDOMWidget: () => ({ serialize: false, options: {} }),
+    addWidget: () => ({ serialize: false, options: {} }),
+    setDirtyCanvas() {},
+  };
+
+  const host = new TimelineHost(node);
+  host.saved = { ready: Promise.resolve(), flush: async () => {}, changed() {}, destroy() {} };
+  try {
+    // 1) In-flight recheck resolves with missing models after _resetBatchState() (project switch):
+    //    must bail (return null) and NOT set modelPreflight or _pendingPreflightAction.
+    let projectACalls = 0;
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleMissingPromise = host.recheckModelPreflight({ retry: false });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().resolve({ ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED });
+    const staleMissingResult = await staleMissingPromise;
+    assert.equal(staleMissingResult, null);
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 2) In-flight recheck with retry:true resolves ok after _resetBatchState():
+    //    must bail and NOT invoke Project A's pendingAction.
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    liveOutput['2'].inputs.clip_name = 'minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors';
+    liveOutput['3'].inputs.vae_name = 'minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors';
+    liveOutput['4'].inputs.vae_name = 'minimax-h3/minimax_h3_audio_vae_fp32.safetensors';
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleRetryPromise = host.recheckModelPreflight({ retry: true });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().resolve({ ok: true, status: 200, json: async () => STARTER_OBJECT_INFO_INSTALLED });
+    const staleRetryResult = await staleRetryPromise;
+    assert.equal(staleRetryResult, null);
+    assert.equal(projectACalls, 0, 'stale recheckModelPreflight must not execute Project A pendingAction after project switch');
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+
+    // 3) In-flight recheck rejects (/object_info error) after _resetBatchState():
+    //    must bail and NOT resurrect an unavailable preflight banner onto Project B.
+    host._pendingPreflightAction = async () => { projectACalls += 1; };
+    const staleErrorPromise = host.recheckModelPreflight({ retry: false });
+    assert.equal(objectInfoDeferreds.length, 1);
+    host._resetBatchState();
+    objectInfoDeferreds.shift().reject(new Error('503 Service Unavailable'));
+    const staleErrorResult = await staleErrorPromise;
+    assert.equal(staleErrorResult, null);
+    assert.equal(host.modelPreflight, null);
+    assert.equal(host.hasPendingPreflightAction(), false);
+  } finally {
+    sharedApp.rootGraph = origApp.rootGraph;
+    sharedApp.graph = origApp.graph;
+    sharedApp.graphToPrompt = origApp.graphToPrompt;
+    sharedApi.fetchApi = origFetchApi;
+    host.removed = true;
+    clearTimeout(host.timer);
+    clearTimeout(host.stillTimer);
+    clearTimeout(host.referenceTimer);
+  }
+});

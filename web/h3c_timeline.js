@@ -387,6 +387,7 @@ export class TimelineHost {
     this._lastObjectInfoMeta = null;
     this.modelPreflight = null;
     this._pendingPreflightAction = null;
+    this._preflightResetToken = 0;
     this._lastDirectRender = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
@@ -864,6 +865,7 @@ export class TimelineHost {
     this._lastDirectRender = null;
     this.modelPreflight = null;
     this._pendingPreflightAction = null;
+    this._preflightResetToken = (this._preflightResetToken || 0) + 1;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
   }
@@ -1130,6 +1132,7 @@ export class TimelineHost {
   }
 
   async recheckModelPreflight({ retry = false } = {}) {
+    const token = this._preflightResetToken;
     let pendingAction = this._pendingPreflightAction;
     if (typeof pendingAction !== 'function' && this.canRetrySingleClipFailure()) {
       const saved = this._lastDirectRender;
@@ -1143,15 +1146,17 @@ export class TimelineHost {
         const [count, box, bridge, receipt, layer, patch, options] = saved.args;
         pendingAction = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
           ...(options || {}),
-          skipPreflight: Boolean(override.skipPreflight),
-          skipIfUnavailable: Boolean(override.skipIfUnavailable),
+          _skipPreflight: Boolean(override.skipPreflight),
+          _skipIfUnavailable: Boolean(override.skipIfUnavailable),
         });
       }
     }
     let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
+      if (this.removed || token !== this._preflightResetToken) return null;
       const snapshot = await app.graphToPrompt();
+      if (this.removed || token !== this._preflightResetToken) return null;
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
@@ -1162,10 +1167,12 @@ export class TimelineHost {
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
     } catch (error) {
+      if (this.removed || token !== this._preflightResetToken) return null;
       const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
       this._setModelPreflight(unavailable, pendingAction);
       return unavailable;
     }
+    if (this.removed || token !== this._preflightResetToken) return null;
     if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
@@ -1176,6 +1183,7 @@ export class TimelineHost {
       try {
         await pendingAction({ skipPreflight: true });
       } catch (error) {
+        if (this.removed || token !== this._preflightResetToken) return null;
         this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
         this.showProgress();
         throw error;
