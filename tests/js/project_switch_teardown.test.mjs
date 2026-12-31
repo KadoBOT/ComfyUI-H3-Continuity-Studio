@@ -6,6 +6,8 @@ import * as model from '../../web/h3c_timeline_model.mjs';
 import {
   abortHostStoryJobs,
   bindProjectState,
+  createTimelineProject,
+  resetEditorForProject,
   resetToBlankDraft,
   switchTimelineProject,
   handleCurrentProjectRemoved,
@@ -783,4 +785,191 @@ test('End-to-end switchTimelineProject, cross-project applyLoadedProject, and ne
   assert.equal(contResetCalls, 1);
   assert.equal(resetBatchCalls, 1);
   assert.equal(syncServerBatchCalls, 1);
+});
+
+test('TimelineHost.newProjectBusy blocks on queued/running/paused serverBatch and video/delivery builds with action-specific copy', async () => {
+  const TimelineHost = await loadTimelineHost();
+
+  const makeGuardedHost = (overrides = {}) => {
+    const {host: baseHost, findWidget} = makeSwitchHost();
+    let resetBatchCalls = 0;
+    const host = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+      serverBatch: null,
+      feed: null,
+      directPromptIds: new Set(),
+      storyJob: null,
+      checkJob: null,
+      submitting: false,
+      _resetBatchState: () => { resetBatchCalls += 1; },
+      syncServerBatch: async () => {},
+      ...overrides,
+    });
+    return {host, findWidget, getResetBatchCalls: () => resetBatchCalls};
+  };
+
+  // 1) Server batches in queued, running, and paused states block switch and create and leave serverBatch intact.
+  for (const state of ['queued', 'running', 'paused']) {
+    const batch = {id: `batch-${state}`, sequence: 'seq_a', state};
+    const {host, findWidget, getResetBatchCalls} = makeGuardedHost({serverBatch: batch});
+
+    assert.match(host.newProjectBusy('switch') ?? '', /before switching projects\./i);
+    assert.match(host.newProjectBusy('create') ?? '', /before creating a project\./i);
+    assert.match(host.newProjectBusy() ?? '', /before creating a project\./i);
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /before switching projects\./i,
+    );
+    await assert.rejects(
+      createTimelineProject(host, 'Story B', {findWidget}),
+      /before creating a project\./i,
+    );
+    assert.deepEqual(host.serverBatch, batch, `serverBatch (${state}) must remain intact when switch/create is blocked`);
+    assert.equal(getResetBatchCalls(), 0, 'blocked switch/create must not clear host batch state');
+  }
+
+  // Non-blocking terminal batch states do not block.
+  for (const state of ['done', 'failed', 'cancelled']) {
+    const {host} = makeGuardedHost({serverBatch: {id: `batch-${state}`, sequence: 'seq_a', state}});
+    assert.equal(host.newProjectBusy('switch'), null);
+    assert.equal(host.newProjectBusy('create'), null);
+  }
+
+  // 2) Active background video and delivery builds block switch and create before clearing host state.
+  const buildStatusCases = [
+    {label: 'video_export.building', status: {video_export: {building: true}}},
+    {label: 'delivery_video.building', status: {delivery_video: {building: true}}},
+    {label: 'full_video_building', status: {full_video_building: true}},
+    {label: 'partial_video_building', status: {partial_video_building: true}},
+    {label: 'preview_video_building', status: {preview_video_building: true}},
+  ];
+  for (const {label, status} of buildStatusCases) {
+    let clientResetCalls = 0;
+    const {host, findWidget} = makeGuardedHost({
+      continuousExportClient: {busy: false, reset: () => { clientResetCalls += 1; }},
+    });
+    host.editor.status = status;
+
+    assert.match(host.newProjectBusy('switch') ?? '', /video export.*before switching projects\./i, `${label} must block switch`);
+    assert.match(host.newProjectBusy('create') ?? '', /video export.*before creating a project\./i, `${label} must block create`);
+
+    await assert.rejects(
+      switchTimelineProject(host, 'proj-B', {findWidget}),
+      /before switching projects\./i,
+    );
+    await assert.rejects(
+      createTimelineProject(host, 'Story B', {findWidget}),
+      /before creating a project\./i,
+    );
+    assert.equal(clientResetCalls, 0, `${label} rejection must occur before resetting host clients`);
+  }
+});
+
+test('resetEditorForProject clears selectedIds, selectionAnchor, _loraOpenForBox, and loraError before syncSelectedIds runs', () => {
+  const editor = {
+    typingTimer: null,
+    selected: 1,
+    selectedIds: new Set(['b1', 'b2']),
+    selectionAnchor: 1,
+    selectedShot: 3,
+    picked: 'take-9',
+    lastGoodStatus: {ok: true},
+    followNote: 'stale note',
+    _loraOpenForBox: 'b2',
+    loraError: 'HTTP 503 LoRA service down',
+    state: {boxes: [{id: 'b1'}, {id: 'b2'}, {id: 'b3'}]},
+    status: {ok: true},
+    setStatus(next) { this.status = next; },
+    syncSelectedIds() {
+      const valid = new Set(this.state.boxes.map((b) => b.id));
+      for (const id of [...this.selectedIds]) {
+        if (!valid.has(id)) this.selectedIds.delete(id);
+      }
+      if (this.state.boxes.length) {
+        this.selected = Math.max(0, Math.min(this.selected, this.state.boxes.length - 1));
+        const cur = this.state.boxes[this.selected];
+        if (cur && !this.selectedIds.size) this.selectedIds.add(cur.id);
+      } else {
+        this.selected = 0;
+        this.selectedIds.clear();
+      }
+    },
+    load() {
+      // Simulate loading Project B which also uses sequential IDs b1, b2
+      this.state = {boxes: [{id: 'b1'}, {id: 'b2'}]};
+      this.syncSelectedIds();
+    },
+  };
+
+  resetEditorForProject(editor);
+  assert.equal(editor.selected, 0);
+  assert.equal(editor.selectedIds.size, 0);
+  assert.equal(editor.selectionAnchor, 0);
+  assert.equal(editor._loraOpenForBox, null);
+  assert.equal(editor.loraError, null);
+  assert.equal(editor.status, null);
+
+  editor.load();
+  assert.deepEqual([...editor.selectedIds], ['b1'], 'only Project B first clip should be selected after load()');
+});
+
+test('Studio.onProjectSwitched shares _teardownTransientUi with Studio.close and closes all transient overlays, toasts, and caches', () => {
+  const {studio, events} = makeStudioFixture();
+  studio.host.editor.closeMarkerPopover = (opts) => { events.push(`closeMarkerPopover:${Boolean(opts?.restoreFocus)}`); };
+  studio.closeHistory = (opts) => { events.push(`closeHistory:${Boolean(opts?.restoreFocus)}`); };
+  studio.hideUndoToast = () => { events.push('hideUndoToast'); };
+  studio._cancelComparePromotion = () => { events.push('_cancelComparePromotion'); };
+  studio.invalidateSequencePlaylist = () => { events.push('invalidateSequencePlaylist'); };
+
+  studio.onProjectSwitched();
+
+  assert.ok(events.includes('invalidateSequencePlaylist'));
+  assert.ok(events.includes('hideUndoToast'));
+  assert.ok(events.includes('_cancelComparePromotion'));
+  assert.ok(events.includes('closeMarkerPopover:false'));
+  assert.ok(events.includes('closeHistory:false'));
+  assert.ok(events.includes('datasetExportDialog.close'));
+});
+
+test('Cross-project applyLoadedProject runs resetEditorForProject before load() and clears stale selection and LoRA state', async () => {
+  const TimelineHost = await loadTimelineHost();
+  const {host: baseHost} = makeSwitchHost();
+  const loadOrder = [];
+  const editor = {
+    ...baseHost.editor,
+    selected: 1,
+    selectedIds: new Set(['b1', 'b2']),
+    selectionAnchor: 1,
+    _loraOpenForBox: 'b2',
+    loraError: 'Stale Project A LoRA error',
+    takes: {ticket: 1, list: ['t1'], asked: 'b1', shownBox: 'b1'},
+    box: () => ({id: 'b2'}),
+    setStatus(v) { loadOrder.push(`setStatus:${v}`); },
+    load() {
+      loadOrder.push(`load:selectedIds=${[...this.selectedIds].join(',')}:loraErr=${this.loraError}:loraOpen=${this._loraOpenForBox}`);
+    },
+  };
+  const fakeHost = Object.assign(Object.create(TimelineHost.prototype), baseHost, {
+    editor,
+    _resetBatchState() {},
+    syncServerBatch: async () => {},
+  });
+
+  // Cross-project load (different id) even with preserveSelection: true must reset editor state before load()
+  fakeHost.applyLoadedProject({
+    id: 'proj-B',
+    sequence: 'seq_b',
+    revision: 1,
+    timeline: {version: 1, prompt: 'B', boxes: [{id: 'b1'}, {id: 'b2'}]},
+  }, {preserveSelection: true});
+
+  assert.equal(editor.selected, 0);
+  assert.equal(editor.selectedIds.size, 0);
+  assert.equal(editor.selectionAnchor, 0);
+  assert.equal(editor._loraOpenForBox, null);
+  assert.equal(editor.loraError, null);
+  assert.deepEqual(loadOrder, [
+    'setStatus:null',
+    'load:selectedIds=:loraErr=null:loraOpen=null',
+  ]);
 });

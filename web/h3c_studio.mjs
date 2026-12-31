@@ -3827,21 +3827,31 @@ export class Studio {
     this._lastExportAnnouncement = '';
   }
 
+  _teardownTransientUi() {
+    this.closeStageOverlays?.({restoreFocus: false});
+    this.datasetExportDialog?.close?.();
+    this.host?.editor?.closeMarkerPopover?.({restoreFocus: false});
+    this.closeHistory?.({restoreFocus: false});
+    this.hideConflictBanner?.();
+    this.hidePersistenceErrorBanner?.();
+    this.hideSyncNotice?.();
+    this.hideUndoToast?.();
+    this.hideStatusToast?.();
+    this.hideErrorNotice?.();
+    this.hideActivity?.();
+    this._cancelComparePromotion?.();
+    this._resetLivePip?.();
+    this._clearStageMaskImageCache?.();
+    this.invalidateSequencePlaylist?.();
+  }
+
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
-    this.closeStageOverlays({restoreFocus: false});
+    this._teardownTransientUi();
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
-    this.hideSyncNotice();
-    this.hideErrorNotice();
-    this.hideStatusToast();
-    this.hideActivity();
-    this._resetLivePip?.();
     this._hideStageMaskPreview?.();
-    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4119,7 +4129,7 @@ export class Studio {
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
       if (projectLock.busy) return;
       if (host.project) return;
-      const busy = host.newProjectBusy?.();
+      const busy = host.newProjectBusy?.('delete');
       if (busy) { this.projectActionNote.textContent = busy; return; }
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
@@ -4658,32 +4668,18 @@ export class Studio {
     const closingHost = this.host;
     this.closeShortcutsDialog({ restoreFocus: false });
     this.transport?.frameCapture?.close?.({ restoreFocus: false });
-    this.closeStageOverlays({restoreFocus: false});
     this.libraryManager?.close();
-    this.datasetExportDialog?.close?.();
-    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
-    this.closeHistory({ restoreFocus: false });
     this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
-    this.hideConflictBanner();
-    this.hidePersistenceErrorBanner();
     this.hideModelPreflightBanner();
-    this.hideSyncNotice();
-    this.hideUndoToast();
-    this.hideStatusToast();
-    this.hideErrorNotice();
-    this.hideActivity();
-    this._cancelComparePromotion?.();
+    this._teardownTransientUi();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
-    this._resetLivePip?.();
     this.trimmingPointer = null;
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
-    this._clearStageMaskImageCache?.();
-    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);

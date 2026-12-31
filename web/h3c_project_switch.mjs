@@ -79,10 +79,14 @@ export function resetEditorForProject(editor) {
     editor.typingTimer = null;
   }
   editor.selected = 0;
+  editor.selectedIds?.clear?.();
+  editor.selectionAnchor = 0;
   editor.selectedShot = 1;
   editor.picked = null;
   editor.lastGoodStatus = null;
   editor.followNote = '';
+  editor._loraOpenForBox = null;
+  editor.loraError = null;
   if (editor.takes) {
     editor.takes.ticket = (editor.takes.ticket ?? 0) + 1;
     editor.takes.list = null;
@@ -92,7 +96,7 @@ export function resetEditorForProject(editor) {
       if (section) section.confirm = section.note = null;
     }
   }
-  editor.setStatus(null);
+  editor.setStatus?.(null);
 }
 
 export function resetHostProjectClients(host) {
@@ -223,7 +227,7 @@ export function resetToBlankDraft(host, {
 export async function switchTimelineProject(host, projectId, opts = {}) {
   if (host.project) throw new Error('Project switching is unavailable while attached to a Managed API project.');
   if (host.projectLoading) throw new Error('Another project operation is already in progress.');
-  const reason = host.newProjectBusy?.();
+  const reason = host.newProjectBusy?.('switch');
   if (reason) throw new Error(reason);
   const targetId = String(projectId ?? '').trim();
   if (!targetId) throw new Error('Choose a story to open.');
@@ -262,7 +266,7 @@ export async function switchTimelineProject(host, projectId, opts = {}) {
 export async function createTimelineProject(host, title = '', opts = {}) {
   if (host.project) throw new Error('Creating a new local story is unavailable while attached to a Managed API project.');
   if (host.projectLoading) throw new Error('Another project operation is already in progress.');
-  const reason = host.newProjectBusy?.();
+  const reason = host.newProjectBusy?.('create');
   if (reason) throw new Error(reason);
   if (host.saved?.hasConflict) {
     host.saved?.syncConflictBanner?.();
