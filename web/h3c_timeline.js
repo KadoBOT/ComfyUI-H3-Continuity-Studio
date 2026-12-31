@@ -46,11 +46,11 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=9416ba8e2989';
+import { studio } from './h3c_studio.mjs?v=8a56c642e0c0';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=907fe9859fc9';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=3f4cafbc1bf1';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=0a89e385ec8d';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=298689449270';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=c8ceb8f4b08f';
 import { pictureRefs } from './h3c_pictures.mjs?v=61a7c016d9bd';
@@ -4672,9 +4672,14 @@ export class TimelineHost {
       );
       if (status?.ok) {
         if (buildRequest === this.videoBuildRequest && unchanged()) {
+          if (this.statusInFlight || this.statusAbort) {
+            this.request = (this.request || 0) + 1;
+            this.statusAbort?.abort?.();
+            this.statusAbort = null;
+            this.statusInFlight = null;
+          }
           this.editor.setStatus(status);
-          const hasActiveRefresh = Boolean(this.timer || (this.statusInFlight && !this.statusAbort?.signal?.aborted));
-          if (building && !hasActiveRefresh) {
+          if (building && !this.timer) {
             this.schedule(15000, {force: true});
           }
         }
