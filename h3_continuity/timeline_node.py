@@ -5029,6 +5029,8 @@ class H3C_Timeline(io.ComfyNode):
         ge_fp = None
         ge_stitch_meta = None
         ge_active = False
+        prior_entry = None
+        ge_dir = None
         if ge_spec is not None:
             from . import generative_extend
             ge_fp = generative_extend.spec_fingerprint(ge_spec)
@@ -5249,9 +5251,15 @@ class H3C_Timeline(io.ComfyNode):
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection, scene_lora
-        segment.protection_source = protection.source_info(
+        base_protection = protection.source_info(
             parsed, next_index, by_index, is_done, guides, ending, folder=folder, manifest=manifest
         )
+        if ge_active:
+            segment.protection_source = protection.generative_extend_source_info(
+                parsed, next_index, prior_entry, ge_dir, base_protection, folder=folder
+            )
+        else:
+            segment.protection_source = base_protection
         segment.scene_lora_source = scene_lora.source_info(parsed, next_index, by_index, is_done, folder=folder)
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
