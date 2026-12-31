@@ -1864,6 +1864,7 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
         os.path.isabs(resolved)
         or ntpath.isabs(resolved)
         or bool(drive)
+        or resolved.startswith(("/", "\\"))
     )
 
     if is_absolute:
@@ -1872,7 +1873,11 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
             raise ValueError(
                 f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
             )
-        if _is_unc_share(drive):
+        if _is_unc_share(resolved) or _is_unc_share(drive):
+            if not _is_unc_share(drive):
+                raise ValueError(
+                    f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+                )
             cand_share = _normalize_unc_share(drive)
             allowed_shares = {
                 _normalize_unc_share(root_drive)
@@ -1917,7 +1922,11 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
                     raise ValueError(
                         f"{WHO}: lora_path must stay within ComfyUI's loras folder (no loras directories configured)."
                     )
-                if _is_unc_share(cand_drive):
+                if _is_unc_share(cand) or _is_unc_share(cand_drive):
+                    if not _is_unc_share(cand_drive):
+                        raise ValueError(
+                            f"{WHO}: lora_path must stay within ComfyUI's loras folder (symlinks outside are not allowed)."
+                        )
                     allowed_lora_shares = {
                         _normalize_unc_share(root_drive)
                         for root in lora_roots
