@@ -329,15 +329,16 @@ test('DatasetExportDialog mounts announcer inside <dialog>, strips static result
   assert.equal(assertiveEl.parentNode, null);
 });
 
-test('StageTransport.timecodeEl renders as a non-live <span> without aria-label and updates silently at 24fps', () => {
+test('StageTransport.timecodeEl renders as a non-live <button type="button"> without aria-label and updates silently at 24fps', () => {
   const transport = new StageTransport({fps: 24});
-  assert.equal(transport.timecodeEl.tagName, 'SPAN');
+  assert.equal(transport.timecodeEl.tagName, 'BUTTON');
+  assert.equal(transport.timecodeEl.type, 'button');
   assert.equal(transport.timecodeEl.getAttribute('aria-label'), null);
   assert.equal(transport.timecodeEl.getAttribute('role'), null);
   assert.equal(transport.timecodeEl.getAttribute('aria-live'), null);
-  assert.equal(transport.timecodeEl.title, 'Playhead timecode and frame');
+  assert.equal(transport.timecodeEl.title, 'Jump to timecode or frame (Shift+T)');
 
-  // Verify no live regions exist in transport.root
+  // Verify no live regions exist in transport.root (including the inline error hint)
   const liveNodes = findAll(transport.root, (n) => (
     n.tagName === 'OUTPUT'
     || n.getAttribute?.('aria-live') != null
