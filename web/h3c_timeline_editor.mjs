@@ -37,8 +37,8 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=3caeaf8ee48e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=da15105f31f6';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e6e8a6451ff5';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2a1e10afc547';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=00edb492fe7c';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b0bab58e0d43';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=a35a68ad8a22';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=b26dee46a556';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=5838325478d5';
