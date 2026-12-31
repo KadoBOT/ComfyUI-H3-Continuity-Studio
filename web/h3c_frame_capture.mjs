@@ -9,11 +9,11 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=53ec2dca1924';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=e566d677a7b0';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=904210522991';
+import * as tracks from './h3c_tracks.mjs?v=2b9254fe9749';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=2b865caa7113';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=f91ecb556067';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=904210522991';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -711,30 +711,21 @@ export function resolveSequenceMatchFrame(state, {
   // 2. Single-clip take preview (`view === 'take'` or `'chosen'`)
   if ((view === 'take' || view === 'chosen') && activeBoxId && trackIndex.indexById.has(activeBoxId)) {
     const boxIndex = trackIndex.indexById.get(activeBoxId);
-    const box = boxes[boxIndex];
     const placement = trackIndex.placementById.get(activeBoxId);
-    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const visible = Math.max(1, model.visibleFrames(state, boxIndex));
-    const rendered = Math.max(visible + trimIn, model.renderedFrames(state, boxIndex));
-
-    let sourceFrame;
-    let visibleFrame;
-    if (Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec)) {
-      const mediaFrame = Number.isFinite(outputFrame)
-        ? Math.max(0, Math.round(outputFrame))
-        : Math.max(0, Math.floor(Math.max(0, outputTimeSec) * rate + 1e-6));
-      if (stacked) {
-        visibleFrame = clamp(mediaFrame, 0, visible - 1);
-        sourceFrame = trimIn + visibleFrame;
-      } else {
-        sourceFrame = clamp(mediaFrame, 0, Math.max(0, rendered - 1));
-        visibleFrame = clamp(sourceFrame - trimIn, 0, visible - 1);
-      }
-    } else {
-      const tf = Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start;
-      visibleFrame = clamp(tf - placement.start, 0, visible - 1);
-      sourceFrame = trimIn + visibleFrame;
-    }
+    const hasMediaPos = Number.isFinite(outputFrame) || Number.isFinite(outputTimeSec);
+    const mediaFrame = Number.isFinite(outputFrame)
+      ? Math.max(0, Math.round(outputFrame))
+      : (Number.isFinite(outputTimeSec)
+        ? Math.max(0, Math.floor(Math.max(0, outputTimeSec) * rate + 1e-6))
+        : null);
+    const projected = model.projectClipFrame(state, boxIndex, {
+      mediaFrame: hasMediaPos ? mediaFrame : null,
+      visibleOffset: hasMediaPos
+        ? null
+        : ((Number.isFinite(timelineFrame) ? Math.round(timelineFrame) : placement.start) - placement.start),
+      stacked,
+    });
+    const { sourceFrame, visibleFrame } = projected;
     const tf = placement.start + visibleFrame;
     return buildClipOrPatchMatch({
       state,
@@ -743,7 +734,7 @@ export function resolveSequenceMatchFrame(state, {
       sourceFrame,
       visibleFrame,
       timelineFrame: tf,
-      outputFrame: stacked ? visibleFrame : sourceFrame,
+      outputFrame: projected.outputFrame,
       view,
     });
   }
@@ -876,12 +867,12 @@ export function resolveSequenceMatchFrame(state, {
 
   // `chosenPiece.kind === 'box'`
   const boxIndex = seq.trackIndex.indexById.get(chosenPiece.boxId);
-  const box = boxes[boxIndex];
   const placement = seq.trackIndex.placementById.get(chosenPiece.boxId);
   const tf = chosenPiece.timelineStart + pieceOffset;
-  const visibleFrame = tf - placement.start;
-  const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-  const sourceFrame = trimIn + visibleFrame;
+  const { visibleFrame, sourceFrame } = model.projectClipFrame(state, boxIndex, {
+    visibleOffset: tf - placement.start,
+    stacked: true,
+  });
 
   return buildClipOrPatchMatch({
     state,

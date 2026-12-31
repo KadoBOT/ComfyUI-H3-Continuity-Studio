@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=d297eb3989e9';
+import * as tracks from './h3c_tracks.mjs?v=2b9254fe9749';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=293579051082';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6f800b646033';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=904210522991';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6f800b646033';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=904210522991';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=02e6ecbdfc3c';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -5107,6 +5107,34 @@ export function sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusi
   const dist = rev ? (upperSrc - clampedSrc) : (clampedSrc - tIn);
   const scaled = spd === DEFAULT_CLIP_SPEED ? dist : Math.floor(dist / spd + 0.5);
   return Math.max(0, Math.min(upperVis, scaled));
+}
+
+// Shared clip-frame projection between timeline visible offsets, raw source frames, and stacked output frames.
+// Stacked media already bakes trims and retiming so output lookups stay linear in [0, visible - 1].
+export function projectClipFrame(
+  state,
+  index,
+  { mediaFrame = null, visibleOffset = null, stacked = false, inclusive = true } = {},
+) {
+  const box = state?.boxes?.[index];
+  if (!box) return { sourceFrame: 0, visibleFrame: 0, outputFrame: 0 };
+  const visible = Math.max(1, visibleFrames(state, index));
+  const rendered = Math.max(1, renderedFrames(state, index));
+  if (Number.isFinite(mediaFrame)) {
+    const mf = Math.max(0, Math.round(mediaFrame));
+    if (stacked) {
+      const visibleFrame = Math.max(0, Math.min(visible - 1, mf));
+      const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+      return { sourceFrame, visibleFrame, outputFrame: visibleFrame };
+    }
+    const sourceFrame = Math.max(0, Math.min(rendered - 1, mf));
+    const visibleFrame = sourceFrameToTimelineOffset(state, index, sourceFrame, { inclusive });
+    return { sourceFrame, visibleFrame, outputFrame: sourceFrame };
+  }
+  const rawVis = Number.isFinite(visibleOffset) ? Math.round(visibleOffset) : 0;
+  const visibleFrame = Math.max(0, Math.min(visible - 1, rawVis));
+  const sourceFrame = timelineOffsetToSourceFrame(state, index, visibleFrame, { inclusive });
+  return { sourceFrame, visibleFrame, outputFrame: stacked ? visibleFrame : sourceFrame };
 }
 
 export function sourceSpanToTimelineRange(state, index, inFrame, outFrame) {
