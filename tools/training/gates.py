@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
 import math
 import numbers
+import re
 from typing import Any
 
 DIT_LORA_REGRESSION_METRICS: tuple[str, ...] = (
@@ -12,6 +14,95 @@ DIT_LORA_REGRESSION_METRICS: tuple[str, ...] = (
     "val_cross_seam_velocity_l1",
     "val_rf_velocity_mse",
 )
+
+DIT_LORA_EULER_METRIC_KEYS: tuple[str, ...] = (
+    "val_euler_x0_mse",
+    "val_euler_cross_seam_velocity_l1",
+    "val_euler_hf_grad_ratio",
+)
+
+SEAM_ADAPTER_REGRESSION_METRICS: tuple[str, ...] = (
+    "perturbed_seam_psnr_db",
+    "real_pairs_seam_pop_ratio",
+    "real_pairs_luma_step_u8",
+)
+
+VAE_CALIBRATOR_HOP_METRIC_DIRECTIONS: dict[str, str] = {
+    "psnr_db": "higher",
+    "ssim": "higher",
+    "delta_e76": "lower",
+    "latent_mse": "lower",
+}
+
+_VAE_HOP_PAIR_RE = re.compile(
+    r"^(stage_a2_hop\d+_(psnr_db|ssim|delta_e76|latent_mse))_(before|after)$"
+)
+
+
+@dataclass(frozen=True)
+class PairMetricRule:
+    """Directional comparison rule for a ``<key>_before`` / ``<key>_after`` metric pair."""
+
+    key: str
+    direction: str  # "lower" | "higher" | "bounded_ratio"
+    target: float | None = None
+    low: float | None = None
+    high: float | None = None
+    allow_both_none: bool = False
+
+
+@dataclass(frozen=True)
+class InvariantRule:
+    """Upper-bound / equality invariant rule for a single scalar metric."""
+
+    key: str
+    max_value: float = 0.0
+    min_value: float = 0.0
+    non_overridable: bool = True
+
+
+@dataclass(frozen=True)
+class GateProfile:
+    """Built-in regression gate profile for a trainable artifact kind."""
+
+    kind: str
+    pair_rules: tuple[PairMetricRule, ...] = ()
+    invariant_rules: tuple[InvariantRule, ...] = ()
+
+
+GATE_PROFILES: dict[str, GateProfile] = {
+    "dit_lora": GateProfile(
+        kind="dit_lora",
+        pair_rules=(
+            PairMetricRule("val_post_seam_x0_mse", direction="lower"),
+            PairMetricRule("val_cross_seam_velocity_l1", direction="lower"),
+            PairMetricRule("val_rf_velocity_mse", direction="lower"),
+            PairMetricRule("val_euler_x0_mse", direction="lower"),
+            PairMetricRule("val_euler_cross_seam_velocity_l1", direction="lower"),
+            PairMetricRule(
+                "val_euler_hf_grad_ratio",
+                direction="bounded_ratio",
+                target=1.0,
+                low=0.85,
+                high=1.15,
+            ),
+        ),
+    ),
+    "seam_adapter": GateProfile(
+        kind="seam_adapter",
+        pair_rules=(
+            PairMetricRule("perturbed_seam_psnr_db", direction="higher", allow_both_none=True),
+            PairMetricRule("real_pairs_seam_pop_ratio", direction="lower", allow_both_none=True),
+            PairMetricRule("real_pairs_luma_step_u8", direction="lower", allow_both_none=True),
+        ),
+        invariant_rules=(
+            InvariantRule("max_carry_err", min_value=0.0, max_value=0.0, non_overridable=True),
+        ),
+    ),
+    "vae_calibrator": GateProfile(
+        kind="vae_calibrator",
+    ),
+}
 
 
 def _is_non_finite_number(value: Any) -> bool:
@@ -168,37 +259,142 @@ def _check_dit_lora_regression(
     return (len(reasons) == 0), reasons, score
 
 
+def _infer_gate_kinds(metrics: dict[str, Any]) -> list[str]:
+    """Infer matching built-in gate profile kind(s) from metric key prefixes/patterns."""
+    matched: list[str] = []
+    keys = [str(k) for k in metrics.keys()]
+    if any(
+        k.startswith(("val_post_seam_", "val_cross_seam_", "val_rf_", "val_euler_"))
+        for k in keys
+    ):
+        matched.append("dit_lora")
+    if any(
+        k == "max_carry_err" or k.startswith(("perturbed_seam_", "real_pairs_"))
+        for k in keys
+    ):
+        matched.append("seam_adapter")
+    if any(_VAE_HOP_PAIR_RE.match(k) for k in keys):
+        matched.append("vae_calibrator")
+    return matched
+
+
+def _resolve_profile_rules(
+    metrics: dict[str, Any],
+    kind: str | None,
+) -> tuple[list[PairMetricRule], list[InvariantRule]]:
+    """Return pair and invariant rules for ``kind`` (or inferred profile(s) when ``kind`` is omitted)."""
+    if kind is not None:
+        norm_kind = str(kind).strip()
+        active_kinds = [norm_kind] if norm_kind in GATE_PROFILES else []
+    else:
+        active_kinds = _infer_gate_kinds(metrics)
+
+    pair_rules: list[PairMetricRule] = []
+    invariant_rules: list[InvariantRule] = []
+    seen_pair_keys: set[str] = set()
+    seen_inv_keys: set[str] = set()
+
+    for active_kind in active_kinds:
+        profile = GATE_PROFILES[active_kind]
+        for rule in profile.pair_rules:
+            if rule.key not in seen_pair_keys:
+                seen_pair_keys.add(rule.key)
+                pair_rules.append(rule)
+        for inv_rule in profile.invariant_rules:
+            if inv_rule.key not in seen_inv_keys:
+                seen_inv_keys.add(inv_rule.key)
+                invariant_rules.append(inv_rule)
+        if active_kind == "vae_calibrator":
+            for raw_key in sorted(str(k) for k in metrics.keys()):
+                match = _VAE_HOP_PAIR_RE.match(raw_key)
+                if match:
+                    base_key = match.group(1)
+                    metric_name = match.group(2)
+                    if base_key not in seen_pair_keys:
+                        seen_pair_keys.add(base_key)
+                        pair_rules.append(
+                            PairMetricRule(
+                                base_key,
+                                direction=VAE_CALIBRATOR_HOP_METRIC_DIRECTIONS[metric_name],
+                            )
+                        )
+
+    return pair_rules, invariant_rules
+
+
+def _evaluate_pair_rule(
+    rule: PairMetricRule,
+    b_val: float,
+    a_val: float,
+) -> tuple[str | None, bool]:
+    """Compare finite ``(b_val, a_val)`` under ``rule`` and return ``(regression_reason, improved)``."""
+    if rule.direction == "lower":
+        if a_val > b_val:
+            return (
+                f"{rule.key} regressed: after={a_val:.5f} > before={b_val:.5f} (delta={a_val - b_val:+.5f})",
+                False,
+            )
+        return None, (a_val < b_val)
+
+    if rule.direction == "higher":
+        if a_val < b_val:
+            return (
+                f"{rule.key} regressed: after={a_val:.5f} < before={b_val:.5f} (delta={a_val - b_val:+.5f})",
+                False,
+            )
+        return None, (a_val > b_val)
+
+    if rule.direction == "bounded_ratio":
+        target = 1.0 if rule.target is None else float(rule.target)
+        low = 0.85 if rule.low is None else float(rule.low)
+        high = 1.15 if rule.high is None else float(rule.high)
+        dist_b = abs(b_val - target)
+        dist_a = abs(a_val - target)
+        if (a_val < low or a_val > high) and dist_a > dist_b:
+            return (
+                f"{rule.key} regressed: after={a_val:.5f} outside [{low:.2f}, {high:.2f}] "
+                f"(before={b_val:.5f}, target={target:.2f})",
+                False,
+            )
+        return None, (dist_a < dist_b)
+
+    raise ValueError(f"Unsupported PairMetricRule direction: {rule.direction!r}")
+
+
 def evaluate_regression_gate(
     metrics: dict[str, Any],
     *,
+    kind: str | None = None,
     allow_regression: bool = False,
     packaging_requested: bool = False,
     used_train_split_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics.
+    """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics and invariants.
 
     Fails when:
     - ``val_eval_windows`` is present and ``<= 0`` (or invalid/non-finite),
     - ``used_train_split_fallback`` is true (no held-out test windows were evaluated),
     - any raw metric value in ``metrics`` (including nested structures) is non-finite (``NaN`` or ``Inf``),
-    - any tracked DiT LoRA metric pair is incomplete, non-numeric, or non-finite, or
-    - any tracked DiT LoRA metric regresses or fails to improve over baseline.
+    - any tracked hard invariant (e.g. ``max_carry_err == 0.0``) is violated,
+    - any tracked metric pair for ``kind`` (or inferred profile) is incomplete, non-numeric, or non-finite, or
+    - any tracked metric regresses or fails to improve over baseline.
 
-    Non-finite / invalid numeric metrics cannot be overridden via ``allow_regression``.
+    Non-finite / invalid numeric metrics and hard invariant failures (e.g. ``max_carry_err > 0.0``)
+    cannot be overridden via ``allow_regression``.
     """
     if not isinstance(metrics, dict):
         metrics = {}
 
     reasons: list[str] = []
     checked = False
-    has_non_finite = False
+    has_non_overridable = False
     no_val_windows = False
 
     val_eval_windows = metrics.get("val_eval_windows")
     if val_eval_windows is not None:
         if isinstance(val_eval_windows, bool):
             checked = True
-            has_non_finite = True
+            has_non_overridable = True
             reasons.append(f"val_eval_windows invalid: {val_eval_windows!r}")
         elif isinstance(val_eval_windows, int):
             if val_eval_windows <= 0:
@@ -207,17 +403,17 @@ def evaluate_regression_gate(
                 reasons.append("no held-out validation windows available to evaluate")
         elif _is_non_finite_number(val_eval_windows):
             checked = True
-            has_non_finite = True
+            has_non_overridable = True
             reasons.append(f"val_eval_windows non-finite: {val_eval_windows!r}")
         elif isinstance(val_eval_windows, (numbers.Real, Decimal)):
             val_f, ok = _parse_finite_real(val_eval_windows)
             if not ok:
                 checked = True
-                has_non_finite = True
+                has_non_overridable = True
                 reasons.append(f"val_eval_windows non-finite: {val_eval_windows!r}")
             elif not val_f.is_integer():
                 checked = True
-                has_non_finite = True
+                has_non_overridable = True
                 reasons.append(f"val_eval_windows invalid: {val_eval_windows!r}")
             elif int(val_f) <= 0:
                 checked = True
@@ -225,7 +421,7 @@ def evaluate_regression_gate(
                 reasons.append("no held-out validation windows available to evaluate")
         else:
             checked = True
-            has_non_finite = True
+            has_non_overridable = True
             reasons.append(f"val_eval_windows invalid: {val_eval_windows!r}")
 
     fallback_used = bool(used_train_split_fallback or metrics.get("used_train_split_fallback") is True)
@@ -233,19 +429,46 @@ def evaluate_regression_gate(
         checked = True
         reasons.append("evaluation fell back to training split (no held-out test windows available)")
 
-    before: dict[str, Any] = {}
-    after: dict[str, Any] = {}
+    pair_rules, invariant_rules = _resolve_profile_rules(metrics, kind)
     tracked_raw_keys: set[str] = set()
-    for key in DIT_LORA_REGRESSION_METRICS:
-        b_key = f"{key}_before"
-        a_key = f"{key}_after"
+
+    for inv_rule in invariant_rules:
+        if inv_rule.key not in metrics:
+            continue
+        checked = True
+        tracked_raw_keys.add(inv_rule.key)
+        raw_val = metrics[inv_rule.key]
+        val, ok = _parse_finite_real(raw_val)
+        if not ok:
+            has_non_overridable = True
+            reasons.append(f"{inv_rule.key} non-finite: {raw_val!r}")
+        elif val < inv_rule.min_value or val > inv_rule.max_value:
+            if inv_rule.non_overridable:
+                has_non_overridable = True
+            if inv_rule.min_value == inv_rule.max_value:
+                reasons.append(
+                    f"{inv_rule.key} invariant violated: {val:.6g} != {inv_rule.max_value:.6g}"
+                )
+            else:
+                reasons.append(
+                    f"{inv_rule.key} invariant violated: {val:.6g} outside "
+                    f"[{inv_rule.min_value:.6g}, {inv_rule.max_value:.6g}]"
+                )
+
+    present_pairs: list[tuple[PairMetricRule, Any, Any]] = []
+    for rule in pair_rules:
+        b_key = f"{rule.key}_before"
+        a_key = f"{rule.key}_after"
         has_b = b_key in metrics
         has_a = a_key in metrics
         if has_b and has_a:
             tracked_raw_keys.add(b_key)
             tracked_raw_keys.add(a_key)
-            before[key] = metrics[b_key]
-            after[key] = metrics[a_key]
+            b_raw = metrics[b_key]
+            a_raw = metrics[a_key]
+            if rule.allow_both_none and b_raw is None and a_raw is None:
+                continue
+            present_pairs.append((rule, b_raw, a_raw))
         elif has_b or has_a:
             checked = True
             present_key = b_key if has_b else a_key
@@ -253,31 +476,41 @@ def evaluate_regression_gate(
             present_val = metrics[present_key]
             tracked_raw_keys.add(present_key)
             reasons.append(
-                f"{key} incomplete pair: missing {missing_key} (found {present_key}={present_val!r})"
+                f"{rule.key} incomplete pair: missing {missing_key} (found {present_key}={present_val!r})"
             )
             _, present_ok = _parse_finite_real(present_val)
             if not present_ok and not (no_val_windows and present_val is None):
-                has_non_finite = True
+                has_non_overridable = True
+                if _is_non_finite_number(present_val):
+                    reasons.append(f"{present_key} non-finite: {present_val}")
 
-    if before:
+    if present_pairs:
         all_none_empty_val = no_val_windows and all(
-            before[k] is None and after[k] is None for k in before
+            b_raw is None and a_raw is None for _, b_raw, a_raw in present_pairs
         )
         if not all_none_empty_val:
             checked = True
-            _, lora_reasons, _ = _check_dit_lora_regression(before, after)
-            reasons.extend(lora_reasons)
-            for k in before:
-                b_raw = before[k]
-                a_raw = after[k]
-                _, b_ok = _parse_finite_real(b_raw)
-                _, a_ok = _parse_finite_real(a_raw)
+            pair_reasons: list[str] = []
+            improved_any = False
+            for rule, b_raw, a_raw in present_pairs:
+                b_val, b_ok = _parse_finite_real(b_raw)
+                a_val, a_ok = _parse_finite_real(a_raw)
                 if not b_ok or not a_ok:
+                    pair_reasons.append(f"{rule.key} non-finite: after={a_raw!r}, before={b_raw!r}")
                     if not (no_val_windows and b_raw is None and a_raw is None):
-                        has_non_finite = True
+                        has_non_overridable = True
+                    continue
+                reg_reason, improved = _evaluate_pair_rule(rule, b_val, a_val)
+                if reg_reason is not None:
+                    pair_reasons.append(reg_reason)
+                if improved:
+                    improved_any = True
+            if not pair_reasons and not improved_any:
+                pair_reasons.append("no validation metric improved over baseline")
+            reasons.extend(pair_reasons)
 
     for path, val in find_non_finite_metric_items(metrics):
-        has_non_finite = True
+        has_non_overridable = True
         if path not in tracked_raw_keys and path != "val_eval_windows":
             checked = True
             reasons.append(f"{path} non-finite: {val}")
@@ -293,7 +526,7 @@ def evaluate_regression_gate(
         }
 
     passed = len(reasons) == 0
-    overridden = bool(not passed and allow_regression and not has_non_finite)
+    overridden = bool(not passed and allow_regression and not has_non_overridable)
     blocked_packaging = bool(packaging_requested and not passed and not overridden)
     return {
         "checked": True,

@@ -1999,6 +1999,7 @@ def main(argv: list[str] | None = None) -> int:
     allow_regression = bool(args.allow_regression or recipe.evaluation.get("allow_regression", False))
     regression_gate = evaluate_regression_gate(
         metrics,
+        kind=recipe.kind,
         allow_regression=allow_regression,
         packaging_requested=bool(args.package),
     )
@@ -2026,7 +2027,7 @@ def main(argv: list[str] | None = None) -> int:
         reason_text = "; ".join(regression_gate["reasons"])
         if args.package and not regression_gate["overridden"]:
             override_hint = (
-                " Non-finite metrics cannot be overridden with --allow-regression."
+                " Non-finite metrics or hard invariant failures cannot be overridden with --allow-regression."
                 if allow_regression
                 else " Pass --allow-regression to override."
             )
