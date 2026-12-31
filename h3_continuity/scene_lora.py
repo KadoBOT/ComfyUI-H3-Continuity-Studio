@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import struct
 import tempfile
 import threading
 import time
@@ -36,7 +37,7 @@ from typing import Mapping, Sequence
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import save_file
 
 from . import story_bible, store, timeline, timing, weights_manifest
@@ -1633,6 +1634,235 @@ def _sanitize_root_id(root_id: str) -> str:
     return (cleaned or "root")[:32]
 
 
+_MODEL_IDENTITY_KEYS: tuple[str, ...] = (
+    "checkpoint_path",
+    "model_path",
+    "unet_name",
+    "ckpt_name",
+    "model_name",
+    "checkpoint_name",
+    "source_path",
+    "file_path",
+    "filename",
+    "model_id",
+    "checkpoint_id",
+)
+
+
+def _extract_diffusion_model(model_or_dm) -> tuple[object | None, object | None, nn.Module | None]:
+    """Return `(model_patcher_or_none, core_or_none, diffusion_model_or_none)`."""
+    if model_or_dm is None:
+        return None, None, None
+    core = getattr(model_or_dm, "model", None)
+    dm = getattr(core, "diffusion_model", None)
+    if dm is not None:
+        return model_or_dm, core, dm
+    dm = getattr(model_or_dm, "diffusion_model", None)
+    if dm is not None:
+        return None, model_or_dm, dm
+    return None, None, model_or_dm
+
+
+def _json_safe_config(value, *, depth: int = 0):
+    if depth > 4:
+        return None
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return round(value, 8) if math.isfinite(value) else str(value)
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_config(item, depth=depth + 1) for item in value[:64]]
+    if isinstance(value, Mapping):
+        out = {}
+        for k in sorted(value.keys(), key=lambda item: str(item))[:64]:
+            safe_v = _json_safe_config(value[k], depth=depth + 1)
+            if safe_v is not None or value[k] is None:
+                out[str(k)] = safe_v
+        return out
+    return None
+
+
+def _checkpoint_identity_entries(model_obj, core, diffusion_model) -> list[list[object]]:
+    """Collect lightweight checkpoint identifiers and O(1) file fingerprints when paths exist."""
+    from . import continuity_resolution
+
+    entries: list[list[object]] = []
+    sources: list[tuple[str, object]] = [
+        ("model", model_obj),
+        ("model_options", getattr(model_obj, "model_options", None) if model_obj is not None else None),
+        ("core", core),
+        ("model_config", getattr(core, "model_config", None) if core is not None else None),
+        ("diffusion_model", diffusion_model),
+    ]
+    for src_label, obj in sources:
+        if obj is None:
+            continue
+        is_map = isinstance(obj, Mapping)
+        for key in _MODEL_IDENTITY_KEYS:
+            val = obj.get(key) if is_map else getattr(obj, key, None)
+            if isinstance(val, os.PathLike):
+                val = os.fspath(val)
+            if not isinstance(val, str):
+                continue
+            cleaned = val.strip()
+            if not cleaned:
+                continue
+            if os.path.isfile(cleaned):
+                norm_path = os.path.normcase(os.path.abspath(cleaned))
+                fp = continuity_resolution.weight_fingerprint_for_path(cleaned)
+                entries.append([src_label, key, norm_path, fp])
+            else:
+                entries.append([src_label, key, cleaned, None])
+    return entries
+
+
+def _lightweight_weight_probe(resolved_targets: Mapping[str, tuple[nn.Module, int, int]]) -> list[list[object]]:
+    """Sample <=16 scalar elements from at most 2 target linear layers (first & last) in O(1) time."""
+    if not resolved_targets:
+        return []
+    items = list(resolved_targets.items())
+    sample_items = [items[0]] if len(items) == 1 else [items[0], items[-1]]
+    probes: list[list[object]] = []
+    for layer_key, (mod, _in_dim, _out_dim) in sample_items:
+        w = getattr(mod, "weight", None)
+        if w is None or getattr(w, "is_meta", False):
+            continue
+        if not (hasattr(w, "detach") and hasattr(w, "reshape") and hasattr(w, "numel")):
+            continue
+        try:
+            numel = int(w.numel())
+            if numel <= 0:
+                continue
+            take = min(16, numel)
+            flat = w.detach().reshape(-1)[:take]
+            vals = flat.to(device="cpu", dtype=torch.float32).tolist()
+            if isinstance(vals, (int, float)):
+                vals = [vals]
+            if isinstance(vals, list) and vals:
+                packed = struct.pack(f"<{len(vals)}f", *(float(v) for v in vals)).hex()
+                probes.append([layer_key, numel, packed])
+        except Exception:
+            continue
+    return probes
+
+
+def base_model_identity_key(
+    model_or_dm,
+    *,
+    blocks: str | Sequence[int] = DEFAULT_BLOCKS,
+    targets: str | Sequence[str] = "attn",
+) -> str:
+    """Compute a deterministic 16-hex-char identity key for a base diffusion model without hashing full weights."""
+    model_obj, core, diffusion_model = _extract_diffusion_model(model_or_dm)
+    if diffusion_model is None:
+        raise ValueError(f"{WHO}: model has no diffusion_model.")
+
+    dm_blocks = getattr(diffusion_model, "blocks", None)
+    num_layers = len(dm_blocks) if dm_blocks is not None and hasattr(dm_blocks, "__len__") else None
+    patch_size = getattr(diffusion_model, "patch_size", None)
+    if isinstance(patch_size, (list, tuple)):
+        patch_size_norm: list[int] | None = [int(v) for v in patch_size if isinstance(v, int)]
+    else:
+        patch_size_norm = None
+
+    final_layer = getattr(diffusion_model, "final_layer", None)
+    pdd_steps_raw = getattr(final_layer, "pdd_steps", None) if final_layer is not None else None
+    pdd_steps = int(pdd_steps_raw) if isinstance(pdd_steps_raw, int) and not isinstance(pdd_steps_raw, bool) else None
+
+    unet_config_raw = getattr(getattr(core, "model_config", None), "unet_config", None) if core is not None else None
+    unet_config = _json_safe_config(unet_config_raw) if isinstance(unet_config_raw, Mapping) else None
+
+    def _opt_int(obj, attr: str) -> int | None:
+        v = getattr(obj, attr, None)
+        return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+
+    arch = {
+        "dm_class": f"{type(diffusion_model).__module__}.{type(diffusion_model).__qualname__}",
+        "core_class": f"{type(core).__module__}.{type(core).__qualname__}" if core is not None else None,
+        "num_layers": num_layers,
+        "hidden_size": _opt_int(diffusion_model, "hidden_size"),
+        "latents_dim": _opt_int(diffusion_model, "latents_dim"),
+        "audio_latents_dim": _opt_int(diffusion_model, "audio_latents_dim"),
+        "text_dim": _opt_int(diffusion_model, "text_dim"),
+        "patch_size": patch_size_norm,
+        "dtype": str(getattr(diffusion_model, "dtype", "")) or None,
+        "pdd_steps": pdd_steps,
+        "unet_config": unet_config,
+    }
+
+    target_sig: list[list[object]] = []
+    weight_probes: list[list[object]] = []
+    try:
+        resolved = resolve_target_modules(diffusion_model, blocks, targets)
+        for layer_key, (mod, in_dim, out_dim) in resolved.items():
+            w = getattr(mod, "weight", None)
+            w_dtype = str(getattr(w, "dtype", "")) if w is not None else ""
+            target_sig.append([layer_key, int(in_dim), int(out_dim), w_dtype, type(mod).__qualname__])
+        weight_probes = _lightweight_weight_probe(resolved)
+    except ValueError:
+        pass
+
+    payload = {
+        "v": 1,
+        "arch": arch,
+        "targets": target_sig,
+        "checkpoint": _checkpoint_identity_entries(model_obj, core, diffusion_model),
+        "probe": weight_probes,
+    }
+    material = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(material).hexdigest()[:16]
+
+
+def validate_adapter_for_model(
+    adapter: SceneLoRAAdapter,
+    diffusion_model: nn.Module,
+    *,
+    expected_model_key: str | None = None,
+    require_model_key: bool = False,
+) -> tuple[bool, str | None]:
+    """Validate that `adapter`'s model identity metadata and target layer shapes match `diffusion_model`."""
+    if expected_model_key:
+        meta = adapter.metadata if isinstance(adapter.metadata, Mapping) else {}
+        saved_key = meta.get("model_identity") or meta.get("model_key")
+        if saved_key:
+            if str(saved_key) != str(expected_model_key):
+                return (
+                    False,
+                    f"model identity mismatch (adapter={saved_key!r}, model={expected_model_key!r})",
+                )
+        elif require_model_key:
+            return False, "cached adapter is missing model_identity metadata"
+
+    if not adapter.layers:
+        return False, "adapter has no layers"
+
+    for layer_key, (a_mat, b_mat) in adapter.layers.items():
+        sub = _get_submodule(diffusion_model, layer_key)
+        if sub is None:
+            return False, f"target module {layer_key!r} not found in diffusion_model"
+        dims = _linear_dims(sub)
+        if dims is None:
+            return False, f"target module {layer_key!r} is not a compatible linear layer"
+        in_dim, out_dim = dims
+        a_shape = getattr(a_mat, "shape", None)
+        b_shape = getattr(b_mat, "shape", None)
+        if (
+            a_shape is None
+            or b_shape is None
+            or len(a_shape) != 2
+            or len(b_shape) != 2
+            or int(a_shape[1]) != in_dim
+            or int(b_shape[0]) != out_dim
+        ):
+            return (
+                False,
+                f"layer shape mismatch for {layer_key!r}: adapter down={a_shape}, up={b_shape}, "
+                f"model=({in_dim}, {out_dim})",
+            )
+
+    return True, None
+
+
 def _config_spec(
     *,
     rank: int,
@@ -1675,6 +1905,7 @@ def scene_anchor_path(
     targets: str | Sequence[str] = "attn",
     spatial_crop: int = DEFAULT_SPATIAL_CROP,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    model_key: str | None = None,
 ) -> tuple[str, str]:
     """Return `(safetensors_path, stamp_tag)` under `<seq_folder>/scene_anchors/scene_<root_id>_<stamp>_r<rank>.safetensors`."""
     eff_alpha = float(rank if alpha is None else alpha)
@@ -1689,7 +1920,10 @@ def scene_anchor_path(
         spatial_crop=spatial_crop,
         max_tokens=max_tokens,
     )
-    material = json.dumps({"stamp": list(source_stamp), "config": cfg}, sort_keys=True).encode("utf-8")
+    payload: dict[str, object] = {"stamp": list(source_stamp), "config": cfg}
+    if model_key:
+        payload["model_identity"] = str(model_key)
+    material = json.dumps(payload, sort_keys=True).encode("utf-8")
     stamp_tag = hashlib.sha256(material).hexdigest()[:12]
     safe_id = _sanitize_root_id(root_id)
     filename = f"scene_{safe_id}_{stamp_tag}_r{int(rank)}.safetensors"
@@ -1733,6 +1967,42 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
     return resolved
 
 
+def _fingerprint_scene_anchors(
+    seq_folder: str | os.PathLike,
+    root_id: str,
+    *,
+    rank: int,
+    exact_path: str | None = None,
+) -> list[list[str]]:
+    """Return sorted `[filename, weight_fingerprint]` entries for existing scene anchor files on disk."""
+    from . import disk_cache
+
+    if exact_path:
+        fp = disk_cache.weight_fingerprint_for_path(exact_path)
+        return [[os.path.basename(exact_path), fp]] if fp is not None else []
+
+    anchors_dir = os.path.join(os.fspath(seq_folder), ANCHORS_DIR)
+    if not os.path.isdir(anchors_dir):
+        return []
+    safe_id = _sanitize_root_id(root_id)
+    prefix = f"scene_{safe_id}_"
+    suffix = f"_r{int(rank)}.safetensors"
+    try:
+        names = sorted(
+            name
+            for name in os.listdir(anchors_dir)
+            if name.startswith(prefix) and name.endswith(suffix)
+        )
+    except OSError:
+        return []
+    out: list[list[str]] = []
+    for name in names:
+        fp = disk_cache.weight_fingerprint_for_path(os.path.join(anchors_dir, name))
+        if fp is not None:
+            out.append([name, fp])
+    return out
+
+
 def cache_descriptor(
     segment,
     *,
@@ -1744,23 +2014,26 @@ def cache_descriptor(
     targets: str = "attn",
     spatial_crop: int = DEFAULT_SPATIAL_CROP,
     lora_path: str = "",
+    model_key: str | None = None,
 ) -> dict | None:
     """Return a deterministic JSON-serializable descriptor for `H3C_DiskCache`, or `None` on passthrough."""
     if float(strength) == 0.0:
         return None
+    from . import disk_cache
+
     clean_override = _resolve_explicit_lora_path(lora_path)
     if clean_override:
-        st = os.stat(clean_override) if os.path.isfile(clean_override) else None
+        fp = disk_cache.weight_fingerprint_for_path(clean_override)
         return {
             "method": METHOD,
             "lora_path": os.path.normcase(os.path.abspath(clean_override)),
-            "file_stamp": [st.st_mtime_ns, st.st_size] if st else None,
+            "file_stamp": fp,
             "strength": round(float(strength), 6),
         }
     if passthrough_reason(segment) is not None:
         return None
     _, stamp, _, root_id = _resolve_root_entry(segment)
-    _, stamp_tag = scene_anchor_path(
+    anchor_path, stamp_tag = scene_anchor_path(
         segment.sequence.folder,
         root_id,
         stamp,
@@ -1770,14 +2043,47 @@ def cache_descriptor(
         blocks=blocks,
         targets=targets,
         spatial_crop=spatial_crop,
+        model_key=model_key,
     )
-    return {
+    anchor_files = _fingerprint_scene_anchors(
+        segment.sequence.folder,
+        root_id,
+        rank=int(rank),
+        exact_path=anchor_path if model_key else None,
+    )
+    desc: dict[str, object] = {
         "method": METHOD,
         "root_id": root_id,
         "stamp_tag": stamp_tag,
         "rank": int(rank),
         "strength": round(float(strength), 6),
     }
+    if model_key:
+        desc["model_identity"] = str(model_key)
+    if anchor_files:
+        desc["anchor_files"] = anchor_files
+    return desc
+
+
+def _try_load_valid_cached_anchor(
+    cache_path: str,
+    diffusion_model: nn.Module,
+    model_key: str,
+) -> SceneLoRAAdapter | None:
+    """Load `cache_path` only if it exists, parses cleanly, and matches `diffusion_model` + `model_key`."""
+    if not os.path.isfile(cache_path):
+        return None
+    try:
+        adapter = load_scene_lora(cache_path)
+    except (OSError, ValueError, SafetensorError):
+        return None
+    ok, _reason = validate_adapter_for_model(
+        adapter,
+        diffusion_model,
+        expected_model_key=model_key,
+        require_model_key=True,
+    )
+    return adapter if ok else None
 
 
 def get_or_adapt_scene_lora(
@@ -1801,9 +2107,15 @@ def get_or_adapt_scene_lora(
     """
     from .nodes import sequence_lock
 
+    core = getattr(model, "model", None)
+    diffusion_model = getattr(core, "diffusion_model", None)
+    if diffusion_model is None:
+        raise ValueError(f"{WHO}: model has no diffusion_model.")
+
     root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
     seq_folder = segment.sequence.folder
     eff_alpha = float(rank if alpha is None else alpha)
+    model_key = base_model_identity_key(model, blocks=blocks, targets=targets)
     cache_path, stamp_tag = scene_anchor_path(
         seq_folder,
         root_id,
@@ -1817,18 +2129,16 @@ def get_or_adapt_scene_lora(
         targets=targets,
         spatial_crop=spatial_crop,
         max_tokens=max_tokens,
+        model_key=model_key,
     )
-    if os.path.isfile(cache_path):
-        return load_scene_lora(cache_path), cache_path, True
+    cached = _try_load_valid_cached_anchor(cache_path, diffusion_model, model_key)
+    if cached is not None:
+        return cached, cache_path, True
 
     with sequence_lock(seq_folder):
-        if os.path.isfile(cache_path):
-            return load_scene_lora(cache_path), cache_path, True
-
-        core = getattr(model, "model", None)
-        diffusion_model = getattr(core, "diffusion_model", None)
-        if diffusion_model is None:
-            raise ValueError(f"{WHO}: model has no diffusion_model.")
+        cached = _try_load_valid_cached_anchor(cache_path, diffusion_model, model_key)
+        if cached is not None:
+            return cached, cache_path, True
 
         cmm = None
         load_dev = getattr(model, "load_device", None)
@@ -1857,6 +2167,7 @@ def get_or_adapt_scene_lora(
             "root_created": root_entry.get("created"),
             "source_stamp": list(stamp),
             "stamp_tag": stamp_tag,
+            "model_identity": model_key,
         }
         try:
             adapter = adapt_scene_lora(
@@ -2026,10 +2337,19 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         enabled=True,
         strength=DEFAULT_STRENGTH,
         lora_path="",
+        segment=None,
+        model=None,
+        rank=DEFAULT_RANK,
+        steps=DEFAULT_STEPS,
+        lr=DEFAULT_LR,
+        blocks=DEFAULT_BLOCKS,
+        targets="attn",
+        spatial_crop=DEFAULT_SPATIAL_CROP,
         **kwargs,
     ):
-        from . import continuity_resolution
-        return continuity_resolution.node_weights_fingerprint(
+        from . import continuity_resolution, disk_cache, validation
+
+        base_fp = continuity_resolution.node_weights_fingerprint(
             "H3C_SceneMemoryLoRA",
             {
                 "enabled": enabled,
@@ -2037,6 +2357,49 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
                 "lora_path": lora_path,
             },
         )
+        if base_fp != ("scene_lora", "online"):
+            return base_fp
+
+        def _compute_anchor_fp():
+            if segment is None or passthrough_reason(segment) is not None:
+                return base_fp
+            _, stamp, _, root_id = _resolve_root_entry(segment)
+            seq_folder = getattr(getattr(segment, "sequence", None), "folder", None)
+            if not seq_folder:
+                return base_fp
+            eff_rank = int(rank) if rank is not None else DEFAULT_RANK
+            eff_steps = int(steps) if steps is not None else DEFAULT_STEPS
+            eff_lr = float(lr) if lr is not None else DEFAULT_LR
+            eff_blocks = DEFAULT_BLOCKS if blocks is None else blocks
+            eff_targets = "attn" if targets is None else targets
+            eff_crop = int(spatial_crop) if spatial_crop is not None else DEFAULT_SPATIAL_CROP
+            model_key = (
+                base_model_identity_key(model, blocks=eff_blocks, targets=eff_targets)
+                if model is not None
+                else None
+            )
+            anchor_path, stamp_tag = scene_anchor_path(
+                seq_folder,
+                root_id,
+                stamp,
+                rank=eff_rank,
+                steps=eff_steps,
+                lr=eff_lr,
+                blocks=eff_blocks,
+                targets=eff_targets,
+                spatial_crop=eff_crop,
+                model_key=model_key,
+            )
+            if model_key is not None:
+                fp = disk_cache.weight_fingerprint_for_path(anchor_path)
+                return ("scene_lora", "online", root_id, model_key, stamp_tag, fp)
+            anchor_fps = tuple(
+                (name, fp)
+                for name, fp in _fingerprint_scene_anchors(seq_folder, root_id, rank=eff_rank)
+            )
+            return ("scene_lora", "online", root_id, stamp_tag, anchor_fps)
+
+        return validation.safe_fingerprint(_compute_anchor_fp)
 
     @classmethod
     def execute(

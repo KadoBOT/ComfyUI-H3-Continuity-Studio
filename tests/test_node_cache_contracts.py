@@ -297,11 +297,36 @@ class _ComfyStubContext:
         torch_nn.functional = torch_nn_f
         torch_mod.nn = torch_nn
 
+        class _DummyArray:
+            def __sub__(self, other):
+                return self
+
+            def __mul__(self, other):
+                return self
+
+            def __truediv__(self, other):
+                return self
+
+            def __itruediv__(self, other):
+                return self
+
+            def __setitem__(self, key, val):
+                pass
+
+            def sum(self):
+                return 1.0
+
         numpy_mod = types.ModuleType("numpy")
-        numpy_mod.array = lambda *a, **k: a[0] if a else None
+        numpy_mod.array = lambda *a, **k: _DummyArray()
+        numpy_mod.arange = lambda *a, **k: _DummyArray()
+        numpy_mod.zeros = lambda *a, **k: _DummyArray()
+        numpy_mod.kaiser = lambda *a, **k: _DummyArray()
+        numpy_mod.sinc = lambda *a, **k: _DummyArray()
         numpy_mod.float32 = float
+        numpy_mod.float64 = float
         numpy_mod.uint8 = int
         numpy_mod.ndarray = object
+        numpy_mod.linalg = types.SimpleNamespace(inv=lambda x: x)
         safetensors_mod = types.ModuleType("safetensors")
         safetensors_mod.safe_open = lambda *a, **k: None
         safetensors_mod.SafetensorError = type("SafetensorError", (Exception,), {})
@@ -2044,6 +2069,336 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 h = dc.GraphHasher(_DynPrompt(graph), keys={}, outputs=lambda nid: None)
                 with self.assertRaises(dc.Uncacheable):
                     h.node("5")
+
+    def test_scene_lora_model_fingerprinting_validation_and_unified_cache_contracts(self):
+        """Verify model-fingerprinted anchor keys, adapter validation, same-size mtime-preserving invalidation, and GraphHasher guards."""
+        from collections import OrderedDict
+
+        dc = self.disk_cache
+        scene_lora = importlib.import_module("h3_continuity.scene_lora")
+        nn_module_base = sys.modules["torch.nn"].Module
+
+        class _FakeTensor:
+            def __init__(self, shape: tuple[int, ...], vals: list[float], dtype: str = "torch.float32"):
+                self.shape = shape
+                self._vals = list(vals)
+                self.dtype = dtype
+                self.ndim = len(shape)
+                self.is_meta = False
+
+            def numel(self):
+                n = 1
+                for d in self.shape:
+                    n *= d
+                return n
+
+            def detach(self):
+                return self
+
+            def reshape(self, *args):
+                return self
+
+            def __getitem__(self, slc):
+                return _FakeTensor((len(self._vals[slc]),), self._vals[slc], dtype=self.dtype)
+
+            def to(self, device=None, dtype=None):
+                return self
+
+            def contiguous(self):
+                return self
+
+            def tolist(self):
+                return list(self._vals)
+
+        class _FakeLinear(nn_module_base):
+            def __init__(self, in_features: int, out_features: int, seed_val: float, dtype: str = "torch.float32"):
+                self.in_features = in_features
+                self.out_features = out_features
+                self.weight = _FakeTensor(
+                    (out_features, in_features),
+                    [seed_val + i * 0.01 for i in range(16)],
+                    dtype=dtype,
+                )
+
+        class _FakeAttn(nn_module_base):
+            def __init__(self, hidden: int, seed_val: float, dtype: str = "torch.float32"):
+                self.qkv_proj = _FakeLinear(hidden, hidden * 3, seed_val, dtype=dtype)
+                self.out_proj = _FakeLinear(hidden, hidden, seed_val + 1.0, dtype=dtype)
+
+        class _FakeBlock(nn_module_base):
+            def __init__(self, hidden: int, seed_val: float, dtype: str = "torch.float32"):
+                self.attn = _FakeAttn(hidden, seed_val, dtype=dtype)
+
+        class _FakeDiT(nn_module_base):
+            def __init__(self, hidden: int = 32, num_layers: int = 4, seed_val: float = 1.0, dtype: str = "torch.float32"):
+                self.hidden_size = hidden
+                self.latents_dim = 24
+                self.audio_latents_dim = 32
+                self.patch_size = (1, 2, 2)
+                self.dtype = dtype
+                self.blocks = [_FakeBlock(hidden, seed_val + i, dtype=dtype) for i in range(num_layers)]
+
+        def _make_model(
+            *,
+            hidden: int = 32,
+            num_layers: int = 4,
+            seed_val: float = 1.0,
+            dtype: str = "torch.float32",
+            ckpt_name: str | None = None,
+        ):
+            dm = _FakeDiT(hidden=hidden, num_layers=num_layers, seed_val=seed_val, dtype=dtype)
+            core = types.SimpleNamespace(
+                diffusion_model=dm,
+                model_config=types.SimpleNamespace(unet_config={"hidden": hidden}),
+                latent_format=None,
+            )
+            opts = {"ckpt_name": ckpt_name} if ckpt_name else {}
+            return types.SimpleNamespace(model=core, model_options=opts, load_device=None)
+
+        # 1. Deterministic base_model_identity_key across architecture, checkpoint metadata, and weights.
+        model_a1 = _make_model(hidden=32, seed_val=1.0, ckpt_name="h3_v1.safetensors")
+        model_a2 = _make_model(hidden=32, seed_val=1.0, ckpt_name="h3_v1.safetensors")
+        model_b_ckpt = _make_model(hidden=32, seed_val=1.0, ckpt_name="h3_v2.safetensors")
+        model_c_weights = _make_model(hidden=32, seed_val=9.0, ckpt_name="h3_v1.safetensors")
+        model_d_arch = _make_model(hidden=64, seed_val=1.0, ckpt_name="h3_v1.safetensors")
+
+        key_a1 = scene_lora.base_model_identity_key(model_a1, blocks="0-3", targets="attn")
+        key_a2 = scene_lora.base_model_identity_key(model_a2, blocks="0-3", targets="attn")
+        key_b = scene_lora.base_model_identity_key(model_b_ckpt, blocks="0-3", targets="attn")
+        key_c = scene_lora.base_model_identity_key(model_c_weights, blocks="0-3", targets="attn")
+        key_d = scene_lora.base_model_identity_key(model_d_arch, blocks="0-3", targets="attn")
+
+        self.assertEqual(key_a1, key_a2)
+        self.assertEqual(len({key_a1, key_b, key_c, key_d}), 4)
+
+        # 2. scene_anchor_path produces distinct, filesystem-safe paths per model_key.
+        seq_folder = self._make_sequence("seq_model_fp", 2)
+        path_a, tag_a = scene_lora.scene_anchor_path(seq_folder, "b1", [100, 200], rank=4, blocks="0-3", model_key=key_a1)
+        path_b, tag_b = scene_lora.scene_anchor_path(seq_folder, "b1", [100, 200], rank=4, blocks="0-3", model_key=key_b)
+        self.assertNotEqual(path_a, path_b)
+        self.assertNotEqual(tag_a, tag_b)
+        self.assertTrue(os.path.basename(path_a).startswith("scene_b1_"))
+        self.assertTrue(os.path.basename(path_a).endswith("_r4.safetensors"))
+
+        # 3. validate_adapter_for_model rejects wrong model_identity, legacy missing metadata, and wrong layer shapes.
+        good_adapter = scene_lora.SceneLoRAAdapter(
+            layers=OrderedDict([
+                ("blocks.0.attn.qkv_proj", (_FakeTensor((4, 32), [0.1] * 16), _FakeTensor((96, 4), [0.2] * 16))),
+                ("blocks.0.attn.out_proj", (_FakeTensor((4, 32), [0.1] * 16), _FakeTensor((32, 4), [0.2] * 16))),
+            ]),
+            rank=4,
+            alpha=4.0,
+            metadata={"model_identity": key_a1},
+        )
+        ok, err = scene_lora.validate_adapter_for_model(
+            good_adapter, model_a1.model.diffusion_model, expected_model_key=key_a1, require_model_key=True
+        )
+        self.assertTrue(ok, err)
+
+        ok_wrong_key, _ = scene_lora.validate_adapter_for_model(
+            good_adapter, model_b_ckpt.model.diffusion_model, expected_model_key=key_b, require_model_key=True
+        )
+        self.assertFalse(ok_wrong_key)
+
+        ok_wrong_shape, _ = scene_lora.validate_adapter_for_model(
+            good_adapter, model_d_arch.model.diffusion_model, expected_model_key=key_a1, require_model_key=True
+        )
+        self.assertFalse(ok_wrong_shape)
+
+        legacy_adapter = scene_lora.SceneLoRAAdapter(
+            layers=OrderedDict([
+                ("blocks.0.attn.qkv_proj", (_FakeTensor((4, 32), [0.1] * 16), _FakeTensor((96, 4), [0.2] * 16))),
+            ]),
+            rank=4,
+            alpha=4.0,
+            metadata={},
+        )
+        ok_legacy, _ = scene_lora.validate_adapter_for_model(
+            legacy_adapter, model_a1.model.diffusion_model, expected_model_key=key_a1, require_model_key=True
+        )
+        self.assertFalse(ok_legacy)
+
+        # 4. get_or_adapt_scene_lora validates cached anchors before returning and retrains on legacy/mismatched cache.
+        seg = types.SimpleNamespace(
+            sequence=types.SimpleNamespace(folder=seq_folder, index=2),
+            timeline={},
+            latent_size=None,
+            scene_lora_source=None,
+        )
+        os.makedirs(os.path.dirname(path_a), exist_ok=True)
+        # Seed a legacy anchor file at Model A's exact computed anchor path.
+        _, stamp, _, root_id = scene_lora._resolve_root_entry(seg)
+        exact_path_a, _ = scene_lora.scene_anchor_path(
+            seq_folder, root_id, stamp, rank=4, steps=6, lr=scene_lora.DEFAULT_LR, blocks="0-3", model_key=key_a1
+        )
+        Path(exact_path_a).write_bytes(b"legacy-anchor-bytes")
+
+        retrained_calls = []
+
+        def _fake_adapt(dm, x_root, **kw):
+            retrained_calls.append(kw.get("metadata", {}).get("model_identity"))
+            return scene_lora.SceneLoRAAdapter(
+                layers=OrderedDict([
+                    ("blocks.0.attn.qkv_proj", (_FakeTensor((4, 32), [0.1] * 16), _FakeTensor((96, 4), [0.2] * 16))),
+                ]),
+                rank=4,
+                alpha=4.0,
+                metadata=dict(kw.get("metadata") or {}),
+            )
+
+        stored_adapters: dict[str, object] = {exact_path_a: legacy_adapter}
+
+        def _fake_save(adapter, dst):
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            Path(dst).write_bytes(b"trained-anchor-bytes")
+            stored_adapters[dst] = adapter
+            return dst
+
+        def _fake_load(src):
+            return stored_adapters[src]
+
+        with (
+            mock.patch.object(scene_lora, "_load_clean_root_video", return_value=_FakeTensor((1, 24, 5, 4, 4), [0.0] * 16)),
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=_fake_adapt),
+            mock.patch.object(scene_lora, "save_scene_lora", side_effect=_fake_save),
+            mock.patch.object(scene_lora, "load_scene_lora", side_effect=_fake_load),
+        ):
+            # Legacy anchor missing model_identity triggers safe retraining and stores model_identity.
+            ad_a, saved_a, was_cached_a = scene_lora.get_or_adapt_scene_lora(model_a1, seg, rank=4, blocks="0-3")
+            self.assertFalse(was_cached_a)
+            self.assertEqual(saved_a, exact_path_a)
+            self.assertEqual(ad_a.metadata.get("model_identity"), key_a1)
+            self.assertEqual(retrained_calls, [key_a1])
+
+            # Subsequent call with Model A hits cache without retraining.
+            ad_a2, saved_a2, was_cached_a2 = scene_lora.get_or_adapt_scene_lora(model_a2, seg, rank=4, blocks="0-3")
+            self.assertTrue(was_cached_a2)
+            self.assertEqual(saved_a2, exact_path_a)
+            self.assertIs(ad_a2, ad_a)
+
+            # Switching to Model B produces a distinct path and trains a separate adapter without clobbering Model A.
+            ad_b, saved_b, was_cached_b = scene_lora.get_or_adapt_scene_lora(model_b_ckpt, seg, rank=4, blocks="0-3")
+            self.assertFalse(was_cached_b)
+            self.assertNotEqual(saved_b, saved_a)
+            self.assertEqual(ad_b.metadata.get("model_identity"), key_b)
+            self.assertTrue(os.path.isfile(saved_a))
+            self.assertTrue(os.path.isfile(saved_b))
+
+        # 5. Same-size, mtime-preserving overwrite invalidates both fingerprint_inputs and cache_descriptor via weight_fingerprint_for_path.
+        H3C_SceneMemoryLoRA = scene_lora.H3C_SceneMemoryLoRA
+        ext_lora = Path(self.tmp) / "ext_scene.safetensors"
+        ext_lora.write_bytes(b"AAAA-scene-lora-v1!!")
+        orig_st = os.stat(ext_lora)
+
+        fp_ext_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
+        desc_ext_1 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
+        self.assertIsNotNone(desc_ext_1)
+        self.assertIsInstance(desc_ext_1["file_stamp"], str)
+
+        # Overwrite with identical byte length and preserved st_mtime_ns (atomic replace).
+        tmp_ext = Path(self.tmp) / "ext_scene.tmp"
+        tmp_ext.write_bytes(b"BBBB-scene-lora-v2!!")
+        self.assertEqual(os.path.getsize(tmp_ext), orig_st.st_size)
+        os.utime(tmp_ext, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+        os.replace(tmp_ext, ext_lora)
+
+        fp_ext_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(enabled=True, strength=0.85, lora_path=str(ext_lora))
+        desc_ext_2 = scene_lora.cache_descriptor(None, strength=0.85, lora_path=str(ext_lora))
+        self.assertNotEqual(fp_ext_1, fp_ext_2)
+        self.assertNotEqual(desc_ext_1["file_stamp"], desc_ext_2["file_stamp"])
+
+        # Same-size, mtime-preserving overwrite of a scene_anchors/ file invalidates fingerprint_inputs and cache_descriptor.
+        anchor_file = Path(exact_path_a)
+        anchor_file.write_bytes(b"1111-anchor-data-v1!")
+        anc_st = os.stat(anchor_file)
+        fp_anc_1 = H3C_SceneMemoryLoRA.fingerprint_inputs(
+            enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
+        )
+        desc_anc_1 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
+        tmp_anc = Path(self.tmp) / "anc_replace.tmp"
+        tmp_anc.write_bytes(b"2222-anchor-data-v2!")
+        self.assertEqual(os.path.getsize(tmp_anc), anc_st.st_size)
+        os.utime(tmp_anc, ns=(anc_st.st_atime_ns, anc_st.st_mtime_ns))
+        os.replace(tmp_anc, anchor_file)
+        fp_anc_2 = H3C_SceneMemoryLoRA.fingerprint_inputs(
+            enabled=True, strength=0.85, lora_path="", segment=seg, model=model_a1, rank=4, blocks="0-3"
+        )
+        desc_anc_2 = scene_lora.cache_descriptor(seg, strength=0.85, rank=4, blocks="0-3", model_key=key_a1)
+        self.assertNotEqual(fp_anc_1, fp_anc_2)
+        self.assertNotEqual(desc_anc_1, desc_anc_2)
+
+        # 6. GraphHasher: invalid strength -> Uncacheable; explicit lora_path skips segment resolution & succeeds without is_changed.
+        class _DynPrompt:
+            def __init__(self, graph: dict):
+                self._g = graph
+
+            def has_node(self, nid):
+                return str(nid) in self._g
+
+            def get_node(self, nid):
+                return self._g[str(nid)]
+
+        with mock.patch.dict(sys.modules["nodes"].NODE_CLASS_MAPPINGS, {"H3C_SceneMemoryLoRA": H3C_SceneMemoryLoRA}):
+            for bad_strength in ("not-a-number", None, {}, True, False, float("nan"), float("inf")):
+                with self.subTest(bad_strength=bad_strength):
+                    bad_graph = {
+                        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                        "5": {
+                            "class_type": "H3C_SceneMemoryLoRA",
+                            "inputs": {
+                                "model": ["1", 0],
+                                "enabled": True,
+                                "strength": bad_strength,
+                                "lora_path": str(ext_lora),
+                            },
+                        },
+                    }
+                    h_bad = dc.GraphHasher(_DynPrompt(bad_graph), keys={}, outputs=lambda nid: None)
+                    with self.assertRaises(dc.Uncacheable):
+                        h_bad.node("5")
+
+            # Explicit lora_path with unconnected segment AND without is_changed hashes cleanly (skip_is_changed=True).
+            ext_graph_unconnected = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                "5": {
+                    "class_type": "H3C_SceneMemoryLoRA",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "enabled": True,
+                        "strength": 0.85,
+                        "lora_path": str(ext_lora),
+                    },
+                },
+            }
+            h_ext_1 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
+
+            # Explicit lora_path with an unevaluated linked segment STILL skips segment resolution and matches!
+            ext_graph_uneval_seg = {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+                "3": {"class_type": "H3C_Timeline", "inputs": {"name": "seq_unused"}},
+                "5": {
+                    "class_type": "H3C_SceneMemoryLoRA",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "segment": ["3", 3],
+                        "enabled": True,
+                        "strength": 0.85,
+                        "lora_path": str(ext_lora),
+                    },
+                },
+            }
+            h_ext_2 = dc.GraphHasher(_DynPrompt(ext_graph_uneval_seg), keys={}, outputs=lambda nid: None).node("5")
+            self.assertEqual(h_ext_1, h_ext_2)
+
+            # Overwriting the explicit lora_path file with identical size & mtime invalidates GraphHasher!
+            orig_st2 = os.stat(ext_lora)
+            tmp_ext2 = Path(self.tmp) / "ext_scene2.tmp"
+            tmp_ext2.write_bytes(b"CCCC-scene-lora-v3!!")
+            self.assertEqual(os.path.getsize(tmp_ext2), orig_st2.st_size)
+            os.utime(tmp_ext2, ns=(orig_st2.st_atime_ns, orig_st2.st_mtime_ns))
+            os.replace(tmp_ext2, ext_lora)
+            h_ext_3 = dc.GraphHasher(_DynPrompt(ext_graph_unconnected), keys={}, outputs=lambda nid: None).node("5")
+            self.assertNotEqual(h_ext_1, h_ext_3)
 
 
 if __name__ == "__main__":
