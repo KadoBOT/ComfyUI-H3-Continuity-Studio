@@ -257,6 +257,12 @@
         "h3_render_video"
       ]
     },
+    "GET /h3c/timeline/delivery-queue/jobs": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
     "GET /h3c/timeline/batches/{id}": {
       "status": "mcp_covered",
       "tools": [
@@ -841,6 +847,30 @@
         "h3_timeline_build_video"
       ]
     },
+    "POST /h3c/timeline/delivery-queue/jobs": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/start": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/jobs/{id}/cancel": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
+    "POST /h3c/timeline/delivery-queue/jobs/{id}/retry": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delivery_queue"
+      ]
+    },
     "PUT /h3c/api/v1/projects/{project_id}": {
       "status": "mcp_covered",
       "tools": [
@@ -992,6 +1022,7 @@
       ],
       "tools": [
         "h3_timeline_build_video",
+        "h3_delivery_queue",
         "h3_timeline_status"
       ],
       "source": "guide/output/full-video-and-projects.md"

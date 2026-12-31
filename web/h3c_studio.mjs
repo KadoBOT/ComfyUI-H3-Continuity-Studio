@@ -461,6 +461,37 @@ const CSS = `
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
+.h3cx-export-queue { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-queue-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.h3cx-export-queue-title-wrap { display:inline-flex; align-items:center; gap:8px; }
+.h3cx-export-queue-title { margin:0; font-size:13px; font-weight:600; color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-count { font-size:11px; color:var(--h3b-muted,#aab1bd); padding:1px 7px; border-radius:999px;
+  border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-controls { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.h3cx-export-queue-controls .h3ct-button { min-height:var(--h3c-target-min,24px); }
+.h3cx-export-queue-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto; }
+.h3cx-export-queue-empty { margin:0; font-size:12px; color:var(--h3b-muted,#aab1bd); padding:8px 10px;
+  border-radius:6px; border:1px dashed var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-item { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:8px 10px; border-radius:8px; border:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface-recessed,#12151b); }
+.h3cx-export-queue-meta { display:flex; flex-direction:column; gap:3px; min-width:0; flex:1 1 200px; }
+.h3cx-export-queue-primary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; font-weight:500; color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-details { font-size:11px; color:var(--h3b-muted,#aab1bd); }
+.h3cx-export-queue-error { font-size:11px; color:var(--h3c-danger-text,var(--h3b-error)); overflow-wrap:anywhere; }
+.h3cx-export-queue-badge { display:inline-flex; align-items:center; font-size:10px; font-weight:600; text-transform:uppercase;
+  letter-spacing:.04em; padding:1px 6px; border-radius:999px; border:1px solid var(--h3c-border-strong,#414754);
+  color:var(--h3c-text,#dfe3ea); background:var(--h3c-surface,#1d2027); }
+.h3cx-export-queue-badge[data-state="running"] { border-color:var(--h3c-state-active-border,#5b84c9); color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-queue-badge[data-state="succeeded"] { border-color:var(--h3c-success-border,var(--h3c-border-strong)); }
+.h3cx-export-queue-badge[data-state="failed"] { border-color:var(--h3c-danger-border,var(--h3c-border-strong)); }
+.h3cx-export-queue-item-actions { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; flex:0 0 auto; }
+.h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-min,24px); padding:2px 8px; font-size:11px; }
+.h3cx-export-queue-item-actions a.h3cx-export-link { font-size:11px; color:var(--h3c-link,var(--h3c-text-strong)); text-decoration:none; padding:2px 6px; }
+.h3cx-export-queue-item-actions a.h3cx-export-link:hover { text-decoration:underline; }
+@media (pointer: coarse) {
+  .h3cx-export-queue-controls .h3ct-button,
+  .h3cx-export-queue-item-actions .h3ct-button { min-height:var(--h3c-target-coarse,44px); }
+}
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 12px; }
@@ -6164,7 +6195,27 @@ export class Studio {
     );
     const stemsRow = el('label', 'h3cx-autosave-row');
     stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems (uses Audio Stems routing, gains, and format)'));
-    videoPanel.append(scopeField, videoGrid, stemsRow);
+
+    const deliveryQueueSection = el('div', 'h3cx-export-queue');
+    deliveryQueueSection.setAttribute('data-delivery-queue', 'true');
+    const deliveryQueueHead = el('div', 'h3cx-export-queue-head');
+    const deliveryQueueTitleWrap = el('div', 'h3cx-export-queue-title-wrap');
+    const deliveryQueueTitle = el('h3', 'h3cx-export-queue-title', 'Render Queue');
+    const deliveryQueueCount = el('span', 'h3cx-export-queue-count', '0');
+    deliveryQueueTitleWrap.append(deliveryQueueTitle, deliveryQueueCount);
+    const deliveryQueueControls = el('div', 'h3cx-export-queue-controls');
+    const addToQueueBtn = button('Add to Queue', 'Add the current delivery settings to the server render queue', () => {});
+    addToQueueBtn.setAttribute('data-delivery-queue-add', 'true');
+    const renderAllBtn = button('Render All', 'Encode all queued delivery jobs sequentially on the server', () => {});
+    renderAllBtn.setAttribute('data-delivery-queue-start', 'true');
+    deliveryQueueControls.append(addToQueueBtn, renderAllBtn);
+    deliveryQueueHead.append(deliveryQueueTitleWrap, deliveryQueueControls);
+    const deliveryQueueEmpty = el('p', 'h3cx-export-queue-empty', 'Queue multiple formats, loudness targets, or ranges to encode sequentially.');
+    const deliveryQueueList = el('ul', 'h3cx-export-queue-list');
+    deliveryQueueList.setAttribute('aria-label', 'Delivery render queue');
+    deliveryQueueSection.append(deliveryQueueHead, deliveryQueueEmpty, deliveryQueueList);
+
+    videoPanel.append(scopeField, videoGrid, stemsRow, deliveryQueueSection);
 
     const stemsPanel = el('div', 'h3cx-export-panel');
     stemsPanel.dataset.exportPanel = 'stems';
@@ -6599,6 +6650,254 @@ export class Studio {
     let cancelExportBtn;
     let closeBtn;
 
+    let queueJobs = [];
+    let queueRunning = false;
+    let queueActionBusy = false;
+    let queuePollTimer = null;
+
+    const currentSequenceName = () => {
+      if (typeof host.sequenceName === 'function') {
+        const s = host.sequenceName();
+        if (s) return s;
+      }
+      return editor?.status?.name || host.node?.widgets?.find?.((w) => w.name === 'name')?.value || '';
+    };
+
+    const formatQueueProfileLabel = (spec) => {
+      if (!spec || typeof spec !== 'object') return 'Video delivery';
+      const profId = spec.profile;
+      if (profId && profiles[profId]?.label) return profiles[profId].label;
+      const codec = spec.video_codec || 'H.264';
+      const cont = spec.container ? `.${spec.container}` : '';
+      return cont ? `${codec} (${cont})` : codec;
+    };
+
+    const formatQueueLoudnessLabel = (spec) => {
+      const preset = spec?.loudness_preset || 'off';
+      if (preset === 'off' && spec?.loudness_target_lufs == null) return 'Loudness: Off';
+      if (loudnessPresets[preset]?.label) return loudnessPresets[preset].label;
+      if (spec?.loudness_target_lufs != null) return `Loudness: ${Number(spec.loudness_target_lufs).toFixed(1)} LUFS`;
+      return `Loudness: ${preset}`;
+    };
+
+    const formatQueueRangeLabel = (spec) => {
+      if (spec?.in_frame != null && spec?.out_frame != null) {
+        return `Range f${spec.in_frame}–f${spec.out_frame}`;
+      }
+      return 'Full timeline';
+    };
+
+    const formatQueueStateLabel = (state) => ({
+      queued: 'Queued',
+      running: 'Running',
+      succeeded: 'Succeeded',
+      failed: 'Failed',
+      cancelled: 'Cancelled',
+    }[state] || String(state || 'Queued'));
+
+    const updateQueueControlsState = () => {
+      const queuedCount = queueJobs.filter((j) => j?.state === 'queued').length;
+      const runningCount = queueJobs.filter((j) => j?.state === 'running').length;
+      const totalCount = queueJobs.length;
+      setText(
+        deliveryQueueCount,
+        runningCount > 0
+          ? `${runningCount} running · ${queuedCount} queued`
+          : (queuedCount > 0 ? `${queuedCount} queued` : String(totalCount)),
+      );
+      const exportBlocked = isExportBlocked();
+      addToQueueBtn.disabled = queueActionBusy || exportBlocked || typeof host.enqueueDeliveryJob !== 'function';
+      renderAllBtn.disabled = queueActionBusy || queueRunning || queuedCount === 0 || typeof host.startDeliveryQueue !== 'function';
+    };
+
+    const scheduleQueuePoll = () => {
+      if (queuePollTimer != null) {
+        clearTimeout(queuePollTimer);
+        queuePollTimer = null;
+      }
+      if (dialogClosed) return;
+      const hasActive = queueRunning || queueJobs.some((j) => j?.state === 'running');
+      if (!hasActive || typeof host.listDeliveryQueue !== 'function') return;
+      queuePollTimer = setTimeout(() => {
+        queuePollTimer = null;
+        if (!dialogClosed) refreshDeliveryQueue();
+      }, 2000);
+    };
+
+    const renderDeliveryQueue = () => {
+      deliveryQueueList.textContent = '';
+      deliveryQueueEmpty.hidden = queueJobs.length > 0;
+      for (const job of queueJobs) {
+        const li = el('li', 'h3cx-export-queue-item');
+        li.setAttribute('data-job-id', String(job.id || ''));
+        li.setAttribute('data-job-state', String(job.state || ''));
+        const meta = el('div', 'h3cx-export-queue-meta');
+        const primary = el('div', 'h3cx-export-queue-primary');
+        const titleSpan = el('span', null, formatQueueProfileLabel(job.delivery_spec));
+        const badge = el('span', 'h3cx-export-queue-badge', formatQueueStateLabel(job.state));
+        badge.setAttribute('data-state', String(job.state || 'queued'));
+        primary.append(titleSpan, badge);
+        const detailParts = [
+          formatQueueLoudnessLabel(job.delivery_spec),
+          formatQueueRangeLabel(job.delivery_spec),
+        ];
+        if (job.delivery_spec?.export_stems) detailParts.push('Stems');
+        if (job.delivery_spec?.export_subtitles) detailParts.push('Subtitles');
+        const details = el('span', 'h3cx-export-queue-details', detailParts.join(' · '));
+        meta.append(primary, details);
+        if (job.error) {
+          meta.append(el('span', 'h3cx-export-queue-error', formatUserError(job.error, 'Delivery encode failed.')));
+        }
+        const itemActions = el('div', 'h3cx-export-queue-item-actions');
+        if (job.state === 'succeeded' && job.output) {
+          const outLinks = deliveryLinksFrom(job.output);
+          for (const item of outLinks) {
+            const a = renderLink(item.label, item.fileObj, item.fallbackName);
+            if (a) {
+              a.setAttribute('data-delivery-queue-download', String(job.id || ''));
+              itemActions.append(a);
+            }
+          }
+        }
+        if (job.state === 'queued' || job.state === 'running') {
+          const cancelJobBtn = button(
+            job.cancel_requested ? 'Cancelling…' : 'Cancel',
+            job.state === 'running' ? 'Cancel active delivery encode' : 'Remove job from render queue',
+            async () => {
+              if (typeof host.cancelDeliveryJob !== 'function') return;
+              queueActionBusy = true;
+              updateQueueControlsState();
+              try {
+                const res = await host.cancelDeliveryJob(job.id);
+                if (dialogClosed) return;
+                if (!res || res.ok === false) {
+                  setTabStatus('video', formatUserError(res?.error, 'Could not cancel delivery job.'), {error: true});
+                } else {
+                  await refreshDeliveryQueue();
+                }
+              } finally {
+                if (!dialogClosed) {
+                  queueActionBusy = false;
+                  updateQueueControlsState();
+                  updateBusyState();
+                }
+              }
+            },
+          );
+          cancelJobBtn.setAttribute('data-delivery-queue-cancel', String(job.id || ''));
+          cancelJobBtn.disabled = Boolean(job.cancel_requested);
+          itemActions.append(cancelJobBtn);
+        }
+        if (job.state === 'failed' || job.state === 'cancelled') {
+          const retryJobBtn = button('Retry', 'Re-enqueue and encode this delivery job', async () => {
+            if (typeof host.retryDeliveryJob !== 'function') return;
+            queueActionBusy = true;
+            updateQueueControlsState();
+            try {
+              const res = await host.retryDeliveryJob(job.id, {start: true});
+              if (dialogClosed) return;
+              if (!res || res.ok === false) {
+                setTabStatus('video', formatUserError(res?.error, 'Could not retry delivery job.'), {error: true});
+              } else {
+                setTabStatus('video', 'Re-queued delivery job.', {error: false});
+                await refreshDeliveryQueue();
+              }
+            } finally {
+              if (!dialogClosed) {
+                queueActionBusy = false;
+                updateQueueControlsState();
+                updateBusyState();
+              }
+            }
+          });
+          retryJobBtn.setAttribute('data-delivery-queue-retry', String(job.id || ''));
+          itemActions.append(retryJobBtn);
+        }
+        li.append(meta, itemActions);
+        deliveryQueueList.append(li);
+      }
+      updateQueueControlsState();
+      scheduleQueuePoll();
+    };
+
+    const refreshDeliveryQueue = async () => {
+      if (dialogClosed || typeof host.listDeliveryQueue !== 'function') {
+        renderDeliveryQueue();
+        return;
+      }
+      try {
+        const res = await host.listDeliveryQueue(currentSequenceName());
+        if (dialogClosed) return;
+        if (res && res.ok !== false && Array.isArray(res.jobs)) {
+          queueJobs = res.jobs;
+          queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
+          renderDeliveryQueue();
+          updateBusyState();
+        }
+      } catch {
+        // Ignore transient network errors during background refresh
+      }
+    };
+
+    addToQueueBtn.addEventListener('click', async () => {
+      if (addToQueueBtn.disabled || typeof host.enqueueDeliveryJob !== 'function') return;
+      const opts = collectOptions();
+      queueActionBusy = true;
+      updateQueueControlsState();
+      try {
+        const res = await host.enqueueDeliveryJob(opts);
+        if (dialogClosed) return;
+        if (!res || res.ok === false) {
+          setTabStatus('video', formatUserError(res?.error, 'Could not add delivery job to queue.'), {error: true});
+          return;
+        }
+        const added = Array.isArray(res.jobs) ? res.jobs : (res.job ? [res.job] : []);
+        if (added.length) {
+          const existingIds = new Set(queueJobs.map((j) => j.id));
+          for (const item of added) {
+            if (!existingIds.has(item.id)) queueJobs = [...queueJobs, item];
+          }
+        }
+        queueRunning = Boolean(res.running) || queueRunning;
+        setTabStatus('video', `Added ${formatQueueProfileLabel(added[0]?.delivery_spec || opts)} to Render Queue.`, {error: false});
+        renderDeliveryQueue();
+        await refreshDeliveryQueue();
+      } finally {
+        if (!dialogClosed) {
+          queueActionBusy = false;
+          updateQueueControlsState();
+          updateBusyState();
+        }
+      }
+    });
+
+    renderAllBtn.addEventListener('click', async () => {
+      if (renderAllBtn.disabled || typeof host.startDeliveryQueue !== 'function') return;
+      queueActionBusy = true;
+      updateQueueControlsState();
+      try {
+        const res = await host.startDeliveryQueue({sequence: currentSequenceName()});
+        if (dialogClosed) return;
+        if (!res || res.ok === false) {
+          setTabStatus('video', formatUserError(res?.error, 'Could not start Render Queue.'), {error: true});
+          return;
+        }
+        if (Array.isArray(res.jobs)) {
+          queueJobs = res.jobs;
+        }
+        queueRunning = Boolean(res.running) || queueJobs.some((j) => j?.state === 'running');
+        setTabStatus('video', 'Render Queue started. Encoding queued jobs sequentially…', {error: false});
+        renderDeliveryQueue();
+        updateBusyState();
+      } finally {
+        if (!dialogClosed) {
+          queueActionBusy = false;
+          updateQueueControlsState();
+          updateBusyState();
+        }
+      }
+    });
+
     const activePrimaryButton = () => ({
       video: exportVideoBtn,
       stems: exportStemsBtn,
@@ -6649,12 +6948,15 @@ export class Studio {
       const cancelWasFocused = Boolean(cancelExportBtn && activeEl === cancelExportBtn);
       const primaryWasFocused = Boolean(activePrimaryBtn && activeEl === activePrimaryBtn);
       if (exportVideoBtn) {
-        exportVideoBtn.disabled = videoLocked || exportBlocked;
-        exportVideoBtn.setAttribute('aria-busy', String(videoLocked));
+        exportVideoBtn.disabled = videoLocked || exportBlocked || queueRunning;
+        exportVideoBtn.setAttribute('aria-busy', String(videoLocked || queueRunning));
         exportVideoBtn.title = exportBlocked
           ? blockedTitle
-          : 'Build and download the selected delivery format';
+          : (queueRunning
+            ? 'Render Queue is currently encoding. Wait for it to finish or cancel it first.'
+            : 'Build and download the selected delivery format');
       }
+      updateQueueControlsState();
       if (exportStemsBtn) {
         exportStemsBtn.disabled = stemsLocked || exportBlocked;
         exportStemsBtn.setAttribute('aria-busy', String(stemsLocked));
@@ -6836,7 +7138,7 @@ export class Studio {
     };
 
     exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
-      if (isTabBusy('video') || isExportBlocked()) return;
+      if (isTabBusy('video') || isExportBlocked() || queueRunning) return;
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
       const state = tabState.video;
@@ -7238,8 +7540,36 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
+    this._exportDialogQueueSync = (detail) => {
+      if (dialogClosed) return;
+      if (detail && typeof detail === 'object') {
+        if (typeof detail.running === 'boolean') {
+          queueRunning = detail.running;
+        }
+        if (detail.job && typeof detail.job === 'object') {
+          const seq = currentSequenceName();
+          if (!seq || !detail.job.sequence || detail.job.sequence === seq) {
+            const idx = queueJobs.findIndex((j) => j.id === detail.job.id);
+            if (idx >= 0) {
+              queueJobs = queueJobs.map((j, i) => (i === idx ? detail.job : j));
+            } else {
+              queueJobs = [...queueJobs, detail.job];
+            }
+            renderDeliveryQueue();
+            updateBusyState();
+            return;
+          }
+        }
+      }
+      refreshDeliveryQueue();
+    };
     this._exportDialogCleanup = () => {
       dialogClosed = true;
+      if (queuePollTimer != null) {
+        clearTimeout(queuePollTimer);
+        queuePollTimer = null;
+      }
+      this._exportDialogQueueSync = null;
       for (const state of Object.values(tabState)) {
         const ctrl = state.controller;
         state.controller = null;
@@ -7248,6 +7578,8 @@ export class Studio {
       }
       tablistController?.destroy();
     };
+    renderDeliveryQueue();
+    refreshDeliveryQueue();
     const initialFocusTarget = initialTab === 'interchange'
       ? interchangeFormatSelect
       : initialTab === 'stems'
@@ -7271,6 +7603,10 @@ export class Studio {
     updateBusyState();
     focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
+  }
+
+  notifyDeliveryQueueUpdated(detail) {
+    this._exportDialogQueueSync?.(detail);
   }
 
   refresh() {
