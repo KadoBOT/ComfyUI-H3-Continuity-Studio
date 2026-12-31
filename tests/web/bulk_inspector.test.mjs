@@ -2182,5 +2182,87 @@ test('Bulk Inspector cold-load + Add LoRA aborts cleanly if editor is destroyed 
   assert.match(emptyEd.bulkInspector.noticeEl.textContent, /No installed LoRAs found in models\/loras/);
 });
 
+test('Bulk Inspector renders interactive continuity weight catalog strip for uniform and mixed selections and supports Add to selected clips', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+    {
+      filename: 'h3_seam_transition_adapter_v1.safetensors',
+      kind: 'seam_adapter',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 23760,
+      sha256: '973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6',
+      compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+    },
+  ];
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1, lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.5, enabled: true }] },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Clip 2', seed: 2 },
+      { id: 'b3', frames: 68, cut: false, prompt: 'Clip 3', seed: 3 },
+      { id: 'imp', frames: 72, cut: true, imported: true, imported_frames: 72, prompt: 'Imported', seed: 4 },
+    ],
+  };
+
+  let installedLoras = [];
+  const { editor } = makeHistoryEditor(doc, {
+    continuityWeights: () => weights,
+    listLoras: async () => installedLoras,
+  });
+
+  // 1. Mixed selection (b1 has LoRA, b2 does not) with empty models/loras/
+  editor.loraChoices = [];
+  editor.setSelectedIds(['b1', 'b2']);
+  const bulk = editor.bulkInspector;
+  assert.equal(bulk.loraMixedRow.hidden, false);
+  assert.equal(bulk.loraCatalogEl.hidden, false);
+
+  const mixedChips = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  assert.equal(mixedChips.length, 2);
+  assert.equal(mixedChips[0].textContent, 'Seam LoRA: Bundled · Not in models/loras');
+  assert.match(mixedChips[0].className, /is-warn/);
+  assert.equal(mixedChips[1].textContent, 'Seam adapter: Verified');
+  assert.match(mixedChips[1].className, /is-verified/);
+
+  mixedChips[0].click();
+  assert.equal(bulk._loraCatalog.popoverEl.hidden, false);
+  assert.equal(bulk._loraCatalog.quickAddBtn.textContent, 'Add to selected clips');
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, true);
+
+  // 2. Uniform selection (b2, b3, imp) with Seam LoRA installed in models/loras/ -> quick-add attaches to eligible clips only.
+  installedLoras = ['h3_seam_continuity_lora_v1.safetensors'];
+  editor.loraChoices = null;
+  await editor.ensureLorasLoaded({ force: true });
+  editor.setSelectedIds(['b2', 'b3', 'imp']);
+  assert.equal(bulk.loraMixedRow.hidden, true);
+  assert.equal(bulk.loraCatalogEl.hidden, false);
+
+  const uniformChips = findAll(bulk.loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+  assert.equal(uniformChips[0].textContent, 'Seam LoRA: Verified · Router');
+  assert.match(uniformChips[0].className, /is-verified/);
+
+  if (bulk._loraCatalog.popoverEl.hidden) uniformChips[0].click();
+  assert.equal(bulk._loraCatalog.quickAddBtn.disabled, false);
+  bulk._loraCatalog.quickAddBtn.click();
+  await flush();
+
+  assert.equal(editor.state.boxes[1].lora_overrides?.[0]?.name, 'h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(editor.state.boxes[2].lora_overrides?.[0]?.name, 'h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined, 'Imported clip must be skipped');
+  editor.destroy();
+});
+
 
 

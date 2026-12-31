@@ -890,10 +890,10 @@ test('Studio LoRA picker renders continuity weight readiness and router compatib
   assert.match(badge0.title, /local SHA-256 abcdef012345/);
   assert.equal(badge1.hidden, true);
 
-  // Continuity weights catalog strip shows both dit_lora entries.
+  // Continuity weights catalog strip shows both dit_lora entries with accurate models/loras availability.
   const catalogEl = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-catalog'))[0];
   assert.ok(catalogEl, 'Continuity weights catalog strip should render');
-  assert.match(catalogEl.textContent, /Seam LoRA: Verified · Router/);
+  assert.match(catalogEl.textContent, /Seam LoRA: Bundled · Not in models\/loras/);
   assert.match(catalogEl.textContent, /Anti-burn LoRA: Local · Router/);
 });
 
@@ -1011,4 +1011,298 @@ test('h3c_timeline.js preserves continuity_weights in loadLoras and exposes read
   assert.match(src, /this\.continuityWeights\s*=\s*freezeContinuityWeights\(result\?\.continuity_weights\)/);
   assert.match(src, /if\s*\(!this\.editor\?\._loraLoadPromise\)/);
   assert.match(src, /this\.editor\._refreshLoraInspectors\(\)/);
+});
+
+test('listContinuityLoraSummaries cross-checks installedLoras, handles seam_adapter statuses, and normalizes paths', async () => {
+  const {
+    SEAM_LORA_FILENAME,
+    SEAM_ADAPTER_FILENAME,
+    ANTIBURN_LORA_FILENAME,
+    describeSeamAdapterBadge,
+    listContinuityLoraSummaries,
+  } = await import('../../web/h3c_continuity_weights.mjs');
+
+  assert.equal(SEAM_ADAPTER_FILENAME, 'h3_seam_transition_adapter_v1.safetensors');
+
+  // Seam adapter badge states: verified, unverified, missing
+  const verifiedAdapter = describeSeamAdapterBadge({
+    filename: SEAM_ADAPTER_FILENAME,
+    kind: 'seam_adapter',
+    storage: 'bundled',
+    available: true,
+    sha256_verified: true,
+    size_bytes: 23760,
+    sha256: '973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6',
+    compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+  });
+  assert.equal(verifiedAdapter.tone, 'verified');
+  assert.equal(verifiedAdapter.label, 'Verified');
+  assert.match(verifiedAdapter.title, /H3C_ContinuityProtection, H3C_SeamLatentPolish/);
+
+  const unverifiedAdapter = describeSeamAdapterBadge({
+    filename: SEAM_ADAPTER_FILENAME,
+    kind: 'seam_adapter',
+    storage: 'bundled',
+    available: true,
+    sha256_verified: false,
+    size_bytes: 23760,
+    compatible_nodes: ['H3C_ContinuityProtection'],
+  });
+  assert.equal(unverifiedAdapter.tone, 'warn');
+  assert.equal(unverifiedAdapter.label, 'Unverified');
+
+  const missingAdapter = describeSeamAdapterBadge({
+    filename: SEAM_ADAPTER_FILENAME,
+    kind: 'seam_adapter',
+    storage: 'bundled',
+    available: false,
+    sha256_verified: false,
+    compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+  });
+  assert.equal(missingAdapter.tone, 'missing');
+  assert.equal(missingAdapter.label, 'Missing');
+
+  const weights = [
+    {
+      filename: SEAM_LORA_FILENAME,
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter', 'H3C_LearnedContinuity'],
+    },
+    {
+      filename: SEAM_ADAPTER_FILENAME,
+      kind: 'seam_adapter',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 23760,
+      sha256: '973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6',
+      compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+    },
+    {
+      filename: ANTIBURN_LORA_FILENAME,
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'unpublished',
+      available: false,
+      sha256_verified: false,
+      size_bytes: null,
+      sha256: null,
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+  ];
+
+  // Empty models/loras/ with choicesLoaded=true downgrades bundled Seam LoRA to warning tone.
+  const emptyLoras = listContinuityLoraSummaries(weights, {
+    installedLoras: new Set(),
+    choicesLoaded: true,
+  });
+  assert.equal(emptyLoras.length, 3);
+  assert.equal(emptyLoras[0].label, 'Seam LoRA: Bundled · Not in models/loras');
+  assert.equal(emptyLoras[0].tone, 'warn');
+  assert.equal(emptyLoras[0].canQuickAdd, false);
+  assert.equal(emptyLoras[1].label, 'Anti-burn LoRA: External · Not installed');
+  assert.equal(emptyLoras[1].tone, 'warn');
+  assert.equal(emptyLoras[2].label, 'Seam adapter: Verified');
+  assert.equal(emptyLoras[2].tone, 'verified');
+  assert.equal(emptyLoras[2].canQuickAdd, false);
+
+  // Installed Seam LoRA (including subfolder backslash path) shows green Verified · Router and enables quick-add.
+  const withInstalled = listContinuityLoraSummaries(weights, {
+    installedLoras: new Set(['h3/h3_seam_continuity_lora_v1.safetensors']),
+    choicesLoaded: true,
+  });
+  assert.equal(withInstalled[0].label, 'Seam LoRA: Verified · Router');
+  assert.equal(withInstalled[0].tone, 'verified');
+  assert.equal(withInstalled[0].canQuickAdd, true);
+  assert.equal(withInstalled[0].installedName, 'h3/h3_seam_continuity_lora_v1.safetensors');
+});
+
+test('Interactive catalog chips render native buttons, toggle accessible popover, support copy/Escape/outside-click, and quick-add installed LoRA', async () => {
+  const weights = [
+    {
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter', 'H3C_LearnedContinuity'],
+    },
+    {
+      filename: 'h3_seam_transition_adapter_v1.safetensors',
+      kind: 'seam_adapter',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 23760,
+      sha256: '973cda21f75b10d2b5a017357a3dece8b91f76aa0f7e72b280ab199b727813f6',
+      compatible_nodes: ['H3C_ContinuityProtection', 'H3C_SeamLatentPolish'],
+    },
+    {
+      filename: 'h3_antiburn_universal_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'external',
+      external_status: 'unpublished',
+      available: false,
+      sha256_verified: false,
+      compatible_nodes: ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+    },
+  ];
+
+  // Track document listeners for outside-click and Escape testing.
+  const docListeners = new Map();
+  const prevDocAdd = document.addEventListener;
+  const prevDocRemove = document.removeEventListener;
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+
+  try {
+    // 1. Bundled-only Seam LoRA (models/loras is empty): warning badge, disabled Add to clip, Escape restores focus.
+    const doc = {version: 1, boxes: [{id: 'b1', frames: 48, seed: 1, prompt: 'Wide.'}]};
+    let installedLoras = [];
+    const host = {
+      text: JSON.stringify(doc),
+      read() { return this.text; },
+      write(value) { this.text = value; },
+      context: () => 15,
+      connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      continuityWeights: () => weights,
+      listLoras: async () => installedLoras,
+      hasClipLoraRouter: () => true,
+      changed() {},
+    };
+    const editor = new TimelineEditor(host);
+    editor.setTab('box');
+    editor.setClipLorasEnabled(true);
+    await editor.ensureLorasLoaded();
+
+    const chips = findAll(editor._loraCatalogEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'));
+    assert.equal(chips.length, 3, 'Expected Seam LoRA, Anti-burn LoRA, and Seam adapter chip buttons');
+    assert.equal(chips[0].textContent, 'Seam LoRA: Bundled · Not in models/loras');
+    assert.match(chips[0].className, /is-warn/);
+    assert.equal(chips[0].getAttribute('aria-expanded'), 'false');
+    assert.ok(chips[0].getAttribute('aria-controls'));
+    assert.equal(chips[2].textContent, 'Seam adapter: Verified');
+    assert.match(chips[2].className, /is-verified/);
+
+    const popover = editor._loraCatalog.popoverEl;
+    assert.equal(popover.id, chips[0].getAttribute('aria-controls'));
+    assert.equal(popover.hidden, true);
+
+    // Open Seam LoRA popover via click.
+    let focusedChip = false;
+    chips[0].focus = () => { focusedChip = true; };
+    chips[0].click();
+    assert.equal(popover.hidden, false);
+    assert.equal(chips[0].getAttribute('aria-expanded'), 'true');
+    assert.match(popover.textContent, /h3_seam_continuity_lora_v1\.safetensors/);
+    assert.match(popover.textContent, /2\.41 MB/);
+    assert.match(popover.textContent, /SHA-256 b354ea6c5ead/);
+    assert.match(popover.textContent, /H3C_ContinuationModel, H3C_ClipLoraRouter, H3C_LearnedContinuity/);
+    assert.equal(editor._loraCatalog.quickAddBtn.hidden, false);
+    assert.equal(editor._loraCatalog.quickAddBtn.disabled, true);
+    assert.equal(editor._loraCatalog.quickAddBtn.textContent, 'Add to clip');
+
+    // Escape closes popover, stops propagation, and restores focus to invoking chip.
+    let prevented = false;
+    let stopped = false;
+    editor._loraCatalogEl.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      bubbles: true,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(popover.hidden, true);
+    assert.equal(chips[0].getAttribute('aria-expanded'), 'false');
+    assert.equal(focusedChip, true);
+
+    // Open Seam adapter popover -> shows compatible nodes and hides Add to clip button.
+    chips[2].click();
+    assert.equal(popover.hidden, false);
+    assert.equal(chips[2].getAttribute('aria-expanded'), 'true');
+    assert.match(popover.textContent, /h3_seam_transition_adapter_v1\.safetensors/);
+    assert.match(popover.textContent, /H3C_ContinuityProtection, H3C_SeamLatentPolish/);
+    assert.equal(editor._loraCatalog.quickAddBtn.hidden, true);
+
+    // Outside click dismisses popover.
+    const outsideNode = document.createElement('div');
+    for (const fn of [...(docListeners.get('pointerdown') ?? [])]) {
+      fn({target: outsideNode});
+    }
+    assert.equal(popover.hidden, true);
+    assert.equal(chips[2].getAttribute('aria-expanded'), 'false');
+
+    // 2. Installed Seam LoRA alongside another LoRA: green Verified · Router chip and working Add to clip quick-add attaches Seam LoRA specifically.
+    installedLoras = ['other_style.safetensors', 'h3_seam_continuity_lora_v1.safetensors'];
+    editor.loraChoices = null;
+    await editor.ensureLorasLoaded({force: true});
+    assert.equal(chips[0].textContent, 'Seam LoRA: Verified · Router');
+    assert.match(chips[0].className, /is-verified/);
+
+    chips[0].click();
+    assert.equal(editor._loraCatalog.quickAddBtn.hidden, false);
+    assert.equal(editor._loraCatalog.quickAddBtn.disabled, false);
+    editor._loraCatalog.quickAddBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(popover.hidden, true);
+    assert.deepEqual(
+      editor.state.boxes[0].lora_overrides.map((o) => o.name),
+      ['other_style.safetensors', 'h3_seam_continuity_lora_v1.safetensors'],
+    );
+    editor.destroy();
+  } finally {
+    document.addEventListener = prevDocAdd;
+    document.removeEventListener = prevDocRemove;
+  }
+});
+
+test('createContinuityWeightCatalog copy buttons invoke clipboard callback and emit polite feedback', async () => {
+  const { createContinuityWeightCatalog } = await import('../../web/h3c_lora_controls.mjs');
+  const copied = [];
+  const catalog = createContinuityWeightCatalog({
+    onCopy: async (text) => { copied.push(text); },
+  });
+  catalog.update({
+    weights: [{
+      filename: 'h3_seam_continuity_lora_v1.safetensors',
+      kind: 'dit_lora',
+      storage: 'bundled',
+      available: true,
+      sha256_verified: true,
+      size_bytes: 2528872,
+      sha256: 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+      compatible_nodes: ['H3C_ClipLoraRouter'],
+    }],
+    installedLoras: new Set(),
+    choicesLoaded: true,
+  });
+
+  const chip = findAll(catalog.root, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-lora-weight-chip'))[0];
+  chip.click();
+  catalog.copyPathBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(copied[0], 'h3_continuity/weights/h3_seam_continuity_lora_v1.safetensors');
+  assert.equal(catalog.copyFeedbackEl.hidden, false);
+  assert.match(catalog.copyFeedbackEl.textContent, /Copied h3_continuity\/weights\/h3_seam_continuity_lora_v1\.safetensors/);
+
+  catalog.copyRecipeBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(copied[1], 'python -m tools.training train --config configs/training/seam_continuity_lora.yaml');
+  catalog.destroy();
 });
