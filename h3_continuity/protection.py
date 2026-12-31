@@ -2446,10 +2446,15 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         else:
             tail_stats = compute_carried_tail_stats(orig_in)
     end_stats = None
+    wavelet_end_stats = None
     if segment.ending_video is not None and segment.ending_video.shape[2] > 0:
         end_in = core.latent_format.process_in(segment.ending_video[:1].float())
         end_offset = int(prepared['samples'].tensors[0].shape[2]) - int(segment.ending_video.shape[2])
-        end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
+        if wavelet_mode:
+            from . import wavelet_ot
+            wavelet_end_stats = wavelet_ot.compute_ending_head_wavelet_stats(end_in, abs_offset=end_offset)
+        else:
+            end_stats = compute_ending_head_stats(end_in, abs_offset=end_offset)
     expected_video_t = int(prepared['samples'].tensors[0].shape[2])
     spatial_base_edit_in = None
     spatial_anc_stats = None
@@ -2532,11 +2537,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 dev_st = wavelet_ot.stats_on_device(wavelet_anc_stats, video_x0.device, dev_stats_cache)
                 dev_tail = (wavelet_ot.stats_on_device(wavelet_tail_stats, video_x0.device, dev_tail_cache)
                             if wavelet_tail_stats is not None else None)
+                dev_end = (wavelet_ot.stats_on_device(wavelet_end_stats, video_x0.device, dev_end_cache)
+                           if wavelet_end_stats is not None else None)
                 gen = wavelet_ot.stabilize_wavelet_ot(
                     video_x0[:, :, ctx_tok:gen_end], dev_st, abs_offset=ctx_tok,
                     strength=detail_w, color_strength=mean_w,
-                    tail_stats=dev_tail, same_shot=same_shot,
+                    tail_stats=dev_tail, end_stats=dev_end, same_shot=same_shot,
                     seam_feather=SEAM_FEATHER_TOKENS if ctx_tok > 0 else 0,
+                    end_feather=SEAM_FEATHER_TOKENS if end_tok > 0 else 0,
                     seam_ramp=SEAM_RAMP_TOKENS if ctx_tok > 0 else 0,
                     end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 )

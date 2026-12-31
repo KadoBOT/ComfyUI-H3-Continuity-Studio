@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import unittest
 from unittest import mock
@@ -591,6 +592,314 @@ class ContinuityProtectionWaveletOTIntegrationTest(unittest.TestCase):
         std_after = float(fixed_proj.std((2, 3, 4), unbiased=False).mean().item())
         self.assertLess(drift_after, 0.35 * drift_before)
         self.assertLess(std_after, 0.85 * std_before)
+
+
+class WaveletOTEndingAnchorTest(unittest.TestCase):
+    def test_compute_ending_head_wavelet_stats_aligns_phases_across_nonzero_offsets(self):
+        # Give each token k in [0..6] a distinct RGB luma so phase-0 and phase-1 selection is unambiguous.
+        tok_lumas = [-0.40, -0.25, -0.10, 0.05, 0.20, 0.35, 0.50]
+        rgb = torch.zeros(1, 3, len(tok_lumas), 16, 16)
+        for k, val in enumerate(tok_lumas):
+            rgb[:, :, k] = val
+        ending = _latent_from_rgb_map(rgb)
+
+        for abs_offset in (0, 1, 2, 3, 4, 12, 17):
+            with self.subTest(abs_offset=abs_offset):
+                st = wavelet_ot.compute_ending_head_wavelet_stats(ending, abs_offset=abs_offset)
+                p0_idx = next(k for k in range(wavelet_ot.CARRIED_TAIL_TOKENS) if (abs_offset + k) % 5 == 0)
+                p1_idx = next(k for k in range(wavelet_ot.CARRIED_TAIL_TOKENS) if (abs_offset + k) % 5 != 0)
+                self.assertAlmostEqual(float(st[0].swd.luma_p50.item()), tok_lumas[p0_idx], places=3)
+                self.assertAlmostEqual(float(st[1].swd.luma_p50.item()), tok_lumas[p1_idx], places=3)
+
+        # Short 1-token ending falls back cleanly to token 0 for both phases.
+        short_st = wavelet_ot.compute_ending_head_wavelet_stats(ending[:, :, :1], abs_offset=12)
+        self.assertAlmostEqual(float(short_st[0].swd.luma_p50.item()), tok_lumas[0], places=3)
+        self.assertAlmostEqual(float(short_st[1].swd.luma_p50.item()), tok_lumas[0], places=3)
+
+    def test_bridge_interpolates_ll2_rgb_and_ortho_mean_in_single_ot_pass_per_phase(self):
+        h, w = 24, 32
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+
+        # Warm/dark before clip tail vs cool/bright after clip ending, with distinct 21D ortho means.
+        tail_rgb = torch.zeros(1, 3, 5, h, w)
+        tail_rgb[:, 0] = -0.15
+        tail_rgb[:, 1] = -0.25
+        tail_rgb[:, 2] = -0.35
+        tail_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), -0.35), u_perp)
+        tail_lat = _latent_from_rgb_map(tail_rgb) + tail_ortho
+
+        end_rgb = torch.zeros(1, 3, 5, h, w)
+        end_rgb[:, 0] = 0.10
+        end_rgb[:, 1] = 0.22
+        end_rgb[:, 2] = 0.34
+        end_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), 0.35), u_perp)
+        end_lat = _latent_from_rgb_map(end_rgb) + end_ortho
+
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.45))
+
+        # Generated bridge (t=10) starts uniformly neutral at 0.0 in RGB and 0.0 in 21D ortho space.
+        t_gen = 10
+        gen_lat = _latent_from_rgb_map(torch.zeros(1, 3, t_gen, h, w))
+
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+        e_st = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=12 + t_gen)
+
+        with mock.patch.object(
+            wavelet_ot, 'apply_trimmed_swd_ot_ll2', wraps=wavelet_ot.apply_trimmed_swd_ot_ll2,
+        ) as swd_spy:
+            out_lat = wavelet_ot.stabilize_wavelet_ot(
+                gen_lat, r_st, abs_offset=12, strength=1.0,
+                tail_stats=t_st, end_stats=e_st, same_shot=False,
+                seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+            )
+            # Single OT pass per active phase (phase-0 and phase-1 -> exactly 2 calls total).
+            self.assertEqual(swd_spy.call_count, 2)
+
+        out_rgb = _latent_to_rgb_map(out_lat)  # [1, 3, T, H, W]
+        out_luma = _rgb_map_luma(out_rgb)      # [1, T, H, W]
+        tail_luma = float(_rgb_map_luma(tail_rgb).mean().item())
+        end_luma = float(_rgb_map_luma(end_rgb).mean().item())
+
+        # Opening token tracks carried tail; final token converges to ending head (luma & R-B chroma).
+        tok0_luma = float(out_luma[:, 0].mean().item())
+        tok_last_luma = float(out_luma[:, -1].mean().item())
+        self.assertLess(abs(tok0_luma - tail_luma), 0.03)
+        self.assertLess(abs(tok_last_luma - end_luma), 0.03)
+
+        tok0_rb = float((out_rgb[:, 0, 0] - out_rgb[:, 2, 0]).mean().item())
+        tok_last_rb = float((out_rgb[:, 0, -1] - out_rgb[:, 2, -1]).mean().item())
+        tail_rb = float((tail_rgb[:, 0] - tail_rgb[:, 2]).mean().item())
+        end_rb = float((end_rgb[:, 0] - end_rgb[:, 2]).mean().item())
+        self.assertLess(abs(tok0_rb - tail_rb), 0.04)
+        self.assertLess(abs(tok_last_rb - end_rb), 0.04)
+
+        # 21D orthogonal mean tracks tail_ortho (-0.35) at token 0 and end_ortho (+0.35) at final token.
+        out_ortho = torch.einsum('bcthw,ck->bkthw', out_lat.float(), u_perp)
+        tok0_ortho = float(out_ortho[:, :, 0].mean().item())
+        tok_last_ortho = float(out_ortho[:, :, -1].mean().item())
+        self.assertLess(abs(tok0_ortho - (-0.35)), 0.03)
+        self.assertLess(abs(tok_last_ortho - 0.35), 0.03)
+
+        # Direct per-token SWD target on LL2 preserves exact 0.0 orthogonal nullspace perturbation.
+        d_gen = wavelet_ot.dwt2_haar_2level(gen_lat)
+        w_tok = torch.linspace(0.0, 1.0, t_gen)
+        interp_swd = wavelet_ot._interpolate_swd_targets(t_st[1].swd, e_st[1].swd, w_tok)
+        ll2_out = wavelet_ot.apply_trimmed_swd_ot_ll2(d_gen.ll2, interp_swd, alpha=1.0)
+        ll2_ortho_err = torch.einsum('bcthw,ck->bthwk', ll2_out - d_gen.ll2, u_perp).abs().max().item()
+        self.assertLess(float(ll2_ortho_err), 1e-5)
+
+    def test_already_aligned_bridge_preserves_spatial_ortho_std_and_per_token_means(self):
+        torch.manual_seed(4242)
+        h, w = 24, 32
+        t_gen = 10
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+
+        # Root anchor has spatial ortho std = 0.30; bridge has realistic texture with spatial_std = 0.20 < anc_s.
+        def _zero_mean_texture(t_len: int, target_std: float) -> torch.Tensor:
+            raw = torch.randn(1, t_len, h, w, 21)
+            raw = raw - raw.mean(dim=(2, 3), keepdim=True)
+            std = raw.std(dim=(2, 3), unbiased=False, keepdim=True).clamp_min(1e-5)
+            return raw * (target_std / std)
+
+        root_ortho = _zero_mean_texture(5, 0.30)
+        root_lat = _latent_from_rgb_map(torch.zeros(1, 3, 5, h, w)) + torch.einsum('bthwk,ck->bcthw', root_ortho, u_perp)
+
+        tail_mean_val = -0.60
+        end_mean_val = 0.60
+        tail_ortho = _zero_mean_texture(5, 0.20) + tail_mean_val
+        end_ortho = _zero_mean_texture(5, 0.20) + end_mean_val
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.15)) + torch.einsum('bthwk,ck->bcthw', tail_ortho, u_perp)
+        end_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.15)) + torch.einsum('bthwk,ck->bcthw', end_ortho, u_perp)
+
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+        e_st = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=12 + t_gen)
+
+        # Build an already-aligned bridge along the exact cosine schedule with spatial_std = 0.20 < anc_s (0.30).
+        idx = torch.arange(t_gen, dtype=torch.float32)
+        alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * idx / float(t_gen - 1)))  # [T]
+        bridge_rgb = (-0.15 + alpha_bridge.view(1, 1, t_gen, 1, 1) * 0.30).expand(1, 3, t_gen, h, w).clone()
+        bridge_ortho_means = (tail_mean_val + alpha_bridge * (end_mean_val - tail_mean_val)).view(1, t_gen, 1, 1, 1)
+        bridge_ortho = _zero_mean_texture(t_gen, 0.20) + bridge_ortho_means
+        gen_lat = _latent_from_rgb_map(bridge_rgb) + torch.einsum('bthwk,ck->bcthw', bridge_ortho, u_perp)
+
+        out_lat = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st, same_shot=False,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+
+        in_proj = torch.einsum('bcthw,ck->bkthw', gen_lat.float(), u_perp)
+        out_proj = torch.einsum('bcthw,ck->bkthw', out_lat.float(), u_perp)
+        in_tok_mean = in_proj.mean(dim=(3, 4))
+        out_tok_mean = out_proj.mean(dim=(3, 4))
+        in_tok_std = in_proj.std(dim=(3, 4), unbiased=False)
+        out_tok_std = out_proj.std(dim=(3, 4), unbiased=False)
+
+        # No 21D contrast collapse and no per-token ortho mean distortion / phase flicker.
+        self.assertLess(float((out_tok_mean - in_tok_mean).abs().max().item()), 1e-4)
+        self.assertLess(float((out_tok_std - in_tok_std).abs().max().item()), 1e-4)
+
+        # Even when spatial_std exceeds anc_s (variance clamp active), per-token ortho means remain undistorted.
+        over_ortho = _zero_mean_texture(t_gen, 0.55) + bridge_ortho_means
+        over_lat = _latent_from_rgb_map(bridge_rgb) + torch.einsum('bthwk,ck->bcthw', over_ortho, u_perp)
+        over_out = wavelet_ot.stabilize_wavelet_ot(
+            over_lat, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st, same_shot=False,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+        over_in_proj = torch.einsum('bcthw,ck->bkthw', over_lat.float(), u_perp)
+        over_out_proj = torch.einsum('bcthw,ck->bkthw', over_out.float(), u_perp)
+        self.assertLess(float((over_out_proj.mean(dim=(3, 4)) - over_in_proj.mean(dim=(3, 4))).abs().max().item()), 1e-4)
+        self.assertLess(
+            float(over_out_proj.std(dim=(3, 4), unbiased=False).mean().item()),
+            float(over_in_proj.std(dim=(3, 4), unbiased=False).mean().item()),
+        )
+
+    def test_same_shot_double_pinned_long_and_short_feather_smoothly_without_step_jumps(self):
+        h, w = 24, 32
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.00))
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.20))
+        end_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.25))
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+
+        # 1. Long same-shot double-pinned segment (t=20 >= seam_feather(8) + end_feather(8)).
+        t_long = 20
+        e_st_long = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=12 + t_long)
+        gen_long = _latent_from_rgb_map(torch.full((1, 3, t_long, h, w), -0.05))
+        out_long = wavelet_ot.stabilize_wavelet_ot(
+            gen_long, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st_long, same_shot=True,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+        luma_long = _rgb_map_luma(_latent_to_rgb_map(out_long)).mean(dim=(0, 2, 3))  # [20]
+        self.assertLess(abs(float(luma_long[0].item()) - (-0.20)), 0.03)
+        self.assertLess(abs(float(luma_long[10].item()) - 0.00), 0.03)
+        self.assertLess(abs(float(luma_long[-1].item()) - 0.25), 0.03)
+        max_step_long = float((luma_long[1:] - luma_long[:-1]).abs().max().item())
+        self.assertLess(max_step_long, 0.12)
+
+        # 2. Short same-shot double-pinned segment (t=10 < seam_feather(8) + end_feather(8)).
+        t_short = 10
+        e_st_short = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=12 + t_short)
+        gen_short = _latent_from_rgb_map(torch.full((1, 3, t_short, h, w), -0.05))
+        out_short = wavelet_ot.stabilize_wavelet_ot(
+            gen_short, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st_short, same_shot=True,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+        luma_short = _rgb_map_luma(_latent_to_rgb_map(out_short)).mean(dim=(0, 2, 3))  # [10]
+        self.assertLess(abs(float(luma_short[0].item()) - (-0.20)), 0.03)
+        self.assertLess(abs(float(luma_short[-1].item()) - 0.25), 0.03)
+        # Monotonic smooth ramp from tail (-0.20) to ending (+0.25) with no step jumps.
+        diffs_short = luma_short[1:] - luma_short[:-1]
+        self.assertTrue(bool((diffs_short >= -0.02).all()))
+        self.assertLess(float(diffs_short.abs().max().item()), 0.12)
+
+    def test_prefixless_ending_pinned_feathers_into_end_stats_and_preserves_single_anchor_invariance(self):
+        h, w = 24, 32
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+        root_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), -0.20), u_perp)
+        end_ortho = torch.einsum('bthwk,ck->bcthw', torch.full((1, 5, h, w, 21), 0.30), u_perp)
+        root_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.15)) + root_ortho
+        end_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.25)) + end_ortho
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_gen = 12
+        e_st = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=t_gen)
+        gen_lat = _latent_from_rgb_map(torch.zeros(1, 3, t_gen, h, w))
+
+        out = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=0, strength=1.0,
+            tail_stats=None, end_stats=e_st, same_shot=True,
+            seam_feather=0, end_feather=6, seam_ramp=0, end_ramp=2,
+        )
+        luma = _rgb_map_luma(_latent_to_rgb_map(out)).mean(dim=(0, 2, 3))  # [12]
+        self.assertLess(abs(float(luma[0].item()) - (-0.15)), 0.03)
+        self.assertLess(abs(float(luma[4].item()) - (-0.15)), 0.03)
+        self.assertLess(abs(float(luma[-1].item()) - 0.25), 0.03)
+        self.assertLess(float((luma[1:] - luma[:-1]).abs().max().item()), 0.14)
+
+        out_ortho = torch.einsum('bcthw,ck->bkthw', out.float(), u_perp)
+        self.assertLess(abs(float(out_ortho[:, :, 0].mean().item()) - (-0.20)), 0.03)
+        self.assertLess(abs(float(out_ortho[:, :, -1].mean().item()) - 0.30), 0.03)
+
+        # Single-anchor invariance: end_feather=0 on a non-bridge segment is bit-for-bit identical to end_stats=None.
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(root_lat)
+        no_end = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=0.85,
+            tail_stats=t_st, end_stats=None, same_shot=True,
+            seam_feather=8, end_feather=0, seam_ramp=2, end_ramp=2,
+        )
+        zero_feather = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=0.85,
+            tail_stats=t_st, end_stats=e_st, same_shot=True,
+            seam_feather=8, end_feather=0, seam_ramp=2, end_ramp=2,
+        )
+        self.assertTrue(torch.equal(no_end, zero_feather))
+
+    def test_patch_model_wavelet_mode_wires_end_stats_and_end_feather_only_when_ending_present(self):
+        torch.manual_seed(909)
+        anchor = _latent_from_rgb_map(torch.full((1, 3, 12, 4, 4), -0.10))
+
+        # Case 1: Bridge with ending_video present -> wavelet_end_stats and end_feather are wired.
+        latent_end, seg_end, front_end = carried(ending=True)
+        seg_end.protection_source = {'status': 'ready', 'mode': 'continuation', 'same_shot': False,
+                                     'context_noise': False, 'capstone_suppressed': 'ending'}
+        prep_end, orig_end = protection.prepare_latent(latent_end, seg_end, front_end)
+        seen_calls_end = []
+        orig_stab = wavelet_ot.stabilize_wavelet_ot
+
+        def _spy_end(*args, **kwargs):
+            seen_calls_end.append(kwargs)
+            return orig_stab(*args, **kwargs)
+
+        with mock.patch.object(protection, '_current_source'), \
+                mock.patch.object(wavelet_ot, 'stabilize_wavelet_ot', side_effect=_spy_end):
+            model_end, receipt_end = protection.patch_model(
+                patcher(), prep_end, seg_end, orig_end, front_end,
+                dict(method=protection.METHOD, mode='continuation', source_stamp=[1, 2]),
+                anchor_video=anchor, anchor_offset=0, strength=0.75, mode='wavelet_ot',
+            )
+            outputs_end, _ = run(model_end, prep_end, steps=3)
+
+        self.assertTrue(receipt_end.complete)
+        self.assertTrue(seen_calls_end)
+        for kw in seen_calls_end:
+            self.assertIsNotNone(kw['end_stats'])
+            self.assertEqual(kw['end_feather'], protection.SEAM_FEATHER_TOKENS)
+            self.assertFalse(kw['same_shot'])
+        # Frozen prefix and ending tokens keep exact 0.0 error.
+        ctx_tok = seg_end.carried_video.shape[2]
+        end_tok = seg_end.ending_video.shape[2]
+        v_out = outputs_end[-1]['samples'].tensors[0]
+        self.assertEqual(float((v_out[:, :, :ctx_tok] - seg_end.carried_video).abs().max().item()), 0.0)
+        self.assertEqual(float((v_out[:, :, -end_tok:] - seg_end.ending_video).abs().max().item()), 0.0)
+
+        # Case 2: No ending_video -> end_stats is None and end_feather is 0.
+        latent_no, seg_no, front_no = carried(ending=False)
+        prep_no, orig_no = protection.prepare_latent(latent_no, seg_no, front_no)
+        seen_calls_no = []
+
+        def _spy_no(*args, **kwargs):
+            seen_calls_no.append(kwargs)
+            return orig_stab(*args, **kwargs)
+
+        with mock.patch.object(protection, '_current_source'), \
+                mock.patch.object(wavelet_ot, 'stabilize_wavelet_ot', side_effect=_spy_no):
+            model_no, receipt_no = protection.patch_model(
+                patcher(), prep_no, seg_no, orig_no, front_no,
+                dict(method=protection.METHOD, mode='continuation', source_stamp=[1, 2]),
+                anchor_video=anchor, anchor_offset=0, strength=0.75, mode='wavelet_ot',
+            )
+            run(model_no, prep_no, steps=3)
+
+        self.assertTrue(receipt_no.complete)
+        self.assertTrue(seen_calls_no)
+        for kw in seen_calls_no:
+            self.assertIsNone(kw['end_stats'])
+            self.assertEqual(kw['end_feather'], 0)
 
 
 if __name__ == '__main__':
