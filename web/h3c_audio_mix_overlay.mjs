@@ -374,15 +374,17 @@ export function addAudioClipKeyframe(editor, slot, tSec, gainDb, { onCommit, max
   return true;
 }
 
+const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+
 export function resolveAudioKeyframeLocalSec(live, { playheadFrame, clipStartSec, maxDuration } = {}) {
-  const frame = Number.isFinite(Number(playheadFrame)) ? Number(playheadFrame) : 0;
+  const frame = finiteOrNull(playheadFrame) ?? 0;
   const playheadSec = Math.max(0, frame / model.FPS);
-  const clipStart = Number.isFinite(Number(clipStartSec))
-    ? Number(clipStartSec)
-    : (Number.isFinite(Number(live?.start)) ? Number(live.start) : 0);
-  const clipDur = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0
-    ? Number(maxDuration)
-    : (Number.isFinite(Number(live?.duration)) && Number(live.duration) > 0 ? Number(live.duration) : 0);
+  const clipStart = finiteOrNull(clipStartSec) ?? finiteOrNull(live?.start) ?? 0;
+  const maxDur = finiteOrNull(maxDuration);
+  const liveDur = finiteOrNull(live?.duration);
+  const clipDur = (maxDur != null && maxDur > 0)
+    ? maxDur
+    : (liveDur != null && liveDur > 0 ? liveDur : 0);
   const rawLocal = playheadSec - clipStart;
   const clampedLocal = clipDur > 0 ? Math.max(0, Math.min(clipDur, rawLocal)) : Math.max(0, rawLocal);
   return { clampedLocal, clipDur };
@@ -394,15 +396,13 @@ export function addAudioClipKeyframeAtPlayhead(editor, slot, { onCommit, playhea
   if (!live) return false;
   const existing = Array.isArray(live.volume_keyframes) ? live.volume_keyframes : [];
   if (existing.length >= model.AUDIO_VOLUME_KEYFRAMES_MAX) return false;
-  const frame = Number.isFinite(Number(playheadFrame))
-    ? Number(playheadFrame)
-    : (Number.isFinite(Number(editor.playheadFrame)) ? Number(editor.playheadFrame) : 0);
+  const frame = finiteOrNull(playheadFrame) ?? finiteOrNull(editor.playheadFrame) ?? 0;
   const { clampedLocal, clipDur } = resolveAudioKeyframeLocalSec(live, {
     playheadFrame: frame,
     clipStartSec,
     maxDuration,
   });
-  const baseGain = Number.isFinite(Number(live.gain_db)) ? Number(live.gain_db) : 0;
+  const baseGain = finiteOrNull(live.gain_db) ?? 0;
   const normalizedKfs = existing.length > 0
     ? model.normalizeVolumeKeyframes(existing, clipDur > 0 ? clipDur : null)
     : [];
@@ -417,9 +417,8 @@ export function highlightAudioKeyframeNode(container, live, slot, { targetSec, p
   if (!container?.querySelectorAll || !live) return null;
   const kfs = Array.isArray(live.volume_keyframes) ? live.volume_keyframes : [];
   if (!kfs.length) return null;
-  const targetT = Number.isFinite(Number(targetSec))
-    ? Number(targetSec)
-    : resolveAudioKeyframeLocalSec(live, { playheadFrame, clipStartSec, maxDuration }).clampedLocal;
+  const targetT = finiteOrNull(targetSec)
+    ?? resolveAudioKeyframeLocalSec(live, { playheadFrame, clipStartSec, maxDuration }).clampedLocal;
   let bestIdx = kfs.length - 1;
   let bestDist = Infinity;
   for (let i = 0; i < kfs.length; i += 1) {

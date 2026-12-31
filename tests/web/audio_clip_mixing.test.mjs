@@ -1758,8 +1758,10 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
   const exp = new ExpandedTimeline(expEditor, {onClose: () => {}});
   exp.active = true;
   exp.render();
-  // Playhead at frame 168 (7.0s on ExpandedTimeline ruler) => shifted start is 6.0s => local t_sec = 1.0s (NOT 7.0 - 4.0 = 3.0s!)
-  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1', {playheadFrame: 168}), true);
+  // Position playhead at base frame 120 (5.0s base = 1.0s into b2).
+  // After 2.0s (48-frame) inserted bridge before b2, output frame is 168 (7.0s) and shifted clipStartSec is 6.0s => local t_sec = 1.0s.
+  exp.placePlayhead(120);
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1'), true);
   const expClip = bridgeState.audio_clips[0];
   assert.equal(expClip.volume_keyframes.length, 1);
   assert.ok(
@@ -1768,5 +1770,109 @@ test('addKeyframeAtPlayhead maps box_windows clips via resolveWindows segSpanSta
   );
   const expHighlighted = all(exp.audioTrack).find((n) => n.classList?.contains('h3ct-audio-kf-node') && n.classList?.contains('is-highlight'));
   assert.ok(expHighlighted, 'ExpandedTimeline highlights newly added keyframe node');
+
+  // Verify null _playheadFrame falls through to editor.playheadFrame (not coerced to 0)
+  expClip.volume_keyframes = [];
+  exp._playheadFrame = null;
+  expEditor.playheadFrame = 144; // base 6.0s -> output 8.0s -> local 2.0s
+  assert.equal(exp.addAudioKeyframeAtPlayhead('audio1', {playheadFrame: null}), true);
+  assert.ok(
+    Math.abs(expClip.volume_keyframes[0].t_sec - 2.0) < 1e-3,
+    `expected null playheadFrame to fall through to editor.playheadFrame (t_sec=2.0s), got ${expClip.volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify AudioLanes.addKeyframeAtPlayhead delegates to ExpandedTimeline when active
+  expClip.volume_keyframes = [];
+  exp.placePlayhead(120);
+  let delegated = null;
+  const fakeExpandedEditor = {
+    ...expEditor,
+    expandedTimeline: {
+      active: true,
+      addAudioKeyframeAtPlayhead(slot, opts) {
+        delegated = {slot, opts};
+        return exp.addAudioKeyframeAtPlayhead(slot, opts);
+      },
+    },
+  };
+  const delegatedLanes = new AudioLanes(fakeExpandedEditor);
+  assert.equal(delegatedLanes.addKeyframeAtPlayhead('audio1'), true);
+  assert.equal(delegated?.slot, 'audio1', 'AudioLanes delegates to active ExpandedTimeline');
+  assert.ok(
+    Math.abs(expClip.volume_keyframes[0].t_sec - 1.0) < 1e-3,
+    `expected delegated AudioLanes addKeyframeAtPlayhead to produce t_sec=1.0s, got ${expClip.volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify _bridgeScrub inside an inserted bridge maps to exact output frame within the bridge
+  const spanState = model.parseState(JSON.stringify({
+    boxes: [
+      {id: 'b1', frames: 96, exact: true},
+      {id: 'b2', frames: 96, exact: true, cut: true},
+    ],
+    bridges: [
+      {before: 'b2', mode: 'insert', frames: 48, kept: true},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        title: 'Spanning Bridge',
+        file: {type: 'input', filename: 'span.wav'},
+        start: 2.0, // starts at 2.0s before bridge
+        source_start: 0,
+        duration: 6.0,
+        source_duration: 10.0,
+        in_full_video: true,
+        gain_db: 0,
+      },
+    ],
+  }));
+  const spanEditor = {
+    ...expEditor,
+    state: spanState,
+    commit() { spanExp.render(); },
+  };
+  const spanExp = new ExpandedTimeline(spanEditor, {onClose: () => {}});
+  spanExp.active = true;
+  spanExp.render();
+  // Scrubbing halfway (frac=0.5) through the 48-frame bridge starting at frame 96 => output frame 120 (5.0s) => local 5.0 - 2.0 = 3.0s
+  spanExp._bridgeScrub = {before: 'b2', frac: 0.5};
+  spanExp.placePlayhead(96);
+  assert.equal(spanExp.addAudioKeyframeAtPlayhead('audio1'), true);
+  assert.ok(
+    Math.abs(spanState.audio_clips[0].volume_keyframes[0].t_sec - 3.0) < 1e-3,
+    `expected bridge scrub midpoint to map to t_sec=3.0s, got ${spanState.audio_clips[0].volume_keyframes[0].t_sec}`,
+  );
+
+  // Verify null clipStartSec and null playheadFrame in addAudioClipKeyframeAtPlayhead fall back cleanly
+  const nullFallbackState = model.parseState(JSON.stringify({
+    boxes: [{id: 'b1', frames: 120, exact: true}],
+    audio_clips: [{
+      slot: 'audio1',
+      file: {type: 'input', filename: 'nf.wav'},
+      start: 1.0,
+      source_start: 0,
+      duration: 4.0,
+      source_duration: 10.0,
+      gain_db: -2,
+    }],
+  }));
+  const nullFallbackEditor = {
+    state: nullFallbackState,
+    playheadFrame: 72, // 3.0s
+    readOnly: [],
+    commit() {},
+  };
+  assert.equal(
+    addAudioClipKeyframeAtPlayhead(nullFallbackEditor, 'audio1', {
+      playheadFrame: null,
+      clipStartSec: null,
+      maxDuration: null,
+    }),
+    true,
+  );
+  assert.ok(
+    Math.abs(nullFallbackState.audio_clips[0].volume_keyframes[0].t_sec - 2.0) < 1e-3,
+    `expected null options to fall back to editor.playheadFrame (3s) - live.start (1s) = 2.0s, got ${nullFallbackState.audio_clips[0].volume_keyframes[0].t_sec}`,
+  );
 });
 

@@ -11,7 +11,7 @@ import {
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6f800b646033';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d94c8c2c207a';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=f5d57cea93c3';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=adc7ce075df7';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=a45d6e423695';
 import { isSubtitleFile } from './h3c_timed_text.mjs?v=8aefd58eab35';
 import {
   addAudioClipKeyframeAtPlayhead,
@@ -25,7 +25,7 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=7b47ba6ffc26';
+} from './h3c_audio_mix_overlay.mjs?v=289ce61ca807';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=31d1eed92e92';
@@ -6700,19 +6700,36 @@ export class ExpandedTimeline {
     this._hideMemoryPool(pool, pathCount, pillCount);
   }
 
+  _baseFrameToOutputFrame(baseFrame) {
+    const f = Math.max(0, Number(baseFrame) || 0);
+    if (this._bridgeScrub?.before) {
+      const brSpan = this._spans?.bridgeSpans?.[this._bridgeScrub.before];
+      if (brSpan && f === brSpan.baseFrame) {
+        const frac = Math.max(0, Math.min(1, Number(this._bridgeScrub.frac) || 0));
+        return brSpan.startFrame + frac * brSpan.frames;
+      }
+    }
+    let added = 0;
+    for (const b of Object.values(this._spans?.bridgeSpans ?? {})) {
+      if (b && b.baseFrame <= f) added += b.frames;
+    }
+    return f + added;
+  }
+
   addAudioKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
     const editorRef = this.editor;
     if (!editorRef) return false;
-    const frame = Number.isFinite(Number(playheadFrame))
-      ? Number(playheadFrame)
-      : (Number.isFinite(Number(this._playheadFrame))
-        ? Number(this._playheadFrame)
-        : (Number.isFinite(Number(editorRef.playheadFrame)) ? Number(editorRef.playheadFrame) : 0));
+    const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const baseFrame = finiteOrNull(playheadFrame)
+      ?? finiteOrNull(this._playheadFrame)
+      ?? finiteOrNull(editorRef.playheadFrame)
+      ?? 0;
+    const outputFrame = this._baseFrameToOutputFrame(baseFrame);
     const span = this._audioLaneSpans?.get?.(slot) ?? null;
     const clipStartSec = span?.clipStartSec;
     const maxDuration = span?.maxDuration;
     const added = addAudioClipKeyframeAtPlayhead(editorRef, slot, {
-      playheadFrame: frame,
+      playheadFrame: outputFrame,
       clipStartSec,
       maxDuration,
       onCommit: () => commitAudioMixEdit(editorRef),
@@ -6720,7 +6737,7 @@ export class ExpandedTimeline {
     if (added && this.audioTrack?.querySelectorAll) {
       const live = (editorRef.state?.audio_clips ?? []).find((c) => c.slot === slot);
       highlightAudioKeyframeNode(this.audioTrack, live, slot, {
-        playheadFrame: frame,
+        playheadFrame: outputFrame,
         clipStartSec,
         maxDuration,
       });

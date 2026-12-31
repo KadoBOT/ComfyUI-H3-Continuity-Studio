@@ -27,7 +27,7 @@ import {
   clearAudioClipKeyframes,
   commitAudioMixEdit,
   highlightAudioKeyframeNode,
-} from './h3c_audio_mix_overlay.mjs?v=7b47ba6ffc26';
+} from './h3c_audio_mix_overlay.mjs?v=289ce61ca807';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -812,16 +812,20 @@ export class AudioLanes {
         return { clipStartSec: segSpanStart, maxDuration: Math.max(0, segSpanEnd - segSpanStart) };
       }
     }
-    const clipStartSec = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
-    const maxDuration = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
+    const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    const clipStartSec = finiteOrNull(clip.start) ?? 0;
+    const clipDur = finiteOrNull(clip.duration);
+    const maxDuration = clipDur != null && clipDur > 0 ? clipDur : 0;
     return { clipStartSec, maxDuration };
   }
 
   addKeyframeAtPlayhead(slot, { playheadFrame } = {}) {
+    if (this.editor?.expandedTimeline?.active && typeof this.editor.expandedTimeline.addAudioKeyframeAtPlayhead === 'function') {
+      return this.editor.expandedTimeline.addAudioKeyframeAtPlayhead(slot, { playheadFrame });
+    }
+    const finiteOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
     const live = this.clips.find((c) => c.slot === slot);
-    const frame = Number.isFinite(Number(playheadFrame))
-      ? Number(playheadFrame)
-      : (Number.isFinite(Number(this.editor?.playheadFrame)) ? Number(this.editor.playheadFrame) : 0);
+    const frame = finiteOrNull(playheadFrame) ?? finiteOrNull(this.editor?.playheadFrame) ?? 0;
     const { clipStartSec, maxDuration } = this._resolveClipKeyframeSpan(live);
     const added = addAudioClipKeyframeAtPlayhead(this.editor, slot, {
       playheadFrame: frame,
@@ -831,10 +835,7 @@ export class AudioLanes {
     });
     if (added) {
       const updated = this.clips.find((c) => c.slot === slot);
-      const container = this.editor?.expandedTimeline?.active && this.editor.expandedTimeline.audioTrack
-        ? this.editor.expandedTimeline.audioTrack
-        : this.lanes;
-      highlightAudioKeyframeNode(container, updated, slot, {
+      highlightAudioKeyframeNode(this.lanes, updated, slot, {
         playheadFrame: frame,
         clipStartSec,
         maxDuration: maxDuration > 0 ? maxDuration : undefined,

@@ -1068,7 +1068,32 @@ test('ShortcutsModal registers Add volume keyframe at playhead command, document
   assert.equal(clip.volume_keyframes[0].t_sec, 2);
   assert.equal(clip.volume_keyframes[0].gain_db, -3);
 
-  // Disabled when promptDraftsReady() returns false
+  // Opening/searching ShortcutsModal must NOT call side-effectful promptForm.canLeave()
+  let canLeaveCalls = 0;
+  let hasDraftsValue = false;
+  const origPromptForm = editor.promptForm;
+  editor.promptForm = {
+    hasDrafts: () => hasDraftsValue,
+    canLeave: () => { canLeaveCalls += 1; return !hasDraftsValue; },
+  };
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  assert.equal(canLeaveCalls, 0, 'opening/searching ShortcutsModal must not invoke promptForm.canLeave()');
+  studio.shortcutsModal.close();
+
+  // Disabled when promptForm.hasDrafts() returns true (without invoking canLeave())
+  hasDraftsValue = true;
+  studio.shortcutsModal.open();
+  studio.shortcutsModal.setQuery('volume keyframe');
+  const formDraftItems = findAll(studio.shortcutsModal.bodyEl, (n) => n.dataset?.commandId === 'add-audio-volume-keyframe');
+  assert.equal(formDraftItems.length, 1);
+  assert.equal(formDraftItems[0].disabled, true, 'command disabled when promptForm.hasDrafts() is true');
+  assert.equal(canLeaveCalls, 0, 'checking hasDrafts() must not invoke promptForm.canLeave()');
+  studio.shortcutsModal.close();
+  editor.promptForm = origPromptForm;
+
+  // Disabled when own-property promptDraftsReady() override returns false
+  const hadOwnDraftsReady = Object.hasOwn(editor, 'promptDraftsReady');
   const origDraftsReady = editor.promptDraftsReady;
   editor.promptDraftsReady = () => false;
   studio.shortcutsModal.open();
@@ -1077,7 +1102,8 @@ test('ShortcutsModal registers Add volume keyframe at playhead command, document
   assert.equal(draftItems.length, 1);
   assert.equal(draftItems[0].disabled, true, 'command disabled when promptDraftsReady() is false');
   studio.shortcutsModal.close();
-  editor.promptDraftsReady = origDraftsReady;
+  if (hadOwnDraftsReady) editor.promptDraftsReady = origDraftsReady;
+  else delete editor.promptDraftsReady;
 
   // When Expanded Timeline is active, executing command delegates to expandedTimeline.addAudioKeyframeAtPlayhead with explicit playheadFrame
   let expCalled = null;
