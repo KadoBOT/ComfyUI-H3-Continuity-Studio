@@ -721,5 +721,419 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
                 self.assertEqual(parsed_head.patches[0][0]["out_frame"], 44)
 
 
+class GenerativeExtendProtectionTest(unittest.TestCase):
+    def _make_box_entry(self, index: int, box_id: str, frames: int, layout: str, settings: dict, *,
+                        context_frames: int = 0, w: int = 64, h: int = 64, seed: int = 1):
+        from h3_continuity import store, timeline as rules, timeline_node
+        empty_slots = rules.Slots("t2va", (), (), None, None, ())
+        media_hash = timeline_node.MediaHashes({}, {}).of(empty_slots)
+        ref_hash = timeline_node.MediaHashes({}, {}).of(empty_slots, keyframes=False)
+        return {
+            "index": index,
+            "stem": store.stem(index),
+            "frames": frames,
+            "context_frames": context_frames,
+            "carried_audio": context_frames > 0,
+            "latent_width": w,
+            "latent_height": h,
+            "video": None,
+            "audio_sample_rate": None,
+            "description": f"Clip {box_id}",
+            "created": f"2026-12-30T00:00:0{index}",
+            "timeline": {
+                "box": box_id,
+                "layout": layout,
+                "mode": "t2va",
+                "settings": {**settings, "pin_target_audio": False},
+                "media": media_hash,
+                "references": ref_hash,
+                "guide_chain": "",
+                "seed": seed,
+            },
+        }
+
+    def test_timeline_box1_tail_extend_anchors_to_prior_entry_and_passes_passthrough(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, protection, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        base_frames = 73
+        _, base_v, base_a = _make_av_latent(base_frames, h=lh, w=lw, seed=101)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_prot_box1_tail"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": base_frames, "prompt": "Box 1", "seed": 7, "cut": True}],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            entry1 = self._make_box_entry(
+                1, "b1", base_frames,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                w=w, h=h,
+            )
+            store.save_segment(folder, entry1, base_v, base_a, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            plan = ge.apply_extend_clip(doc, box_id="b1", direction="tail", delta_frames=17, snap_mode="grid")
+            self.assertTrue(plan.needs_generation)
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_tail, seg_tail = out[2], out[3]
+
+            ps = seg_tail.protection_source
+            self.assertIsInstance(ps, dict)
+            self.assertEqual(ps["status"], "ready")
+            self.assertEqual(ps["mode"], "continuation")
+            self.assertIs(ps["same_shot"], True)
+            self.assertEqual(ps["source"]["stem"], entry1["stem"])
+            self.assertIsNone(protection.passthrough_reason(seg_tail))
+            prepared, originals = protection.prepare_latent(lat_tail, seg_tail)
+            self.assertIsNotNone(originals)
+            self.assertIn("samples", prepared)
+
+    def test_continuing_clip_tail_extend_preserves_upstream_scene_root(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, protection, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        f1, f2 = 73, 68
+        _, v1, a1 = _make_av_latent(f1, h=lh, w=lw, seed=201)
+        _, v2, a2 = _make_av_latent(39 + f2, h=lh, w=lw, seed=202)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_prot_cont_tail"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [
+                        {"id": "b1", "frames": f1, "prompt": "Scene root", "seed": 1, "cut": True},
+                        {"id": "b2", "frames": f2, "prompt": "Continuing shot", "seed": 2, "cut": False},
+                    ],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            e1 = self._make_box_entry(
+                1, "b1", f1,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                context_frames=0, w=w, h=h,
+            )
+            e2 = self._make_box_entry(
+                2, "b2", 39 + f2,
+                rules.layout_key(parsed_base, 1, 39),
+                rules.box_settings(False, "t2va", w, h, 39, True, "match"),
+                context_frames=39, w=w, h=h,
+            )
+            store.save_segment(folder, e1, v1, a1, None)
+            store.save_segment(folder, e2, v2, a2, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [e1, e2], "takes": []})
+
+            plan = ge.apply_extend_clip(doc, box_id="b2", direction="tail", delta_frames=17, snap_mode="grid")
+            self.assertTrue(plan.needs_generation)
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                seg_tail = out[3]
+
+            ps = seg_tail.protection_source
+            self.assertEqual(ps["status"], "ready")
+            self.assertEqual(ps["mode"], "continuation")
+            self.assertIs(ps["same_shot"], True)
+            # Upstream scene root (b1) must be preserved instead of replacing with b2 prior_entry
+            self.assertEqual(ps["source"]["stem"], e1["stem"])
+            self.assertEqual(ps["source"]["timeline"]["box"], "b1")
+            self.assertIsNone(protection.passthrough_reason(seg_tail))
+
+    def test_head_extend_prefixless_contract_prepare_latent_framing_and_cache_descriptor(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, protection, store, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        base_frames = 107  # 32 tokens (> TAIL_ANCHOR_TOKENS=12 so framing match is exercised)
+        tokens = timing.tokens_for_frames(base_frames)
+        ticks = timing.ticks_for_frames(base_frames)
+        # Create spatially structured anchor clip with distinct patterns at opening (0..11), middle (12..21), tail (22..)
+        gx = torch.linspace(-1.0, 1.0, lw).view(1, 1, 1, 1, lw)
+        gy = torch.linspace(-1.0, 1.0, lh).view(1, 1, 1, lh, 1)
+        base_v = torch.zeros(1, 24, tokens, lh, lw, dtype=torch.float32)
+        base_v[:, 9, :12] = gx * 2.0
+        base_v[:, 9, 12:22] = gy * 2.0
+        base_v[:, 9, 22:] = -gx * 2.0
+        base_a = torch.randn(1, 32, 2, ticks, generator=torch.Generator().manual_seed(303))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_prot_head"
+            folder = os.path.join(tmp, seq_name)
+            os.makedirs(folder, exist_ok=True)
+            doc = {
+                "settings": {"width": w, "height": h, "context_frames": 39, "carry_audio": True, "ref_image_size": "match"},
+                "timeline": {
+                    "version": 1,
+                    "boxes": [{"id": "b1", "frames": base_frames, "prompt": "Box 1", "seed": 9, "cut": True}],
+                },
+            }
+            parsed_base = rules.parse(json.dumps(doc["timeline"]))
+            entry1 = self._make_box_entry(
+                1, "b1", base_frames,
+                rules.layout_key(parsed_base, 0, 39),
+                rules.box_settings(True, "t2va", w, h, 39, True, "match"),
+                w=w, h=h,
+            )
+            store.save_segment(folder, entry1, base_v, base_a, None)
+            store.write_manifest(folder, {"version": 1, "name": seq_name, "segments": [entry1], "takes": []})
+
+            plan = ge.apply_extend_clip(doc, box_id="b1", direction="head", delta_frames=17, snap_mode="grid")
+            self.assertTrue(plan.needs_generation)
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc["timeline"]),
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_head, seg_head = out[2], out[3]
+
+            ps = seg_head.protection_source
+            self.assertEqual(ps["status"], "ready")
+            self.assertEqual(ps["mode"], "generative_extend_head")
+            self.assertIs(ps["has_prefix_pin"], False)
+            self.assertTrue(bool(ps["capstone_suppressed"]))
+            self.assertIsNone(seg_head.carried_video)
+            self.assertIsNone(protection.passthrough_reason(seg_head))
+
+            front, capstone, desc = protection.load_anchors(seg_head)
+            self.assertIsNone(capstone)
+            self.assertEqual(desc["mode"], "generative_extend_head")
+            self.assertIs(desc["has_prefix_pin"], False)
+
+            # prepare_latent succeeds without ValueError and returns originals=None
+            prepared, originals = protection.prepare_latent(lat_head, seg_head, front)
+            self.assertIsNone(originals)
+            self.assertIn("samples", prepared)
+
+            # cache_descriptor serializes has_prefix_pin=False at top level and anchor descriptor
+            cache_desc = protection.cache_descriptor(seg_head)
+            self.assertIs(cache_desc["has_prefix_pin"], False)
+            self.assertIs(cache_desc["anchor"]["has_prefix_pin"], False)
+            self.assertEqual(cache_desc["anchor"]["mode"], "generative_extend_head")
+
+            # load_anchor_clip matches framing against ending_video[:1, :, :1]
+            anc_clip, anc_off = protection.load_anchor_clip(seg_head, desc)
+            self.assertEqual(anc_clip.shape[2], protection.TAIL_ANCHOR_TOKENS)
+            self.assertEqual(anc_off, 0)  # ending_video came from base_v[:, :, :12] (start pattern)
+
+            # If ending_video matches the middle pattern (tokens 10..22), load_anchor_clip shifts window to match it
+            seg_mid = copy.copy(seg_head)
+            seg_mid.ending_video = base_v[:, :, 15:20].clone()
+            anc_mid, off_mid = protection.load_anchor_clip(seg_mid, desc)
+            self.assertEqual(anc_mid.shape[2], protection.TAIL_ANCHOR_TOKENS)
+            self.assertLessEqual(off_mid, 15)
+            self.assertGreater(off_mid + protection.TAIL_ANCHOR_TOKENS, 15)
+
+    def test_head_extend_restored_preserves_ending_video_and_audio_and_logs_mode(self):
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import nodes, protection
+
+        _, base_v, base_a = _make_av_latent(73, h=4, w=4, seed=404)
+        ext = ge.build_head_precursor_latent(base_v, base_a, 17, context_frames=39, carry_audio=True)
+        seg = nodes.SegmentPlan(
+            sequence=None,
+            context_frames=0,
+            carried_ticks=0,
+            frames=ext["run_total_frames"],
+            latent_size=(4, 4),
+            carried_video=None,
+            carried_audio=None,
+            ending_video=ext["ending_video"],
+            ending_audio=ext["ending_audio"],
+            protection_source={
+                "status": "ready",
+                "mode": "generative_extend_head",
+                "has_prefix_pin": False,
+                "same_shot": True,
+                "context_noise": False,
+                "capstone_suppressed": "Generative head extend holds the ending.",
+            },
+        )
+        v_in, a_in = ext["samples"].tensors
+        noisy_v = torch.randn_like(v_in)
+        noisy_a = torch.randn_like(a_in)
+        restored = protection._restored(
+            NestedTensor((noisy_v, noisy_a)),
+            (tuple(v_in.shape), tuple(a_in.shape)),
+            seg,
+            originals=None,
+            core=None,
+            internal=False,
+        )
+        rv, ra = restored.tensors
+        end_v_tok = seg.ending_video.shape[2]
+        self.assertTrue(torch.equal(rv[:, :, -end_v_tok:], seg.ending_video))
+        # Lead-in tokens remain the sampled noisy_v values
+        self.assertTrue(torch.equal(rv[:, :, :-end_v_tok], noisy_v[:, :, :-end_v_tok]))
+        end_a_start = timing.audio_tail_start(
+            seg.frames, ra.shape[-1], timing.frames_for_tokens(end_v_tok)
+        )
+        self.assertTrue(
+            torch.equal(ra[..., end_a_start:end_a_start + seg.ending_audio.shape[-1]], seg.ending_audio)
+        )
+
+        # Verify H3C_ContinuityProtection.execute logs clear 'generative head extend' label
+        front = base_v[:, :, :1].clone()
+        descriptor = {
+            "method": protection.METHOD,
+            "mode": "generative_extend_head",
+            "has_prefix_pin": False,
+            "source_box": "b1",
+            "source_index": 1,
+            "source_stamp": [1, 2],
+            "capstone_suppressed": "Generative head extend holds the ending.",
+        }
+        fake_model = SimpleNamespace(model_options={})
+        fake_receipt = protection.ProtectionReceipt()
+        latent = {"samples": ext["samples"], "noise_mask": ext["noise_mask"]}
+        with (
+            mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+            mock.patch.object(protection, "patch_model", return_value=(fake_model, fake_receipt)),
+        ):
+            _, _, owned, msg = protection.H3C_ContinuityProtection.execute(
+                fake_model, latent, seg, enabled=True
+            ).args
+        self.assertIn("generative head extend", msg)
+        self.assertIs(owned.protection_receipt, fake_receipt)
+
+    def test_fresh_clip_imported_prior_and_strict_prepare_latent_guardrails(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from comfy.nested_tensor import NestedTensor
+        from h3_continuity import conditioning, nodes, protection, timeline as rules, timeline_node
+
+        w, h = 64, 64
+        lw, lh = w // 16, h // 16
+        # 1. Ordinary fresh clip without ge_active returns status='skip' and passes through
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_name = "ge_prot_fresh"
+            doc_tl = {"version": 1, "boxes": [{"id": "b1", "frames": 73, "prompt": "Fresh clip", "seed": 1, "cut": True}]}
+
+            def _fake_encode(box_plan, *args, **kwargs):
+                tok = timing.tokens_for_frames(box_plan.generated)
+                tks = timing.ticks_for_frames(box_plan.generated)
+                return ([["cond", {}]], {"samples": NestedTensor((
+                    torch.zeros(1, 24, tok, lh, lw), torch.zeros(1, 32, 2, tks)
+                ))})
+
+            with (
+                mock.patch.object(nodes, "sequences_root", return_value=tmp),
+                mock.patch.object(conditioning, "encode", side_effect=_fake_encode),
+            ):
+                out = timeline_node.H3C_Timeline.execute(
+                    name=seq_name, width=w, height=h, context_frames="39", carry_audio=True,
+                    ref_image_size="match", timeline=json.dumps(doc_tl),
+                    clip=object(), vae=object(), audio_vae=object(),
+                ).args
+                lat_fresh, seg_fresh = out[2], out[3]
+
+            self.assertEqual(seg_fresh.protection_source["status"], "skip")
+            self.assertIsNotNone(protection.passthrough_reason(seg_fresh))
+            fake_model = SimpleNamespace(model_options={})
+            out_m, out_l, out_s, msg = protection.H3C_ContinuityProtection.execute(
+                fake_model, lat_fresh, seg_fresh, enabled=True
+            ).args
+            self.assertIs(out_m, fake_model)
+            self.assertIs(out_l, lat_fresh)
+            self.assertIn("passed through", msg)
+
+        # 2. Imported or latentless prior_entry returns clean status='skip'
+        skip_base = {"status": "skip", "reason": "Fresh clip or track gap: no carried chain."}
+        imp = protection.generative_extend_source_info(
+            None, 0, {"index": 1, "stem": "seg_0001", "imported": True}, "tail", skip_base
+        )
+        self.assertEqual(imp["status"], "skip")
+        no_lat = protection.generative_extend_source_info(
+            None, 0, {"index": 1, "stem": "seg_0001", "has_latents": False}, "head", skip_base
+        )
+        self.assertEqual(no_lat["status"], "skip")
+        missing = protection.generative_extend_source_info(None, 0, None, "tail", skip_base)
+        self.assertEqual(missing["status"], "skip")
+
+        # 3. prepare_latent remains strict when carried_video is None outside cut_memory or prefixless modes
+        lat_strict, _, _ = _make_av_latent(73, h=4, w=4, seed=505)
+        seg_strict = nodes.SegmentPlan(
+            sequence=None, context_frames=0, carried_ticks=0, frames=73, latent_size=(4, 4),
+            carried_video=None, carried_audio=None,
+            protection_source={"status": "ready", "mode": "continuation", "context_noise": False},
+        )
+        with self.assertRaisesRegex(ValueError, "carried"):
+            protection.prepare_latent(lat_strict, seg_strict)
+
+
 if __name__ == "__main__":
     unittest.main()
