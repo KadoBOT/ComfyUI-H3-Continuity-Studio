@@ -1205,6 +1205,8 @@ class H3C_SaveSegment(io.ComfyNode):
                 audio_pin_rec = None
             carried_from_rec = (sequence.base or {}).get("created") if segment.carried_video is not None else None
             ge_applied_rec = None
+            ge_active_stitch = None
+            ext_run_frames = frames
             ge_stitch = (segment.timeline or {}).get("generative_extend_stitch")
             if isinstance(ge_stitch, dict) and ge_stitch.get("base_stem"):
                 from . import generative_extend
@@ -1225,6 +1227,26 @@ class H3C_SaveSegment(io.ComfyNode):
                 carried_audio_flag = bool(ge_stitch.get("base_carried_audio"))
                 audio_pin_rec = copy.deepcopy(ge_stitch.get("base_audio_pin"))
                 carried_from_rec = ge_stitch.get("base_carried_from")
+                base_frames = int(ge_stitch.get("base_frames") or timing.frames_for_tokens(int(base_video.shape[2])))
+                base_waveform = store.load_waveform(folder, base_stub)
+                base_sr = ge_stitch.get("base_audio_sample_rate")
+                if base_waveform is not None or waveform is not None:
+                    waveform, sample_rate = media.stitch_extended_waveform(
+                        base_waveform,
+                        base_sr,
+                        waveform,
+                        sample_rate,
+                        direction=ge_stitch["direction"],
+                        base_frames=base_frames,
+                        anchor_context_frames=int(ge_stitch["anchor_context_frames"]),
+                        stitched_frames=frames,
+                    )
+                ge_active_stitch = {
+                    **ge_stitch,
+                    "base_frames": base_frames,
+                    "ext_run_frames": ext_run_frames,
+                    "added_frames": int(stitched["added_frames"]),
+                }
                 ge_applied_rec = {
                     "direction": ge_stitch["direction"],
                     "added_frames": int(stitched["added_frames"]),
@@ -1258,27 +1280,40 @@ class H3C_SaveSegment(io.ComfyNode):
             if played is not None:
                 entry["played"] = played
             try:
-                if images is not None:
-                    _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
-                                 run_record.of(cls, segment), check_cancel=check_interrupted)
-                if guide_frames is not None:
-                    store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
-                    if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
-                        store.save_first_guide_frame(folder, entry, guide_frames[0])
-                    store.save_memory_frames(folder, entry, guide_frames)
-                    end_idx = entry["context_frames"] + played if played is not None else entry["frames"]
-                    entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:end_idx], fps=24.0), 4)
-                elif images is not None and entry.get("video"):
-                    from . import color
-                    v = entry["video"]
-                    if (abs(float(fps) - 24.0) > 1e-3
-                            or abs(int(v["width"]) - int(width)) > 1 or abs(int(v["height"]) - int(height)) > 1):
-                        notes.append("Warning: guide_frames is not connected on a post-processed/interpolated clip; "
-                                     "connect the 24 fps first-pass decode to guide_frames so continuing clips do not "
-                                     "guide from finished frames.")
-                    elif (images.shape[0] >= entry["frames"] and images.shape[1] == height
-                          and images.shape[2] == width and color_space not in color.HDR_SPACES):
-                        store.save_memory_frames(folder, entry, images)
+                if ge_active_stitch is not None:
+                    stitched_images = None
+                    if images is not None:
+                        stitched_images = _write_ge_stitched_video(
+                            folder, entry, images, fps, crf, waveform, sample_rate, notes, ge_active_stitch,
+                            color_space=color_space, codec=codec, run=run_record.of(cls, segment),
+                            check_cancel=check_interrupted,
+                        )
+                    _save_ge_stitched_guides_and_memory(
+                        folder, entry, guide_frames, stitched_images, images, fps, width, height, color_space, notes,
+                        ge_active_stitch,
+                    )
+                else:
+                    if images is not None:
+                        _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space, codec,
+                                     run_record.of(cls, segment), check_cancel=check_interrupted)
+                    if guide_frames is not None:
+                        store.save_guide_frame(folder, entry, guide_frame(guide_frames, entry))
+                        if entry["context_frames"] == 0 and guide_frames.shape[0] > 0:
+                            store.save_first_guide_frame(folder, entry, guide_frames[0])
+                        store.save_memory_frames(folder, entry, guide_frames)
+                        end_idx = entry["context_frames"] + played if played is not None else entry["frames"]
+                        entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:end_idx], fps=24.0), 4)
+                    elif images is not None and entry.get("video"):
+                        from . import color
+                        v = entry["video"]
+                        if (abs(float(fps) - 24.0) > 1e-3
+                                or abs(int(v["width"]) - int(width)) > 1 or abs(int(v["height"]) - int(height)) > 1):
+                            notes.append("Warning: guide_frames is not connected on a post-processed/interpolated clip; "
+                                         "connect the 24 fps first-pass decode to guide_frames so continuing clips do not "
+                                         "guide from finished frames.")
+                        elif (images.shape[0] >= entry["frames"] and images.shape[1] == height
+                              and images.shape[2] == width and color_space not in color.HDR_SPACES):
+                            store.save_memory_frames(folder, entry, images)
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 if segment.regeneration:
                     manifest = regeneration.commit(folder, entry, segment.regeneration, now)
@@ -2280,6 +2315,330 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
                       "color_space": color_space, "codec": codec}
     if overlap_record is not None:
         entry["video"]["overlap"] = overlap_record
+
+
+def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, ge_stitch,
+                             color_space="sRGB", codec="H.264", run=None, check_cancel=None):
+    """Stitch prior take MP4 with extension `images`, mux stitched audio, and preserve prior `_overlap.mp4`."""
+    direction = ge_stitch["direction"]
+    base_video_file = ge_stitch.get("base_video_file")
+    if not base_video_file:
+        raise ValueError(
+            f"H3 Save Segment: prior take video metadata is missing; cannot stitch generative {direction} extend video."
+        )
+    prior_video_path = os.path.join(folder, base_video_file)
+    if not os.path.isfile(prior_video_path):
+        raise ValueError(
+            f"H3 Save Segment: prior take video {base_video_file!r} is missing on disk; "
+            f"cannot stitch generative {direction} extend video."
+        )
+
+    context = int(entry["context_frames"])
+    trim_start = int(entry.get("trim_start_frames") or 0)
+    front = context + trim_start
+    base_frames = int(ge_stitch["base_frames"])
+    base_played = max(1, base_frames - context)
+
+    stitched_images, prior_frame_count = media.stitch_extended_video_frames(
+        prior_video_path,
+        images,
+        direction=direction,
+        fps=fps,
+        anchor_context_frames=int(ge_stitch["anchor_context_frames"]),
+        generated_new_frames=int(ge_stitch["added_frames"]),
+        base_played=base_played,
+        color_space=color_space,
+        notes=notes,
+        check_cancel=check_cancel,
+    )
+    expected_prior_frames = timing.frames_at_fps(base_frames - context, fps)
+    if abs(int(prior_frame_count) - expected_prior_frames) > 1:
+        raise ValueError(
+            f"H3 Save Segment: prior take video {base_video_file!r} decoded to {prior_frame_count} frames at "
+            f"{float(fps):g} fps, expected {expected_prior_frames} (±1) for {base_frames - context} base frames; "
+            f"cannot stitch generative {direction} extend video."
+        )
+
+    played = entry.get("played")
+    out_images = stitched_images
+    end_sample = None
+    if played is not None:
+        expected_played = max(1, timing.frames_at_fps(played, fps))
+        out_images = stitched_images[:expected_played]
+        if waveform is not None and sample_rate:
+            end_sample = timing.sample_at_frame(front + played, sample_rate)
+    elif waveform is not None and sample_rate:
+        end_sample = timing.sample_at_frame(entry["frames"], sample_rate)
+
+    last_image = out_images[-1]
+    entry["exit_motion"] = round(media.exit_motion_score(out_images, fps=fps), 4)
+    segment_audio = None
+    if waveform is not None and sample_rate:
+        start_sample = timing.sample_at_frame(front, sample_rate)
+        segment_audio = (waveform[:, start_sample:end_sample], sample_rate)
+
+    file = entry["stem"] + ".mp4"
+    video_path = os.path.join(folder, file)
+    encoded = _write_staged_video(
+        video_path,
+        prefix=f".{entry['stem']}.",
+        writer=lambda tmp_video: media.write_segment_video(
+            tmp_video, out_images, fps, crf, segment_audio,
+            color_space=color_space, codec=codec, metadata=run and run.metadata,
+            check_cancel=check_cancel,
+        ),
+    )
+    if run is not None and run.generation is not None:
+        entry["generation"] = run.generation
+
+    overlap_record = None
+    if context > 0 and trim_start == 0:
+        base_overlap_meta = ge_stitch.get("base_overlap")
+        prior_overlap_name = (
+            base_overlap_meta.get("file")
+            if isinstance(base_overlap_meta, dict) and base_overlap_meta.get("file")
+            else ge_stitch["base_stem"] + store.OVERLAP_SUFFIX
+        )
+        prior_overlap_path = os.path.join(folder, prior_overlap_name)
+        if os.path.isfile(prior_overlap_path):
+            dst_overlap_file = entry["stem"] + store.OVERLAP_SUFFIX
+            dst_overlap_path = os.path.join(folder, dst_overlap_file)
+            try:
+                _write_staged_video(
+                    dst_overlap_path,
+                    prefix=f".{entry['stem']}_overlap.",
+                    writer=lambda overlap_tmp: shutil.copy2(prior_overlap_path, overlap_tmp),
+                )
+            except BaseException:
+                if os.path.exists(video_path):
+                    try:
+                        os.remove(video_path)
+                    except OSError:
+                        pass
+                raise
+            if isinstance(base_overlap_meta, dict):
+                overlap_record = {**copy.deepcopy(base_overlap_meta), "file": dst_overlap_file}
+            else:
+                import av
+                try:
+                    _, _, _, _, ov_rate, ov_space = media._signature(prior_overlap_path)
+                    ov_frames = media._source_frames(prior_overlap_path, 0, None)
+                    ov_fps = float(ov_rate) if ov_rate else fps
+                except (OSError, ValueError, av.error.FFmpegError):
+                    ov_frames = None
+                    ov_fps = fps
+                    ov_space = color_space
+                overlap_record = {
+                    "file": dst_overlap_file,
+                    "fps": ov_fps,
+                    "color_space": ov_space,
+                    "codec": codec,
+                }
+                if ov_frames is not None:
+                    overlap_record["frames"] = int(ov_frames)
+
+    store.save_first_frame(folder, entry, out_images[0])
+    store.save_last_frame(folder, entry, last_image)
+    entry["video"] = {
+        "file": file,
+        "fps": fps,
+        "width": encoded[0],
+        "height": encoded[1],
+        "frames": int(out_images.shape[0]),
+        "color_space": color_space,
+        "codec": codec,
+    }
+    if overlap_record is not None:
+        entry["video"]["overlap"] = overlap_record
+    return stitched_images
+
+
+def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_images, ext_images, fps, width, height,
+                                        color_space, notes, ge_stitch):
+    """Update `_guide.png`, `_first_guide.png`, `exit_motion`, and `_mem.zip` across the full stitched frame range."""
+    import zipfile
+    from . import color
+
+    direction = ge_stitch["direction"]
+    base_stub = {"stem": ge_stitch["base_stem"]}
+    base_frames = int(ge_stitch["base_frames"])
+    base_context = int(ge_stitch.get("base_context_frames") or 0)
+    added_frames = int(ge_stitch["added_frames"])
+    ext_run_frames = int(ge_stitch["ext_run_frames"])
+    context = int(entry["context_frames"])
+    played = entry.get("played")
+    trim_start = int(entry.get("trim_start_frames") or 0)
+    front = context + trim_start
+    total_frames = int(entry["frames"])
+    end_idx = (front + played) if played is not None else total_frames
+    end_idx = max(1, min(total_frames, end_idx))
+
+    def _build_and_save_mem(raw_ext):
+        picks = sorted(set(range(0, end_idx, 17)) | set(range(0, end_idx, 12)) | {end_idx - 1})
+        prior_mem_bytes = {}
+        prior_mem_path = store.memory_frames_path(folder, base_stub)
+        if os.path.isfile(prior_mem_path):
+            try:
+                with zipfile.ZipFile(prior_mem_path, "r") as zf:
+                    for name in zf.namelist():
+                        if name.endswith(".jpg"):
+                            try:
+                                prior_mem_bytes[int(name[:-4])] = zf.read(name)
+                            except ValueError:
+                                pass
+            except (OSError, zipfile.BadZipFile):
+                prior_mem_bytes = {}
+
+        frame_map = {}
+        missing_prior_24 = {}
+        use_stitched_24 = (
+            stitched_images is not None
+            and abs(float(fps) - 24.0) <= 1e-3
+            and stitched_images.shape[1] == height
+            and stitched_images.shape[2] == width
+            and color_space not in color.HDR_SPACES
+        )
+        ext_start = (total_frames - ext_run_frames) if direction == "tail" else 0
+        ext_end = ext_start + int(raw_ext.shape[0])
+
+        for idx in picks:
+            if direction == "tail":
+                if idx >= base_frames and ext_start <= idx < ext_end:
+                    frame_map[idx] = raw_ext[idx - ext_start]
+                elif idx in prior_mem_bytes:
+                    frame_map[idx] = prior_mem_bytes[idx]
+                elif ext_start <= idx < ext_end:
+                    frame_map[idx] = raw_ext[idx - ext_start]
+                elif use_stitched_24 and idx >= front and (idx - front) < stitched_images.shape[0]:
+                    frame_map[idx] = stitched_images[idx - front]
+                elif idx >= base_context:
+                    missing_prior_24[idx] = idx - base_context
+            else:
+                if idx < added_frames and idx < raw_ext.shape[0]:
+                    frame_map[idx] = raw_ext[idx]
+                else:
+                    prior_idx = idx - added_frames
+                    if prior_idx in prior_mem_bytes:
+                        frame_map[idx] = prior_mem_bytes[prior_idx]
+                    elif idx < raw_ext.shape[0]:
+                        frame_map[idx] = raw_ext[idx]
+                    elif use_stitched_24 and idx >= front and (idx - front) < stitched_images.shape[0]:
+                        frame_map[idx] = stitched_images[idx - front]
+                    elif prior_idx >= base_context:
+                        missing_prior_24[idx] = prior_idx - base_context
+
+        base_video_file = ge_stitch.get("base_video_file")
+        prior_video_path = os.path.join(folder, base_video_file) if base_video_file else None
+        if missing_prior_24 and prior_video_path and os.path.isfile(prior_video_path):
+            import av
+            try:
+                _, _, _, _, prior_rate, prior_space = media._signature(prior_video_path)
+                prior_fps = float(prior_rate) if prior_rate else 24.0
+                vid_indices = {idx: timing.frames_at_fps(p_off, prior_fps) for idx, p_off in missing_prior_24.items()}
+                if prior_space in color.HDR_SPACES:
+                    wanted = set(vid_indices.values())
+                    max_want = max(wanted)
+                    decoded_srgb = {}
+                    last_frame = None
+                    with av.open(prior_video_path) as container:
+                        for number, frame in enumerate(container.decode(video=0)):
+                            if number in wanted:
+                                decoded_srgb[number] = torch.from_numpy(
+                                    media._frame_to_rgb(frame, prior_space, "sRGB", width, height, color)
+                                )
+                            if number >= max_want:
+                                break
+                            last_frame = frame
+                        if wanted - decoded_srgb.keys() and last_frame is not None:
+                            final = torch.from_numpy(
+                                media._frame_to_rgb(last_frame, prior_space, "sRGB", width, height, color)
+                            )
+                            for missing_num in wanted - decoded_srgb.keys():
+                                decoded_srgb[missing_num] = final
+                    for idx, v_idx in vid_indices.items():
+                        if v_idx in decoded_srgb:
+                            frame_map[idx] = decoded_srgb[v_idx]
+                else:
+                    decoded = media.read_frames(prior_video_path, sorted(set(vid_indices.values())))
+                    for idx, v_idx in vid_indices.items():
+                        if v_idx in decoded:
+                            arr = decoded[v_idx]
+                            if arr.shape[0] != height or arr.shape[1] != width:
+                                t = torch.from_numpy(arr.astype("float32") / 255.0).permute(2, 0, 1).unsqueeze(0)
+                                t = torch.nn.functional.interpolate(
+                                    t, size=(height, width), mode="bilinear", align_corners=False
+                                )[0].permute(1, 2, 0).clamp(0.0, 1.0)
+                                frame_map[idx] = t
+                            else:
+                                frame_map[idx] = arr
+            except (OSError, ValueError, av.error.FFmpegError):
+                pass
+
+        if frame_map:
+            store.save_memory_frames_map(folder, entry, frame_map)
+
+    if guide_frames is not None:
+        if guide_frames.shape[0] != ext_run_frames:
+            raise ValueError(
+                f"H3 Save Segment: guide_frames has {guide_frames.shape[0]} frames, but this generative {direction} "
+                f"extend run's latent decodes to {ext_run_frames}. Connect the sampler's latent decoded as is, before "
+                "any interpolation."
+            )
+        if direction == "tail":
+            ext_start = total_frames - ext_run_frames
+            if end_idx - 1 >= ext_start:
+                g_last = guide_frames[end_idx - 1 - ext_start]
+            else:
+                g_last = store.load_continuation_frame(folder, base_stub)
+                if g_last is None:
+                    g_last = guide_frames[-1]
+            store.save_guide_frame(folder, entry, g_last)
+            if context == 0:
+                first_g = store.load_first_guide_frame(folder, base_stub)
+                if first_g is None:
+                    first_g = store.load_first_frame(folder, base_stub)
+                if first_g is None and stitched_images is not None and stitched_images.shape[0] > 0:
+                    first_g = stitched_images[0]
+                if first_g is not None:
+                    store.save_first_guide_frame(folder, entry, first_g)
+            if end_idx - ext_start >= 2:
+                ext_end = min(ext_run_frames, end_idx - ext_start)
+                entry["exit_motion"] = round(media.exit_motion_score(guide_frames[:ext_end], fps=24.0), 4)
+        else:
+            if end_idx == total_frames:
+                g_last = store.load_continuation_frame(folder, base_stub)
+                if g_last is None and stitched_images is not None and stitched_images.shape[0] > 0:
+                    g_last = stitched_images[-1]
+                if g_last is None:
+                    g_last = guide_frames[-1]
+            elif end_idx - 1 < ext_run_frames:
+                g_last = guide_frames[end_idx - 1]
+            else:
+                g_last = None
+                if stitched_images is not None and stitched_images.shape[0] > 0:
+                    sample_idx = max(0, min(stitched_images.shape[0] - 1, timing.frames_at_fps(end_idx - front, fps) - 1))
+                    g_last = stitched_images[sample_idx]
+                if g_last is None:
+                    g_last = store.load_continuation_frame(folder, base_stub)
+                if g_last is None:
+                    g_last = guide_frames[-1]
+            store.save_guide_frame(folder, entry, g_last)
+            if context == 0 and guide_frames.shape[0] > 0:
+                store.save_first_guide_frame(folder, entry, guide_frames[0])
+            if stitched_images is not None:
+                played_out = stitched_images[:max(1, timing.frames_at_fps(played, fps))] if played is not None else stitched_images
+                entry["exit_motion"] = round(media.exit_motion_score(played_out, fps=fps), 4)
+        _build_and_save_mem(guide_frames)
+    elif ext_images is not None and entry.get("video"):
+        v = entry["video"]
+        if (abs(float(fps) - 24.0) > 1e-3
+                or abs(int(v["width"]) - int(width)) > 1 or abs(int(v["height"]) - int(height)) > 1):
+            notes.append("Warning: guide_frames is not connected on a post-processed/interpolated clip; "
+                         "connect the 24 fps first-pass decode to guide_frames so continuing clips do not "
+                         "guide from finished frames.")
+        elif (ext_images.shape[0] >= ext_run_frames and ext_images.shape[1] == height
+              and ext_images.shape[2] == width and color_space not in color.HDR_SPACES):
+            _build_and_save_mem(ext_images)
 
 
 def _spliced_bridges(folder, manifest, segment, keys):
