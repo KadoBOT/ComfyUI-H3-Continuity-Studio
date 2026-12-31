@@ -943,6 +943,47 @@ async def patch_extract_frame(request):
     return web.json_response(result, status=200 if result["ok"] else 400)
 
 
+_IMAGE_UPLOAD_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB multipart image/mask upload cap
+_IMAGE_UPLOAD_CHUNK_BYTES = 65536
+
+
+class _MultipartFieldTooLargeError(ValueError):
+    """Raised when a streamed multipart field exceeds its configured byte cap."""
+
+
+async def _read_multipart_field_bounded(
+    field,
+    max_bytes: int,
+    *,
+    chunk_size: int = _IMAGE_UPLOAD_CHUNK_BYTES,
+    label: str = "uploaded image",
+) -> bytes:
+    """Read an aiohttp multipart field in fixed-size chunks, aborting once ``max_bytes`` is exceeded."""
+    if max_bytes <= 0:
+        raise ValueError("H3 Timeline: upload byte limit must be positive")
+    if chunk_size <= 0:
+        raise ValueError("H3 Timeline: upload chunk size must be positive")
+    buf = bytearray()
+    total = 0
+    while True:
+        remaining = max_bytes - total
+        chunk = await field.read_chunk(min(chunk_size, remaining + 1))
+        if not chunk:
+            break
+        chunk_len = len(chunk)
+        if total + chunk_len > max_bytes:
+            if max_bytes >= 1024 * 1024 and max_bytes % (1024 * 1024) == 0:
+                limit_desc = f"{max_bytes // (1024 * 1024)} MB"
+            else:
+                limit_desc = f"{max_bytes} bytes"
+            raise _MultipartFieldTooLargeError(
+                f"H3 Timeline: {label} exceeds maximum size of {limit_desc}."
+            )
+        buf.extend(chunk)
+        total += chunk_len
+    return bytes(buf)
+
+
 async def patch_mask_upload(request):
     try:
         if request.content_type != "multipart/form-data":
@@ -951,9 +992,17 @@ async def patch_mask_upload(request):
         field = await reader.next()
         if field is None or field.name not in ("mask", "image"):
             raise ValueError("H3 Timeline: the spatial mask upload needs a mask field")
-        data = bytes(await field.read())
+        data = await _read_multipart_field_bounded(
+            field,
+            _IMAGE_UPLOAD_MAX_BYTES,
+            label="spatial mask upload",
+        )
+        if not data:
+            raise ValueError("H3 Timeline: the spatial mask upload is empty")
         file = await _run(_SEQUENCE_EXECUTOR, stills.import_mask, data)
         return web.json_response({"ok": True, "file": file})
+    except _MultipartFieldTooLargeError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=413)
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -995,9 +1044,17 @@ async def still_import(request):
         field = await reader.next()
         if field is None or field.name != "image":
             raise ValueError("H3 Timeline: the import needs an image field")
-        data = bytes(await field.read())
+        data = await _read_multipart_field_bounded(
+            field,
+            _IMAGE_UPLOAD_MAX_BYTES,
+            label="imported image",
+        )
+        if not data:
+            raise ValueError("H3 Timeline: the imported image is empty")
         file = await _run(_SEQUENCE_EXECUTOR, stills.import_image, data)
         return web.json_response({"ok": True, "file": file})
+    except _MultipartFieldTooLargeError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=413)
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
