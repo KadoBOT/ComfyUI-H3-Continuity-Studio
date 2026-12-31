@@ -3121,8 +3121,12 @@ export class Studio {
     }
     const unavailable = Boolean(report.unavailable);
     const missing = Array.isArray(report.missing) ? report.missing : [];
+    const hasPendingAction = typeof this.host?.hasPendingPreflightAction === 'function'
+      ? Boolean(this.host.hasPendingPreflightAction())
+      : true;
     const renderKey = JSON.stringify({
       unavailable,
+      hasPendingAction,
       warning: report.warning || '',
       missing: missing.map((item) => [item.nodeId, item.nodeTitle, item.inputName, item.missingFile, item.suggestions]),
     });
@@ -3137,7 +3141,7 @@ export class Studio {
         this.preflightRefreshBtn.hidden = false;
         setText(this.preflightRefreshBtn, 'Re-check');
       }
-      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = false;
+      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = !hasPendingAction;
       if (this.preflightList) {
         this.preflightList.hidden = true;
         this.preflightList.replaceChildren();
@@ -3150,7 +3154,7 @@ export class Studio {
       this.preflightTitle,
       `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Select installed models in ComfyUI, then re-check.`,
     );
-    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = false;
+    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = !hasPendingAction;
     if (this.preflightRefreshBtn) {
       this.preflightRefreshBtn.hidden = false;
       setText(this.preflightRefreshBtn, 'Refresh models');
@@ -3614,33 +3618,74 @@ export class Studio {
     }
   }
 
+  _currentProjectId(host = this.host) {
+    if (!host) return null;
+    const rawPid = typeof host.projectId === 'function' ? host.projectId() : host.projectId;
+    return rawPid || host.projectStore?.projectId || host.existingProjectId?.() || null;
+  }
+
+  _isHostContextCurrent(expectedHost, expectedProjectId, expectedSwitchToken) {
+    return Boolean(
+      expectedHost
+      && this.host === expectedHost
+      && !this.root?.hidden
+      && this._currentProjectId(expectedHost) === expectedProjectId
+      && (this._projectSwitchToken ?? 0) === expectedSwitchToken,
+    );
+  }
+
   _jumpToFailedNode() {
     const nodeId = String(this.host?.watch?.()?.failure?.node ?? '').trim();
     if (!nodeId || typeof this.host?.focusWorkflowNode !== 'function') return false;
-    return this.host.focusWorkflowNode(nodeId);
+    const focused = this.host.focusWorkflowNode(nodeId);
+    if (!focused) {
+      this.showStatusToast?.('Could not find the failing node in the current workflow.');
+    }
+    return focused;
   }
 
-  async _copyRenderFailure() {
-    const failure = this.host?.watch?.()?.failure;
-    if (!failure) return false;
-    const text = formatRenderFailureForCopy(failure, {
-      titleOf: (id) => this.host?.titleOf?.(id) ?? '',
-      box: this.host?.runningBox?.() ?? null,
-    });
-    if (!text) return false;
-    const clipboard = globalThis.navigator?.clipboard;
-    if (!clipboard || typeof clipboard.writeText !== 'function') {
-      this._showRecoveryError('Could not copy error', new Error('Clipboard access is unavailable in this browser.'));
-      return false;
-    }
-    try {
-      await clipboard.writeText(text);
-      this.showStatusToast?.('Render error copied to clipboard.');
-      return true;
-    } catch (error) {
-      this._showRecoveryError('Could not copy error', error);
-      return false;
-    }
+  _copyRenderFailure() {
+    return runAsyncAction(
+      { button: this.copyFailureButton, busyLabel: 'Copying…' },
+      async () => {
+        const host = this.host;
+        const projectId = this._currentProjectId(host);
+        const switchToken = this._projectSwitchToken ?? 0;
+        const failure = host?.watch?.()?.failure;
+        if (!failure) return false;
+        const failedBoxId = host?.failedSingleClipBox?.() ?? null;
+        let clipNumber = null;
+        if (failedBoxId != null) {
+          const boxes = host?.editor?.state?.boxes;
+          if (Array.isArray(boxes)) {
+            const idx = boxes.findIndex((item) => item?.id === failedBoxId);
+            if (idx >= 0) clipNumber = idx + 1;
+          }
+        } else {
+          clipNumber = host?.runningBox?.() ?? null;
+        }
+        const text = formatRenderFailureForCopy(failure, {
+          titleOf: (id) => host?.titleOf?.(id) ?? '',
+          box: clipNumber,
+        });
+        if (!text) return false;
+        const clipboard = globalThis.navigator?.clipboard;
+        if (!clipboard || typeof clipboard.writeText !== 'function') {
+          this._showRecoveryError('Could not copy error', new Error('Clipboard access is unavailable in this browser.'));
+          return false;
+        }
+        try {
+          await clipboard.writeText(text);
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return false;
+          this.showStatusToast?.('Render error copied to clipboard.');
+          return true;
+        } catch (error) {
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return false;
+          this._showRecoveryError('Could not copy error', error);
+          return false;
+        }
+      },
+    );
   }
 
   _checkFailedModels() {
@@ -3648,10 +3693,19 @@ export class Studio {
     return runAsyncAction(
       { button: this.checkFailedModelsButton, busyLabel: 'Checking…', lock: this._preflightLock },
       async () => {
+        const host = this.host;
+        const projectId = this._currentProjectId(host);
+        const switchToken = this._projectSwitchToken ?? 0;
         this.hideErrorNotice();
         try {
-          return await this.host?.recheckModelPreflight?.({ retry: false });
+          const result = await host?.recheckModelPreflight?.({ retry: false });
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return null;
+          if (result?.ok === true) {
+            this.showStatusToast?.('All workflow models look installed. You can retry the render.');
+          }
+          return result;
         } catch (error) {
+          if (!this._isHostContextCurrent(host, projectId, switchToken)) return null;
           this._showRecoveryError('Could not check models', error);
           return null;
         }
@@ -3914,11 +3968,13 @@ export class Studio {
   onProjectSwitched() {
     const host = this.host;
     if (!host) return;
+    this._projectSwitchToken = (this._projectSwitchToken ?? 0) + 1;
     this.closeStageOverlays({restoreFocus: false});
     this._teardownExportUi();
     host.editor?.clearReviseBoxes?.();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
+    this.hideModelPreflightBanner();
     this.hideSyncNotice();
     this.hideErrorNotice();
     this.hideStatusToast();

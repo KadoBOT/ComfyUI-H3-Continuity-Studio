@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=67169befd309';
+import { studio } from './h3c_studio.mjs?v=e720d894d463';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=44204508bac3';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -495,6 +495,7 @@ export class TimelineHost {
       canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
       failedSingleClipBox: () => this.failedSingleClipBox(),
       modelPreflightState: () => this.modelPreflight,
+      hasPendingPreflightAction: () => this.hasPendingPreflightAction(),
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
       dismissModelPreflight: () => this.dismissModelPreflight(),
@@ -860,6 +861,9 @@ export class TimelineHost {
     this.directPromptIds?.clear?.();
     this.sequencePromptIds?.clear?.();
     this.lastEndedPromptId = null;
+    this._lastDirectRender = null;
+    this.modelPreflight = null;
+    this._pendingPreflightAction = null;
     this.serverBatch = null;
     this._batchDismissedAt = 0;
   }
@@ -1028,7 +1032,7 @@ export class TimelineHost {
       return null;
     }
     if (saved.kind === 'queue' && Array.isArray(saved.args)) {
-      const [, box, bridge, , layer, patch] = saved.args;
+      const [, box, bridge, , layer, patch, options] = saved.args;
       if (typeof box === 'number' && Number.isInteger(box) && box >= 1) {
         return boxes[box - 1]?.id ?? null;
       }
@@ -1056,6 +1060,9 @@ export class TimelineHost {
           const owner = boxes.find((item) => item?.patches?.some?.((entry) => entry?.id === patchId));
           return owner?.id ?? null;
         }
+      }
+      if (typeof options?.flatten === 'string' && options.flatten.trim()) {
+        return options.flatten.trim();
       }
     }
     return null;
@@ -1100,6 +1107,10 @@ export class TimelineHost {
     return this.modelPreflight;
   }
 
+  hasPendingPreflightAction() {
+    return typeof this._pendingPreflightAction === 'function';
+  }
+
   _setModelPreflight(report, pendingAction = null) {
     this.modelPreflight = report;
     this._pendingPreflightAction = report ? pendingAction : null;
@@ -1119,7 +1130,24 @@ export class TimelineHost {
   }
 
   async recheckModelPreflight({ retry = false } = {}) {
-    const pendingAction = this._pendingPreflightAction;
+    let pendingAction = this._pendingPreflightAction;
+    if (typeof pendingAction !== 'function' && this.canRetrySingleClipFailure()) {
+      const saved = this._lastDirectRender;
+      if (saved?.kind === 'steps') {
+        const steps = cloneJSON(saved.steps);
+        pendingAction = (override = {}) => this.queueSteps(cloneJSON(steps), {
+          skipPreflight: Boolean(override.skipPreflight),
+          skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      } else if (saved?.kind === 'queue' && Array.isArray(saved.args)) {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        pendingAction = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
+          ...(options || {}),
+          skipPreflight: Boolean(override.skipPreflight),
+          skipIfUnavailable: Boolean(override.skipIfUnavailable),
+        });
+      }
+    }
     let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
