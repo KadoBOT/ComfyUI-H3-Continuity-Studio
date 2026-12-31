@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import pickle
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
@@ -90,16 +90,25 @@ def _resolve_bundle_manifest_path(bundle_dir: Path, meta: dict[str, Any]) -> Pat
     """Resolve ``meta['manifest_file']`` confined to ``bundle_dir``, or return ``None``."""
     raw_manifest = meta.get("manifest_file")
     if raw_manifest is None:
-        rel = H3C_MANIFEST_FILENAME
+        rel_path = Path(H3C_MANIFEST_FILENAME)
     else:
         if not isinstance(raw_manifest, str) or not raw_manifest.strip():
             return None
         rel = raw_manifest.strip()
-        if Path(rel).is_absolute():
+        rel_path = Path(rel)
+        win_path = PureWindowsPath(rel)
+        if (
+            rel_path.is_absolute()
+            or bool(rel_path.anchor)
+            or bool(rel_path.drive)
+            or win_path.is_absolute()
+            or bool(win_path.anchor)
+            or bool(win_path.drive)
+        ):
             return None
     try:
         bundle_root = bundle_dir.resolve()
-        candidate = (bundle_dir / rel).resolve()
+        candidate = (bundle_root / rel_path).resolve()
         candidate.relative_to(bundle_root)
         return candidate if candidate.is_file() else None
     except (OSError, RuntimeError, ValueError):
@@ -476,8 +485,11 @@ def _load_h3c_bundles(
         samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
         manifest_path = _resolve_bundle_manifest_path(bdir, meta)
         if manifest_path is None:
+            reported_manifest = meta.get("manifest_file")
+            if reported_manifest is None:
+                reported_manifest = H3C_MANIFEST_FILENAME
             raise ValueError(
-                f"Invalid or out-of-bundle manifest_file {meta.get('manifest_file')!r} "
+                f"Invalid or out-of-bundle manifest_file {reported_manifest!r} "
                 f"in dataset bundle {bdir.name!r}."
             )
 

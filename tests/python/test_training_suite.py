@@ -1961,58 +1961,59 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(bundle["continuation_pairs"][0]["prev_sample_id"], "take_0000_parent")
             self.assertEqual(bundle["continuation_pairs"][0]["curr_sample_id"], "active_0002_cont")
 
+    @staticmethod
+    def _make_h3c_containment_bundle(
+        bdir: Path,
+        *,
+        manifest_file: object = "manifest.jsonl",
+        include_manifest_key: bool = True,
+        write_decoy_manifest: bool = False,
+        manifest_rel_to_write: str | None = None,
+        seq_name: str = "safe_seq",
+    ) -> Path:
+        (bdir / "samples").mkdir(parents=True, exist_ok=True)
+        save_file(
+            {"video": torch.randn(1, 24, 17, 16, 24)},
+            str(bdir / "samples" / "s1.safetensors"),
+        )
+        rec_line = (
+            json.dumps(
+                {
+                    "sample_id": "s1",
+                    "sequence": seq_name,
+                    "index": 1,
+                    "frames": 56,
+                    "context_frames": 0,
+                    "files": {"latent": "samples/s1.safetensors"},
+                }
+            )
+            + "\n"
+        )
+        if write_decoy_manifest:
+            (bdir / "manifest.jsonl").write_text(rec_line, encoding="utf-8")
+        if manifest_rel_to_write is not None:
+            target = bdir / manifest_rel_to_write
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(rec_line, encoding="utf-8")
+        meta: dict[str, object] = {
+            "format": "h3c-dataset-v1",
+            "version": 1,
+            "project": {"id": "p1", "title": seq_name, "sequence": seq_name, "revision": 1},
+            "samples_dir": "samples",
+        }
+        if include_manifest_key:
+            meta["manifest_file"] = manifest_file
+        (bdir / "dataset.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return bdir
+
     def test_h3c_bundle_manifest_file_containment_blocks_escapes_and_allows_contained_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             outside_secret = tmp_path / "outside_secret.txt"
             outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
 
-            def _make_bundle(
-                bdir: Path,
-                *,
-                manifest_file: object = "manifest.jsonl",
-                include_manifest_key: bool = True,
-                write_decoy_manifest: bool = False,
-                manifest_rel_to_write: str | None = None,
-                seq_name: str = "safe_seq",
-            ) -> Path:
-                (bdir / "samples").mkdir(parents=True, exist_ok=True)
-                save_file(
-                    {"video": torch.randn(1, 24, 17, 16, 24)},
-                    str(bdir / "samples" / "s1.safetensors"),
-                )
-                rec_line = (
-                    json.dumps(
-                        {
-                            "sample_id": "s1",
-                            "sequence": seq_name,
-                            "index": 1,
-                            "frames": 56,
-                            "context_frames": 0,
-                            "files": {"latent": "samples/s1.safetensors"},
-                        }
-                    )
-                    + "\n"
-                )
-                if write_decoy_manifest:
-                    (bdir / "manifest.jsonl").write_text(rec_line, encoding="utf-8")
-                if manifest_rel_to_write is not None:
-                    target = bdir / manifest_rel_to_write
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(rec_line, encoding="utf-8")
-                meta: dict[str, object] = {
-                    "format": "h3c-dataset-v1",
-                    "version": 1,
-                    "project": {"id": "p1", "title": seq_name, "sequence": seq_name, "revision": 1},
-                    "samples_dir": "samples",
-                }
-                if include_manifest_key:
-                    meta["manifest_file"] = manifest_file
-                (bdir / "dataset.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-                return bdir
-
             # 1. Valid contained relative manifest_file (nested subdirectory, no root manifest.jsonl)
-            custom_bundle = _make_bundle(
+            custom_bundle = self._make_h3c_containment_bundle(
                 tmp_path / "valid_custom",
                 manifest_file="manifests/custom.jsonl",
                 manifest_rel_to_write="manifests/custom.jsonl",
@@ -2025,7 +2026,7 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(loaded_custom["clips"][0]["seq"], "custom_seq")
 
             # 2. Valid default manifest.jsonl when manifest_file is omitted
-            omitted_bundle = _make_bundle(
+            omitted_bundle = self._make_h3c_containment_bundle(
                 tmp_path / "valid_omitted",
                 include_manifest_key=False,
                 manifest_rel_to_write="manifest.jsonl",
@@ -2035,10 +2036,39 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             loaded_omitted = train_ds.build_dataset_bundle(omitted_bundle)
             self.assertEqual(loaded_omitted["meta"]["num_clips"], 1)
 
-            # 3. Relative traversal, absolute outside path, blank, and non-string manifest_file (even with decoy manifest.jsonl)
-            malicious_cases = [
+            # 2b. Omitted manifest_file with missing default manifest.jsonl reports H3C_MANIFEST_FILENAME
+            omitted_missing_bundle = self._make_h3c_containment_bundle(
+                tmp_path / "missing_omitted",
+                include_manifest_key=False,
+                write_decoy_manifest=False,
+                seq_name="missing_omitted_seq",
+            )
+            self.assertFalse(train_ds.is_h3c_dataset_bundle(omitted_missing_bundle))
+            with self.assertRaises(ValueError) as ctx_omitted:
+                train_ds._load_h3c_bundles(
+                    [omitted_missing_bundle],
+                    crop_h=16,
+                    crop_w=24,
+                    max_tokens=22,
+                    held_out_sequences=None,
+                    test_fraction=0.25,
+                    split_seed=42,
+                    max_per_sequence=None,
+                )
+            self.assertIn(repr(train_ds.H3C_MANIFEST_FILENAME), str(ctx_omitted.exception))
+            self.assertNotIn("None", str(ctx_omitted.exception))
+
+            # 3. Relative traversal, absolute (outside & in-bundle), rooted/drive-relative, blank, and non-string
+            in_bundle_abs_dir = tmp_path / "bad_abs_in_bundle"
+            malicious_cases: list[tuple[str, object]] = [
                 ("rel_traversal", "../outside_secret.txt"),
                 ("abs_outside", str(outside_secret.resolve())),
+                ("abs_in_bundle", str((in_bundle_abs_dir / "manifest.jsonl").resolve())),
+                ("rooted_posix", "/manifest.jsonl"),
+                ("rooted_windows", "\\manifest.jsonl"),
+                ("drive_relative", "D:manifest.jsonl"),
+                ("drive_anchored_posix_sep", "C:/manifest.jsonl"),
+                ("drive_anchored_win_sep", "C:\\manifest.jsonl"),
                 ("blank_empty", ""),
                 ("blank_spaces", "   "),
                 ("non_string_int", 123),
@@ -2046,11 +2076,18 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             ]
             for name, bad_manifest in malicious_cases:
                 with self.subTest(case=name, manifest_file=bad_manifest):
-                    bdir = _make_bundle(
-                        tmp_path / f"bad_{name}",
+                    target_dir = in_bundle_abs_dir if name == "abs_in_bundle" else (tmp_path / f"bad_{name}")
+                    bdir = self._make_h3c_containment_bundle(
+                        target_dir,
                         manifest_file=bad_manifest,
                         write_decoy_manifest=True,
                     )
+                    if name == "drive_relative":
+                        # Even if a literal file with this name exists on POSIX, drive-relative paths must be rejected.
+                        try:
+                            (bdir / "D:manifest.jsonl").write_text((bdir / "manifest.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+                        except OSError:
+                            pass
                     self.assertFalse(train_ds.is_h3c_dataset_bundle(bdir))
                     self.assertEqual(train_ds.discover_h3c_bundles(bdir), [])
                     with self.assertRaises(ValueError):
@@ -2067,8 +2104,33 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                             max_per_sequence=None,
                         )
 
-            # 4. Symlink inside bundle pointing outside bundle_root is rejected
-            symlink_bundle = _make_bundle(
+            # 4. Parent directory discovery skips escaping bundles and loads only valid bundles
+            mixed_root = tmp_path / "mixed_parent"
+            good_child = self._make_h3c_containment_bundle(
+                mixed_root / "a_good",
+                manifest_file="manifest.jsonl",
+                manifest_rel_to_write="manifest.jsonl",
+                seq_name="good_child_seq",
+            )
+            self._make_h3c_containment_bundle(
+                mixed_root / "b_escape",
+                manifest_file="../../outside_secret.txt",
+                write_decoy_manifest=True,
+                seq_name="bad_child_seq",
+            )
+            self.assertEqual(train_ds.discover_h3c_bundles(mixed_root), [good_child])
+            mixed_bundle = train_ds.build_dataset_bundle(mixed_root)
+            self.assertEqual(mixed_bundle["meta"]["bundle_count"], 1)
+            self.assertEqual(mixed_bundle["meta"]["num_clips"], 1)
+            self.assertEqual(mixed_bundle["clips"][0]["seq"], "good_child_seq")
+
+    def test_h3c_bundle_manifest_file_rejects_escaping_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            outside_secret = tmp_path / "outside_secret.txt"
+            outside_secret.write_text("NOT_JSON_OUTSIDE_SECRET\n", encoding="utf-8")
+
+            symlink_bundle = self._make_h3c_containment_bundle(
                 tmp_path / "bad_symlink",
                 manifest_file="manifest.jsonl",
                 write_decoy_manifest=False,
@@ -2094,26 +2156,6 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
                     split_seed=42,
                     max_per_sequence=None,
                 )
-
-            # 5. Parent directory discovery skips escaping bundles and loads only valid bundles
-            mixed_root = tmp_path / "mixed_parent"
-            good_child = _make_bundle(
-                mixed_root / "a_good",
-                manifest_file="manifest.jsonl",
-                manifest_rel_to_write="manifest.jsonl",
-                seq_name="good_child_seq",
-            )
-            _make_bundle(
-                mixed_root / "b_escape",
-                manifest_file="../../outside_secret.txt",
-                write_decoy_manifest=True,
-                seq_name="bad_child_seq",
-            )
-            self.assertEqual(train_ds.discover_h3c_bundles(mixed_root), [good_child])
-            mixed_bundle = train_ds.build_dataset_bundle(mixed_root)
-            self.assertEqual(mixed_bundle["meta"]["bundle_count"], 1)
-            self.assertEqual(mixed_bundle["meta"]["num_clips"], 1)
-            self.assertEqual(mixed_bundle["clips"][0]["seq"], "good_child_seq")
 
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
