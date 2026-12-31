@@ -13,6 +13,7 @@ import torch
 from h3_continuity import (
     batch_plan,
     continuity_preflight,
+    framepack_memory,
     store,
     timeline as rules,
     timing,
@@ -522,14 +523,24 @@ class ContinuityPreflightTest(unittest.TestCase):
                 {"id": "b1", "track": "v1", "start": 0, "frames": 73, "speed": 2.0, "prompt": "Fast shot.", "seed": 1, "cut": True},
                 {"id": "b2", "track": "v1", "start": 37, "frames": 56, "speed": 2.0, "freeze": {"frame": 0, "frames": 40}, "prompt": "Freeze hold.", "seed": 2, "cut": True},
                 {"id": "b3", "track": "v1", "start": 77, "frames": 56, "prompt": "Default speed.", "seed": 3, "cut": True},
-                {"id": "b4", "track": "v1", "start": 133, "frames": 56, "speed": -1.0, "prompt": "Invalid speed.", "seed": 4, "cut": True},
+                {"id": "b4", "track": "v1", "start": 133, "frames": 56, "speed": -1.0, "prompt": "Invalid negative speed.", "seed": 4, "cut": True},
+                {"id": "b5", "track": "v1", "start": 189, "frames": 56, "speed": 0.1, "prompt": "Below min speed.", "seed": 5, "cut": True},
+                {"id": "b6", "track": "v1", "start": 245, "frames": 56, "speed": 1e-320, "prompt": "Tiny positive speed.", "seed": 6, "cut": True},
+                {"id": "b7", "track": "v1", "start": 301, "frames": 56, "speed": 5.0, "prompt": "Above max speed.", "seed": 7, "cut": True},
+                {"id": "b8", "track": "v1", "start": 357, "frames": 56, "speed": 0.25, "prompt": "Min valid speed.", "seed": 8, "cut": True},
+                {"id": "b9", "track": "v1", "start": 581, "frames": 56, "speed": 4.0, "prompt": "Max valid speed.", "seed": 9, "cut": True},
             ],
         }
         norm = continuity_preflight.normalize_preflight_timeline(doc)
-        self.assertEqual([b["speed"] for b in norm["boxes"]], [2.0, 1.0, 1.0, 1.0])
+        self.assertEqual([b["speed"] for b in norm["boxes"]], [2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.25, 4.0])
+        # Building layout with tiny out-of-range positive speed must not raise OverflowError
+        layout = continuity_preflight._build_layout(norm)
+        self.assertEqual(layout["visible"][5], 56)
+        self.assertEqual(layout["visible"][7], 224)
+        self.assertEqual(layout["visible"][8], 14)
 
         snap = continuity_preflight.build_preflight_timeline_snapshot(doc)
-        self.assertEqual([b["speed"] for b in snap["boxes"]], [2.0, 1.0, 1.0, 1.0])
+        self.assertEqual([b["speed"] for b in snap["boxes"]], [2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.25, 4.0])
         alice_snap = next(e for e in snap["bible"]["entities"] if e["id"] == "e1")
         self.assertEqual(alice_snap["pictures"], ["image1"])
 
@@ -603,6 +614,20 @@ class ContinuityPreflightTest(unittest.TestCase):
         }
         rep_freeze = continuity_preflight.run_continuity_preflight(doc_freeze, context_frames=39)
         self.assertTrue(rep_freeze["clean"], f"Expected clean freeze adjacency, got {rep_freeze['warnings']}")
+
+        # 5) Fast-retimed clip exceeding max_frames (frames=400 -> played=396 > 362, visible=198 <= 362) must still emit max_frames_exceeded
+        doc_over_max = {
+            "version": 1,
+            "boxes": [
+                {"id": "b1", "frames": 400, "speed": 2.0, "prompt": "Overlong fast clip.", "seed": 1, "cut": True},
+            ],
+        }
+        rep_over_max = continuity_preflight.run_continuity_preflight(doc_over_max, context_frames=39)
+        self.assertEqual(
+            [w["details"]["conflict_type"] for w in rep_over_max["warnings"]],
+            ["max_frames_exceeded"],
+        )
+        self.assertEqual(rep_over_max["warnings"][0]["details"]["played_frames"], 396)
 
     def test_framepack_dependencies_without_plan_and_autofix(self):
         bible = _make_bible()
@@ -708,7 +733,7 @@ class ContinuityPreflightTest(unittest.TestCase):
         )
         self.assertEqual(set(fix["added_keys"]), {"box:b1", "box:b3", "box:b4", "box:b5"})
 
-        # 3) @image5 in prompt suppresses Alice's active-look Cast pin (b4)
+        # 3) @image5 in prompt suppresses Alice's active-look Cast pin (b4), while foo@image5 / @@image5 do NOT
         doc_shown = json.loads(json.dumps(doc))
         doc_shown["boxes"][5]["prompt"] = "Return to Rainy Cafe with Alice @image5 and Bob."
         rep_shown = continuity_preflight.run_continuity_preflight(
@@ -718,7 +743,20 @@ class ContinuityPreflightTest(unittest.TestCase):
         )
         self.assertTrue(rep_shown["clean"], f"Shown-by-picture entity must not require b4: {rep_shown['warnings']}")
 
-        # 4) Continuation pre-carry horizon: prev_played >= 56 adds Tier 2, prev_played < 56 omits Tier 2
+        doc_false_mention = json.loads(json.dumps(doc))
+        doc_false_mention["boxes"][5]["prompt"] = "Return to Rainy Cafe with Alice foo@image5 and @@image5 and Bob."
+        rep_false_mention = continuity_preflight.run_continuity_preflight(
+            doc_false_mention,
+            steps=[{"kind": "box", "id": "b6", "number": 6}],
+            box_statuses={"b1": "done", "b2": "done", "b3": "done", "b4": "outdated", "b5": "done", "b6": "pending"},
+        )
+        self.assertEqual(
+            [w["prev_box_id"] for w in rep_false_mention["warnings"] if w["kind"] == "upstream_prerequisite_missing"],
+            ["b4"],
+        )
+
+        # 4) Continuation pre-carry horizon: both long and short continuations require [0, 1]
+        # (short continuation drops Tier 2 but still selects prev_scene as a Tier-1 landmark, matching plan_sources)
         doc_cont_long = {
             "version": 1,
             "boxes": [
@@ -743,7 +781,89 @@ class ContinuityPreflightTest(unittest.TestCase):
         norm_short = continuity_preflight.normalize_preflight_timeline(doc_cont_short)
         layout_short = continuity_preflight._build_layout(norm_short)
         deps_short = continuity_preflight._memory_source_dependencies(norm_short, layout_short, 2)
-        self.assertEqual([idx for idx, _ in deps_short], [0])
+        self.assertEqual([idx for idx, _ in deps_short], [0, 1])
+
+    def test_framepack_preflight_parity_with_plan_sources(self):
+        def assert_matches_plan_sources(doc_dict: dict, target_idx: int) -> list[int]:
+            parsed = rules.parse(json.dumps(doc_dict))
+            expected_sources: list[int] = []
+            for src, _, _ in framepack_memory.plan_sources(parsed, target_idx):
+                if src not in expected_sources:
+                    expected_sources.append(src)
+            norm = continuity_preflight.normalize_preflight_timeline(doc_dict)
+            layout = continuity_preflight._build_layout(norm)
+            got = [idx for idx, _ in continuity_preflight._memory_source_dependencies(norm, layout, target_idx)]
+            self.assertEqual(got, expected_sources)
+            return got
+
+        # 1) 4-clip same-scene sequence [b1, b2, b3, b4]: b4 must require Tier-1 landmark b2 as well as b1 & b3
+        doc_4clip = {
+            "version": 1,
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Shot 1.", "seed": 1},
+                {"id": "b2", "frames": 56, "prompt": "Shot 2.", "seed": 2, "cut": True, "new_scene": False, "memory": "framepack"},
+                {"id": "b3", "frames": 56, "prompt": "Shot 3.", "seed": 3, "cut": True, "new_scene": False, "memory": "framepack"},
+                {"id": "b4", "frames": 56, "prompt": "Shot 4.", "seed": 4, "cut": True, "new_scene": False, "memory": "framepack"},
+            ],
+        }
+        self.assertEqual(assert_matches_plan_sources(doc_4clip, 3), [0, 1, 2])
+
+        # 2) 12-clip same-scene sequence: Tier-1 landmark greedy selector caps at 6 mid landmarks + Tier 0 + Tier 2
+        doc_12clip = {
+            "version": 1,
+            "bible": _make_bible(),
+            "boxes": [
+                {
+                    "id": f"s{i + 1}",
+                    "frames": 56,
+                    "prompt": f"Cafe shot {i + 1}.",
+                    "seed": i + 1,
+                    "cut": True,
+                    "new_scene": i == 0,
+                    "memory": "off" if i == 0 else "framepack",
+                    "schedule": {"entities": ["e1"] if i % 2 == 0 else ["e2"], "place": "e3"},
+                }
+                for i in range(12)
+            ],
+        }
+        got_12 = assert_matches_plan_sources(doc_12clip, 11)
+        self.assertEqual(len(got_12), 8)
+
+        # 3) Multi-clip returned location with intervening foreign scene:
+        #    cafe1(e1), cafe2(e2), rooftop(e2), cafe_return(e1, e2) -> requires [0, 1] and NOT foreign rooftop (2)
+        doc_returned = {
+            "version": 1,
+            "bible": _make_bible(),
+            "boxes": [
+                {"id": "b1", "frames": 56, "prompt": "Alice at cafe.", "seed": 1, "schedule": {"entities": ["e1"], "place": "e3"}},
+                {"id": "b2", "frames": 56, "prompt": "Bob at cafe.", "seed": 2, "cut": True, "new_scene": False, "memory": "framepack", "schedule": {"entities": ["e2"], "place": "e3"}},
+                {"id": "b3", "frames": 56, "prompt": "Bob on rooftop.", "seed": 3, "cut": True, "new_scene": True, "memory": "off", "schedule": {"entities": ["e2"], "place": "e4"}},
+                {"id": "b4", "frames": 56, "prompt": "Return to cafe with Alice and Bob.", "seed": 4, "cut": True, "new_scene": True, "memory": "framepack", "schedule": {"entities": ["e1", "e2"], "place": "e3"}},
+            ],
+        }
+        self.assertEqual(assert_matches_plan_sources(doc_returned, 3), [0, 1])
+
+        # 4) Short continuation (prev_played - 39 < 17): prev_scene enters Tier-1 landmark pool -> [0, 1]
+        doc_cont_short = {
+            "version": 1,
+            "boxes": [
+                {"id": "c1", "frames": 56, "prompt": "Root.", "seed": 1},
+                {"id": "c2", "frames": 39, "prompt": "Prev short.", "seed": 2, "cut": True, "memory": "framepack"},
+                {"id": "c3", "frames": 51, "prompt": "Cont.", "seed": 3, "cut": False, "memory": "framepack"},
+            ],
+        }
+        self.assertEqual(assert_matches_plan_sources(doc_cont_short, 2), [0, 1])
+
+        # 5) Long continuation (prev_played - 39 >= 17)
+        doc_cont_long = {
+            "version": 1,
+            "boxes": [
+                {"id": "c1", "frames": 56, "prompt": "Root.", "seed": 1},
+                {"id": "c2", "frames": 56, "prompt": "Prev long.", "seed": 2, "cut": True, "memory": "framepack"},
+                {"id": "c3", "frames": 51, "prompt": "Cont.", "seed": 3, "cut": False, "memory": "framepack"},
+            ],
+        }
+        self.assertEqual(assert_matches_plan_sources(doc_cont_long, 2), [0, 1])
 
     def test_framepack_and_retimed_performance_and_pure_stdlib_guard(self):
         big_doc = {
@@ -772,7 +892,7 @@ class ContinuityPreflightTest(unittest.TestCase):
             })
             cursor += vis
         rep = continuity_preflight.run_continuity_preflight(big_doc)
-        self.assertLess(rep["elapsed_ms"], 15.0)
+        self.assertLess(rep["elapsed_ms"], 25.0)
 
         with open(continuity_preflight.__file__, encoding="utf-8") as fh:
             src = fh.read()

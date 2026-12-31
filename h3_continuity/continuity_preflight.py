@@ -19,6 +19,17 @@ MIN_CONTINUING_FRAMES = 17
 DEFAULT_MAX_FRAMES = 362
 DEFAULT_CONTEXT_FRAMES = 39
 DEFAULT_CLIP_SPEED = 1.0
+MIN_CLIP_SPEED = 0.25
+MAX_CLIP_SPEED = 4.0
+
+# FramePack metadata-only Tier-1 landmark selection constants
+_FP_MAX_TIER1_LANDMARKS = 6
+_FP_RECENCY_HALF_LIFE = 12.0
+_FP_RECENCY_FLOOR = 0.25
+_FP_NOVELTY_WEIGHT = 0.55
+_FP_ENTITY_WEIGHT = 0.65
+_FP_RECENCY_WEIGHT = 0.25
+_FP_PIN_BONUS = 1.00
 
 REVEAL_CAMERA_MOVEMENT_IDS = frozenset({
     "move-lateral-reveal",
@@ -106,7 +117,7 @@ _ISOLATION_RE = re.compile(
 _SUBJECT_DEF_LINE_RE = re.compile(r"^[ \t]*(<Subject [1-9]\d*>)\s+is\s+(.+?)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _SUBJECT_TAG_RE = re.compile(r"<Subject ([1-9]\d*)>", re.IGNORECASE)
 _VISUAL_SLOT_RE = re.compile(r"@?((?:image|video)[1-9]\d*)\b", re.IGNORECASE)
-_IMAGE_MENTION_RE = re.compile(r"@(image[1-9]\d*)\b", re.IGNORECASE)
+_IMAGE_MENTION_RE = re.compile(r"(?<![\w@])@(image[1-9]\d*)\b", re.IGNORECASE)
 _IMAGE_SLOT_RE = re.compile(r"image[1-9]\d*", re.IGNORECASE)
 
 _RULE_ORDER = {
@@ -188,10 +199,15 @@ def _extract_bible_info(bible: Any) -> tuple[dict[str, dict], dict[str, dict]]:
 
 
 def _normalize_speed(raw_speed: Any, freeze: Any) -> float:
-    """Return effective constant playback speed (1.0 when unset, invalid, or freeze hold)."""
+    """Return effective constant playback speed (1.0 when unset, out-of-range, invalid, or freeze hold)."""
     if isinstance(freeze, dict):
         return DEFAULT_CLIP_SPEED
-    if isinstance(raw_speed, (int, float)) and type(raw_speed) is not bool and math.isfinite(raw_speed) and raw_speed > 0:
+    if (
+        isinstance(raw_speed, (int, float))
+        and type(raw_speed) is not bool
+        and math.isfinite(raw_speed)
+        and MIN_CLIP_SPEED <= raw_speed <= MAX_CLIP_SPEED
+    ):
         return float(raw_speed)
     return DEFAULT_CLIP_SPEED
 
@@ -201,7 +217,7 @@ def _retimed_frames(trimmed_frames: int, speed: float) -> int:
     if trimmed_frames <= 0:
         return 0
     rate = float(speed)
-    if not math.isfinite(rate) or rate <= 0 or rate == 1.0:
+    if not math.isfinite(rate) or rate < MIN_CLIP_SPEED or rate > MAX_CLIP_SPEED or rate == 1.0:
         return int(trimmed_frames)
     return max(1, math.floor(trimmed_frames / rate + 0.5))
 
@@ -916,28 +932,41 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
         starts = layout["starts"]
         played = layout["played"]
         is_new_scene_cut = bool(box["cut"] and box["new_scene"])
-        entities_in_active_place: set[str] = set()
+
+        tier0: tuple[int, int] | None = None
+        tier2: tuple[int, int] | None = None
+        pool_map: dict[tuple[int, int], dict[str, Any]] = {}
 
         if not is_new_scene_cut:
             scene_pos = track_slice.index(scene_start)
             earlier = track_slice[scene_pos:-1]
             if earlier:
-                add_dep(scene_start, "memory")
-                entities_in_active_place.update(_framepack_box_entities(norm, scene_start))
+                tier0 = (scene_start, 0)
                 prev_scene = earlier[-1]
                 prev_played = played[prev_scene]
                 if box["cut"]:
-                    add_dep(prev_scene, "memory")
-                    entities_in_active_place.update(_framepack_box_entities(norm, prev_scene))
-                elif prev_played - 39 >= 17:
-                    add_dep(prev_scene, "memory")
-                    entities_in_active_place.update(_framepack_box_entities(norm, prev_scene))
+                    tier2 = (prev_scene, max(0, prev_played - 5))
+                else:
+                    pre_carry_end = prev_played - 39
+                    if pre_carry_end >= GRID:
+                        tier2 = (prev_scene, max(0, pre_carry_end - 5))
+
+                for src in earlier:
+                    src_played = played[src]
+                    mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
+                    pool_map[(src, mid_frame)] = {
+                        "source": src,
+                        "frame": mid_frame,
+                        "entities": _framepack_box_entities(norm, src),
+                        "pinned": False,
+                    }
         else:
             sched = box.get("schedule")
             place_id = sched.get("place") if isinstance(sched, dict) else None
             if isinstance(place_id, str) and place_id:
                 place_ent = by_id.get(place_id)
                 place_look_start = _active_look_info(place_ent, index_by_id, index)[0] if place_ent else 0
+                place_matches: list[int] = []
                 for src in track_slice[:-1]:
                     if not is_tracks:
                         if src >= index or src < place_look_start:
@@ -947,23 +976,38 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                             continue
                     src_sched = boxes[src].get("schedule")
                     if isinstance(src_sched, dict) and src_sched.get("place") == place_id:
-                        add_dep(src, "memory")
-                        entities_in_active_place.update(_framepack_box_entities(norm, src))
-                        break
+                        place_matches.append(src)
+                if place_matches:
+                    tier0 = (place_matches[0], 0)
+                    for src in place_matches[1:]:
+                        src_played = played[src]
+                        mid_frame = max(0, min(max(0, src_played - 5), src_played // 2))
+                        pool_map[(src, mid_frame)] = {
+                            "source": src,
+                            "frame": mid_frame,
+                            "entities": _framepack_box_entities(norm, src),
+                            "pinned": False,
+                        }
+
+        entities_in_active_place: set[str] = set()
+        if tier0 is not None:
+            entities_in_active_place.update(_framepack_box_entities(norm, tier0[0]))
+        for existing_item in pool_map.values():
+            entities_in_active_place.update(existing_item["entities"])
 
         target_entities = _framepack_box_entities(norm, index)
-        unshown_target_entities = sorted(
+        unshown_target_entities = {
             eid
             for eid in target_entities
             if eid not in by_id or not _shown_by_picture(box, index_by_id, index, by_id[eid])
-        )
+        }
         if unshown_target_entities and by_id:
             track_before = [
                 src
                 for src in track_slice[:-1]
                 if (src < index if not is_tracks else starts[src] < starts[index])
             ]
-            for eid in unshown_target_entities:
+            for eid in sorted(unshown_target_entities):
                 ent = by_id.get(eid)
                 if not ent:
                     continue
@@ -976,8 +1020,9 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                         cand_pin = (p_idx, order, p_frame)
                         if best_pin is None or cand_pin > best_pin:
                             best_pin = cand_pin
+                chosen_src_frame: tuple[int, int] | None = None
                 if best_pin is not None:
-                    add_dep(best_pin[0], "memory")
+                    chosen_src_frame = (best_pin[0], best_pin[2])
                 elif eid not in entities_in_active_place:
                     for src in reversed(track_before):
                         if not is_tracks and src < look_start:
@@ -985,8 +1030,17 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                         if is_tracks and starts[src] < starts[look_start]:
                             continue
                         if eid in _framepack_box_entities(norm, src):
-                            add_dep(src, "memory")
+                            chosen_src_frame = (src, max(0, played[src] - 5))
                             break
+                if chosen_src_frame is not None:
+                    c_src, c_frame = chosen_src_frame
+                    if not any(existing_src == c_src for (existing_src, _) in pool_map):
+                        pool_map[(c_src, c_frame)] = {
+                            "source": c_src,
+                            "frame": c_frame,
+                            "entities": _framepack_box_entities(norm, c_src) | {eid},
+                            "pinned": False,
+                        }
 
         for item in box["memories"]:
             p_idx = index_by_id.get(item["box"])
@@ -1000,7 +1054,84 @@ def _memory_source_dependencies(norm: dict, layout: dict, index: int, plan: dict
                 if starts[p_idx] + p_frame >= starts[index]:
                     continue
             if 0 <= p_frame < played[p_idx]:
-                add_dep(p_idx, "memory")
+                pool_map[(p_idx, p_frame)] = {
+                    "source": p_idx,
+                    "frame": p_frame,
+                    "entities": _framepack_box_entities(norm, p_idx),
+                    "pinned": True,
+                }
+
+        pool = sorted(pool_map.values(), key=lambda d: (d["source"], d["frame"]))
+
+        covered_boxes: set[int] = set()
+        covered_ent: set[str] = set()
+        if tier0 is not None:
+            covered_boxes.add(tier0[0])
+            covered_ent.update(_framepack_box_entities(norm, tier0[0]))
+        if tier2 is not None:
+            if tier0 is not None and tier2[0] == tier0[0] and abs(tier2[1] - tier0[1]) < GRID:
+                tier2 = None
+            else:
+                covered_boxes.add(tier2[0])
+                covered_ent.update(_framepack_box_entities(norm, tier2[0]))
+
+        mid_candidates: list[dict[str, Any]] = []
+        for item in pool:
+            src = item["source"]
+            if not item["pinned"] and src in covered_boxes:
+                continue
+            if tier0 is not None and src == tier0[0] and abs(item["frame"] - tier0[1]) < GRID:
+                continue
+            if tier2 is not None and src == tier2[0] and abs(item["frame"] - tier2[1]) < GRID:
+                continue
+            mid_candidates.append(item)
+
+        chosen_mid: list[dict[str, Any]] = []
+        if mid_candidates:
+            all_scene_ent = set(covered_ent) | set(unshown_target_entities)
+            for cand in mid_candidates:
+                all_scene_ent.update(cand["entities"])
+            secondary_pool = all_scene_ent - unshown_target_entities
+            ent_denom = max(1.0, float(len(unshown_target_entities)) + 0.35 * float(len(secondary_pool)))
+            covered = set(covered_ent)
+            selected_positions: list[int] = []
+            remaining = set(range(len(mid_candidates)))
+            limit = min(_FP_MAX_TIER1_LANDMARKS, len(mid_candidates))
+            for _ in range(limit):
+                best_pos: int | None = None
+                best_key: tuple[float, int] = (-1e18, -1)
+                for pos in remaining:
+                    cand = mid_candidates[pos]
+                    if not selected_positions:
+                        nov = 0.5
+                    else:
+                        min_gap = min(abs(cand["source"] - mid_candidates[p]["source"]) for p in selected_positions)
+                        nov = min(1.0, float(min_gap) / 4.0)
+                    new_target = len((cand["entities"] & unshown_target_entities) - covered)
+                    new_secondary = len((cand["entities"] - unshown_target_entities) - covered)
+                    ent_gain = (float(new_target) + 0.35 * float(new_secondary)) / ent_denom
+                    dist = max(1, index - cand["source"])
+                    rec = _FP_RECENCY_FLOOR + (1.0 - _FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / _FP_RECENCY_HALF_LIFE))
+                    pin_bonus = _FP_PIN_BONUS if cand["pinned"] else 0.0
+                    score = _FP_NOVELTY_WEIGHT * nov + _FP_ENTITY_WEIGHT * ent_gain + _FP_RECENCY_WEIGHT * rec + pin_bonus
+                    key = (score, cand["source"])
+                    if key > best_key:
+                        best_key = key
+                        best_pos = pos
+                if best_pos is None:
+                    break
+                remaining.remove(best_pos)
+                selected_positions.append(best_pos)
+                covered.update(mid_candidates[best_pos]["entities"])
+            chosen_mid = [mid_candidates[p] for p in selected_positions]
+            chosen_mid.sort(key=lambda item: (item["source"], item["frame"]))
+
+        if tier0 is not None:
+            add_dep(tier0[0], "memory")
+        for cand in chosen_mid:
+            add_dep(cand["source"], "memory")
+        if tier2 is not None:
+            add_dep(tier2[0], "memory")
 
     if box["loop_to_start"] and layout["first_clip_idx"] is not None:
         add_dep(layout["first_clip_idx"], "loop")
@@ -1251,7 +1382,7 @@ def run_continuity_preflight(
 
                 if not box["imported"]:
                     _, max_allowed = _frame_limits(fresh, context, norm["max_frames"])
-                    if layout["played"][idx] > max_allowed and layout["visible"][idx] > max_allowed:
+                    if layout["played"][idx] > max_allowed:
                         push({
                             "id": f"timing_grid_conflict:max_frames:{box['id']}",
                             "kind": "timing_grid_conflict",

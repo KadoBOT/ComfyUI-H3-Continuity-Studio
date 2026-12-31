@@ -601,8 +601,50 @@ test('openBatchRenderDialog mounts preflight guard, 1-click Auto-Fix, Undo, Queu
   assert.deepEqual(roRes.steps.map((s) => s.id), ['b1', 'b2']);
 });
 
+function assertPythonJsParity(scenario) {
+  const jsReport = runContinuityPreflight(scenario.timeline, {
+    steps: scenario.steps,
+    boxStatuses: scenario.box_statuses,
+    contextFrames: scenario.context_frames,
+  });
+
+  const pyCode = [
+    'import json, os, sys',
+    'sys.path.insert(0, os.getcwd())',
+    'from h3_continuity import continuity_preflight',
+    'payload = json.loads(sys.stdin.read())',
+    'rep = continuity_preflight.run_continuity_preflight(',
+    '    payload["timeline"],',
+    '    steps=payload.get("steps"),',
+    '    box_statuses=payload.get("box_statuses"),',
+    '    context_frames=payload.get("context_frames"),',
+    ')',
+    'print(json.dumps({"warnings": rep["warnings"], "summary": rep["summary"], "queued_box_ids": rep["queued_box_ids"]}))',
+  ].join('\n');
+
+  let proc = null;
+  for (const candidate of [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    const res = spawnSync(candidate, ['-B', '-c', pyCode], {
+      input: JSON.stringify(scenario),
+      encoding: 'utf8',
+    });
+    if (!res.error && res.status === 0) {
+      proc = res;
+      break;
+    }
+    proc = res;
+  }
+  assert.ok(proc && proc.status === 0, `Python parity helper failed: ${proc?.stderr || proc?.error}`);
+  const pyReport = JSON.parse(proc.stdout);
+
+  assert.deepEqual(jsReport.queued_box_ids, pyReport.queued_box_ids);
+  assert.deepEqual(jsReport.summary, pyReport.summary);
+  assert.deepEqual(jsReport.warnings, pyReport.warnings);
+  return jsReport;
+}
+
 test('1:1 cross-language parity between Python continuity_preflight.py and JS h3c_continuity_preflight.mjs', () => {
-  const scenario = {
+  assertPythonJsParity({
     timeline: {
       version: 1,
       bible: makeBible(),
@@ -650,89 +692,8 @@ test('1:1 cross-language parity between Python continuity_preflight.py and JS h3
     ],
     box_statuses: {b1: 'outdated', b2: 'pending', b3: 'pending', b4: 'pending'},
     context_frames: 39,
-  };
-
-  const jsReport = runContinuityPreflight(scenario.timeline, {
-    steps: scenario.steps,
-    boxStatuses: scenario.box_statuses,
-    contextFrames: scenario.context_frames,
   });
-
-  const pyCode = [
-    'import json, os, sys',
-    'sys.path.insert(0, os.getcwd())',
-    'from h3_continuity import continuity_preflight',
-    'payload = json.loads(sys.stdin.read())',
-    'rep = continuity_preflight.run_continuity_preflight(',
-    '    payload["timeline"],',
-    '    steps=payload["steps"],',
-    '    box_statuses=payload["box_statuses"],',
-    '    context_frames=payload["context_frames"],',
-    ')',
-    'print(json.dumps({"warnings": rep["warnings"], "summary": rep["summary"], "queued_box_ids": rep["queued_box_ids"]}))',
-  ].join('\n');
-
-  let proc = null;
-  for (const candidate of [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean)) {
-    const res = spawnSync(candidate, ['-B', '-c', pyCode], {
-      input: JSON.stringify(scenario),
-      encoding: 'utf8',
-    });
-    if (!res.error && res.status === 0) {
-      proc = res;
-      break;
-    }
-    proc = res;
-  }
-  assert.ok(proc && proc.status === 0, `Python parity helper failed: ${proc?.stderr || proc?.error}`);
-  const pyReport = JSON.parse(proc.stdout);
-
-  assert.deepEqual(jsReport.queued_box_ids, pyReport.queued_box_ids);
-  assert.deepEqual(jsReport.summary, pyReport.summary);
-  assert.deepEqual(jsReport.warnings, pyReport.warnings);
 });
-
-function assertPythonJsParity(scenario) {
-  const jsReport = runContinuityPreflight(scenario.timeline, {
-    steps: scenario.steps,
-    boxStatuses: scenario.box_statuses,
-    contextFrames: scenario.context_frames,
-  });
-
-  const pyCode = [
-    'import json, os, sys',
-    'sys.path.insert(0, os.getcwd())',
-    'from h3_continuity import continuity_preflight',
-    'payload = json.loads(sys.stdin.read())',
-    'rep = continuity_preflight.run_continuity_preflight(',
-    '    payload["timeline"],',
-    '    steps=payload.get("steps"),',
-    '    box_statuses=payload.get("box_statuses"),',
-    '    context_frames=payload.get("context_frames"),',
-    ')',
-    'print(json.dumps({"warnings": rep["warnings"], "summary": rep["summary"], "queued_box_ids": rep["queued_box_ids"]}))',
-  ].join('\n');
-
-  let proc = null;
-  for (const candidate of [process.env.H3_PYTHON, 'python3', 'python'].filter(Boolean)) {
-    const res = spawnSync(candidate, ['-B', '-c', pyCode], {
-      input: JSON.stringify(scenario),
-      encoding: 'utf8',
-    });
-    if (!res.error && res.status === 0) {
-      proc = res;
-      break;
-    }
-    proc = res;
-  }
-  assert.ok(proc && proc.status === 0, `Python parity helper failed: ${proc?.stderr || proc?.error}`);
-  const pyReport = JSON.parse(proc.stdout);
-
-  assert.deepEqual(jsReport.queued_box_ids, pyReport.queued_box_ids);
-  assert.deepEqual(jsReport.summary, pyReport.summary);
-  assert.deepEqual(jsReport.warnings, pyReport.warnings);
-  return jsReport;
-}
 
 test('1:1 cross-language parity for FramePack dependencies without plan', () => {
   const bible = makeBible();
@@ -831,6 +792,83 @@ test('1:1 cross-language parity for FramePack dependencies without plan', () => 
     .map((w) => `${w.prev_box_id}:${w.severity}`)
     .sort();
   assert.deepEqual(retUp, ['b1:warning', 'b3:error', 'b4:warning', 'b5:error']);
+
+  // 4-clip same-scene sequence must include Tier-1 landmark b2
+  const fourClipRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Shot 1.', seed: 1},
+        {id: 'b2', frames: 56, prompt: 'Shot 2.', seed: 2, cut: true, new_scene: false, memory: 'framepack'},
+        {id: 'b3', frames: 56, prompt: 'Shot 3.', seed: 3, cut: true, new_scene: false, memory: 'framepack'},
+        {id: 'b4', frames: 56, prompt: 'Shot 4.', seed: 4, cut: true, new_scene: false, memory: 'framepack'},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b4', number: 4}],
+    box_statuses: {b1: 'pending', b2: 'pending', b3: 'pending', b4: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    fourClipRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+    ['b1', 'b2', 'b3'],
+  );
+
+  // Multi-clip returned location with intervening foreign scene must include b2 and NOT falsely depend on foreign b3
+  const multiReturnRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      bible: makeBible(),
+      boxes: [
+        {id: 'b1', frames: 56, prompt: 'Alice at cafe.', seed: 1, schedule: {entities: ['e1'], place: 'e3'}},
+        {id: 'b2', frames: 56, prompt: 'Bob at cafe.', seed: 2, cut: true, new_scene: false, memory: 'framepack', schedule: {entities: ['e2'], place: 'e3'}},
+        {id: 'b3', frames: 56, prompt: 'Bob on rooftop.', seed: 3, cut: true, new_scene: true, memory: 'off', schedule: {entities: ['e2'], place: 'e4'}},
+        {id: 'b4', frames: 56, prompt: 'Return to cafe with Alice and Bob.', seed: 4, cut: true, new_scene: true, memory: 'framepack', schedule: {entities: ['e1', 'e2'], place: 'e3'}},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b4', number: 4}],
+    box_statuses: {b1: 'pending', b2: 'pending', b3: 'pending', b4: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    multiReturnRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+    ['b1', 'b2'],
+  );
+
+  // Short continuation (prev_played=39 -> pre_carry_end=0 < 17) still selects prev_scene as Tier-1 landmark
+  const shortContRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      boxes: [
+        {id: 'c1', frames: 56, prompt: 'Root.', seed: 1},
+        {id: 'c2', frames: 39, prompt: 'Prev short.', seed: 2, cut: true, memory: 'framepack'},
+        {id: 'c3', frames: 51, prompt: 'Cont.', seed: 3, cut: false, memory: 'framepack'},
+      ],
+    },
+    steps: [{kind: 'box', id: 'c3', number: 3}],
+    box_statuses: {c1: 'pending', c2: 'done', c3: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    shortContRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+    ['c1'],
+  );
+  const shortContBothRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      boxes: [
+        {id: 'c1', frames: 56, prompt: 'Root.', seed: 1},
+        {id: 'c2', frames: 39, prompt: 'Prev short.', seed: 2, cut: true, memory: 'framepack'},
+        {id: 'c3', frames: 51, prompt: 'Cont.', seed: 3, cut: false, memory: 'framepack'},
+      ],
+    },
+    steps: [{kind: 'box', id: 'c3', number: 3}],
+    box_statuses: {c1: 'done', c2: 'outdated', c3: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    shortContBothRep.warnings.filter((w) => w.kind === 'upstream_prerequisite_missing').map((w) => w.prev_box_id),
+    ['c2'],
+  );
 });
 
 test('1:1 cross-language parity for retimed multi-track timelines and freeze clips', () => {
@@ -894,4 +932,43 @@ test('1:1 cross-language parity for retimed multi-track timelines and freeze cli
     context_frames: 39,
   });
   assert.equal(cleanRep.clean, true);
+
+  // Fast-retimed clip exceeding max_frames (frames=400, speed=2.0 -> played=396 > 362, visible=198 <= 362) must still emit max_frames_exceeded
+  const overMaxRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      boxes: [
+        {id: 'b1', frames: 400, speed: 2.0, prompt: 'Overlong fast clip.', seed: 1, cut: true},
+      ],
+    },
+    steps: [{kind: 'box', id: 'b1', number: 1}],
+    box_statuses: {b1: 'pending'},
+    context_frames: 39,
+  });
+  assert.deepEqual(
+    overMaxRep.warnings.map((w) => w.details?.conflict_type),
+    ['max_frames_exceeded'],
+  );
+  assert.equal(overMaxRep.warnings[0].details.played_frames, 396);
+
+  // Out-of-range speeds (0.1, 1e-320, 5.0) fall back to 1.0 cleanly in both Python and JS without OverflowError
+  const outOfRangeRep = assertPythonJsParity({
+    timeline: {
+      version: 1,
+      tracks: [{id: 'v1', type: 'video'}],
+      boxes: [
+        {id: 'b1', track: 'v1', start: 0, frames: 56, speed: 0.1, prompt: 'Too slow.', seed: 1, cut: true},
+        {id: 'b2', track: 'v1', start: 56, frames: 51, speed: 1e-320, prompt: 'Tiny positive.', seed: 2, cut: false},
+        {id: 'b3', track: 'v1', start: 107, frames: 51, speed: 5.0, prompt: 'Too fast.', seed: 3, cut: false},
+      ],
+    },
+    steps: [
+      {kind: 'box', id: 'b1', number: 1},
+      {kind: 'box', id: 'b2', number: 2},
+      {kind: 'box', id: 'b3', number: 3},
+    ],
+    box_statuses: {b1: 'pending', b2: 'pending', b3: 'pending'},
+    context_frames: 39,
+  });
+  assert.equal(outOfRangeRep.clean, true);
 });

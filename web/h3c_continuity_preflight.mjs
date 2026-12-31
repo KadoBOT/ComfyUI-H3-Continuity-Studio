@@ -11,6 +11,17 @@ export const MIN_CONTINUING_FRAMES = 17;
 export const DEFAULT_MAX_FRAMES = 362;
 export const DEFAULT_CONTEXT_FRAMES = 39;
 export const DEFAULT_CLIP_SPEED = 1.0;
+export const MIN_CLIP_SPEED = 0.25;
+export const MAX_CLIP_SPEED = 4.0;
+
+// FramePack metadata-only Tier-1 landmark selection constants (mirroring framepack_memory.py)
+const FP_MAX_TIER1_LANDMARKS = 6;
+const FP_RECENCY_HALF_LIFE = 12.0;
+const FP_RECENCY_FLOOR = 0.25;
+const FP_NOVELTY_WEIGHT = 0.55;
+const FP_ENTITY_WEIGHT = 0.65;
+const FP_RECENCY_WEIGHT = 0.25;
+const FP_PIN_BONUS = 1.0;
 
 const REVEAL_CAMERA_MOVEMENT_IDS = new Set([
   'move-lateral-reveal',
@@ -100,7 +111,7 @@ const SUBJECT_TAG_FULL_RE = /^<Subject ([1-9]\d*)>$/i;
 const SUBJECT_TAG_SCAN_RE = /<Subject ([1-9]\d*)>/gi;
 const VISUAL_SLOT_FULL_RE = /^@?((?:image|video)[1-9]\d*)$/i;
 const VISUAL_SLOT_SCAN_RE = /@?((?:image|video)[1-9]\d*)\b/i;
-const IMAGE_MENTION_RE = /@(image[1-9]\d*)\b/gi;
+const IMAGE_MENTION_RE = /(?<![\w@])@(image[1-9]\d*)\b/gi;
 const IMAGE_SLOT_FULL_RE = /^image[1-9]\d*$/i;
 
 const RULE_ORDER = {
@@ -300,7 +311,12 @@ function extractBibleInfo(bible) {
 
 function normalizeSpeed(rawSpeed, freeze) {
   if (isRecord(freeze)) return DEFAULT_CLIP_SPEED;
-  if (typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0) {
+  if (
+    typeof rawSpeed === 'number'
+    && Number.isFinite(rawSpeed)
+    && rawSpeed >= MIN_CLIP_SPEED
+    && rawSpeed <= MAX_CLIP_SPEED
+  ) {
     return rawSpeed;
   }
   return DEFAULT_CLIP_SPEED;
@@ -309,7 +325,7 @@ function normalizeSpeed(rawSpeed, freeze) {
 function retimedFrames(trimmedFrames, speed) {
   if (trimmedFrames <= 0) return 0;
   const rate = Number(speed);
-  if (!Number.isFinite(rate) || rate <= 0 || rate === 1) {
+  if (!Number.isFinite(rate) || rate < MIN_CLIP_SPEED || rate > MAX_CLIP_SPEED || rate === 1) {
     return Math.trunc(trimmedFrames);
   }
   return Math.max(1, Math.floor(trimmedFrames / rate + 0.5));
@@ -957,22 +973,36 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
     const byId = norm.bible_entities;
     const {indexById, isTracks, starts, played} = layout;
     const isNewSceneCut = Boolean(box.cut && box.new_scene);
-    const entitiesInActivePlace = new Set();
+
+    let tier0 = null;
+    let tier2 = null;
+    const poolMap = new Map();
+    const poolKey = (src, frame) => `${src}:${frame}`;
 
     if (!isNewSceneCut) {
       const scenePos = trackSlice.indexOf(sceneStart);
       const earlier = trackSlice.slice(scenePos, -1);
       if (earlier.length > 0) {
-        addDep(sceneStart, 'memory');
-        for (const eid of framepackBoxEntities(norm, sceneStart)) entitiesInActivePlace.add(eid);
+        tier0 = [sceneStart, 0];
         const prevScene = earlier[earlier.length - 1];
         const prevPlayed = played[prevScene];
         if (box.cut) {
-          addDep(prevScene, 'memory');
-          for (const eid of framepackBoxEntities(norm, prevScene)) entitiesInActivePlace.add(eid);
-        } else if (prevPlayed - 39 >= 17) {
-          addDep(prevScene, 'memory');
-          for (const eid of framepackBoxEntities(norm, prevScene)) entitiesInActivePlace.add(eid);
+          tier2 = [prevScene, Math.max(0, prevPlayed - 5)];
+        } else {
+          const preCarryEnd = prevPlayed - 39;
+          if (preCarryEnd >= GRID) {
+            tier2 = [prevScene, Math.max(0, preCarryEnd - 5)];
+          }
+        }
+        for (const src of earlier) {
+          const srcPlayed = played[src];
+          const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
+          poolMap.set(poolKey(src, midFrame), {
+            source: src,
+            frame: midFrame,
+            entities: framepackBoxEntities(norm, src),
+            pinned: false,
+          });
         }
       }
     } else {
@@ -981,6 +1011,7 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
       if (placeId) {
         const placeEnt = byId.get(placeId);
         const placeLookStart = placeEnt ? activeLookInfo(placeEnt, indexById, index).lookStart : 0;
+        const placeMatches = [];
         for (const src of trackSlice.slice(0, -1)) {
           if (!isTracks) {
             if (src >= index || src < placeLookStart) continue;
@@ -989,23 +1020,44 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
           }
           const srcSched = boxes[src].schedule;
           if (isRecord(srcSched) && srcSched.place === placeId) {
-            addDep(src, 'memory');
-            for (const eid of framepackBoxEntities(norm, src)) entitiesInActivePlace.add(eid);
-            break;
+            placeMatches.push(src);
+          }
+        }
+        if (placeMatches.length > 0) {
+          tier0 = [placeMatches[0], 0];
+          for (let k = 1; k < placeMatches.length; k += 1) {
+            const src = placeMatches[k];
+            const srcPlayed = played[src];
+            const midFrame = Math.max(0, Math.min(Math.max(0, srcPlayed - 5), Math.floor(srcPlayed / 2)));
+            poolMap.set(poolKey(src, midFrame), {
+              source: src,
+              frame: midFrame,
+              entities: framepackBoxEntities(norm, src),
+              pinned: false,
+            });
           }
         }
       }
     }
 
+    const entitiesInActivePlace = new Set();
+    if (tier0 != null) {
+      for (const eid of framepackBoxEntities(norm, tier0[0])) entitiesInActivePlace.add(eid);
+    }
+    for (const existingItem of poolMap.values()) {
+      for (const eid of existingItem.entities) entitiesInActivePlace.add(eid);
+    }
+
     const targetEntities = framepackBoxEntities(norm, index);
-    const unshownTargetEntities = [...targetEntities]
+    const unshownTargetList = [...targetEntities]
       .filter((eid) => !byId.has(eid) || !shownByPicture(box, indexById, index, byId.get(eid)))
       .sort();
-    if (unshownTargetEntities.length > 0 && byId.size > 0) {
+    const unshownTargetSet = new Set(unshownTargetList);
+    if (unshownTargetList.length > 0 && byId.size > 0) {
       const trackBefore = trackSlice.slice(0, -1).filter((src) => (
         !isTracks ? src < index : starts[src] < starts[index]
       ));
-      for (const eid of unshownTargetEntities) {
+      for (const eid of unshownTargetList) {
         const ent = byId.get(eid);
         if (!ent) continue;
         const {lookStart} = activeLookInfo(ent, indexById, index);
@@ -1025,17 +1077,38 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
             }
           }
         }
+        let chosenSrcFrame = null;
         if (bestPin != null) {
-          addDep(bestPin[0], 'memory');
+          chosenSrcFrame = [bestPin[0], bestPin[2]];
         } else if (!entitiesInActivePlace.has(eid)) {
           for (let p = trackBefore.length - 1; p >= 0; p -= 1) {
             const src = trackBefore[p];
             if (!isTracks && src < lookStart) continue;
             if (isTracks && starts[src] < starts[lookStart]) continue;
             if (framepackBoxEntities(norm, src).has(eid)) {
-              addDep(src, 'memory');
+              chosenSrcFrame = [src, Math.max(0, played[src] - 5)];
               break;
             }
+          }
+        }
+        if (chosenSrcFrame != null) {
+          const [cSrc, cFrame] = chosenSrcFrame;
+          let hasSource = false;
+          for (const existingItem of poolMap.values()) {
+            if (existingItem.source === cSrc) {
+              hasSource = true;
+              break;
+            }
+          }
+          if (!hasSource) {
+            const ents = framepackBoxEntities(norm, cSrc);
+            ents.add(eid);
+            poolMap.set(poolKey(cSrc, cFrame), {
+              source: cSrc,
+              frame: cFrame,
+              entities: ents,
+              pinned: false,
+            });
           }
         }
       }
@@ -1051,9 +1124,104 @@ function memorySourceDependencies(norm, layout, index, plan = null) {
         if (starts[pIdx] + pFrame >= starts[index]) continue;
       }
       if (pFrame >= 0 && pFrame < played[pIdx]) {
-        addDep(pIdx, 'memory');
+        poolMap.set(poolKey(pIdx, pFrame), {
+          source: pIdx,
+          frame: pFrame,
+          entities: framepackBoxEntities(norm, pIdx),
+          pinned: true,
+        });
       }
     }
+
+    const pool = [...poolMap.values()].sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+
+    const coveredBoxes = new Set();
+    const coveredEnt = new Set();
+    if (tier0 != null) {
+      coveredBoxes.add(tier0[0]);
+      for (const eid of framepackBoxEntities(norm, tier0[0])) coveredEnt.add(eid);
+    }
+    if (tier2 != null) {
+      if (tier0 != null && tier2[0] === tier0[0] && Math.abs(tier2[1] - tier0[1]) < GRID) {
+        tier2 = null;
+      } else {
+        coveredBoxes.add(tier2[0]);
+        for (const eid of framepackBoxEntities(norm, tier2[0])) coveredEnt.add(eid);
+      }
+    }
+
+    const midCandidates = [];
+    for (const item of pool) {
+      const src = item.source;
+      if (!item.pinned && coveredBoxes.has(src)) continue;
+      if (tier0 != null && src === tier0[0] && Math.abs(item.frame - tier0[1]) < GRID) continue;
+      if (tier2 != null && src === tier2[0] && Math.abs(item.frame - tier2[1]) < GRID) continue;
+      midCandidates.push(item);
+    }
+
+    let chosenMid = [];
+    if (midCandidates.length > 0) {
+      const allSceneEnt = new Set([...coveredEnt, ...unshownTargetSet]);
+      for (const cand of midCandidates) {
+        for (const eid of cand.entities) allSceneEnt.add(eid);
+      }
+      let secondaryCount = 0;
+      for (const eid of allSceneEnt) {
+        if (!unshownTargetSet.has(eid)) secondaryCount += 1;
+      }
+      const entDenom = Math.max(1.0, unshownTargetSet.size + 0.35 * secondaryCount);
+      const covered = new Set(coveredEnt);
+      const selectedPositions = [];
+      const remaining = new Set(midCandidates.map((_, p) => p));
+      const limit = Math.min(FP_MAX_TIER1_LANDMARKS, midCandidates.length);
+      for (let step = 0; step < limit; step += 1) {
+        let bestPos = null;
+        let bestScore = -1e18;
+        let bestClipIdx = -1;
+        for (const pos of remaining) {
+          const cand = midCandidates[pos];
+          let nov;
+          if (selectedPositions.length === 0) {
+            nov = 0.5;
+          } else {
+            let minGap = Infinity;
+            for (const p of selectedPositions) {
+              const gap = Math.abs(cand.source - midCandidates[p].source);
+              if (gap < minGap) minGap = gap;
+            }
+            nov = Math.min(1.0, minGap / 4.0);
+          }
+          let newTarget = 0;
+          let newSecondary = 0;
+          for (const eid of cand.entities) {
+            if (covered.has(eid)) continue;
+            if (unshownTargetSet.has(eid)) newTarget += 1;
+            else newSecondary += 1;
+          }
+          const entGain = (newTarget + 0.35 * newSecondary) / entDenom;
+          const dist = Math.max(1, index - cand.source);
+          const rec = FP_RECENCY_FLOOR + (1.0 - FP_RECENCY_FLOOR) * (2.0 ** (-(dist - 1.0) / FP_RECENCY_HALF_LIFE));
+          const pinBonus = cand.pinned ? FP_PIN_BONUS : 0.0;
+          const score = FP_NOVELTY_WEIGHT * nov + FP_ENTITY_WEIGHT * entGain + FP_RECENCY_WEIGHT * rec + pinBonus;
+          if (score > bestScore || (score === bestScore && cand.source > bestClipIdx)) {
+            bestScore = score;
+            bestClipIdx = cand.source;
+            bestPos = pos;
+          }
+        }
+        if (bestPos == null) break;
+        remaining.delete(bestPos);
+        selectedPositions.push(bestPos);
+        for (const eid of midCandidates[bestPos].entities) covered.add(eid);
+      }
+      chosenMid = selectedPositions
+        .map((p) => midCandidates[p])
+        .sort((a, b) => (a.source - b.source) || (a.frame - b.frame));
+    }
+
+    if (tier0 != null) addDep(tier0[0], 'memory');
+    for (const cand of chosenMid) addDep(cand.source, 'memory');
+    if (tier2 != null) addDep(tier2[0], 'memory');
   }
 
   if (box.loop_to_start && layout.firstClipIdx != null) {
@@ -1334,7 +1502,7 @@ export function runContinuityPreflight(
 
         if (!box.imported) {
           const [, maxAllowed] = frameLimits(fresh, context, norm.max_frames);
-          if (layout.played[idx] > maxAllowed && layout.visible[idx] > maxAllowed) {
+          if (layout.played[idx] > maxAllowed) {
             push({
               id: `timing_grid_conflict:max_frames:${box.id}`,
               kind: 'timing_grid_conflict',
