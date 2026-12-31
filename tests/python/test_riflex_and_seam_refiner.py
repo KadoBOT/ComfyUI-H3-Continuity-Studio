@@ -8,6 +8,7 @@ import math
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 import torch
 
@@ -476,6 +477,133 @@ class SeamRefinerMathAndIntegrationTests(unittest.TestCase):
             self.assertAlmostEqual(float(vm[0, 0, 37, 0, 0].item()), 0.35, places=6)
             self.assertAlmostEqual(float(vm[0, 0, 61, 0, 0].item()), 0.35, places=6)
             self.assertAlmostEqual(float(vm[0, 0, 62, 0, 0].item()), 0.35, places=6)
+
+    def test_join_chain_rejects_continuing_first_segment(self):
+        parts, _chain_lat, _seams = self._build_three_segment_chain()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manifest = store.empty_manifest("seq_mid_start")
+            specs = [
+                (1, "seg_0001", 124, 0, parts[0][0], parts[0][1]),
+                (2, "seg_0002", 124, 39, parts[1][0], parts[1][1]),
+                (3, "seg_0003", 90, 22, parts[2][0], parts[2][1]),
+            ]
+            for idx, stem, frames, ctx, vid, aud in specs:
+                entry = {"index": idx, "stem": stem, "frames": frames, "context_frames": ctx}
+                store.save_segment(tmpdir, entry, vid, aud, None)
+                manifest["segments"].append(entry)
+            store.write_manifest(tmpdir, manifest)
+
+            for refine_mode in ("full_chain", "seams_only"):
+                for last in (3, 0, 2):
+                    with mock.patch.object(store, "load_segment_latents", wraps=store.load_segment_latents) as load_spy:
+                        with self.assertRaisesRegex(ValueError, r"segment 2.*fresh segment.*0 context"):
+                            windows.chain_latent(tmpdir, manifest, 2, last, refine_mode=refine_mode)
+                        load_spy.assert_not_called()
+
+    def test_join_chain_rejects_trimmed_last_segment(self):
+        parts, _chain_lat, _seams = self._build_three_segment_chain()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manifest = store.empty_manifest("seq_trimmed_tail")
+            specs = [
+                (1, "seg_0001", 124, 0, None, parts[0][0], parts[0][1]),
+                (2, "seg_0002", 124, 39, None, parts[1][0], parts[1][1]),
+                (3, "seg_0003", 90, 22, 60, parts[2][0], parts[2][1]),
+            ]
+            for idx, stem, frames, ctx, played_override, vid, aud in specs:
+                entry = {"index": idx, "stem": stem, "frames": frames, "context_frames": ctx}
+                if played_override is not None:
+                    entry["played"] = played_override
+                store.save_segment(tmpdir, entry, vid, aud, None)
+                manifest["segments"].append(entry)
+            store.write_manifest(tmpdir, manifest)
+
+            for refine_mode in ("full_chain", "seams_only"):
+                with self.assertRaisesRegex(ValueError, r"segment 3.*dropped generated tail frames"):
+                    windows.chain_latent(tmpdir, manifest, 1, 3, refine_mode=refine_mode)
+                with self.assertRaisesRegex(ValueError, r"segment 3.*dropped generated tail frames"):
+                    windows.chain_latent(tmpdir, manifest, 1, 0, refine_mode=refine_mode)
+
+            # Single-segment join whose only segment dropped tail frames must also fail.
+            single_manifest = store.empty_manifest("seq_trimmed_single")
+            single_entry = {"index": 1, "stem": "seg_0001", "frames": 124, "context_frames": 0, "played": 100}
+            single_manifest["segments"].append(single_entry)
+            for refine_mode in ("full_chain", "seams_only"):
+                with self.assertRaisesRegex(ValueError, r"segment 1.*dropped generated tail frames"):
+                    windows.chain_latent(tmpdir, single_manifest, 1, 1, refine_mode=refine_mode)
+
+    def test_join_chain_fresh_multi_scene_cut_and_single_segment(self):
+        v1, a1 = _make_av_segment(124, fill_base=0.0)
+        v2, a2 = _make_av_segment(124, fill_base=1.0)
+        v2[:, :, :12] = v1[:, :, -12:]
+        # Scene 2 starts fresh at segment 3 (context_frames == 0), continued by segment 4 (context_frames == 39).
+        v3, a3 = _make_av_segment(124, fill_base=2.0)
+        v4, a4 = _make_av_segment(124, fill_base=3.0)
+        v4[:, :, :12] = v3[:, :, -12:]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manifest = store.empty_manifest("seq_multi_scene")
+            specs = [
+                (1, "seg_0001", 124, 0, v1, a1),
+                (2, "seg_0002", 124, 39, v2, a2),
+                (3, "seg_0003", 124, 0, v3, a3),
+                (4, "seg_0004", 124, 39, v4, a4),
+            ]
+            for idx, stem, frames, ctx, vid, aud in specs:
+                entry = {"index": idx, "stem": stem, "frames": frames, "context_frames": ctx}
+                store.save_segment(tmpdir, entry, vid, aud, None)
+                manifest["segments"].append(entry)
+            store.write_manifest(tmpdir, manifest)
+
+            expected_frames = 124 + (124 - 39)  # 209 frames -> 62 video tokens
+            expected_tokens = timing.tokens_for_frames(expected_frames)
+            expected_ticks = timing.ticks_for_frames(expected_frames)
+
+            for ctx_variant in (0, None, "omit"):
+                test_manifest = {
+                    **manifest,
+                    "segments": [dict(seg) for seg in manifest["segments"]],
+                }
+                if ctx_variant == "omit":
+                    test_manifest["segments"][2].pop("context_frames", None)
+                else:
+                    test_manifest["segments"][2]["context_frames"] = ctx_variant
+
+                full_lat, full_info = windows.chain_latent(tmpdir, test_manifest, 3, 4, refine_mode="full_chain")
+                self.assertNotIn("noise_mask", full_lat)
+                self.assertEqual(full_info, f"H3 Join Chain: segments 3-4, {expected_frames} frames")
+                joined_v, joined_a = full_lat["samples"].tensors
+                self.assertEqual(int(joined_v.shape[2]), expected_tokens)
+                self.assertEqual(int(joined_a.shape[-1]), expected_ticks)
+
+                seams_lat, seams_info = windows.chain_latent(
+                    tmpdir,
+                    test_manifest,
+                    3,
+                    4,
+                    refine_mode="seams_only",
+                    seam_denoise=0.35,
+                    seam_window_frames=56,
+                )
+                self.assertIn("noise_mask", seams_lat)
+                self.assertIn(f"H3 Join Chain: segments 3-4, {expected_frames} frames", seams_info)
+                self.assertIn("seams_only: 1 seam,", seams_info)
+                vm, am = seams_lat["noise_mask"].tensors
+                self.assertEqual(tuple(vm.shape), (1, 1, expected_tokens, 4, 4))
+                self.assertEqual(tuple(am.shape), (1, 1, 2, expected_ticks))
+                self.assertEqual(float(vm[:, :, :35].abs().max().item()), 0.0)
+                self.assertEqual(float(vm[:, :, 40:].abs().max().item()), 0.0)
+                self.assertAlmostEqual(float(vm[0, 0, 36, 0, 0].item()), 0.35, places=6)
+                self.assertAlmostEqual(float(vm[0, 0, 37, 0, 0].item()), 0.35, places=6)
+
+            # Single-segment fresh join (first == last) continues to work in both modes.
+            single_full, single_full_info = windows.chain_latent(tmpdir, manifest, 3, 3, refine_mode="full_chain")
+            self.assertEqual(single_full_info, "H3 Join Chain: segments 3-3, 124 frames")
+            self.assertEqual(int(single_full["samples"].tensors[0].shape[2]), timing.tokens_for_frames(124))
+
+            single_seams, single_seams_info = windows.chain_latent(tmpdir, manifest, 3, 3, refine_mode="seams_only")
+            self.assertIn("H3 Join Chain: segments 3-3, 124 frames", single_seams_info)
+            self.assertIn("seams_only: 0 seams,", single_seams_info)
+            self.assertEqual(float(single_seams["noise_mask"].tensors[0].abs().max().item()), 0.0)
 
     def test_1000_plus_frame_chain_protected_non_windowed_seam_sampling(self):
         # Build a 1,059-frame chain (13 segments: 124f + 12 * 78f? Exact H3 grid: 124f + 11 * 85f = 1,059f -> 312 tokens!)
