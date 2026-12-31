@@ -2022,6 +2022,24 @@ class H3C_SceneMemoryLoRA(io.ComfyNode):
         return validation.first_error(*checks)
 
     @classmethod
+    def fingerprint_inputs(
+        cls,
+        enabled=True,
+        strength=DEFAULT_STRENGTH,
+        lora_path="",
+        **kwargs,
+    ):
+        from . import continuity_resolution
+        return continuity_resolution.node_weights_fingerprint(
+            "H3C_SceneMemoryLoRA",
+            {
+                "enabled": enabled,
+                "strength": strength,
+                "lora_path": lora_path,
+            },
+        )
+
+    @classmethod
     def execute(
         cls,
         model,

@@ -1784,6 +1784,32 @@ if _comfy_io is not None:
             return validation.first_error(*checks)
 
         @classmethod
+        def fingerprint_inputs(
+            cls,
+            enable_vae_calibrator=True,
+            calibrator_weights=VAE_CALIBRATOR_FILENAME,
+            calibrator_blend=1.0,
+            enable_seam_lora=True,
+            lora_weights=SEAM_LORA_FILENAME,
+            seam_lora_strength=0.65,
+            seam_scoped=True,
+            **kwargs,
+        ):
+            from . import continuity_resolution
+            return continuity_resolution.node_weights_fingerprint(
+                "H3C_LearnedContinuity",
+                {
+                    "enable_vae_calibrator": enable_vae_calibrator,
+                    "calibrator_weights": calibrator_weights,
+                    "calibrator_blend": calibrator_blend,
+                    "enable_seam_lora": enable_seam_lora,
+                    "lora_weights": lora_weights,
+                    "seam_lora_strength": seam_lora_strength,
+                    "seam_scoped": seam_scoped,
+                },
+            )
+
+        @classmethod
         def execute(
             cls,
             model: Any,
@@ -1948,6 +1974,24 @@ if _comfy_io is not None:
             if adapter_weights is not None and not isinstance(adapter_weights, str):
                 checks.append(f"{SEAM_POLISH_WHO}: adapter_weights must be a string.")
             return validation.first_error(*checks)
+
+        @classmethod
+        def fingerprint_inputs(
+            cls,
+            enable_seam_adapter=True,
+            adapter_weights=SEAM_ADAPTER_FILENAME,
+            seam_adapter_strength=0.60,
+            **kwargs,
+        ):
+            from . import continuity_resolution
+            return continuity_resolution.node_weights_fingerprint(
+                "H3C_SeamLatentPolish",
+                {
+                    "enable_seam_adapter": enable_seam_adapter,
+                    "adapter_weights": adapter_weights,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            )
 
         @classmethod
         def execute(

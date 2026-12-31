@@ -1800,7 +1800,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
 
         for py_path in sorted(h3_dir.glob("*.py")):
             tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
-            for stmt in tree.body:
+            for stmt in ast.walk(tree):
                 if not isinstance(stmt, ast.ClassDef) or not stmt.name.startswith("H3C_"):
                     continue
                 node_classes[stmt.name] = (py_path, stmt)
@@ -1811,30 +1811,29 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                                 for elt in sub.value.elts:
                                     if isinstance(elt, ast.Call) and elt.args and isinstance(elt.args[0], ast.Constant):
                                         inp_name = str(elt.args[0].value)
-                                        if inp_name.endswith("_strength"):
+                                        if inp_name.endswith(("_lora_strength", "_adapter_strength", "_calibrator_strength")):
                                             discovered_strength_inputs.append((stmt.name, inp_name))
 
         # 1. Every H3C_* node with a bundled weight *_strength schema input must be registered.
         self.assertTrue(discovered_strength_inputs, "Expected at least one bundled weight *_strength input")
         for node_id, inp_name in discovered_strength_inputs:
-            kinds = continuity_resolution.BUNDLED_WEIGHT_NODES.get(node_id, ())
+            node_specs = continuity_resolution.NODE_WEIGHT_SPECS.get(node_id, ())
             self.assertTrue(
-                kinds,
-                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.BUNDLED_WEIGHT_NODES",
+                node_specs,
+                f"Node {node_id} declares {inp_name!r} but is missing from continuity_resolution.NODE_WEIGHT_SPECS",
             )
-            matching_specs = [
-                continuity_resolution.BUNDLED_WEIGHT_SPECS[k]
-                for k in kinds
-                if continuity_resolution.BUNDLED_WEIGHT_SPECS[k].strength_input == inp_name
-            ]
+            matching_specs = [s for s in node_specs if s.strength_input == inp_name]
             self.assertEqual(
                 len(matching_specs),
                 1,
-                f"Node {node_id} input {inp_name!r} must map to exactly one BundledWeightSpec, got {matching_specs}",
+                f"Node {node_id} input {inp_name!r} must map to exactly one NodeWeightSpec, got {matching_specs}",
             )
 
-        # 2. Every registered bundled weight node must define fingerprint_inputs stamping the weight.
-        for node_id, kinds in continuity_resolution.BUNDLED_WEIGHT_NODES.items():
+        # 2. Every registered weight node must define fingerprint_inputs stamping the weight.
+        all_registered_nodes = set(continuity_resolution.BUNDLED_WEIGHT_NODES) | set(
+            continuity_resolution.NODE_WEIGHT_SPECS
+        )
+        for node_id in sorted(all_registered_nodes):
             self.assertIn(node_id, node_classes, f"Registered node {node_id} not found in h3_continuity/*.py")
             py_path, cls_node = node_classes[node_id]
             methods = {
@@ -1849,9 +1848,11 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             )
             fp_src = ast.unparse(methods["fingerprint_inputs"])
             self.assertTrue(
-                "bundled_weight_fingerprint" in fp_src or "_seam_lora_fingerprint" in fp_src,
-                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its bundled weight via "
-                "disk_cache.bundled_weight_fingerprint",
+                "bundled_weight_fingerprint" in fp_src
+                or "_seam_lora_fingerprint" in fp_src
+                or "node_weights_fingerprint" in fp_src,
+                f"{node_id}.fingerprint_inputs ({py_path.name}) must stamp its weights via "
+                "disk_cache.bundled_weight_fingerprint or disk_cache.node_weights_fingerprint",
             )
 
         # 3. Every BundledWeightSpec filename must match h3_continuity/learned_continuity.py constants.
