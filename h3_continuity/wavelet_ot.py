@@ -368,13 +368,17 @@ def _interpolate_swd_targets(
     """Per-token 1D Wasserstein barycenter `(1 - w) * swd_a + w * swd_b` for `weight` `[T_sub]` in `[0, 1]`."""
     w = weight.to(device=swd_a.knots_y.device, dtype=torch.float32).reshape(-1)
     w3 = w.view(-1, 1, 1)
-    ka = swd_a.knots_y.unsqueeze(0) if swd_a.knots_y.ndim == 2 else swd_a.knots_y
-    kb = swd_b.knots_y.unsqueeze(0) if swd_b.knots_y.ndim == 2 else swd_b.knots_y
+    ka = swd_a.knots_y.to(device=w.device, dtype=torch.float32)
+    ka = ka.unsqueeze(0) if ka.ndim == 2 else ka
+    kb = swd_b.knots_y.to(device=w.device, dtype=torch.float32)
+    kb = kb.unsqueeze(0) if kb.ndim == 2 else kb
     knots_y = ka + w3 * (kb - ka)
 
     def _lerp_bound(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        av = a.reshape(-1) if a.ndim > 0 else a.view(1)
-        bv = b.reshape(-1) if b.ndim > 0 else b.view(1)
+        av = a.to(device=w.device, dtype=torch.float32)
+        av = av.reshape(-1) if av.ndim > 0 else av.view(1)
+        bv = b.to(device=w.device, dtype=torch.float32)
+        bv = bv.reshape(-1) if bv.ndim > 0 else bv.view(1)
         return av + w * (bv - av)
 
     lp10 = _lerp_bound(swd_a.luma_p10, swd_b.luma_p10)
@@ -503,7 +507,8 @@ def apply_trimmed_swd_ot_ll2(
         xg = x_groups[gi]
         lg = luma_groups[gi]
         cur_p50 = torch.quantile(lg, 0.50)
-        if per_token and anc_cut.ndim > 0:
+        if (per_token and anc_cut.ndim > 0 and int(anc_cut.shape[0]) == t
+                and s_hi.ndim > 0 and int(s_hi.shape[0]) == t):
             ti = gi % t
             anc_cut_g = anc_cut[ti]
             s_hi_g = s_hi[ti]
@@ -811,8 +816,20 @@ def _guard_ortho_subspace(
     anc_m = ph_stats.ortho_mean.to(device=cur.device, dtype=torch.float32)
     anc_s = ph_stats.ortho_std.to(device=cur.device, dtype=torch.float32)
 
+    t_span = int(t_total) if t_total is not None else int(idx_t.max().item()) + 1
+    tail_m = tail_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
+        tail_ph is not None and tail_ph.ortho_mean is not None
+    ) else None
+    end_m = end_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
+        end_ph is not None and end_ph.ortho_mean is not None
+    ) else None
+    has_end_blend = end_m is not None and (
+        (tail_m is not None and not same_shot) or end_feather > 0
+    )
+
     cur_m = proj.mean(dim=(2, 3, 4), keepdim=True)
-    centered = proj - cur_m
+    cur_m_ref = proj.mean(dim=(3, 4), keepdim=True) if has_end_blend else cur_m
+    centered = proj - cur_m_ref
     cur_s = centered.std(dim=(2, 3, 4), unbiased=False, keepdim=True).clamp_min(1e-5)
 
     # 1. One-sided variance upper-clamp (exact 0.0 when cur_s <= anc_s * std_headroom)
@@ -823,18 +840,10 @@ def _guard_ortho_subspace(
     e_fade5 = end_fade.view(1, 1, -1, 1, 1)
     delta_var = centered * (scale_s - 1.0) * (float(detail_w) * d_ramp5)
 
-    # 2. Seam-feathered mean anchor (exact 0.0 when cur_m == target_m)
+    # 2. Seam-feathered mean anchor (exact 0.0 when cur_m_ref == target_m)
     if color_w > 1e-6:
-        t_span = int(t_total) if t_total is not None else int(idx_t.max().item()) + 1
         dist_end = float(t_span - 1) - idx_t
         o_ramp5 = (open_ramp if open_ramp is not None else detail_ramp).view(1, 1, -1, 1, 1)
-        tail_m = tail_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
-            tail_ph is not None and tail_ph.ortho_mean is not None
-        ) else None
-        end_m = end_ph.ortho_mean.to(device=cur.device, dtype=torch.float32) if (
-            end_ph is not None and end_ph.ortho_mean is not None
-        ) else None
-        has_end_blend = False
         if tail_m is not None:
             if end_m is not None and (not same_shot or (end_feather > 0 and t_span < seam_feather + end_feather)):
                 if t_span <= 1:
@@ -844,7 +853,6 @@ def _guard_ortho_subspace(
                     alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * frac_bridge))
                 target_m = tail_m + alpha_bridge.view(1, 1, -1, 1, 1) * (end_m - tail_m)
                 m_ramp5 = torch.ones_like(d_ramp5)
-                has_end_blend = True
             else:
                 if same_shot:
                     cap = (anc_s * ORTHO_ROOT_PULL_MAX_STD).clamp_min(1e-5)
@@ -862,7 +870,6 @@ def _guard_ortho_subspace(
                     alpha_end = (0.5 * (1.0 - torch.cos(math.pi * frac_end))).view(1, 1, -1, 1, 1)
                     target_m = end_m + alpha_end * (target_m - end_m)
                     m_ramp5 = torch.ones_like(d_ramp5)
-                    has_end_blend = True
                 else:
                     m_ramp5 = e_fade5
         elif end_m is not None and end_feather > 0:
@@ -874,11 +881,9 @@ def _guard_ortho_subspace(
                 alpha_end = 0.5 * (1.0 - torch.cos(math.pi * frac_end))
             target_m = end_m + alpha_end.view(1, 1, -1, 1, 1) * (anc_m - end_m)
             m_ramp5 = o_ramp5
-            has_end_blend = True
         else:
             target_m = anc_m
             m_ramp5 = d_ramp5
-        cur_m_ref = proj.mean(dim=(3, 4), keepdim=True) if has_end_blend else cur_m
         delta_mean = (target_m - cur_m_ref) * (float(color_w) * m_ramp5)
     else:
         delta_mean = torch.zeros_like(cur_m)

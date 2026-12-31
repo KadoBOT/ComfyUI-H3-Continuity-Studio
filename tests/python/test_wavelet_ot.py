@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 import unittest
 from unittest import mock
@@ -687,6 +688,74 @@ class WaveletOTEndingAnchorTest(unittest.TestCase):
         ll2_out = wavelet_ot.apply_trimmed_swd_ot_ll2(d_gen.ll2, interp_swd, alpha=1.0)
         ll2_ortho_err = torch.einsum('bcthw,ck->bthwk', ll2_out - d_gen.ll2, u_perp).abs().max().item()
         self.assertLess(float(ll2_ortho_err), 1e-5)
+
+    def test_already_aligned_bridge_preserves_spatial_ortho_std_and_per_token_means(self):
+        torch.manual_seed(4242)
+        h, w = 24, 32
+        t_gen = 10
+        u_perp = wavelet_ot.H3_ORTHO_NULLSPACE_BASIS
+
+        # Root anchor has spatial ortho std = 0.30; bridge has realistic texture with spatial_std = 0.20 < anc_s.
+        def _zero_mean_texture(t_len: int, target_std: float) -> torch.Tensor:
+            raw = torch.randn(1, t_len, h, w, 21)
+            raw = raw - raw.mean(dim=(2, 3), keepdim=True)
+            std = raw.std(dim=(2, 3), unbiased=False, keepdim=True).clamp_min(1e-5)
+            return raw * (target_std / std)
+
+        root_ortho = _zero_mean_texture(5, 0.30)
+        root_lat = _latent_from_rgb_map(torch.zeros(1, 3, 5, h, w)) + torch.einsum('bthwk,ck->bcthw', root_ortho, u_perp)
+
+        tail_mean_val = -0.60
+        end_mean_val = 0.60
+        tail_ortho = _zero_mean_texture(5, 0.20) + tail_mean_val
+        end_ortho = _zero_mean_texture(5, 0.20) + end_mean_val
+        tail_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), -0.15)) + torch.einsum('bthwk,ck->bcthw', tail_ortho, u_perp)
+        end_lat = _latent_from_rgb_map(torch.full((1, 3, 5, h, w), 0.15)) + torch.einsum('bthwk,ck->bcthw', end_ortho, u_perp)
+
+        r_st = wavelet_ot.compute_wavelet_phase_stats(root_lat, abs_offset=0)
+        t_st = wavelet_ot.compute_carried_tail_wavelet_stats(tail_lat)
+        e_st = wavelet_ot.compute_ending_head_wavelet_stats(end_lat, abs_offset=12 + t_gen)
+
+        # Build an already-aligned bridge along the exact cosine schedule with spatial_std = 0.20 < anc_s (0.30).
+        idx = torch.arange(t_gen, dtype=torch.float32)
+        alpha_bridge = 0.5 * (1.0 - torch.cos(math.pi * idx / float(t_gen - 1)))  # [T]
+        bridge_rgb = (-0.15 + alpha_bridge.view(1, 1, t_gen, 1, 1) * 0.30).expand(1, 3, t_gen, h, w).clone()
+        bridge_ortho_means = (tail_mean_val + alpha_bridge * (end_mean_val - tail_mean_val)).view(1, t_gen, 1, 1, 1)
+        bridge_ortho = _zero_mean_texture(t_gen, 0.20) + bridge_ortho_means
+        gen_lat = _latent_from_rgb_map(bridge_rgb) + torch.einsum('bthwk,ck->bcthw', bridge_ortho, u_perp)
+
+        out_lat = wavelet_ot.stabilize_wavelet_ot(
+            gen_lat, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st, same_shot=False,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+
+        in_proj = torch.einsum('bcthw,ck->bkthw', gen_lat.float(), u_perp)
+        out_proj = torch.einsum('bcthw,ck->bkthw', out_lat.float(), u_perp)
+        in_tok_mean = in_proj.mean(dim=(3, 4))
+        out_tok_mean = out_proj.mean(dim=(3, 4))
+        in_tok_std = in_proj.std(dim=(3, 4), unbiased=False)
+        out_tok_std = out_proj.std(dim=(3, 4), unbiased=False)
+
+        # No 21D contrast collapse and no per-token ortho mean distortion / phase flicker.
+        self.assertLess(float((out_tok_mean - in_tok_mean).abs().max().item()), 1e-4)
+        self.assertLess(float((out_tok_std - in_tok_std).abs().max().item()), 1e-4)
+
+        # Even when spatial_std exceeds anc_s (variance clamp active), per-token ortho means remain undistorted.
+        over_ortho = _zero_mean_texture(t_gen, 0.55) + bridge_ortho_means
+        over_lat = _latent_from_rgb_map(bridge_rgb) + torch.einsum('bthwk,ck->bcthw', over_ortho, u_perp)
+        over_out = wavelet_ot.stabilize_wavelet_ot(
+            over_lat, r_st, abs_offset=12, strength=1.0,
+            tail_stats=t_st, end_stats=e_st, same_shot=False,
+            seam_feather=8, end_feather=8, seam_ramp=2, end_ramp=2,
+        )
+        over_in_proj = torch.einsum('bcthw,ck->bkthw', over_lat.float(), u_perp)
+        over_out_proj = torch.einsum('bcthw,ck->bkthw', over_out.float(), u_perp)
+        self.assertLess(float((over_out_proj.mean(dim=(3, 4)) - over_in_proj.mean(dim=(3, 4))).abs().max().item()), 1e-4)
+        self.assertLess(
+            float(over_out_proj.std(dim=(3, 4), unbiased=False).mean().item()),
+            float(over_in_proj.std(dim=(3, 4), unbiased=False).mean().item()),
+        )
 
     def test_same_shot_double_pinned_long_and_short_feather_smoothly_without_step_jumps(self):
         h, w = 24, 32
