@@ -2346,11 +2346,12 @@ def _write_ge_stitched_video(folder, entry, images, fps, crf, waveform, sample_r
             if isinstance(base_overlap_meta, dict):
                 overlap_record = {**copy.deepcopy(base_overlap_meta), "file": dst_overlap_file}
             else:
+                import av
                 try:
                     _, _, _, _, ov_rate, ov_space = media._signature(prior_overlap_path)
                     ov_frames = media._source_frames(prior_overlap_path, 0, None)
                     ov_fps = float(ov_rate) if ov_rate else fps
-                except (OSError, ValueError):
+                except (OSError, ValueError, av.error.FFmpegError):
                     ov_frames = None
                     ov_fps = fps
                     ov_space = color_space
@@ -2456,12 +2457,12 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
         base_video_file = ge_stitch.get("base_video_file")
         prior_video_path = os.path.join(folder, base_video_file) if base_video_file else None
         if missing_prior_24 and prior_video_path and os.path.isfile(prior_video_path):
+            import av
             try:
                 _, _, _, _, prior_rate, prior_space = media._signature(prior_video_path)
                 prior_fps = float(prior_rate) if prior_rate else 24.0
                 vid_indices = {idx: timing.frames_at_fps(p_off, prior_fps) for idx, p_off in missing_prior_24.items()}
                 if prior_space in color.HDR_SPACES:
-                    import av
                     wanted = set(vid_indices.values())
                     max_want = max(wanted)
                     decoded_srgb = {}
@@ -2497,7 +2498,7 @@ def _save_ge_stitched_guides_and_memory(folder, entry, guide_frames, stitched_im
                                 frame_map[idx] = t
                             else:
                                 frame_map[idx] = arr
-            except (OSError, ValueError):
+            except (OSError, ValueError, av.error.FFmpegError):
                 pass
 
         if frame_map:

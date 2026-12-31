@@ -1530,6 +1530,139 @@ class GenerativeExtendTimelineIntegrationTest(unittest.TestCase):
             self.assertEqual(ov_rec["frames"], 6)
             self.assertAlmostEqual(ov_rec["fps"], 24.0, places=2)
 
+    def test_stitch_extended_waveform_base_frames_mod3_eq_2_no_silence_and_crossfade(self):
+        import math
+
+        from h3_continuity import media, timing
+
+        sr = 32000
+        base_frames = 56  # 56 % 3 == 2: ticks_for_frames(56) = 93 -> 74400 < sample_at_frame(56, 32000) = 74667
+        anchor_frames = 39
+        stitched_frames = 73
+        base_len = round(timing.ticks_for_frames(base_frames) * sr / timing.AUDIO_TICKS_PER_SECOND)
+        seam_nominal = timing.sample_at_frame(base_frames, sr)
+        self.assertLess(base_len, seam_nominal)
+
+        total_samples = timing.sample_at_frame(stitched_frames, sr)
+        tail_tick = timing.audio_tail_start(base_frames, timing.ticks_for_frames(base_frames), anchor_frames)
+        tail_start_sample = round(tail_tick * sr / timing.AUDIO_TICKS_PER_SECOND)
+
+        # 1. Continuous 440 Hz sine wave must have no 8.33 ms silence dropout or phase jump at the seam.
+        t = torch.arange(total_samples + 4096, dtype=torch.float32) / sr
+        tone = torch.sin(2.0 * math.pi * 440.0 * t).unsqueeze(0).repeat(2, 1)
+        base_w = tone[:, :base_len].clone()
+        ext_len = round(timing.ticks_for_frames(anchor_frames + (stitched_frames - base_frames)) * sr / timing.AUDIO_TICKS_PER_SECOND)
+        ext_w = tone[:, tail_start_sample:tail_start_sample + ext_len].clone()
+
+        stitched, out_sr = media.stitch_extended_waveform(
+            base_w, sr, ext_w, sr,
+            direction="tail",
+            base_frames=base_frames,
+            anchor_context_frames=anchor_frames,
+            stitched_frames=stitched_frames,
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(stitched.shape, (2, total_samples))
+        seam_diff = float((stitched[:, base_len - 1024:base_len + 1024] - tone[:, base_len - 1024:base_len + 1024]).abs().max())
+        self.assertLess(seam_diff, 1e-4)
+
+        # 2. Distinct DC levels verify both zero-gap elimination AND that the raised-cosine crossfade actually ran.
+        dc_base = torch.full((2, base_len), 1.0, dtype=torch.float32)
+        dc_ext = torch.full((2, ext_len), 0.5, dtype=torch.float32)
+        stitched_dc, _ = media.stitch_extended_waveform(
+            dc_base, sr, dc_ext, sr,
+            direction="tail",
+            base_frames=base_frames,
+            anchor_context_frames=anchor_frames,
+            stitched_frames=stitched_frames,
+        )
+        # No hard-zero silence gap in [base_len : seam_nominal]
+        gap_slice = stitched_dc[:, base_len:seam_nominal]
+        self.assertGreater(float(gap_slice.min()), 0.49)
+        self.assertLess(float(gap_slice.max()), 0.51)
+        # Raised-cosine crossfade midpoint inside [base_len - xf : base_len) should be ~0.75 (not 1.0)
+        xf = round(media.CROSSFADE_SECONDS * sr)
+        mid_val = float(stitched_dc[0, base_len - xf // 2])
+        self.assertGreater(mid_val, 0.65)
+        self.assertLess(mid_val, 0.85)
+
+    def test_hdr_pq_seam_blending_and_exposure_decay(self):
+        import os
+        import tempfile
+        import numpy as np
+
+        from h3_continuity import color, media
+
+        # 1. Direct _blend_head_extend_seam in HDR PQ: verify exposure gain uses _apply_exposure_gain
+        #    (sRGB-projected delta) rather than multiplying raw PQ code values.
+        h, w = 16, 16
+        # Prior head is slightly brighter than extension suffix in PQ space, with a highlight region.
+        prior_sdr = torch.full((4, h, w, 3), 0.50, dtype=torch.float32)
+        ext_sdr = torch.full((4, h, w, 3), 0.46, dtype=torch.float32)
+        prior_pq = color.convert(prior_sdr, "sRGB", "HDR PQ").clamp(0.0, 1.0).numpy()
+        ext_pq = color.convert(ext_sdr, "sRGB", "HDR PQ").clamp(0.0, 1.0).numpy()
+
+        blended_pq, gain_pq, applied_pq = media._blend_head_extend_seam(
+            [prior_pq[i] for i in range(4)], ext_pq, True, space="HDR PQ", color_mod=color,
+        )
+        self.assertTrue(applied_pq)
+        self.assertGreater(gain_pq, 1.05)
+        self.assertAlmostEqual(gain_pq, 0.50 / 0.46, places=2)
+        # Expected frame 0 uses _apply_exposure_gain in "HDR PQ", not raw ext_pq * gain_pq
+        expected_e_adj = media._apply_exposure_gain(ext_pq[0], gain_pq, "HDR PQ", color)
+        raw_scaled = np.clip(ext_pq[0] * gain_pq, 0.0, 1.0)
+        alpha0 = 1.0 / (4 + 1)
+        expected_f0 = np.clip((1.0 - alpha0) * expected_e_adj + alpha0 * prior_pq[0], 0.0, 1.0)
+        raw_f0 = np.clip((1.0 - alpha0) * raw_scaled + alpha0 * prior_pq[0], 0.0, 1.0)
+        self.assertLess(float(np.abs(blended_pq[0] - expected_f0).max()), 1e-5)
+        self.assertGreater(float(np.abs(blended_pq[0] - raw_f0).mean()), 1e-3)
+
+        # 2. End-to-end stitch_extended_video_frames in HDR PQ (tail and head) exercises
+        #    space-aware seam blending and _apply_exposure_gain decay loops cleanly.
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prior_mp4 = os.path.join(tmp, "prior_sdr.mp4")
+            media.write_segment_video(
+                prior_mp4, torch.full((39, 32, 32, 3), 0.50, dtype=torch.float32), 24.0, 16, None, color_space="sRGB",
+            )
+            # Prior converts sRGB 0.50 -> HDR PQ (~0.427); ext is HDR PQ from sRGB 0.46 (~0.410).
+            ext_clip = color.convert(torch.full((56, 32, 32, 3), 0.46, dtype=torch.float32), "sRGB", "HDR PQ")
+
+            with (
+                mock.patch.object(media, "_blend_continuation_seam", wraps=media._blend_continuation_seam) as m_tail_blend,
+                mock.patch.object(media, "_apply_exposure_gain", wraps=media._apply_exposure_gain) as m_gain_tail,
+            ):
+                stitched_tail, prior_cnt_t = media.stitch_extended_video_frames(
+                    prior_mp4, ext_clip,
+                    direction="tail", fps=24.0, anchor_context_frames=39, generated_new_frames=17,
+                    base_played=39, color_space="HDR PQ", notes=[],
+                )
+            self.assertEqual(prior_cnt_t, 39)
+            self.assertEqual(stitched_tail.shape, (56, 32, 32, 3))
+            self.assertEqual(m_tail_blend.call_args.kwargs.get("space"), "HDR PQ")
+            self.assertIs(m_tail_blend.call_args.kwargs.get("color_mod"), color)
+            # _apply_exposure_gain called both inside _blend_continuation_seam and in the tail decay loop
+            self.assertGreater(m_gain_tail.call_count, 2)
+            self.assertGreater(float(stitched_tail[39].mean()), float(ext_clip[39].mean()) + 1e-3)
+
+            with (
+                mock.patch.object(media, "_blend_head_extend_seam", wraps=media._blend_head_extend_seam) as m_head_blend,
+                mock.patch.object(media, "_apply_exposure_gain", wraps=media._apply_exposure_gain) as m_gain_head,
+            ):
+                stitched_head, prior_cnt_h = media.stitch_extended_video_frames(
+                    prior_mp4, ext_clip,
+                    direction="head", fps=24.0, anchor_context_frames=39, generated_new_frames=17,
+                    base_played=39, color_space="HDR PQ", notes=[],
+                )
+            self.assertEqual(prior_cnt_h, 39)
+            self.assertEqual(stitched_head.shape, (56, 32, 32, 3))
+            self.assertEqual(m_head_blend.call_args.kwargs.get("space"), "HDR PQ")
+            self.assertIs(m_head_blend.call_args.kwargs.get("color_mod"), color)
+            # _apply_exposure_gain called both inside _blend_head_extend_seam and in the head decay loop
+            self.assertGreater(m_gain_head.call_count, 2)
+            self.assertGreater(float(stitched_head[16].mean()), float(ext_clip[16].mean()) + 1e-3)
+
 
 class GenerativeExtendProtectionTest(unittest.TestCase):
     def _make_box_entry(self, index: int, box_id: str, frames: int, layout: str, settings: dict, *,

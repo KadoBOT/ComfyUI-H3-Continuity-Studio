@@ -1932,7 +1932,10 @@ def stitch_extended_waveform(
         seam = min(target_samples, sample_at_frame(int(base_frames), target_sr))
         base_ticks = ticks_for_frames(int(base_frames))
         tail_start_tick = audio_tail_start(int(base_frames), base_ticks, int(anchor_context_frames))
-        ext_local = max(0, seam - round(tail_start_tick * target_sr / AUDIO_TICKS_PER_SECOND))
+        tail_start_sample = round(tail_start_tick * target_sr / AUDIO_TICKS_PER_SECOND)
+        if base_w is not None and tail_start_sample <= base_w.shape[1] < seam:
+            seam = base_w.shape[1]
+        ext_local = max(0, seam - tail_start_sample)
         if base_w is not None:
             n_base = min(seam, base_w.shape[1])
             if n_base > 0:
@@ -1988,7 +1991,7 @@ def stitch_extended_waveform(
     return out, target_sr
 
 
-def _blend_head_extend_seam(head_frames, suffix_overlap, hdr):
+def _blend_head_extend_seam(head_frames, suffix_overlap, hdr, *, space=None, color_mod=None):
     """Blend `suffix_overlap` (extension's decoded suffix anchor) into `head_frames` (opening of prior take).
 
     Symmetric counterpart to `_blend_continuation_seam`: aligns exposure across the head-extend seam with a bounded
@@ -2004,9 +2007,26 @@ def _blend_head_extend_seam(head_frames, suffix_overlap, hdr):
     p_match = np.stack(head_frames[:blend_len], axis=0)
     e_match = suffix_overlap[:blend_len]
 
-    weights = _BT2020 if hdr else _BT709
-    y_p = float((p_match @ weights).mean())
-    y_e = float((e_match @ weights).mean())
+    target_space = space if space is not None else ("HDR" if hdr else "sRGB")
+    is_hdr = target_space in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if is_hdr:
+        if color_mod is None:
+            from . import color as color_mod
+        p_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(p_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        e_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(e_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        y_p = float((p_luma_rgb @ _BT709).mean())
+        y_e = float((e_luma_rgb @ _BT709).mean())
+    else:
+        y_p = float((p_match @ _BT709).mean())
+        y_e = float((e_match @ _BT709).mean())
     if y_p >= 0.02 and y_e >= 0.02:
         gain = float(np.clip(y_p / y_e, OVERLAP_EXPOSURE_GAIN_MIN, OVERLAP_EXPOSURE_GAIN_MAX))
         if abs(gain - 1.0) < 0.005:
@@ -2014,7 +2034,7 @@ def _blend_head_extend_seam(head_frames, suffix_overlap, hdr):
     else:
         gain = 1.0
 
-    e_adj = np.clip(e_match * gain, 0.0, 1.0)
+    e_adj = _apply_exposure_gain(e_match, gain, target_space, color_mod)
     aligned_mad = float(np.abs(p_match - e_adj).mean())
     raw_mad = float(np.abs(p_match - e_match).mean())
     if aligned_mad > OVERLAP_MAX_ALIGNED_MAD or raw_mad > OVERLAP_MAX_RAW_MAD:
@@ -2160,13 +2180,14 @@ def stitch_extended_video_frames(
         tail_keep = min(len(prior_frames), 3 * k + max(0, k - 1))
         if overlap_count > 0 and tail_keep > 0:
             blended_tail, incoming_gain, applied = _blend_continuation_seam(
-                prior_frames[-tail_keep:], ext_anchor[-overlap_count:], k, hdr
+                prior_frames[-tail_keep:], ext_anchor[-overlap_count:], k, hdr,
+                space=color_space, color_mod=color,
             )
             prior_frames[-tail_keep:] = blended_tail
             if applied and abs(incoming_gain - 1.0) >= 1e-4:
                 for j in range(min(ext_new.shape[0], decay_len)):
                     g = 1.0 + (incoming_gain - 1.0) * (1.0 - j / decay_len)
-                    ext_new[j] = np.clip(ext_new[j] * g, 0.0, 1.0)
+                    ext_new[j] = _apply_exposure_gain(ext_new[j], g, color_space, color)
         stitched_np = np.concatenate([np.stack(prior_frames, axis=0), ext_new], axis=0)
     else:
         if ext_np.shape[0] + max_shortfall < need_new:
@@ -2186,7 +2207,8 @@ def stitch_extended_video_frames(
         head_keep = min(len(prior_frames), ext_suffix.shape[0], max(4, 3 * k))
         if head_keep > 0:
             blended_head, pre_gain, applied = _blend_head_extend_seam(
-                prior_frames[:head_keep], ext_suffix[:head_keep], hdr
+                prior_frames[:head_keep], ext_suffix[:head_keep], hdr,
+                space=color_space, color_mod=color,
             )
             prior_frames[:head_keep] = blended_head
             if applied and abs(pre_gain - 1.0) >= 1e-4:
@@ -2194,7 +2216,7 @@ def stitch_extended_video_frames(
                 for j in range(n_decay):
                     idx = ext_precursor.shape[0] - 1 - j
                     g = 1.0 + (pre_gain - 1.0) * (1.0 - j / decay_len)
-                    ext_precursor[idx] = np.clip(ext_precursor[idx] * g, 0.0, 1.0)
+                    ext_precursor[idx] = _apply_exposure_gain(ext_precursor[idx], g, color_space, color)
         stitched_np = np.concatenate([ext_precursor, np.stack(prior_frames, axis=0)], axis=0)
 
     return torch.from_numpy(stitched_np), len(prior_frames)
