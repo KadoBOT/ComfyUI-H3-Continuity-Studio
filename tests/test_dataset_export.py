@@ -665,6 +665,10 @@ class DatasetExportTest(unittest.TestCase):
             "version": 99,
             "shots": [{"number": 1, "subject_state": {"summary": "Future version"}}],
         }
+        non_iterable_speakers_spec = {
+            "version": 1,
+            "shots": [{"dialogue": [{"speakers": 1, "text": "hi"}]}],
+        }
         valid_spec = _sample_prompt_spec()
         compiled_valid = prompt_spec.compile_prompt_spec(prompt_spec.validate_prompt_spec(valid_spec))
 
@@ -782,6 +786,22 @@ class DatasetExportTest(unittest.TestCase):
                 "created": "2026-11-06T06:00:00",
                 "timeline": {"box": "b_valid", "seed": 6},
             },
+            # Branch 1: non-iterable truthy dialogue[].speakers raises TypeError in validate_prompt_spec
+            {
+                "index": 7,
+                "stem": "seg_0007",
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "description": "Description lower priority than timeline.prompt",
+                "created": "2026-11-06T07:00:00",
+                "timeline": {
+                    "box": "b_branch1",
+                    "seed": 7,
+                    "prompt_spec": non_iterable_speakers_spec,
+                    "prompt": "Fallback for non-iterable dialogue speakers.",
+                },
+            },
         ]
 
         manifest = {"version": 1, "name": "legacy_prompt_seq", "segments": segments, "takes": []}
@@ -792,7 +812,7 @@ class DatasetExportTest(unittest.TestCase):
 
         out_dir = os.path.join(self.tmp.name, "exports", "legacy_prompt_fallback")
         res = dataset_export.export_sequence_dataset(seq_dir, out_dir, timeline=timeline)
-        self.assertEqual(res["sample_count"], 6)
+        self.assertEqual(res["sample_count"], 7)
         by_created = {rec["created"]: rec for rec in self._read_jsonl(res["manifest_path"])}
 
         self.assertEqual(by_created["2026-11-06T01:00:00"]["prompt"], "Recorded timeline.prompt fallback.")
@@ -818,6 +838,12 @@ class DatasetExportTest(unittest.TestCase):
             by_created["2026-11-06T06:00:00"]["prompt_spec"],
             prompt_spec.validate_prompt_spec(valid_spec),
         )
+
+        self.assertEqual(
+            by_created["2026-11-06T07:00:00"]["prompt"],
+            "Fallback for non-iterable dialogue speakers.",
+        )
+        self.assertNotIn("prompt_spec", by_created["2026-11-06T07:00:00"])
 
     def test_pass2_lineage_parent_promotion_guards_malformed_prompt_spec(self):
         seq_dir = os.path.join(self.tmp.name, "h3_sequences", "legacy_lineage_seq")

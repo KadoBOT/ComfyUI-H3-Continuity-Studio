@@ -542,7 +542,7 @@ def _try_compile_prompt_spec(raw_spec: Any) -> tuple[str, dict[str, Any]] | None
     try:
         validated = prompt_spec.validate_prompt_spec(raw_spec)
         compiled = prompt_spec.compile_prompt_spec(validated)
-    except ValueError:
+    except (ValueError, TypeError):
         return None
     return compiled, validated
 
