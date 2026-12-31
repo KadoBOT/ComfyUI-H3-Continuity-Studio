@@ -1214,15 +1214,23 @@ test('StillBatchClient + StillBatchControl show Cancelling…, guard double-clic
   assert.equal(control.dialogCancelButton.textContent, 'Cancelling…');
   assert.match(control.progressTextEl.textContent, /cancelling…/);
 
-  // Interrupt failure resets batch.cancelling and re-enables Cancel now for retry.
+  // Interrupt failure resets batch.cancelling, restores batch.stop (no graceful stop was requested),
+  // surfaces the interrupt error in dialog and toolbar, and re-enables Cancel now for retry.
   settleFirstInterrupt();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(client.batch.cancelling, false);
+  assert.equal(client.batch.stop, false);
+  assert.equal(control.stopButton.disabled, false);
+  assert.equal(control.stopButton.textContent, 'Stop after current');
+  assert.equal(control.dialogStopButton.disabled, false);
+  assert.equal(control.dialogStopButton.textContent, 'Stop after current');
   assert.equal(control.cancelButton.disabled, false);
   assert.equal(control.cancelButton.textContent, 'Cancel now');
   assert.equal(control.dialogCancelButton.disabled, false);
   assert.equal(control.dialogCancelButton.textContent, 'Cancel now');
-  assert.match(control.progressTextEl.textContent, /stopping after current…/);
+  assert.equal(control.progressAlertEl.hidden, false);
+  assert.match(control.progressAlertEl.textContent, /Could not interrupt still:.*temporarily unavailable or busy/i);
+  assert.match(control.statusEl.textContent, /Could not interrupt still:.*temporarily unavailable or busy/i);
 
   // Retry Cancel now succeeds; even after HTTP POST resolves before ComfyUI settles, duplicate cancel() is a no-op.
   control.dialogCancelButton.dispatchEvent({type: 'click'});
@@ -1964,4 +1972,378 @@ test('StillBatchClient.cancel() during in-flight generateStill() interrupts once
   assert.equal(outcome2.state, 'stopped', 'generateStill rejection while batch.stop is true must finish stopped');
   assert.equal(client2.paused, false);
   assert.equal(client2.batch, null);
+});
+
+test('StillBatchClient.stopAfterCurrent() during in-flight generateStill() finishes active still without interrupting, while reset() still interrupts orphaned prompt', async () => {
+  // Case A: stopAfterCurrent() while generateStill() is pending must NOT interrupt the prompt.
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+  const interrupted = [];
+  const submitted = [];
+  let resolveGenerate;
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-graceful-stop-race',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: (req) => {
+      submitted.push(req.box);
+      return new Promise((resolve) => {
+        resolveGenerate = () => {
+          const receipt = {
+            prompt_id: 'p-graceful-1',
+            request_id: 'r-graceful-1',
+            box: req.box,
+            target: structuredClone(req.target),
+            state: 'queued',
+          };
+          state.still_requests = [receipt];
+          resolve(structuredClone(receipt));
+        };
+      });
+    },
+    interruptPrompt: async (promptId) => {
+      interrupted.push(promptId);
+    },
+    recoverStills: async () => 0,
+  });
+
+  const runPromise = client.run([
+    {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    {boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+  ]);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(client.batch.currentPromptId, null);
+
+  client.stopAfterCurrent();
+  assert.equal(client.batch.stop, true);
+  assert.equal(client.batch.cancelling, false);
+
+  resolveGenerate();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(interrupted, [], 'stopAfterCurrent() must never interrupt the active still render');
+  assert.equal(client.batch.currentPromptId, 'p-graceful-1');
+
+  // Active still completes normally and batch stops before starting Clip 2.
+  state.still_requests[0].state = 'complete';
+  state.still_requests[0].images = [{file: {filename: 'g1.png', subfolder: 'h3_previews', type: 'output'}}];
+  client.notifySettled('p-graceful-1');
+  const outcome = await runPromise;
+  assert.deepEqual(interrupted, []);
+  assert.deepEqual(submitted, ['b1']);
+  assert.equal(outcome.state, 'stopped');
+  assert.equal(outcome.completed, 1);
+  assert.equal(client.batch, null);
+
+  // Case B: reset() while generateStill() is pending sets batch.cancelling = true and interrupts the orphaned prompt.
+  const resetInterrupted = [];
+  let resolveResetGenerate;
+  const resetClient = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-reset-orphan',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: (req) => new Promise((resolve) => {
+      resolveResetGenerate = () => {
+        resolve({
+          prompt_id: 'p-orphan-1',
+          request_id: 'r-orphan-1',
+          box: req.box,
+          target: structuredClone(req.target),
+          state: 'queued',
+        });
+      };
+    }),
+    interruptPrompt: async (promptId) => {
+      resetInterrupted.push(promptId);
+    },
+    recoverStills: async () => 0,
+  });
+
+  const resetRun = resetClient.run([{boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'}]);
+  await new Promise((r) => setTimeout(r, 5));
+  resetClient.reset();
+  assert.equal(resetClient.batch, null);
+  resolveResetGenerate();
+  await resetRun;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(resetInterrupted, ['p-orphan-1'], 'reset() must interrupt orphaned prompt once receipt arrives');
+});
+
+test('StillBatchClient failed interruptPrompt keeps _wait() sleeping, preserves prior stopAfterCurrent, and surfaces error', async () => {
+  const state = makeTimeline([
+    {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+    {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+  ]);
+  let recoverCalls = 0;
+  let notifyCalls = 0;
+  let rejectInterrupt;
+  const client = new StillBatchClient({
+    readState: () => state,
+    context: () => 'ctx-failed-interrupt',
+    contextFrames: () => 17,
+    stillControls: async () => ({adapter: 'pixels'}),
+    pollMs: 60000,
+    generateStill: async (req) => {
+      const receipt = {
+        prompt_id: 'p-fail-int-1',
+        request_id: 'r-fail-int-1',
+        box: req.box,
+        target: structuredClone(req.target),
+        state: 'queued',
+      };
+      state.still_requests = [receipt];
+      return structuredClone(receipt);
+    },
+    interruptPrompt: () => new Promise((_resolve, reject) => {
+      rejectInterrupt = reject;
+    }),
+    recoverStills: async () => {
+      recoverCalls += 1;
+      return 0;
+    },
+  });
+  const origNotify = client.notifySettled.bind(client);
+  client.notifySettled = (promptId) => {
+    notifyCalls += 1;
+    return origNotify(promptId);
+  };
+
+  const runPromise = client.run([
+    {boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+    {boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+  ]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(client.batch.currentPromptId, 'p-fail-int-1');
+
+  // 1) Cancel without prior stopAfterCurrent: failure reverts batch.stop to false and does NOT wake _wait().
+  client.cancel();
+  assert.equal(client.batch.stop, true);
+  assert.equal(client.batch.cancelling, true);
+  await Promise.resolve();
+
+  rejectInterrupt(new Error('Backend busy'));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(client.batch.cancelling, false);
+  assert.equal(client.batch.stop, false, 'batch.stop must revert to false when graceful stop was not active beforehand');
+  assert.match(client.batch.interruptError, /Could not interrupt still: Backend busy/);
+  assert.equal(notifyCalls, 0, 'failed interruptPrompt must not call notifySettled()');
+  assert.equal(recoverCalls, 0, '_wait() must stay asleep until server settles');
+
+  // 2) Graceful stop requested BEFORE cancel: failure preserves batch.stop = true.
+  client.stopAfterCurrent();
+  assert.equal(client.batch.stop, true);
+  assert.equal(client.batch.cancelling, false);
+
+  client.cancel();
+  assert.equal(client.batch.cancelling, true);
+  assert.equal(client.batch.interruptError, '', 'retrying cancel clears previous interrupt error');
+  await Promise.resolve();
+
+  rejectInterrupt(new Error('Interrupt queue rejected'));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(client.batch.cancelling, false);
+  assert.equal(client.batch.stop, true, 'batch.stop must stay true when graceful stop was requested beforehand');
+  assert.match(client.batch.interruptError, /Could not interrupt still: Interrupt queue rejected/);
+  assert.equal(notifyCalls, 0);
+  assert.equal(recoverCalls, 0);
+
+  // Active still completes -> graceful stop ends batch with completed: 1.
+  state.still_requests[0].state = 'complete';
+  state.still_requests[0].images = [{file: {filename: 'f1.png', subfolder: 'h3_previews', type: 'output'}}];
+  origNotify('p-fail-int-1');
+  const outcome = await runPromise;
+  assert.equal(outcome.state, 'stopped');
+  assert.equal(outcome.completed, 1);
+  assert.equal(client.batch, null);
+});
+
+test('StillBatchControl modal/toolbar Retry & Skip share async recovery lock with Studio Activity bar', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const {createAsyncLock} = await import('../../web/h3c_async.mjs');
+  const prevWindow = globalThis.window;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevMutationObserver = globalThis.MutationObserver;
+  const prevInnerWidth = globalThis.innerWidth;
+  const prevInnerHeight = globalThis.innerHeight;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  const prevClick = proto.click;
+  globalThis.window = globalThis;
+  globalThis.window.addEventListener ??= () => {};
+  globalThis.window.removeEventListener ??= () => {};
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({type: 'click', target: this, currentTarget: this, bubbles: true, preventDefault() {}, stopPropagation() {}});
+    }
+  };
+
+  try {
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    const state = makeTimeline([
+      {id: 'b1', frames: 48, cut: true, prompt: 'First shot.'},
+      {id: 'b2', frames: 48, cut: true, prompt: 'Second shot.'},
+    ]);
+    const sharedLock = createAsyncLock();
+    let retryCalls = 0;
+    let skipCalls = 0;
+    let cancelCalls = 0;
+    let settleRetry = null;
+    let rejectRetry = null;
+    let settleSkip = null;
+    let activeBatch = {
+      state: 'paused',
+      completed: 0,
+      total: 2,
+      skipped: 0,
+      index: 0,
+      items: [
+        {key: 'b1:first', boxId: 'b1', target: {kind: 'first'}, label: 'Clip 1 · First'},
+        {key: 'b2:first', boxId: 'b2', target: {kind: 'first'}, label: 'Clip 2 · First'},
+      ],
+      failedItem: {key: 'b1:first', label: 'Clip 1 · First'},
+      error: 'CUDA out of memory',
+      warnings: [],
+    };
+
+    const host = {
+      context: () => 17,
+      connected: () => ({images: []}),
+      referenceContext: () => 'g-shared-lock',
+      hasStillImageInput: () => true,
+      stillBatch: () => activeBatch,
+      stillBatchOutcome: () => null,
+      stillBatchLock: () => sharedLock,
+      startStillBatch: async () => null,
+      stopStillBatch: () => {},
+      retryStillBatch: () => {
+        retryCalls += 1;
+        return new Promise((resolve, reject) => {
+          settleRetry = resolve;
+          rejectRetry = reject;
+        });
+      },
+      skipStillBatchItem: () => {
+        skipCalls += 1;
+        return new Promise((resolve) => {
+          settleSkip = resolve;
+        });
+      },
+      cancelStillBatch: () => {
+        cancelCalls += 1;
+        return null;
+      },
+    };
+    const editor = {host, state, selected: 0, readOnly: [], status: null};
+    const control = new StillBatchControl(editor);
+    editor.stillBatch = control;
+    host.editor = editor;
+    control.open();
+
+    const studio = new Studio();
+    studio.host = host;
+    studio._syncStillBatchActivity(host);
+
+    // 1) Rapid double-click on modal Retry disables modal, toolbar, and Activity bar recovery buttons together.
+    control.dialogRetryButton.click();
+    control.dialogRetryButton.click();
+    control.dialogSkipButton.click();
+    control.dialogCancelButton.click();
+    studio.stillBatchRetryBtn.click();
+    studio.stillBatchSkipBtn.click();
+    studio.stillBatchCancelBtn.click();
+    await flush();
+
+    assert.equal(retryCalls, 1, 'double-clicking Retry across modal and Activity bar must trigger only one host call');
+    assert.equal(skipCalls, 0);
+    assert.equal(cancelCalls, 0);
+    assert.equal(control.dialogRetryButton.disabled, true);
+    assert.equal(control.dialogRetryButton.textContent, 'Retrying…');
+    assert.equal(control.dialogRetryButton.getAttribute('aria-busy'), 'true');
+    assert.equal(control.dialogSkipButton.disabled, true);
+    assert.equal(control.dialogCancelButton.disabled, true);
+    assert.equal(control.retryButton.disabled, true);
+    assert.equal(control.skipButton.disabled, true);
+    assert.equal(control.cancelButton.disabled, true);
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+    assert.equal(studio.stillBatchSkipBtn.disabled, true);
+    assert.equal(studio.stillBatchCancelBtn.disabled, true);
+
+    // Rejecting Retry restores buttons, labels, and surfaces error in modal.
+    rejectRetry(new Error('Recover HTTP 503'));
+    await flush();
+    assert.equal(control.dialogRetryButton.disabled, false);
+    assert.equal(control.dialogRetryButton.textContent, 'Retry');
+    assert.equal(control.dialogRetryButton.getAttribute('aria-busy'), null);
+    assert.equal(control.dialogSkipButton.disabled, false);
+    assert.equal(control.dialogCancelButton.disabled, false);
+    assert.equal(studio.stillBatchRetryBtn.disabled, false);
+    assert.equal(studio.stillBatchSkipBtn.disabled, false);
+    assert.equal(studio.stillBatchCancelBtn.disabled, false);
+    assert.equal(control.dialogStatusEl.hidden, false);
+    assert.match(control.dialogStatusEl.textContent, /Recover HTTP 503/);
+
+    // 2) Modal Skip locks both surfaces with Skipping… label until resolved.
+    control.dialogSkipButton.click();
+    control.dialogSkipButton.click();
+    studio.stillBatchRetryBtn.click();
+    await flush();
+
+    assert.equal(skipCalls, 1);
+    assert.equal(retryCalls, 1);
+    assert.equal(control.dialogSkipButton.disabled, true);
+    assert.equal(control.dialogSkipButton.textContent, 'Skipping…');
+    assert.equal(control.dialogSkipButton.getAttribute('aria-busy'), 'true');
+    assert.equal(control.dialogRetryButton.disabled, true);
+    assert.equal(control.dialogCancelButton.disabled, true);
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+    assert.equal(studio.stillBatchSkipBtn.disabled, true);
+    assert.equal(studio.stillBatchCancelBtn.disabled, true);
+
+    settleSkip({state: 'paused'});
+    await flush();
+    assert.equal(control.dialogSkipButton.disabled, false);
+    assert.equal(control.dialogSkipButton.textContent, 'Skip');
+    assert.equal(control.dialogSkipButton.getAttribute('aria-busy'), null);
+    assert.equal(studio.stillBatchSkipBtn.disabled, false);
+
+    // 3) Reverse direction: clicking Retry in Studio Activity bar disables modal Retry, Skip, and Cancel too.
+    studio.stillBatchRetryBtn.click();
+    control.dialogRetryButton.click();
+    control.dialogSkipButton.click();
+    await flush();
+
+    assert.equal(retryCalls, 2);
+    assert.equal(skipCalls, 1);
+    assert.equal(studio.stillBatchRetryBtn.disabled, true);
+    assert.equal(control.dialogRetryButton.disabled, true);
+    assert.equal(control.dialogSkipButton.disabled, true);
+    assert.equal(control.dialogCancelButton.disabled, true);
+
+    settleRetry({state: 'paused'});
+    await flush();
+    assert.equal(control.dialogRetryButton.disabled, false);
+    assert.equal(control.dialogSkipButton.disabled, false);
+    assert.equal(control.dialogCancelButton.disabled, false);
+    assert.equal(studio.stillBatchRetryBtn.disabled, false);
+
+    studio.close();
+    control.destroy();
+  } finally {
+    proto.click = prevClick;
+    globalThis.window = prevWindow;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.MutationObserver = prevMutationObserver;
+    globalThis.innerWidth = prevInnerWidth;
+    globalThis.innerHeight = prevInnerHeight;
+  }
 });
