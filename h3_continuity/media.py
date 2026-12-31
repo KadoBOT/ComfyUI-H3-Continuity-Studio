@@ -1289,7 +1289,62 @@ def _decode_overlap(overlap_path, target_space, width, height, rate, color_mod):
     return np.stack(decoded, axis=0) if decoded else None
 
 
-def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
+def _apply_exposure_gain(rgb, gain, space="sRGB", color_mod=None):
+    """Apply scalar exposure `gain` to float32 `[..., 3]` RGB in `space` (`'sRGB'`, `'HDR'`, or `'HDR PQ'`).
+
+    For sRGB, performs fast float32 scaling. For HDR (HLG/PQ), applies gain in perceptual sRGB projection and
+    transfers the delta back to `space`, matching `ClipColorGrader.grade_in_space` so highlights above SDR white
+    are preserved instead of multiplying raw non-linear transfer code values."""
+    arr = np.asarray(rgb, dtype=np.float32)
+    if arr.size == 0 or abs(float(gain) - 1.0) < 1e-7:
+        return np.clip(arr, 0.0, 1.0)
+    hdr_spaces = getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if space not in hdr_spaces:
+        return np.clip(arr * np.float32(gain), 0.0, 1.0)
+    if color_mod is None:
+        from . import color as color_mod
+    t_in = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+    sdr_before = color_mod.convert(t_in, space, "sRGB").clamp(0.0, 1.0)
+    sdr_after = (sdr_before * float(gain)).clamp(0.0, 1.0)
+    hdr_delta = (
+        color_mod.convert(sdr_after, "sRGB", space)
+        - color_mod.convert(sdr_before, "sRGB", space)
+    ).numpy()
+    return np.clip(arr + hdr_delta, 0.0, 1.0)
+
+
+def _grader_affects_overlap(next_grader):
+    """Return True when `next_grader` has a non-identity LUT or an active frame-0 boundary ramp."""
+    if next_grader is None:
+        return False
+    has_ramp = (
+        next_grader.boundary_ramp_frames > 0
+        and any(abs(v) > 1e-4 for v in next_grader.boundary_delta_lab)
+    )
+    return (not next_grader.is_identity) or has_ramp
+
+
+def _grade_overlap_frames(overlap_rgb, next_grader, space, color_mod, total_frames=1):
+    """Grade decoded continuation overlap frames at frame 0 of the incoming clip.
+
+    Applies `next_grader.grade_in_space(..., frame_idx=0, total_frames=...)` whenever `next_grader` has a
+    non-identity LUT or an active boundary ramp (`boundary_ramp_frames > 0` and non-zero `boundary_delta_lab`),
+    so `_blend_continuation_seam` measures only residual luminance deltas after the frame-0 boundary ramp."""
+    if overlap_rgb is None or len(overlap_rgb) == 0 or not _grader_affects_overlap(next_grader):
+        return overlap_rgb
+    clip_frames = max(1, int(total_frames))
+    return np.stack(
+        [
+            next_grader.grade_in_space(
+                o_frame, space, color_mod, frame_idx=0, total_frames=clip_frames
+            )
+            for o_frame in overlap_rgb
+        ],
+        axis=0,
+    )
+
+
+def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr, *, space=None, color_mod=None):
     """Blend `tail_frames` (end of Box A) into `overlap_frames` (Box B's decoded overlap right before trim).
 
     Replaces Box A's trailing `k - 1` duplicate/pad frames with Box B's true cross-seam interpolated midpoints,
@@ -1312,9 +1367,26 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
     a_match = np.stack(tail_frames[a_start:a_end], axis=0)
     o_match = carried[-blend_len:]
 
-    weights = _BT2020 if hdr else _BT709
-    y_a = float((a_match @ weights).mean())
-    y_o = float((o_match @ weights).mean())
+    target_space = space if space is not None else ("HDR" if hdr else "sRGB")
+    is_hdr = target_space in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if is_hdr:
+        if color_mod is None:
+            from . import color as color_mod
+        a_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(a_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        o_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(o_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        y_a = float((a_luma_rgb @ _BT709).mean())
+        y_o = float((o_luma_rgb @ _BT709).mean())
+    else:
+        y_a = float((a_match @ _BT709).mean())
+        y_o = float((o_match @ _BT709).mean())
     if y_a >= 0.02 and y_o >= 0.02:
         gain = float(np.clip(y_a / y_o, OVERLAP_EXPOSURE_GAIN_MIN, OVERLAP_EXPOSURE_GAIN_MAX))
         if abs(gain - 1.0) < 0.005:
@@ -1322,7 +1394,7 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
     else:
         gain = 1.0
 
-    o_adj = np.clip(o_match * gain, 0.0, 1.0)
+    o_adj = _apply_exposure_gain(o_match, gain, target_space, color_mod)
     aligned_mad = float(np.abs(a_match - o_adj).mean())
     raw_mad = float(np.abs(a_match - o_match).mean())
     if aligned_mad > OVERLAP_MAX_ALIGNED_MAD or raw_mad > OVERLAP_MAX_RAW_MAD:
@@ -1333,7 +1405,7 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
         alpha = (j + 1) / (blend_len + 1)
         out[a_start + j] = np.clip((1.0 - alpha) * a_match[j] + alpha * o_adj[j], 0.0, 1.0)
     if replace_tail > 0:
-        o_mid = np.clip(overlap_frames[m - replace_tail:] * gain, 0.0, 1.0)
+        o_mid = _apply_exposure_gain(overlap_frames[m - replace_tail:], gain, target_space, color_mod)
         for r in range(replace_tail):
             out[a_end + r] = o_mid[r]
     return out, gain, True
@@ -1636,7 +1708,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     if needs_gain:
                                         w_decay = 0.5 * (1.0 + math.cos(math.pi * (position + 1) / (decay_len + 1)))
                                         frame_gain = 1.0 + (incoming_gain - 1.0) * w_decay
-                                        rgb = np.clip(rgb * frame_gain, 0.0, 1.0)
+                                        rgb = _apply_exposure_gain(rgb, frame_gain, space, color)
                                     last_visible_rgb = rgb
                                     if in_tr_tail:
                                         tr_tail_buf.append(rgb.copy())
@@ -1705,18 +1777,20 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 if (window_graders is not None and idx + 1 < len(window_graders))
                                 else None
                             )
-                            if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
-                                steady_idx = max(0, int(next_grader.boundary_ramp_frames))
-                                overlap_rgb = np.stack(
-                                    [
-                                        next_grader.grade_in_space(
-                                            o_frame, space, color, frame_idx=steady_idx, total_frames=steady_idx + 1
-                                        )
-                                        for o_frame in overlap_rgb
-                                    ],
-                                    axis=0,
+                            if overlap_rgb is not None and _grader_affects_overlap(next_grader):
+                                if pre_picks is not None and idx + 1 < len(pre_picks):
+                                    next_total_frames = len(pre_picks[idx + 1])
+                                elif idx + 1 < len(windows):
+                                    next_video, next_start, next_frames = windows[idx + 1]
+                                    next_total_frames = _source_frames(next_video, next_start, next_frames)
+                                else:
+                                    next_total_frames = 1
+                                overlap_rgb = _grade_overlap_frames(
+                                    overlap_rgb, next_grader, space, color, total_frames=next_total_frames
                                 )
-                            blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
+                            blended, incoming_gain, applied = _blend_continuation_seam(
+                                tail_buf, overlap_rgb, k_mult, hdr, space=space, color_mod=color
+                            )
                             if applied:
                                 blended_seams += 1
                             for rgb_idx, rgb in enumerate(blended):
