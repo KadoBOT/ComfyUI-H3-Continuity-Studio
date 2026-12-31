@@ -74,7 +74,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "context_overlap": "window_setting",
         "fuse_method": "window_setting",
         "freenoise": "window_setting",
-        "riflex_extrapolation": "window_setting",
+        "riflex_extrapolation": "riflex_setting",
         "split_conds_to_windows": "window_setting",
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
@@ -89,6 +89,7 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
 
 DEFAULT_CONTEXT_WINDOW_FRAMES = 124
 DEFAULT_CONTEXT_WINDOW_OVERLAP = 39
+DEFAULT_RIFLEX_TRAIN_FRAMES = 362
 DEFAULT_SIGMAS_TAIL_STEPS = 3
 DEFAULT_SIGMAS_TAIL_STRENGTH = 0.5
 
@@ -103,7 +104,7 @@ PROTECTION_ONLY_INPUTS: frozenset[str] = frozenset(
 PROTECTION_ACTIVE_LINK_INPUTS: frozenset[str] = frozenset({"model", "latent"})
 CONTEXT_WINDOWS_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContextWindows"].items()
-    if role in ("passthrough_active", "window_setting")
+    if role in ("passthrough_active", "window_setting", "riflex_setting")
 )
 SIGMAS_TAIL_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_SigmasTail"].items()
@@ -1270,6 +1271,56 @@ def _snapped_context_window_settings(
         return None
 
 
+def _normalize_riflex_mode(mode: Any) -> str | None:
+    """Pure-Python counterpart to ``riflex.normalize_riflex_mode`` (returns None if invalid)."""
+    if mode is None or mode is False:
+        return "off"
+    if mode is True:
+        return "on"
+    if isinstance(mode, str):
+        cleaned = mode.strip().lower()
+        if cleaned in ("off", "false", "0", "none", "no"):
+            return "off"
+        if cleaned in ("on", "true", "1", "yes"):
+            return "on"
+        if cleaned == "auto":
+            return "auto"
+    return None
+
+
+def _resolve_context_window_riflex(
+    inputs: dict[str, Any],
+    resolved_values: dict[str, Any] | None,
+) -> tuple[bool, Any]:
+    if resolved_values is not None and "riflex_extrapolation" in resolved_values:
+        return True, resolved_values["riflex_extrapolation"]
+    raw = inputs.get("riflex_extrapolation", "off")
+    if is_link(raw):
+        return False, raw
+    return True, raw
+
+
+def _skipped_context_windows(
+    inputs: dict[str, Any],
+    segment_frames: int,
+    resolved_values: dict[str, Any] | None,
+) -> dict[str, Any]:
+    skipped: dict[str, Any] = {"__context_windows_skipped__": True}
+    if "model" in inputs:
+        skipped["model"] = inputs["model"]
+    if segment_frames > DEFAULT_RIFLEX_TRAIN_FRAMES:
+        riflex_resolved, riflex_val = _resolve_context_window_riflex(inputs, resolved_values)
+        if not riflex_resolved:
+            skipped["riflex_extrapolation"] = riflex_val
+        else:
+            norm_mode = _normalize_riflex_mode(riflex_val)
+            if norm_mode is None:
+                skipped["riflex_extrapolation"] = riflex_val
+            elif norm_mode != "off":
+                skipped["riflex_extrapolation"] = norm_mode
+    return skipped
+
+
 def resolve_context_windows(
     inputs: dict[str, Any],
     segment_frames: Any,
@@ -1281,8 +1332,10 @@ def resolve_context_windows(
     Mirrors ``H3C_ContextWindows.execute()``:
     - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing, dropping
       ``segment`` and ``min_frames`` and snapping ``context_length`` / ``context_overlap`` to 17k+5.
-    - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns only
-      ``model`` plus a passthrough marker so edits to unused window settings keep cache hits.
+    - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns
+      ``model`` plus ``__context_windows_skipped__: True`` so edits to unused window settings
+      keep cache hits, while preserving active normalized ``riflex_extrapolation`` whenever
+      ``segment_frames > 362``.
     - When windowing runs, drops ``segment`` and ``min_frames`` and keeps the active windowing
       inputs with ``context_length`` and ``context_overlap`` snapped to H3's 17k+5 grid.
     - When a linked ``context_length``, ``context_overlap``, or ``min_frames`` value is not yet
@@ -1294,6 +1347,10 @@ def resolve_context_windows(
     if snapped is not None:
         active_inputs["context_length"] = snapped[0]
         active_inputs["context_overlap"] = snapped[1]
+    if resolved_values is not None and "riflex_extrapolation" in resolved_values:
+        resolved_riflex = resolved_values["riflex_extrapolation"]
+        norm_riflex = _normalize_riflex_mode(resolved_riflex)
+        active_inputs["riflex_extrapolation"] = norm_riflex if norm_riflex is not None else resolved_riflex
 
     if not isinstance(segment_frames, int) or isinstance(segment_frames, bool) or segment_frames <= 0:
         return active_inputs
@@ -1309,19 +1366,13 @@ def resolve_context_windows(
                 min_resolved = False
             else:
                 if threshold > 0 and segment_frames <= threshold:
-                    skipped: dict[str, Any] = {"__context_windows_skipped__": True}
-                    if "model" in inputs:
-                        skipped["model"] = inputs["model"]
-                    return skipped
+                    return _skipped_context_windows(inputs, segment_frames, resolved_values)
 
     if snapped is not None:
         length, overlap = snapped
         count = timing.window_count(segment_frames, length, overlap)
         if count <= 1:
-            skipped = {"__context_windows_skipped__": True}
-            if "model" in inputs:
-                skipped["model"] = inputs["model"]
-            return skipped
+            return _skipped_context_windows(inputs, segment_frames, resolved_values)
         if min_resolved:
             return active_inputs
 

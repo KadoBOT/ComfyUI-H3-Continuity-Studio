@@ -953,6 +953,251 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
         self.assertEqual(h_grid, h_unsnapped)
         self.assertNotEqual(h_grid, h_next_grid)
 
+    def test_context_windows_single_window_riflex_resolution_and_hashing(self):
+        # riflex_extrapolation is classified under its own role, distinct from window_setting.
+        cw_roles = continuity_resolution.CONTINUITY_NODE_INPUTS["H3C_ContextWindows"]
+        self.assertNotEqual(cw_roles["riflex_extrapolation"], "window_setting")
+        self.assertIn("riflex_extrapolation", continuity_resolution.CONTEXT_WINDOWS_ACTIVE_INPUTS)
+
+        base_inputs = {
+            "model": ["m", 0],
+            "context_length": 515,
+            "context_overlap": 39,
+            "fuse_method": "pyramid",
+            "freenoise": True,
+            "split_conds_to_windows": False,
+            "segment": ["tl", 3],
+            "min_frames": 0,
+        }
+
+        # Direct resolve_context_windows: long skipped single-window clip (498f > 362f)
+        res_498_omitted = continuity_resolution.resolve_context_windows(dict(base_inputs), 498)
+        res_498_off = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "off"}, 498
+        )
+        res_498_false = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": False}, 498
+        )
+        res_498_auto = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "auto"}, 498
+        )
+        res_498_on = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": "on"}, 498
+        )
+        res_498_true = continuity_resolution.resolve_context_windows(
+            {**base_inputs, "riflex_extrapolation": True}, 498
+        )
+        self.assertEqual(res_498_omitted, {"__context_windows_skipped__": True, "model": ["m", 0]})
+        self.assertEqual(res_498_off, res_498_omitted)
+        self.assertEqual(res_498_false, res_498_omitted)
+        self.assertEqual(
+            res_498_auto,
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": "auto"},
+        )
+        self.assertEqual(
+            res_498_on,
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": "on"},
+        )
+        self.assertEqual(res_498_true, res_498_on)
+        self.assertNotEqual(res_498_off, res_498_auto)
+        self.assertNotEqual(res_498_auto, res_498_on)
+
+        # min_frames skip branch on 498f clip also preserves active RIFLEx and __context_windows_skipped__.
+        min_inputs = {**base_inputs, "context_length": 124, "min_frames": 600}
+        res_min_off = continuity_resolution.resolve_context_windows(
+            {**min_inputs, "riflex_extrapolation": "off"}, 498
+        )
+        res_min_on = continuity_resolution.resolve_context_windows(
+            {**min_inputs, "riflex_extrapolation": "on"}, 498
+        )
+        self.assertEqual(res_min_off, res_498_off)
+        self.assertEqual(res_min_on, res_498_on)
+
+        # Short skipped single-window clips (<= 362f): identical canonical dicts for off / auto / on.
+        for short_frames in (124, 200, 362):
+            r_off = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "off"}, short_frames
+            )
+            r_auto = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "auto"}, short_frames
+            )
+            r_on = continuity_resolution.resolve_context_windows(
+                {**base_inputs, "riflex_extrapolation": "on"}, short_frames
+            )
+            self.assertEqual(r_off, {"__context_windows_skipped__": True, "model": ["m", 0]})
+            self.assertEqual(r_off, r_auto)
+            self.assertEqual(r_off, r_on)
+
+        # Unresolved linked riflex_extrapolation is preserved above 362f and ignored at or below 362f.
+        linked_inputs = {**base_inputs, "riflex_extrapolation": ["cfg", 0]}
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(linked_inputs, 498),
+            {"__context_windows_skipped__": True, "model": ["m", 0], "riflex_extrapolation": ["cfg", 0]},
+        )
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(
+                linked_inputs, 498, resolved_values={"riflex_extrapolation": "auto"}
+            ),
+            res_498_auto,
+        )
+        self.assertEqual(
+            continuity_resolution.resolve_context_windows(linked_inputs, 200),
+            {"__context_windows_skipped__": True, "model": ["m", 0]},
+        )
+
+        # H3C_DiskCache GraphHasher tests on skipped single-window clips.
+        def graph(*, context_length=515, min_frames=0, riflex_val="off", linked_cfg=False):
+            win_inputs = {
+                "model": ["m", 0],
+                "context_length": context_length,
+                "context_overlap": 39,
+                "fuse_method": "pyramid",
+                "freenoise": True,
+                "split_conds_to_windows": False,
+                "segment": ["tl", 3],
+                "min_frames": min_frames,
+                "riflex_extrapolation": ["cfg", 0] if linked_cfg else riflex_val,
+            }
+            nodes = {
+                "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {"width": ["cfg", 1]} if linked_cfg else {}},
+                "win": {"class_type": "H3C_ContextWindows", "inputs": win_inputs},
+            }
+            if linked_cfg:
+                nodes["cfg"] = {"class_type": "TestSettings", "inputs": {"v": 1}}
+            return nodes
+
+        seg_498 = types.SimpleNamespace(frames=498)
+        seg_200 = types.SimpleNamespace(frames=200)
+        seg_362 = types.SimpleNamespace(frames=362)
+
+        h_498_off = self._hash_node(graph(riflex_val="off"), "win", {"tl": (None, None, None, [seg_498])})
+        h_498_auto = self._hash_node(graph(riflex_val="auto"), "win", {"tl": (None, None, None, [seg_498])})
+        h_498_on = self._hash_node(graph(riflex_val="on"), "win", {"tl": (None, None, None, [seg_498])})
+        self.assertNotEqual(h_498_off, h_498_auto)
+        self.assertNotEqual(h_498_auto, h_498_on)
+
+        # min_frames skip on 498f produces the same hashes as 1-window skip.
+        h_498_min_on = self._hash_node(
+            graph(context_length=124, min_frames=600, riflex_val="on"),
+            "win",
+            {"tl": (None, None, None, [seg_498])},
+        )
+        self.assertEqual(h_498_on, h_498_min_on)
+
+        # Linked riflex_extrapolation from a ran upstream node resolves identically to literal.
+        h_498_linked_auto = self._hash_node(
+            graph(linked_cfg=True),
+            "win",
+            {"cfg": ("auto", 512), "tl": (None, None, None, [seg_498])},
+        )
+        self.assertEqual(h_498_auto, h_498_linked_auto)
+
+        # Short clips (200f, 362f) keep identical hashes regardless of riflex_extrapolation.
+        for seg_short in (seg_200, seg_362):
+            h_s_off = self._hash_node(graph(riflex_val="off"), "win", {"tl": (None, None, None, [seg_short])})
+            h_s_auto = self._hash_node(graph(riflex_val="auto"), "win", {"tl": (None, None, None, [seg_short])})
+            h_s_on = self._hash_node(graph(riflex_val="on"), "win", {"tl": (None, None, None, [seg_short])})
+            self.assertEqual(h_s_off, h_s_auto)
+            self.assertEqual(h_s_off, h_s_on)
+
+    def test_context_windows_execute_decouples_riflex_from_window_skip(self):
+        from h3_continuity import riflex, windows
+
+        class _FakeModel:
+            def __init__(self, opts=None):
+                self.model_options = dict(opts or {})
+
+            def clone(self):
+                return _FakeModel(self.model_options)
+
+        base_model = _FakeModel()
+        patch_calls = []
+
+        def _fake_patch_model(model, mode="auto", **kwargs):
+            patch_calls.append(mode)
+            cloned = model.clone()
+            cloned.model_options["h3c_riflex"] = {"mode": mode}
+            return cloned, types.SimpleNamespace(mode=mode)
+
+        with (
+            mock.patch.object(windows, "_core", side_effect=AssertionError("_core must not be called on skip")),
+            mock.patch.object(riflex, "patch_model", side_effect=_fake_patch_model),
+        ):
+            # 1. Single-window 498f clip (context_length=515) with auto/on attaches RIFLEx and reports it in info.
+            for mode in ("auto", "on"):
+                out = windows.H3C_ContextWindows.execute(
+                    base_model,
+                    515,
+                    39,
+                    "pyramid",
+                    True,
+                    False,
+                    segment=types.SimpleNamespace(frames=498),
+                    min_frames=0,
+                    riflex_extrapolation=mode,
+                )
+                patched_model, info = out.args
+                self.assertIsNot(patched_model, base_model)
+                self.assertNotIn("h3c_riflex", base_model.model_options)
+                self.assertEqual(patched_model.model_options["h3c_riflex"]["mode"], mode)
+                self.assertIn("skipped", info)
+                self.assertIn(f"RIFLEx={mode}", info)
+
+            # 2. min_frames skip on 498f clip with riflex_extrapolation="on" still attaches RIFLEx.
+            out_min = windows.H3C_ContextWindows.execute(
+                base_model,
+                124,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=498),
+                min_frames=600,
+                riflex_extrapolation="on",
+            )
+            min_model, min_info = out_min.args
+            self.assertIsNot(min_model, base_model)
+            self.assertEqual(min_model.model_options["h3c_riflex"]["mode"], "on")
+            self.assertIn("min_frames 600", min_info)
+            self.assertIn("RIFLEx=on", min_info)
+
+            # 3. Short 200f and 362f clips with auto/on skip both windowing and RIFLEx without cloning.
+            calls_before_short = len(patch_calls)
+            for short_frames in (200, 362):
+                out_short = windows.H3C_ContextWindows.execute(
+                    base_model,
+                    515,
+                    39,
+                    "pyramid",
+                    True,
+                    False,
+                    segment=types.SimpleNamespace(frames=short_frames),
+                    min_frames=0,
+                    riflex_extrapolation="auto",
+                )
+                short_model, short_info = out_short.args
+                self.assertIs(short_model, base_model)
+                self.assertNotIn("RIFLEx", short_info)
+            self.assertEqual(len(patch_calls), calls_before_short)
+
+            # 4. 498f clip with riflex_extrapolation="off" skips both windowing and RIFLEx without cloning.
+            out_off = windows.H3C_ContextWindows.execute(
+                base_model,
+                515,
+                39,
+                "pyramid",
+                True,
+                False,
+                segment=types.SimpleNamespace(frames=498),
+                min_frames=0,
+                riflex_extrapolation="off",
+            )
+            off_model, off_info = out_off.args
+            self.assertIs(off_model, base_model)
+            self.assertNotIn("RIFLEx", off_info)
+            self.assertEqual(len(patch_calls), calls_before_short)
+
     def test_sigmas_tail_hashing_passthrough_active_and_linked_strength(self):
         fresh = types.SimpleNamespace(carried_video=None)
         continuing = types.SimpleNamespace(carried_video="carried")
