@@ -2462,14 +2462,40 @@ def _load_clip_sample_from_disk(
             with av.open(video_path) as container:
                 stream = next((s for s in container.streams if s.type == "video"), None)
                 if stream is not None:
-                    decoded: list[np.ndarray] = []
-                    for frame in container.decode(stream):
-                        decoded.append(frame.to_ndarray(format="rgb24"))
-                    if decoded:
-                        n_f = len(decoded)
-                        picks = [decoded[0], decoded[n_f // 2], decoded[n_f - 1]]
-                        resized = [_resize_frame_rgb(f, max_side=max_side) for f in picks]
-                        return np.stack(resized, axis=0), "video"
+                    n_f = int(getattr(stream, "frames", 0) or 0)
+                    if n_f <= 0:
+                        n_f = sum(
+                            1 for pkt in container.demux(stream)
+                            if pkt.dts is not None
+                        )
+                        if n_f > 0:
+                            container.seek(0)
+                    if n_f > 0:
+                        target_order = (0, n_f // 2, n_f - 1)
+                        targets = set(target_order)
+                        max_target = target_order[-1]
+                        captured: dict[int, np.ndarray] = {}
+                        last_frame = None
+                        for idx, frame in enumerate(container.decode(stream)):
+                            last_frame = frame
+                            if idx in targets:
+                                captured[idx] = _resize_frame_rgb(
+                                    frame.to_ndarray(format="rgb24"),
+                                    max_side=max_side,
+                                )
+                            if idx >= max_target:
+                                break
+                        if last_frame is not None:
+                            missing = targets - captured.keys()
+                            if missing:
+                                fallback = _resize_frame_rgb(
+                                    last_frame.to_ndarray(format="rgb24"),
+                                    max_side=max_side,
+                                )
+                                for idx in missing:
+                                    captured[idx] = fallback
+                            resized = [captured[idx] for idx in target_order]
+                            return np.stack(resized, axis=0), "video"
         except Exception:
             pass
 
