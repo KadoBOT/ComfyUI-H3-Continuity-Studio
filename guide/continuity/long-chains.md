@@ -157,6 +157,25 @@ They apply to every continuing clip; a split video applies to every clip that me
 
 **Audio continuation** defaults to **`freeze`** (the carried audio stays frozen in the target latent; **Audio feather** lets its last 0–16 ticks regenerate smoothly). Switch to **`guide`** (`"audio_continuation": "guide"`) when continuing clips introduce external `@audio*` references, voice clips, or uploaded audio lanes: video carry stays frozen (`carryErr = 0.0`), while target audio stays free (`audio_mask = 1.0`) and is conditioned via H3's native `cond_audio` keyframe so new voices/music do not collide with a frozen audio prefix. **Audio feather** is ignored in `guide` mode.
 
+### Continuity weight status badges in Studio
+
+When Studio loads the LoRA library via `GET /h3c/loras`, the server attaches a `continuity_weights` array from `h3_continuity/weights/manifest.json` reporting on-disk availability, SHA-256 verification (`sha256_verified`), `compatible_nodes`, and `external_status` (including `"local_installed"` when an external LoRA without a manifest SHA-256 is detected locally in `ComfyUI/models/loras/`). Studio displays these status badges in three places:
+
+- **Project settings → Long continuing chains:** Shows a status badge beside **VAE round-trip calibrator** for `h3_vae_roundtrip_calibrator_v1.safetensors`: **`Verified`** (installed in `h3_continuity/weights/` and SHA-256 matched), **`Unverified`** (present on disk, SHA-256 mismatch), or **`Missing`**.
+- **Clip Settings → LoRA overrides:** Each matching continuity LoRA row displays an inline badge, and a **`Continuity weights:`** chip strip below the list summarizes the `dit_lora` catalog (`Seam LoRA` and `Anti-burn LoRA`) with hover tooltips showing file size, SHA-256 / `local_sha256`, and `compatible_nodes`.
+- **Bulk Inspector → Shared LoRAs:** Displays the same inline continuity LoRA verification badges on shared LoRA rows across multi-selected clips.
+
+| Badge | Meaning |
+| --- | --- |
+| **`Verified · Router`** / **`Verified · Continuation only`** | Installed and SHA-256 verified against `h3_continuity/weights/manifest.json`. `Router` indicates `H3C_ClipLoraRouter` compatibility. |
+| **`Local · Router`** / **`Local · Continuation only`** | External weight found locally in `ComfyUI/models/loras/` with `external_status: "local_installed"` (no manifest SHA-256 recorded yet; hover tooltip shows the computed `local_sha256` prefix). |
+| **`Unverified · Router`** / **`Unverified · Continuation only`** | Present on disk, but SHA-256 did not match `manifest.json`. |
+| **`Bundled · Not in models/loras`** / **`Not in models/loras`** | Available on disk (for example bundled in `h3_continuity/weights/`), but not installed in `ComfyUI/models/loras/` for per-clip `lora_overrides`. Bundled Seam LoRA is driven by `H3C_LearnedContinuity`'s `seam_lora_strength` unless copied to `ComfyUI/models/loras/`. |
+| **`External · Not installed`** | External weight (`unpublished` or missing from `ComfyUI/models/loras/`). Train with its YAML recipe (such as `configs/training/antiburn_universal_lora.yaml`) and copy the `.safetensors` file into `ComfyUI/models/loras/`. |
+| **`Missing`** | Bundled weight is missing from `h3_continuity/weights/`. |
+
+To train custom weights, install external LoRAs into `ComfyUI/models/loras/`, or verify `manifest.json`, see [Training and continuity weights](training-and-weights.md).
+
 ## H3 Scene Memory LoRA
 
 For multi-scene timelines (`Scene A -> Scene B -> Scene A`) that return to earlier locations or setups without spending extra reference tokens, wire **`H3C_SceneMemoryLoRA`** between your model chain and `H3C_ContinuityProtection` / the guider (`model` + `segment` -> `model`). On each newly rendered scene root, it performs fast online Rectified-Flow test-time low-rank adaptation (`rank = 4`, `steps = 6`, `blocks = "24-44"`, `targets = "attn"`, `spatial_crop = 24`) with all base DiT weights frozen (`O(1)` VRAM, FP8/INT8/BF16-safe FP32 hooks), caches the adapter atomically under `<sequence>/scene_anchors/*.safetensors`, and automatically hot-swaps matching scene anchors on continuations, same-scene cuts, and Story Bible `schedule.place` returns while passing Clip 1 and fresh unrendered roots through untouched. Set `lora_path` to load an exported Scene LoRA directly across projects. See [Nodes](../reference/nodes.md#h3-scene-memory-lora).
@@ -168,7 +187,7 @@ Two first-class ComfyUI V3 nodes expose the bundled Colab-trained `.safetensors`
 - **H3 Learned Continuity (`H3C_LearnedContinuity`):** Wraps the connected Video `VAE` in `CalibratedVAEWrapper` (`h3_vae_roundtrip_calibrator_v1.safetensors`, `calibrator_blend = 1.0`, bypassing single-frame `T < 2` encodes so still guides stay untouched) to compensate cumulative multi-hop 24-channel encode blur and CIELAB drift, and patches `model` with the Rank-4 H3 DiT seam-continuity LoRA (`h3_seam_continuity_lora_v1.safetensors`, `seam_lora_strength = 0.65`, `seam_scoped = true` keeping Clip 1 bit-identical).
 - **H3 Seam Latent Polish (`H3C_SeamLatentPolish`):** Placed post-sampler ahead of `H3C_DiskCache` / `H3C_SaveSegment`, runs three carry-safe polishers while keeping all frozen carried video tokens (`:ctx_tok`), ending pins, spatial-lock pixels, and carried 40 Hz audio ticks bit-identical (`carryErr = 0.0`): the bundled `H3SeamTransitionAdapter` (`seam_adapter_strength = 0.60`), the 5-token Phase-0 pulse notch & zero-phase RTS photometric deflicker (`deflicker_strength = 0.35`, operating strictly in the 3D linear-RGB subspace), and the 40 Hz BigVGAN audio latent drift stabilizer (`audio_stabilizer_strength = 0.50`).
 
-See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights) and [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish).
+See [Nodes](../reference/nodes.md#h3-learned-continuity-colab-weights), [H3 Seam Latent Polish](../reference/nodes.md#h3-seam-latent-polish), and [Training and continuity weights](training-and-weights.md).
 
 ## Long-horizon sampling controls (RIFLEx, FreeNoise, and Soft-Prefix)
 

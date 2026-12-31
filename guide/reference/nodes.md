@@ -154,6 +154,8 @@ Applies Colab-trained MiniMax H3 `.safetensors` continuity weights (`H3C_Learned
 
 Outputs: `model` (`MODEL`), `vae` (`VAE`), `info` (`STRING`).
 
+To train custom weights, verify `h3_continuity/weights/manifest.json`, or install external LoRAs, see [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md).
+
 ## H3 Seam Latent Polish
 
 Post-sampler latent continuity polisher (`H3C_SeamLatentPolish`) placed between `SamplerCustomAdvanced` and `H3C_DiskCache` / `H3C_SaveSegment`. Operates on H3 nested `(video, audio)` latents (passing non-nested latents through untouched) while keeping all frozen carried video tokens (`:ctx_tok`), frozen ending pins, and carried 40 Hz audio ticks bit-identical (`carryErr == 0.0`) and preserving `H3C_ContinuityProtection` receipts:
@@ -174,7 +176,7 @@ Post-sampler latent continuity polisher (`H3C_SeamLatentPolish`) placed between 
 | `enable_audio_stabilizer` | boolean | Default `true`. |
 | `audio_stabilizer_strength` | float | `0.0`–`1.0`, default `0.50`. |
 
-Outputs: `latent` (`LATENT`), `info` (`STRING`).
+Outputs: `latent` (`LATENT`), `info` (`STRING`). See [Training and continuity weights](../continuity/training-and-weights.md) and [`tools/training/README.md`](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/tools/training/README.md) for adapter training and manifest verification.
 
 ## H3 Sigmas Tail
 
