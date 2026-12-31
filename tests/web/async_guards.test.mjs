@@ -1417,6 +1417,7 @@ test('PromptPresetsBar deduplicates loading live regions, guards save button dur
   assert.equal(presetsBar._presetsResource.destroyed, true);
 });
 
+const {createAsyncLock} = await import('../../web/h3c_async.mjs');
 const {TimelineFace} = await import('../../web/h3c_timeline_face.mjs');
 
 function makeRenderBatchStudioHarness() {
@@ -1854,7 +1855,8 @@ test('TimelineFace guards all seven batch/stop buttons with shared lock, preserv
   assert.equal(face.pauseButton.disabled, false);
   assert.equal(face.stopButton.disabled, false);
 
-  // 2. Failure when Studio is closed styles progressEl with h3ct-face-error and role="alert"
+  // 2. Failure when Studio is closed styles progressEl with h3ct-face-error, role="alert", aria-live="assertive",
+  // and survives subsequent same-state face.update() ticks (e.g. from syncServerBatch())
   studioOpen = false;
   pauseErr = new Error('Server timeout');
   face.pauseButton.click();
@@ -1865,7 +1867,28 @@ test('TimelineFace guards all seven batch/stop buttons with shared lock, preserv
   assert.equal(face.progressEl.classList.contains('h3ct-face-error'), true);
   assert.equal(face.progressEl.classList.contains('h3ct-face-warn'), false);
   assert.equal(face.progressEl.getAttribute('role'), 'alert');
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'assertive');
   assert.match(face.progressEl.textContent, /Could not pause batch:.*Server timeout/);
+
+  // Incoming syncServerBatch() -> face.update() with same batch state must NOT strip the alert
+  face.update(activeUpdate);
+  assert.equal(face.progressEl.classList.contains('h3ct-face-error'), true, 'same-state update() preserves h3ct-face-error');
+  assert.equal(face.progressEl.getAttribute('role'), 'alert', 'same-state update() preserves role="alert"');
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'assertive', 'same-state update() preserves aria-live="assertive"');
+  assert.match(face.progressEl.textContent, /Could not pause batch:.*Server timeout/);
+
+  // Dismissing batch notice clears the active action error and restores aria-live="polite"
+  face.dismissBatchButton.click();
+  assert.equal(face.progressEl.classList.contains('h3ct-face-error'), false);
+  assert.equal(face.progressEl.getAttribute('role'), null);
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'polite');
+
+  // Re-trigger error and verify state recovery (e.g. paused state) clears it and restores aria-live="polite"
+  face.pauseButton.click();
+  await flush();
+  await flush();
+  assert.equal(face.progressEl.getAttribute('role'), 'alert');
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'assertive');
 
   // 3. Failure when Studio is open on the same host delegates to Studio._showRecoveryError via onBatchError
   studioOpen = true;
@@ -1878,6 +1901,9 @@ test('TimelineFace guards all seven batch/stop buttons with shared lock, preserv
     canRender: false,
     batchState: {id: 'b1', state: 'paused', pause_reason: 'user_paused'},
   });
+  assert.equal(face.progressEl.classList.contains('h3ct-face-error'), false, 'state recovery clears face action error');
+  assert.equal(face.progressEl.getAttribute('role'), null);
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'polite');
   face.resumeButton.click();
   await flush();
   await flush();
@@ -1886,5 +1912,168 @@ test('TimelineFace guards all seven batch/stop buttons with shared lock, preserv
   assert.equal(studioErrors[0].prefix, 'Could not resume batch');
   assert.equal(studioErrors[0].error.message, 'Worker offline');
   assert.equal(face.progressEl.classList.contains('h3ct-face-error'), false, 'Studio handled the error instead of progressEl');
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'polite');
+});
+
+test('Studio shares per-host renderBatchLock with TimelineFace, handles lazy lock re-enabling, coordinates h3c-stop-render, and avoids misrouting errors on close/host-switch', async () => {
+  const h = makeRenderBatchStudioHarness();
+  const {studio, host, calls, gates, errors} = h;
+  const sharedLock = createAsyncLock();
+  host.renderBatchLock = sharedLock;
+
+  const faceEditor = {
+    state: {version: 1, boxes: [{id: 'c1', frames: 48, prompt: 'One'}]},
+    selected: 0,
+    box: () => ({id: 'c1', frames: 48, prompt: 'One'}),
+    boxRenderButton: {disabled: false},
+    seedInput: {validationMessage: ''},
+    host,
+  };
+  const face = new TimelineFace({
+    editor: faceEditor,
+    open() {},
+    renderNext() {},
+    renderAll() {},
+    pauseBatch: () => host.pauseBatch(),
+    resumeBatch: (opts) => host.resumeBatch(opts),
+    stopBatch: (opts) => host.stop(opts),
+    retryFailedBatch: () => host.retryFailedBatch(),
+    continueRemainingBatch: () => host.continueRemainingBatch(),
+    dismissBatchNotice: () => host.dismissBatchNotice(),
+    batchLock: sharedLock,
+    onBatchError: (prefix, error) => {
+      if (studio.host === host && !studio.root.hidden) {
+        studio._showRecoveryError(prefix, error);
+        return true;
+      }
+      return false;
+    },
+  });
+  host.face = face;
+  const activeFaceUpdate = {
+    summary: '1 clip',
+    progress: 'Running (1/3)',
+    allLabel: '▶ Render',
+    canRender: false,
+    batchState: {id: 'b1', state: 'running', pause_requested: false},
+    directRunning: false,
+  };
+  face.update(activeFaceUpdate);
+  studio.refreshProgress();
+  studio._livePipPinned = true;
+  studio._syncLivePip(host.watch());
+
+  // 1. Shared lock: clicking TimelineFace pause disables Studio buttons and blocks Studio clicks
+  gates.pause = deferred();
+  face.pauseButton.click();
+  studio.stopButton.click();
+  await flush();
+
+  assert.equal(calls.pause, 1);
+  assert.equal(calls.stop.length, 0, 'Studio stopButton is blocked while TimelineFace holds shared host lock');
+  assert.equal(studio.stopButton.disabled, true);
+  assert.equal(studio.livePipStopBtn.disabled, true);
+  assert.equal(studio.pauseButton.disabled, true);
+
+  gates.pause.resolve();
+  gates.pause = null;
+  await flush();
+  await flush();
+  assert.equal(studio.stopButton.disabled, false);
+  assert.equal(studio.livePipStopBtn.disabled, false);
+
+  // 2. Shared lock + h3c-stop-render coordination: rapid h3c-stop-render fires once and locks TimelineFace
+  h.setBatch({id: 'b1', state: 'running', pause_requested: false});
+  face.update(activeFaceUpdate);
+  studio.refreshProgress();
+  gates.stop = deferred();
+  studio.root.dispatchEvent(new CustomEvent('h3c-stop-render', {bubbles: true, cancelable: true}));
+  studio.root.dispatchEvent(new CustomEvent('h3c-stop-render', {bubbles: true, cancelable: true}));
+  face.pauseButton.click();
+  await flush();
+
+  assert.equal(calls.stop.length, 1, 'rapid h3c-stop-render events fire only one host.stop');
+  assert.equal(calls.pause, 1, 'TimelineFace pauseButton is blocked while h3c-stop-render holds shared lock');
+  assert.equal(studio.stopButton.textContent, 'Stopping…');
+  assert.equal(studio.stopButton.getAttribute('aria-busy'), 'true');
+  assert.equal(face.pauseButton.disabled, true);
+  assert.equal(face.stopButton.disabled, true);
+
+  gates.stop.resolve();
+  gates.stop = null;
+  await flush();
+  await flush();
+  assert.equal(studio.stopButton.textContent, 'Stop');
+  assert.equal(studio.stopButton.disabled, false);
+  assert.equal(face.pauseButton.disabled, false);
+
+  // 3. Mid-flight Studio close: error must NOT open hidden errorToast or wipe actionHost.feedMessage,
+  // and must forward to actionHost.face._showActionError
+  gates.pause = deferred();
+  errors.pause = new Error('Close mid-flight');
+  studio.pauseButton.click();
+  await flush();
+  studio.root.hidden = true;
+  gates.pause.resolve();
+  gates.pause = null;
+  await flush();
+  await flush();
+
+  assert.equal(studio.errorToast.hidden, true, 'hidden Studio must not open errorToast');
+  assert.match(host.feedMessage ?? '', /Close mid-flight/, 'actionHost.feedMessage must remain intact when Studio closed mid-flight');
+  assert.equal(face.progressEl.classList.contains('h3ct-face-error'), true, 'error forwarded to actionHost.face');
+  assert.equal(face.progressEl.getAttribute('role'), 'alert');
+  assert.equal(face.progressEl.getAttribute('aria-live'), 'assertive');
+  assert.match(face.progressEl.textContent, /Could not pause batch:.*Close mid-flight/);
+
+  // 4. Mid-flight host switch: error must NOT misroute to new host's Studio toast or wipe actionHost.feedMessage
+  errors.pause = null;
+  host.feedMessage = null;
+  face.clearActionError();
+  studio.root.hidden = false;
+  h.setBatch({id: 'b1', state: 'running', pause_requested: false});
+  studio.refreshProgress();
+  gates.pause = deferred();
+  errors.pause = new Error('Switched host mid-flight');
+  studio.pauseButton.click();
+  await flush();
+  const otherHost = {...host, renderBatchLock: createAsyncLock(), feedMessage: null, face: null};
+  studio.host = otherHost;
+  gates.pause.resolve();
+  gates.pause = null;
+  await flush();
+  await flush();
+
+  assert.equal(studio.errorToast.hidden, true, 'Studio switched to another host must not show old host errorToast');
+  assert.match(host.feedMessage ?? '', /Switched host mid-flight/, 'original actionHost.feedMessage must remain intact');
+  assert.equal(face.progressEl.classList.contains('h3ct-face-error'), true, 'error forwarded to original actionHost.face');
+  assert.match(face.progressEl.textContent, /Could not pause batch:.*Switched host mid-flight/);
+
+  // 5. Lazy lock path on mock host without renderBatchLock attaches busy listener and syncs two-way disabled state
+  const h2 = makeRenderBatchStudioHarness();
+  h2.studio._renderBatchLock = null;
+  h2.studio._boundRenderBatchLock = null;
+  h2.studio._unbindRenderBatchLock = null;
+  h2.studio.refreshProgress();
+  h2.studio._livePipPinned = true;
+  h2.studio._syncLivePip(h2.host.watch());
+  h2.gates.stop = deferred();
+  h2.studio.stopButton.click();
+  await flush();
+  assert.equal(h2.studio.pauseButton.disabled, true, 'lazy lock disables siblings while busy');
+  assert.equal(h2.studio.livePipStopBtn.disabled, true, 'lazy lock disables livePipStopBtn while busy');
+  h2.gates.stop.resolve();
+  h2.gates.stop = null;
+  await flush();
+  await flush();
+  assert.equal(h2.studio.pauseButton.disabled, false, 'lazy lock re-enables siblings on settle');
+  assert.equal(h2.studio.livePipStopBtn.disabled, false, 'lazy lock re-enables livePipStopBtn on settle');
+  // Explicit two-way sync in syncProgressControls & _syncLivePip clears stale disabled flags when idle
+  h2.studio.stopButton.disabled = true;
+  h2.studio.livePipStopBtn.disabled = true;
+  h2.studio.refreshProgress();
+  h2.studio._syncLivePip(h2.host.watch());
+  assert.equal(h2.studio.stopButton.disabled, false);
+  assert.equal(h2.studio.livePipStopBtn.disabled, false);
 });
 

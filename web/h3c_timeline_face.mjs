@@ -45,7 +45,7 @@ function button(text, title, onClick, className = '') {
 }
 
 export class TimelineFace {
-  constructor({open, openStory, showStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch, retryFailedBatch, continueRemainingBatch, dismissBatchNotice, onBatchError = null, optionalSockets = null, onToggleOptionalSockets = null}) {
+  constructor({open, openStory, showStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch, retryFailedBatch, continueRemainingBatch, dismissBatchNotice, onBatchError = null, batchLock = null, optionalSockets = null, onToggleOptionalSockets = null}) {
     ensureFocusStyle();
     if (!document.getElementById(STYLE_ID)) {
       const style = el('style');
@@ -62,6 +62,8 @@ export class TimelineFace {
     this._onBatchError = typeof onBatchError === 'function' ? onBatchError : null;
     this._optionalSockets = typeof optionalSockets === 'function' ? optionalSockets : null;
     this._onToggleOptionalSockets = typeof onToggleOptionalSockets === 'function' ? onToggleOptionalSockets : null;
+    this._actionError = null;
+    this._directRunning = false;
     this.root = el('div', 'h3ct-face');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
@@ -74,18 +76,10 @@ export class TimelineFace {
     this.allButton = button('▶ Render', 'Queue one run per clip that is not rendered yet', renderAll, 'h3ct-primary');
     this.generateButton = button('Generate clip', 'Generate the selected clip using its seed mode',
       (event) => editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
-    this._batchLock = createAsyncLock();
+    this._batchLock = batchLock ?? editor?.host?.renderBatchLock ?? createAsyncLock();
     const syncBatchBusy = (busy) => {
       const pausing = !busy && Boolean(this._batchState?.pause_requested);
-      for (const btn of [
-        this.pauseButton,
-        this.resumeButton,
-        this.skipStepButton,
-        this.cancelBatchButton,
-        this.stopButton,
-        this.retryBatchButton,
-        this.continueBatchButton,
-      ]) {
+      for (const btn of this._batchButtons()) {
         if (!btn) continue;
         btn.disabled = busy || (btn === this.pauseButton && pausing);
       }
@@ -154,8 +148,10 @@ export class TimelineFace {
       })
     ));
     this.continueBatchButton.hidden = true;
-    this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
-      () => this._onDismiss?.());
+    this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning', () => {
+      this.clearActionError();
+      this._onDismiss?.();
+    });
     this.dismissBatchButton.hidden = true;
     this.socketsButton = button(
       OPTIONAL_SOCKET_COPY.showSocketsLabel,
@@ -193,6 +189,7 @@ export class TimelineFace {
     );
     this.root.append(this.summaryEl, this.progressEl, actions);
     this.editor = editor;
+    if (this._batchLock.busy) syncBatchBusy(true);
     if (this._onToggleOptionalSockets) {
       this.syncOptionalSockets(Boolean(this._optionalSockets?.()));
     }
@@ -338,6 +335,27 @@ export class TimelineFace {
     widgets.h3c_clip_refmods.value = controls.refmods.value;
   }
 
+  _batchButtons() {
+    return [
+      this.pauseButton,
+      this.resumeButton,
+      this.skipStepButton,
+      this.cancelBatchButton,
+      this.stopButton,
+      this.retryBatchButton,
+      this.continueBatchButton,
+    ];
+  }
+
+  clearActionError() {
+    this._actionError = null;
+    if (this.progressEl?.classList?.contains?.('h3ct-face-error')) {
+      this.progressEl.classList.remove('h3ct-face-error');
+    }
+    this.progressEl?.removeAttribute?.('role');
+    this.progressEl?.setAttribute?.('aria-live', 'polite');
+  }
+
   _runBatchAction({button: btn = null, busyLabel = null, errorPrefix = 'Batch action failed', action} = {}) {
     return runAsyncAction(
       {
@@ -349,10 +367,7 @@ export class TimelineFace {
         },
       },
       async () => {
-        if (this.progressEl?.classList?.contains?.('h3ct-face-error')) {
-          this.progressEl.classList.remove('h3ct-face-error');
-          this.progressEl.removeAttribute?.('role');
-        }
+        this.clearActionError();
         try {
           return await action?.();
         } catch (error) {
@@ -365,15 +380,25 @@ export class TimelineFace {
 
   _showActionError(prefix, error) {
     if (typeof this._onBatchError === 'function' && this._onBatchError(prefix, error) === true) {
+      this.clearActionError();
       return;
     }
     const detail = formatUserError(error, 'Something went wrong. Please try again.');
     const message = prefix && !detail.toLowerCase().startsWith(prefix.toLowerCase())
       ? `${prefix}: ${detail}`
       : detail;
+    const batch = this._batchState;
+    this._actionError = {
+      message,
+      batchId: batch?.id ?? null,
+      batchState: batch?.state ?? null,
+      pauseRequested: Boolean(batch?.pause_requested),
+      directRunning: Boolean(this._directRunning),
+    };
     this.progressEl.classList.remove('h3ct-face-warn');
     this.progressEl.classList.add('h3ct-face-error');
     this.progressEl.setAttribute('role', 'alert');
+    this.progressEl.setAttribute('aria-live', 'assertive');
     setText(this.progressEl, message);
     this.progressEl.title = message;
   }
@@ -383,22 +408,12 @@ export class TimelineFace {
     const batchState = this._batchState;
     const pausedOnError = isBatchPausedOnError(batchState);
     const pausing = Boolean(batchState?.pause_requested);
-    if (busy) {
-      for (const btn of [
-        this.pauseButton,
-        this.resumeButton,
-        this.skipStepButton,
-        this.cancelBatchButton,
-        this.stopButton,
-        this.retryBatchButton,
-        this.continueBatchButton,
-      ]) {
-        if (btn) btn.disabled = true;
-      }
-      return;
+    for (const btn of this._batchButtons()) {
+      if (!btn) continue;
+      btn.disabled = busy || (btn === this.pauseButton && pausing);
     }
+    if (busy) return;
     setText(this.pauseButton, pausing ? 'Pausing…' : 'Pause');
-    this.pauseButton.disabled = pausing;
     this.pauseButton.title = pausing
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
@@ -417,13 +432,21 @@ export class TimelineFace {
     if (continueRemainingBatch !== undefined) this._onContinue = continueRemainingBatch;
     if (dismissBatchNotice !== undefined) this._onDismiss = dismissBatchNotice;
     if (onBatchError !== undefined) this._onBatchError = typeof onBatchError === 'function' ? onBatchError : null;
+    if (this._actionError) {
+      const stateRecovered = (batchState?.id ?? null) !== this._actionError.batchId
+        || (batchState?.state ?? null) !== this._actionError.batchState
+        || Boolean(batchState?.pause_requested) !== this._actionError.pauseRequested
+        || Boolean(directRunning) !== this._actionError.directRunning;
+      if (stateRecovered) {
+        this.clearActionError();
+      }
+    }
     this._batchState = batchState;
+    this._directRunning = Boolean(directRunning);
     this.syncStory(showStory);
     this.settings();
     setText(this.summaryEl, summary);
     this.summaryEl.title = summary;
-    this.progressEl.classList.remove('h3ct-face-error');
-    this.progressEl.removeAttribute?.('role');
     const active = isBatchActive(batchState);
     if (active) this.generateButton.disabled = true;
     const paused = isBatchPaused(batchState);
@@ -431,9 +454,21 @@ export class TimelineFace {
     const isManaged = Boolean(managed || this.editor?.host?.projectAttached === true);
     const hostBatchActive = Boolean(this.editor?.host?.batchActive?.());
     const recoverable = !isManaged && !active && !hostBatchActive && isBatchRecoverable(batchState);
-    this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && (Boolean(warn) || isBatchNotice(batchState)));
-    setText(this.progressEl, this.seedError || progress);
-    this.progressEl.title = this.seedError || progress || '';
+    if (this._actionError && !this.seedError) {
+      this.progressEl.classList.remove('h3ct-face-warn');
+      this.progressEl.classList.add('h3ct-face-error');
+      this.progressEl.setAttribute('role', 'alert');
+      this.progressEl.setAttribute('aria-live', 'assertive');
+      setText(this.progressEl, this._actionError.message);
+      this.progressEl.title = this._actionError.message;
+    } else {
+      this.progressEl.classList.remove('h3ct-face-error');
+      this.progressEl.removeAttribute?.('role');
+      this.progressEl.setAttribute?.('aria-live', 'polite');
+      this.progressEl.classList.toggle('h3ct-face-warn', !this.seedError && (Boolean(warn) || isBatchNotice(batchState)));
+      setText(this.progressEl, this.seedError || progress);
+      this.progressEl.title = this.seedError || progress || '';
+    }
     setText(this.allButton, allLabel);
     this.nextButton.disabled = !(canRenderNext ?? canRender);
     this.allButton.disabled = !(canRenderAll ?? canRender);

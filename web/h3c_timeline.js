@@ -46,8 +46,9 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=cbd9c6544cbc';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=6fde7717267e';
+import { createAsyncLock } from './h3c_async.mjs?v=7a073b12620f';
+import { studio } from './h3c_studio.mjs?v=6f3be953d489';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=36275a5fb42b';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7649a2f85288';
@@ -323,6 +324,7 @@ export class TimelineHost {
     this.lastEndedPromptId = null;
     this._batchDismissedAt = 0;
     this._batchSyncToken = 0;
+    this.renderBatchLock = createAsyncLock();
     this.directMonitor = new DirectRunMonitor({
       lookup: (id) => this.runOutcome(id),
       listen: (type, handler) => {
@@ -663,6 +665,7 @@ export class TimelineHost {
       retryFailedBatch: () => this.retryFailedBatch(),
       continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      batchLock: this.renderBatchLock,
       onBatchError: (prefix, error) => {
         const shown = studio();
         if (shown?.host === this && !shown.root?.hidden && typeof shown._showRecoveryError === 'function') {
@@ -1009,6 +1012,7 @@ export class TimelineHost {
   dismissBatchNotice() {
     this._dismissBatchNotice();
     this.feedMessage = null;
+    this.face?.clearActionError?.();
     this._refreshBatchUi();
   }
 

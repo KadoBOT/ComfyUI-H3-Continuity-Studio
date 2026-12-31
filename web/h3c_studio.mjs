@@ -1016,9 +1016,13 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     }
   }
   studio._syncProgressTick?.(Boolean(directRunning || batchActive || stillBatchRunning || status.state === 'reconnecting'));
-  const renderBatchBusy = Boolean(studio._renderBatchLock?.busy);
+  const renderBatchBusy = Boolean(
+    studio._getRenderBatchLock
+      ? studio._getRenderBatchLock().busy
+      : (host?.renderBatchLock?.busy ?? studio._renderBatchLock?.busy),
+  );
   studio.stopButton.hidden = managed || !(batchActive || directRunning);
-  if (renderBatchBusy) studio.stopButton.disabled = true;
+  studio.stopButton.disabled = renderBatchBusy;
   studio.stopButton.title = (batchPaused && directRunning)
     ? 'Stop the active single-clip render without cancelling the paused batch'
     : 'Stop this workflow’s active render or batch without affecting other workflows';
@@ -1036,10 +1040,8 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     const pausing = Boolean(batch?.pause_requested);
     if (!renderBatchBusy) {
       setText(studio.pauseButton, pausing ? 'Pausing…' : 'Pause');
-      studio.pauseButton.disabled = pausing;
-    } else {
-      studio.pauseButton.disabled = true;
     }
+    studio.pauseButton.disabled = renderBatchBusy || pausing;
     studio.pauseButton.title = pausing
       ? 'Waiting for the current clip to finish before pausing'
       : 'Pause after the current clip finishes';
@@ -1048,34 +1050,32 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
     studio.resumeButton.hidden = managed || !batchPaused;
     if (!renderBatchBusy) {
       setText(studio.resumeButton, batchPausedError ? 'Retry' : 'Resume');
-    } else {
-      studio.resumeButton.disabled = true;
     }
+    studio.resumeButton.disabled = renderBatchBusy;
     studio.resumeButton.title = batchPausedError
       ? 'Retry the failed step and continue the batch'
       : 'Resume the paused server batch from where it stopped';
   }
   if (studio.skipStepButton) {
     studio.skipStepButton.hidden = managed || !batchPausedError;
-    if (renderBatchBusy) studio.skipStepButton.disabled = true;
+    studio.skipStepButton.disabled = renderBatchBusy;
   }
   if (studio.cancelBatchButton) {
     studio.cancelBatchButton.hidden = managed || !batchPaused;
     if (!renderBatchBusy) {
       setText(studio.cancelBatchButton, batchPausedError ? 'Cancel' : 'Cancel batch');
-    } else {
-      studio.cancelBatchButton.disabled = true;
     }
+    studio.cancelBatchButton.disabled = renderBatchBusy;
   }
   const hostBatchActive = Boolean(host.batchActive?.());
   const batchRecoverable = !managed && !batchActive && !hostBatchActive && isBatchRecoverable(batch);
   if (studio.retryBatchButton) {
     studio.retryBatchButton.hidden = !batchRecoverable;
-    if (renderBatchBusy) studio.retryBatchButton.disabled = true;
+    studio.retryBatchButton.disabled = renderBatchBusy;
   }
   if (studio.continueBatchButton) {
     studio.continueBatchButton.hidden = !batchRecoverable;
-    if (renderBatchBusy) studio.continueBatchButton.disabled = true;
+    studio.continueBatchButton.disabled = renderBatchBusy;
   }
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
   const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
@@ -1407,23 +1407,9 @@ export class Studio {
     this.progressBarFill = el('div', 'h3cx-progress-bar-fill');
     this.progressBar.append(this.progressBarFill);
     this._renderBatchLock = createAsyncLock();
-    const syncRenderBatchBusy = (busy) => {
-      const pausing = !busy && Boolean(this.host?.batchState?.()?.pause_requested);
-      for (const btn of [
-        this.stopButton,
-        this.livePipStopBtn,
-        this.pauseButton,
-        this.resumeButton,
-        this.skipStepButton,
-        this.cancelBatchButton,
-        this.retryBatchButton,
-        this.continueBatchButton,
-      ]) {
-        if (!btn) continue;
-        btn.disabled = busy || (btn === this.pauseButton && pausing);
-      }
-    };
-    this._renderBatchLock.subscribe(syncRenderBatchBusy);
+    this._boundRenderBatchLock = null;
+    this._unbindRenderBatchLock = null;
+    this._bindRenderBatchLock(this._renderBatchLock);
     this.stopButton = button('Stop', 'Stop this workflow’s active render or batch without affecting other workflows',
       () => this._stopActiveRender({ button: this.stopButton }), 'h3cx-stop');
     this.stopButton.hidden = true;
@@ -4444,6 +4430,7 @@ export class Studio {
       this.giveBack();
       this.invalidateSequencePlaylist();
       this.host = host;
+      this._getRenderBatchLock();
       this.historySignature = null;
       this.libraryPage = 'references';
       this.focusPage = null;
@@ -7398,23 +7385,68 @@ export class Studio {
     }
   }
 
-  _runRenderBatchAction({ button = null, busyLabel = null, errorPrefix = 'Batch action failed', action } = {}) {
+  _renderBatchButtons() {
+    return [
+      this.stopButton,
+      this.livePipStopBtn,
+      this.pauseButton,
+      this.resumeButton,
+      this.skipStepButton,
+      this.cancelBatchButton,
+      this.retryBatchButton,
+      this.continueBatchButton,
+    ];
+  }
+
+  _syncRenderBatchBusy(busy = Boolean(this._boundRenderBatchLock?.busy ?? this._renderBatchLock?.busy)) {
+    const pausing = !busy && Boolean(this.host?.batchState?.()?.pause_requested);
+    for (const btn of this._renderBatchButtons()) {
+      if (!btn) continue;
+      btn.disabled = busy || (btn === this.pauseButton && pausing);
+    }
+  }
+
+  _bindRenderBatchLock(lock) {
+    if (!lock) return null;
+    if (this._boundRenderBatchLock === lock) return lock;
+    this._unbindRenderBatchLock?.();
+    this._boundRenderBatchLock = lock;
+    this._unbindRenderBatchLock = typeof lock.subscribe === 'function'
+      ? lock.subscribe((busy) => this._syncRenderBatchBusy(busy))
+      : null;
+    this._syncRenderBatchBusy(Boolean(lock.busy));
+    return lock;
+  }
+
+  _getRenderBatchLock() {
+    const hostLock = this.host?.renderBatchLock ?? this.host?.editor?.host?.renderBatchLock ?? null;
+    if (hostLock) return this._bindRenderBatchLock(hostLock);
     this._renderBatchLock ??= createAsyncLock();
+    return this._bindRenderBatchLock(this._renderBatchLock);
+  }
+
+  _runRenderBatchAction({ button = null, busyLabel = null, errorPrefix = 'Batch action failed', action } = {}) {
+    const lock = this._getRenderBatchLock();
     return runAsyncAction(
       {
         button,
         busyLabel,
-        lock: this._renderBatchLock,
+        lock,
         onBusyChange: (busy) => {
           if (!busy) this.refreshProgress?.();
         },
       },
       async () => {
+        const actionHost = this.host;
         this.hideErrorNotice?.();
         try {
           return await action?.();
         } catch (error) {
-          this._showRecoveryError(errorPrefix, error);
+          if (!this.root?.hidden && (!actionHost || this.host === actionHost)) {
+            this._showRecoveryError(errorPrefix, error);
+          } else if (typeof actionHost?.face?._showActionError === 'function') {
+            actionHost.face._showActionError(errorPrefix, error);
+          }
           return undefined;
         }
       },
@@ -7817,8 +7849,8 @@ export class Studio {
         this.livePipEmpty.hidden = false;
       }
     }
-    if (this.livePipStopBtn && this._renderBatchLock?.busy) {
-      this.livePipStopBtn.disabled = true;
+    if (this.livePipStopBtn) {
+      this.livePipStopBtn.disabled = Boolean(this._getRenderBatchLock?.()?.busy);
     }
     if (this._livePipPos) {
       this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
