@@ -7,7 +7,7 @@ import {analyse, beatTimes} from '../../web/h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows, sourceOrigin} from '../../web/h3c_audio_windows.mjs?v=f5d57cea93c3';
 import {TimelineHistory} from '../../web/h3c_history.mjs?v=e2199d9c7b98';
 import {AudioLanes} from '../../web/h3c_audio_lanes.mjs?v=e1ee4fa80f18';
-import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=df0ba11e02e8';
+import {TrackEditor} from '../../web/h3c_track_editor.mjs?v=3b0c6c8c5aad';
 import {OverlapInspector} from '../../web/h3c_overlap_inspector.mjs?v=cdc52a66e5c9';
 import {
   STYLE_ID,
