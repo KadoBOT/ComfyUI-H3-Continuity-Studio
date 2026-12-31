@@ -76,6 +76,44 @@ _MEM_CACHE_MAX = 8
 _TTT_AUTOGRAV_LOCK = threading.RLock()
 
 
+class _RefCountedLock:
+    """Reference-counted lock entry for automatic per-anchor lock cleanup."""
+
+    __slots__ = ("lock", "refs")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.refs = 0
+
+
+_ANCHOR_LOCKS: dict[str, _RefCountedLock] = {}
+_ANCHOR_LOCKS_GUARD = threading.Lock()
+
+
+def _normalize_anchor_lock_key(cache_path: str | os.PathLike) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(cache_path)))
+
+
+@contextlib.contextmanager
+def _anchor_lock(cache_path: str | os.PathLike):
+    """Acquire an exclusive per-anchor lock keyed by normalized `cache_path`, cleaning up when unreferenced."""
+    key = _normalize_anchor_lock_key(cache_path)
+    with _ANCHOR_LOCKS_GUARD:
+        entry = _ANCHOR_LOCKS.get(key)
+        if entry is None:
+            entry = _RefCountedLock()
+            _ANCHOR_LOCKS[key] = entry
+        entry.refs += 1
+    try:
+        with entry.lock:
+            yield
+    finally:
+        with _ANCHOR_LOCKS_GUARD:
+            entry.refs -= 1
+            if entry.refs <= 0 and _ANCHOR_LOCKS.get(key) is entry:
+                _ANCHOR_LOCKS.pop(key, None)
+
+
 def parse_blocks(text: str | Sequence[int]) -> tuple[int, ...]:
     """Parse block numbers and inclusive ranges (e.g. `'24-44'` or `'24-30, 36-44'`) into a sorted tuple."""
     if isinstance(text, (list, tuple, set, frozenset)) and not isinstance(text, (str, bytes)):
@@ -1799,9 +1837,11 @@ def get_or_adapt_scene_lora(
 
     Returns `(adapter, safetensors_path, was_cached)`.
     """
-    from .nodes import sequence_lock
+    from .nodes import sequence_read_lock
 
-    root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
+    seq_folder = getattr(getattr(segment, "sequence", None), "folder", None)
+    with sequence_read_lock(seq_folder):
+        root_entry, stamp, src_dir, root_id = _resolve_root_entry(segment)
     seq_folder = segment.sequence.folder
     eff_alpha = float(rank if alpha is None else alpha)
     cache_path, stamp_tag = scene_anchor_path(
@@ -1821,7 +1861,7 @@ def get_or_adapt_scene_lora(
     if os.path.isfile(cache_path):
         return load_scene_lora(cache_path), cache_path, True
 
-    with sequence_lock(seq_folder):
+    with _anchor_lock(cache_path):
         if os.path.isfile(cache_path):
             return load_scene_lora(cache_path), cache_path, True
 
@@ -1830,25 +1870,11 @@ def get_or_adapt_scene_lora(
         if diffusion_model is None:
             raise ValueError(f"{WHO}: model has no diffusion_model.")
 
+        with sequence_read_lock(seq_folder):
+            x_root = _load_clean_root_video(src_dir, root_entry)
+
         cmm = None
         load_dev = getattr(model, "load_device", None)
-        if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
-            try:
-                import comfy.model_management as cmm  # type: ignore[import-not-found]
-                cmm.load_models_gpu([model])
-            except Exception:
-                cmm = None
-
-        is_dynamic = bool(
-            (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
-            or (
-                getattr(core, "current_patcher", None) is not None
-                and callable(getattr(core.current_patcher, "is_dynamic", None))
-                and core.current_patcher.is_dynamic()
-            )
-        )
-
-        x_root = _load_clean_root_video(src_dir, root_entry)
         root_seed = int((root_entry.get("timeline") or {}).get("seed") or seed or 0)
         root_meta = {
             "root_id": root_id,
@@ -1859,6 +1885,22 @@ def get_or_adapt_scene_lora(
             "stamp_tag": stamp_tag,
         }
         try:
+            if load_dev is not None and getattr(load_dev, "type", "cpu") != "cpu":
+                try:
+                    import comfy.model_management as cmm  # type: ignore[import-not-found]
+                    cmm.load_models_gpu([model])
+                except Exception:
+                    cmm = None
+
+            is_dynamic = bool(
+                (callable(getattr(model, "is_dynamic", None)) and model.is_dynamic())
+                or (
+                    getattr(core, "current_patcher", None) is not None
+                    and callable(getattr(core.current_patcher, "is_dynamic", None))
+                    and core.current_patcher.is_dynamic()
+                )
+            )
+
             adapter = adapt_scene_lora(
                 diffusion_model,
                 x_root,

@@ -1,0 +1,582 @@
+"""Concurrency and locking unit tests for `h3_continuity.scene_lora.get_or_adapt_scene_lora`."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest import mock
+
+_HAS_DEPS = (
+    importlib.util.find_spec("torch") is not None
+    and importlib.util.find_spec("safetensors") is not None
+)
+
+
+def _ensure_comfy_stubs() -> dict[str, types.ModuleType]:
+    """Install minimal ComfyUI module stubs only when running outside a ComfyUI checkout."""
+    installed: dict[str, types.ModuleType] = {}
+
+    def _add(name: str, mod: types.ModuleType) -> None:
+        if name not in sys.modules:
+            sys.modules[name] = mod
+            installed[name] = mod
+
+    try:
+        import folder_paths  # noqa: F401
+    except ImportError:
+        fp = types.ModuleType("folder_paths")
+        fp.get_output_directory = lambda: tempfile.gettempdir()
+        fp.get_temp_directory = lambda: tempfile.gettempdir()
+        fp.get_input_directory = lambda: tempfile.gettempdir()
+        fp.get_user_directory = lambda: tempfile.gettempdir()
+        fp.get_system_user_directory = lambda name="system": os.path.join(tempfile.gettempdir(), name)
+        fp.get_directory_by_type = lambda kind: tempfile.gettempdir()
+        _add("folder_paths", fp)
+
+    try:
+        from comfy_api.latest import io as _comfy_io  # noqa: F401
+    except ImportError:
+        comfy_api = types.ModuleType("comfy_api")
+        comfy_latest = types.ModuleType("comfy_api.latest")
+        comfy_io = types.ModuleType("comfy_api.latest.io")
+        comfy_ui = types.ModuleType("comfy_api.latest.ui")
+
+        class _DummyInput:
+            def __init__(self, *a, **kw):
+                pass
+
+            @classmethod
+            def Input(cls, *a, **kw):
+                return cls(*a, **kw)
+
+            @classmethod
+            def Output(cls, *a, **kw):
+                return cls(*a, **kw)
+
+        class _ComfyNode:
+            pass
+
+        class _NodeOutput(tuple):
+            def __new__(cls, *args, **kwargs):
+                return super().__new__(cls, args)
+
+        comfy_io.ComfyNode = _ComfyNode
+        comfy_io.NodeOutput = _NodeOutput
+        comfy_io.Schema = lambda **kw: kw
+        comfy_io.Custom = lambda name: _DummyInput
+        for attr in (
+            "String",
+            "Int",
+            "Float",
+            "Boolean",
+            "Combo",
+            "Image",
+            "Audio",
+            "Latent",
+            "Model",
+            "Conditioning",
+            "Vae",
+            "AnyType",
+        ):
+            setattr(comfy_io, attr, _DummyInput)
+
+        comfy_latest.io = comfy_io
+        comfy_latest.ui = comfy_ui
+        comfy_latest.__path__ = []
+        comfy_api.latest = comfy_latest
+        comfy_api.__path__ = []
+        input_impl = types.ModuleType("comfy_api.latest._input_impl")
+        input_impl.__path__ = []
+        video_types = types.ModuleType("comfy_api.latest._input_impl.video_types")
+        video_types.set_video_color_properties = lambda *a, **kw: None
+        video_types.video_stream_color_space = lambda *a, **kw: "sRGB"
+        input_impl.video_types = video_types
+        comfy_latest._input_impl = input_impl
+
+        _add("comfy_api", comfy_api)
+        _add("comfy_api.latest", comfy_latest)
+        _add("comfy_api.latest.io", comfy_io)
+        _add("comfy_api.latest.ui", comfy_ui)
+        _add("comfy_api.latest._input_impl", input_impl)
+        _add("comfy_api.latest._input_impl.video_types", video_types)
+
+    try:
+        from comfy_execution.graph_utils import ExecutionBlocker, is_link  # noqa: F401
+    except ImportError:
+        comfy_exec = types.ModuleType("comfy_execution")
+        graph_utils = types.ModuleType("comfy_execution.graph_utils")
+        graph_utils.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+        graph_utils.is_link = lambda v: isinstance(v, list) and len(v) == 2
+        comfy_exec.graph_utils = graph_utils
+        _add("comfy_execution", comfy_exec)
+        _add("comfy_execution.graph_utils", graph_utils)
+
+    try:
+        import comfy_extras.nodes_audio  # noqa: F401
+    except ImportError:
+        comfy_extras = types.ModuleType("comfy_extras")
+        comfy_extras.__path__ = []
+        nodes_audio = types.ModuleType("comfy_extras.nodes_audio")
+        nodes_audio.load = lambda *a, **kw: None
+        comfy_extras.nodes_audio = nodes_audio
+        _add("comfy_extras", comfy_extras)
+        _add("comfy_extras.nodes_audio", nodes_audio)
+
+    try:
+        import comfy  # noqa: F401
+    except ImportError:
+        comfy_pkg = types.ModuleType("comfy")
+        comfy_pkg.__path__ = []
+        mm = types.ModuleType("comfy.model_management")
+        nt = types.ModuleType("comfy.nested_tensor")
+        nt.NestedTensor = type("NestedTensor", (), {"__init__": lambda self, *a, **kw: None})
+        cu = types.ModuleType("comfy.utils")
+        comfy_pkg.model_management = mm
+        comfy_pkg.nested_tensor = nt
+        comfy_pkg.utils = cu
+        _add("comfy", comfy_pkg)
+        _add("comfy.model_management", mm)
+        _add("comfy.nested_tensor", nt)
+        _add("comfy.utils", cu)
+
+    try:
+        import server  # noqa: F401
+    except ImportError:
+        server_mod = types.ModuleType("server")
+        server_mod.PromptServer = type("PromptServer", (), {"instance": None})
+        _add("server", server_mod)
+
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        yaml_stub = types.ModuleType("yaml")
+        yaml_stub.safe_load = lambda s: {}
+        yaml_stub.safe_dump = lambda d: ""
+        _add("yaml", yaml_stub)
+
+    try:
+        import aiohttp  # noqa: F401
+    except ImportError:
+        aiohttp_stub = types.ModuleType("aiohttp")
+        aiohttp_stub.ClientError = type("ClientError", (Exception,), {})
+        _add("aiohttp", aiohttp_stub)
+
+    return installed
+
+
+_STUBS: dict[str, types.ModuleType] = {}
+
+if _HAS_DEPS:
+    import torch
+
+    _STUBS = _ensure_comfy_stubs()
+    from h3_continuity import nodes, scene_lora, store
+
+
+def tearDownModule() -> None:
+    for name in list(_STUBS):
+        sys.modules.pop(name, None)
+
+
+def _make_dummy_model(*, load_device=None):
+    core = types.SimpleNamespace(
+        diffusion_model=object(),
+        latent_format=None,
+        current_patcher=None,
+    )
+    return types.SimpleNamespace(
+        model=core,
+        load_device=load_device,
+        is_dynamic=lambda: False,
+    )
+
+
+def _make_dummy_adapter(rank: int = 4, value: float = 0.25, metadata: dict | None = None):
+    down = torch.full((rank, 8), value, dtype=torch.float32)
+    up = torch.full((8, rank), value * 2.0, dtype=torch.float32)
+    return scene_lora.SceneLoRAAdapter(
+        layers={"blocks.24.attn.out_proj": (down, up)},
+        rank=rank,
+        alpha=float(rank),
+        metadata=dict(metadata or {}),
+    )
+
+
+def _write_root_segment(folder: str, *, box_id: str = "b1", seed: int = 42) -> tuple[dict, object]:
+    os.makedirs(folder, exist_ok=True)
+    video = torch.ones((1, 24, 5, 4, 4), dtype=torch.float32)
+    audio = torch.zeros((1, 32, 2, 37), dtype=torch.float32)
+    entry = {
+        "index": 1,
+        "stem": store.stem(1),
+        "frames": 22,
+        "context_frames": 0,
+        "carried_audio": False,
+        "latent_width": int(video.shape[4] * 16),
+        "latent_height": int(video.shape[3] * 16),
+        "video": None,
+        "audio_sample_rate": None,
+        "description": f"root {box_id}",
+        "created": "2026-12-30T12:00:01",
+        "timeline": {"box": box_id, "seed": seed},
+    }
+    store.save_segment(folder, entry, video, audio, None)
+    manifest = store.load_manifest(folder)
+    manifest["segments"] = [entry]
+    store.write_manifest(folder, manifest)
+
+    seg = nodes.SegmentPlan(
+        sequence=nodes.SequenceRef("seq", folder, 2, entry, None, None),
+        context_frames=0,
+        carried_ticks=0,
+        frames=22,
+        latent_size=(4, 4),
+        carried_video=None,
+        carried_audio=None,
+        scene_lora_source={"status": "ready", "root_index": 0, "root_box": box_id, "source": entry},
+    )
+    return entry, seg
+
+
+@unittest.skipUnless(_HAS_DEPS, "Requires torch and safetensors")
+class SceneLoRAPerAnchorLockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="h3c-scene-lora-locks-")
+        with scene_lora._MEM_CACHE_LOCK:
+            scene_lora._MEM_CACHE.clear()
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            scene_lora._ANCHOR_LOCKS.clear()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        with scene_lora._MEM_CACHE_LOCK:
+            scene_lora._MEM_CACHE.clear()
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            scene_lora._ANCHOR_LOCKS.clear()
+
+    def test_sequence_read_and_write_locks_do_not_block_during_adaptation(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_nonblocking")
+        _, seg = _write_root_segment(seq_dir)
+        model = _make_dummy_model()
+
+        training_started = threading.Event()
+        allow_finish = threading.Event()
+
+        def fake_adapt(*args, **kwargs):
+            training_started.set()
+            self.assertTrue(allow_finish.wait(timeout=5.0), "Test timed out waiting to release training")
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        result_holder = {}
+        err_holder = []
+
+        def run_adapt():
+            try:
+                result_holder["out"] = scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+            except BaseException as exc:
+                err_holder.append(exc)
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt):
+            worker = threading.Thread(target=run_adapt)
+            worker.start()
+            self.assertTrue(training_started.wait(timeout=3.0), "adapt_scene_lora never started")
+
+            # 1. Studio status poll (`sequence_read_lock`) must complete immediately during training.
+            read_done = threading.Event()
+            read_segments = []
+
+            def run_reader():
+                with nodes.sequence_read_lock(seq_dir):
+                    read_segments.append(len(store.load_manifest(seq_dir).get("segments", [])))
+                read_done.set()
+
+            reader = threading.Thread(target=run_reader)
+            reader.start()
+            self.assertTrue(
+                read_done.wait(timeout=1.0),
+                "sequence_read_lock blocked while adapt_scene_lora was running!",
+            )
+            reader.join(timeout=1.0)
+            self.assertEqual(read_segments, [1])
+
+            # 2. Background full/draft/partial video commit (`sequence_lock`) must also complete immediately.
+            write_done = threading.Event()
+
+            def run_writer():
+                with nodes.sequence_lock(seq_dir):
+                    manifest = store.load_manifest(seq_dir)
+                    manifest["partial_video"] = {"file": "seq_partial.mp4", "fingerprint": "abc"}
+                    store.write_manifest(seq_dir, manifest)
+                write_done.set()
+
+            writer = threading.Thread(target=run_writer)
+            writer.start()
+            self.assertTrue(
+                write_done.wait(timeout=1.0),
+                "sequence_lock blocked while adapt_scene_lora was running!",
+            )
+            writer.join(timeout=1.0)
+
+            allow_finish.set()
+            worker.join(timeout=5.0)
+
+        self.assertEqual(err_holder, [])
+        adapter, cache_path, was_cached = result_holder["out"]
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(cache_path))
+        self.assertEqual(adapter.rank, 4)
+        self.assertEqual(store.load_manifest(seq_dir)["partial_video"]["file"], "seq_partial.mp4")
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_sequence_read_lock_held_only_for_root_inputs_and_released_before_gpu_and_training(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_lock_scope")
+        _, seg = _write_root_segment(seq_dir)
+        rw = nodes._rw_lock(seq_dir)
+
+        observed: list[tuple[str, int, object]] = []
+        orig_resolve = scene_lora._resolve_root_entry
+        orig_load_root = scene_lora._load_clean_root_video
+
+        def record_state(stage: str) -> None:
+            with rw._cond:
+                observed.append((stage, sum(rw._readers.values()), rw._writer))
+
+        def wrapped_resolve(segment):
+            record_state("resolve")
+            return orig_resolve(segment)
+
+        def wrapped_load_root(src_dir, root_entry):
+            record_state("load_root")
+            return orig_load_root(src_dir, root_entry)
+
+        fake_cmm = types.ModuleType("comfy.model_management")
+
+        def fake_load_models_gpu(models):
+            record_state("load_models_gpu")
+
+        fake_cmm.load_models_gpu = fake_load_models_gpu
+        fake_cmm.soft_empty_cache = lambda: None
+
+        def fake_adapt(*args, **kwargs):
+            record_state("adapt")
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        cuda_dev = types.SimpleNamespace(type="cuda")
+        model = _make_dummy_model(load_device=cuda_dev)
+
+        fake_comfy = types.ModuleType("comfy")
+        fake_comfy.model_management = fake_cmm
+
+        with (
+            mock.patch.dict(sys.modules, {"comfy": fake_comfy, "comfy.model_management": fake_cmm}),
+            mock.patch.object(scene_lora, "_resolve_root_entry", side_effect=wrapped_resolve),
+            mock.patch.object(scene_lora, "_load_clean_root_video", side_effect=wrapped_load_root),
+            mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt),
+        ):
+            scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        by_stage = {stage: (readers, writer) for stage, readers, writer in observed}
+        self.assertEqual([stage for stage, _, _ in observed], ["resolve", "load_root", "load_models_gpu", "adapt"])
+        self.assertEqual(by_stage["resolve"], (1, None))
+        self.assertEqual(by_stage["load_root"], (1, None))
+        self.assertEqual(by_stage["load_models_gpu"], (0, None))
+        self.assertEqual(by_stage["adapt"], (0, None))
+
+    def test_concurrent_same_anchor_trains_once_and_both_callers_receive_valid_adapters(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_single_flight")
+        _, seg = _write_root_segment(seq_dir)
+        model = _make_dummy_model()
+
+        training_started = threading.Event()
+        allow_finish = threading.Event()
+        call_count = 0
+        count_lock = threading.Lock()
+
+        def fake_adapt(*args, **kwargs):
+            nonlocal call_count
+            with count_lock:
+                call_count += 1
+            training_started.set()
+            self.assertTrue(allow_finish.wait(timeout=5.0))
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), value=0.375, metadata=kwargs.get("metadata"))
+
+        results: list[tuple] = []
+        errors: list[BaseException] = []
+        res_lock = threading.Lock()
+
+        def run_call():
+            try:
+                out = scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+                with res_lock:
+                    results.append(out)
+            except BaseException as exc:
+                with res_lock:
+                    errors.append(exc)
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt):
+            t1 = threading.Thread(target=run_call)
+            t1.start()
+            self.assertTrue(training_started.wait(timeout=3.0))
+
+            t2 = threading.Thread(target=run_call)
+            t2.start()
+
+            # Wait until t2 is registered and waiting on the same per-anchor lock entry.
+            deadline = threading.Event()
+            for _ in range(100):
+                with scene_lora._ANCHOR_LOCKS_GUARD:
+                    if any(entry.refs >= 2 for entry in scene_lora._ANCHOR_LOCKS.values()):
+                        break
+                deadline.wait(0.01)
+
+            allow_finish.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(call_count, 1)
+        self.assertEqual(len(results), 2)
+        cached_flags = sorted(r[2] for r in results)
+        self.assertEqual(cached_flags, [False, True])
+        self.assertEqual(results[0][1], results[1][1])
+        for adapter, path, _ in results:
+            self.assertIsInstance(adapter, scene_lora.SceneLoRAAdapter)
+            self.assertTrue(os.path.isfile(path))
+            down, up = adapter.layers["blocks.24.attn.out_proj"]
+            self.assertTrue(torch.allclose(down, torch.full_like(down, 0.375)))
+            self.assertTrue(torch.allclose(up, torch.full_like(up, 0.75)))
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_distinct_anchor_keys_adapt_concurrently(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_distinct_keys")
+        _, seg = _write_root_segment(seq_dir)
+        model = _make_dummy_model()
+
+        both_in_training = threading.Barrier(2, timeout=3.0)
+
+        def fake_adapt(*args, **kwargs):
+            both_in_training.wait()
+            return _make_dummy_adapter(rank=kwargs.get("rank", 4), metadata=kwargs.get("metadata"))
+
+        results = {}
+        errors = []
+
+        def run_rank(r: int):
+            try:
+                results[r] = scene_lora.get_or_adapt_scene_lora(model, seg, rank=r, steps=2, blocks="24")
+            except BaseException as exc:
+                errors.append(exc)
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=fake_adapt):
+            t1 = threading.Thread(target=run_rank, args=(4,))
+            t2 = threading.Thread(target=run_rank, args=(6,))
+            t1.start()
+            t2.start()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results.keys()), [4, 6])
+        self.assertNotEqual(results[4][1], results[6][1])
+        self.assertFalse(results[4][2])
+        self.assertFalse(results[6][2])
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_training_failure_releases_lock_leaves_no_partial_file_and_allows_retry(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_failure")
+        _, seg = _write_root_segment(seq_dir)
+        model = _make_dummy_model()
+
+        with mock.patch.object(scene_lora, "adapt_scene_lora", side_effect=RuntimeError("simulated training failure")):
+            with self.assertRaisesRegex(RuntimeError, "simulated training failure"):
+                scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+        anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+        if os.path.isdir(anchors_dir):
+            self.assertEqual(os.listdir(anchors_dir), [])
+
+        # Subsequent retry for the same anchor key must acquire the lock cleanly and succeed.
+        with mock.patch.object(
+            scene_lora,
+            "adapt_scene_lora",
+            side_effect=lambda *a, **kw: _make_dummy_adapter(rank=kw.get("rank", 4), metadata=kw.get("metadata")),
+        ):
+            adapter, cache_path, was_cached = scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        self.assertFalse(was_cached)
+        self.assertTrue(os.path.isfile(cache_path))
+        self.assertEqual(adapter.rank, 4)
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_save_failure_leaves_no_partial_file_and_skips_pruning(self):
+        seq_dir = os.path.join(self.tmpdir, "seq_save_failure")
+        _, seg = _write_root_segment(seq_dir)
+        model = _make_dummy_model()
+
+        with (
+            mock.patch.object(
+                scene_lora,
+                "adapt_scene_lora",
+                side_effect=lambda *a, **kw: _make_dummy_adapter(rank=kw.get("rank", 4), metadata=kw.get("metadata")),
+            ),
+            mock.patch.object(scene_lora, "save_file", side_effect=OSError("disk full")),
+            mock.patch.object(scene_lora, "_prune_old_anchors") as prune_mock,
+        ):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                scene_lora.get_or_adapt_scene_lora(model, seg, rank=4, steps=2, blocks="24")
+
+        prune_mock.assert_not_called()
+        anchors_dir = os.path.join(seq_dir, scene_lora.ANCHORS_DIR)
+        if os.path.isdir(anchors_dir):
+            self.assertEqual(os.listdir(anchors_dir), [])
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+    def test_anchor_lock_registry_normalizes_paths_and_cleans_up_entries(self):
+        raw_a = os.path.join(self.tmpdir, "sub", "..", "anchor.safetensors")
+        raw_b = os.path.join(self.tmpdir, "anchor.safetensors")
+
+        entered = threading.Event()
+        release = threading.Event()
+        second_acquired = threading.Event()
+
+        def holder():
+            with scene_lora._anchor_lock(raw_a):
+                entered.set()
+                self.assertTrue(release.wait(timeout=3.0))
+
+        def waiter():
+            with scene_lora._anchor_lock(raw_b):
+                second_acquired.set()
+
+        t1 = threading.Thread(target=holder)
+        t1.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+
+        t2 = threading.Thread(target=waiter)
+        t2.start()
+        self.assertFalse(second_acquired.wait(timeout=0.05), "Normalized equivalent paths must share one lock")
+
+        release.set()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        self.assertTrue(second_acquired.is_set())
+        with scene_lora._ANCHOR_LOCKS_GUARD:
+            self.assertEqual(scene_lora._ANCHOR_LOCKS, {})
+
+
+if __name__ == "__main__":
+    unittest.main()
