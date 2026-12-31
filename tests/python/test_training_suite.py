@@ -7753,12 +7753,16 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             target_blocks = [int(b) for b in recipe_4.model["target_blocks"]]
             orig_check = train_mod._check_dit_lora_regression
 
+            eval_calls = {"n": 0}
+
             def _improve_each(b, a):
+                eval_calls["n"] += 1
+                delta = 0.05 * eval_calls["n"]
                 for k in train_mod.DIT_LORA_REGRESSION_METRICS:
-                    a[k] = max(0.0, float(b[k]) - 0.1)
+                    a[k] = max(0.0, float(b[k]) - delta)
                 return orig_check(b, a)
 
-            # Produce step_0002 and step_0004 (with latest.json -> step 4 and best_step_0002/0004)
+            # Produce step_0002 and step_0004 (with latest.json -> step 4 and best_step_0004)
             out_dir = tmp_dir / "rewind_eq"
             with (
                 contextlib.redirect_stderr(io.StringIO()),
@@ -7775,6 +7779,7 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             ckpt_dir = out_dir / "checkpoints"
             self.assertTrue((ckpt_dir / "step_0002.state.pt").is_file())
             self.assertTrue((ckpt_dir / "step_0004.state.pt").is_file())
+            self.assertTrue((ckpt_dir / "best_step_0004.safetensors").is_file())
             self.assertEqual(json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))["step"], 4)
 
             # 1) Earlier-step resume with resumed_step == total_steps (0 steps run, no periodic checkpoint)
@@ -7944,33 +7949,35 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertFalse((dst_ckpt_dir / "latest.json").exists())
 
             # Also verify cross-dir resume unlinks a latest.json pointing to an existing custom file ahead of resumed_step
+            # or with a missing/boolean step field
             custom_w = dst_ckpt_dir / "custom_future.safetensors"
             custom_s = dst_ckpt_dir / "custom_future.state.pt"
             custom_w.write_bytes(b"w")
             custom_s.write_bytes(b"s")
-            (dst_ckpt_dir / "latest.json").write_text(
-                json.dumps({"step": 5, "weights": custom_w.name, "state": custom_s.name}),
-                encoding="utf-8",
-            )
-            with (
-                contextlib.redirect_stderr(io.StringIO()),
-                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
-                mock.patch.object(
-                    h3m.StandaloneMiniMaxH3DiT,
-                    "from_safetensors",
-                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
-                ),
-            ):
-                train_mod.train_dit_lora(
-                    recipe_2,
-                    plan,
-                    ds_path,
-                    dst_dir,
-                    checkpoint_every=0,
-                    eval_every=2,
-                    resume=str(src_state),
+            for stale_step in (5, None, True):
+                (dst_ckpt_dir / "latest.json").write_text(
+                    json.dumps({"step": stale_step, "weights": custom_w.name, "state": custom_s.name}),
+                    encoding="utf-8",
                 )
-            self.assertFalse((dst_ckpt_dir / "latest.json").exists())
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                    mock.patch.object(
+                        h3m.StandaloneMiniMaxH3DiT,
+                        "from_safetensors",
+                        side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                    ),
+                ):
+                    train_mod.train_dit_lora(
+                        recipe_2,
+                        plan,
+                        ds_path,
+                        dst_dir,
+                        checkpoint_every=0,
+                        eval_every=2,
+                        resume=str(src_state),
+                    )
+                self.assertFalse((dst_ckpt_dir / "latest.json").exists())
 
     def test_resume_eval_geometry_change_clears_incompatible_eval_history(self) -> None:
         import contextlib

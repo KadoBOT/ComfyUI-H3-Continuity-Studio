@@ -991,18 +991,6 @@ def _sanitize_json_value(obj: Any) -> Any:
     return obj
 
 
-def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
-    """Return sorted step numbers that have both ``step_NNNN.safetensors`` and ``step_NNNN.state.pt``."""
-    if not checkpoints_dir.is_dir():
-        return []
-    by_step: dict[int, set[str]] = {}
-    for entry in checkpoints_dir.iterdir():
-        m = CHECKPOINT_STEP_RE.match(entry.name)
-        if m:
-            by_step.setdefault(int(m.group(1)), set()).add(m.group(2))
-    return sorted(step for step, exts in by_step.items() if {"safetensors", "state.pt"}.issubset(exts))
-
-
 def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
     """Remove stale step checkpoints, ``latest.json``, ``best.safetensors``, and ``best_step_*.safetensors`` on a fresh run."""
     if not checkpoints_dir.is_dir():
@@ -1638,7 +1626,12 @@ def train_dit_lora(
             committed_best_step=best_step,
         )
         latest_json = checkpoints_dir / "latest.json"
-        if w_path.parent.resolve() == checkpoints_dir.resolve() and s_path.parent.resolve() == checkpoints_dir.resolve():
+        if (
+            w_path.parent.resolve() == checkpoints_dir.resolve()
+            and s_path.parent.resolve() == checkpoints_dir.resolve()
+            and w_path.is_file()
+            and s_path.is_file()
+        ):
             latest_payload = {
                 "step": int(resumed_step),
                 "weights": w_path.name,
@@ -1660,9 +1653,10 @@ def train_dit_lora(
                         or not isinstance(meta_s, str)
                         or not (checkpoints_dir / meta_w).is_file()
                         or not (checkpoints_dir / meta_s).is_file()
+                        or meta_step is None
+                        or isinstance(meta_step, bool)
+                        or int(meta_step) > resumed_step
                     ):
-                        remove_stale_latest = True
-                    elif meta_step is not None and int(meta_step) > resumed_step:
                         remove_stale_latest = True
             except Exception:
                 remove_stale_latest = True
