@@ -17,7 +17,9 @@ dimensions untouched and introducing zero spatial gradient blur):
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import copy
+import math
 from typing import Any
 
 import torch
@@ -82,6 +84,42 @@ _U_FULL, _, _ = torch.linalg.svd(H3_LATENT_RGB_FACTORS, full_matrices=True)
 _NULLSPACE_BASIS_CPU = _U_FULL[:, 3:].contiguous()  # [24, 21]
 
 
+def _normalize_phase0_baseline_config(val: Any) -> str | list[float]:
+    """Validate and normalize a `phase0_baseline` config value into a JSON-safe string or 3-float list."""
+    if val is None:
+        return "none"
+    if isinstance(val, str):
+        key = val.strip().lower()
+        if key == "auto":
+            return "auto"
+        if key in ("", "none", "off"):
+            return "none"
+        raise ValueError(
+            f"{WHO}: invalid phase0_baseline {val!r}; expected 'auto', 'none', or a 3-element numeric [r, g, b] sequence"
+        )
+    if isinstance(val, torch.Tensor):
+        if val.dtype == torch.bool or val.is_complex() or val.ndim != 1 or int(val.shape[0]) != 3:
+            raise ValueError(
+                f"{WHO}: invalid phase0_baseline {val!r}; expected 'auto', 'none', or a 3-element numeric [r, g, b] sequence"
+            )
+        rgb = [float(x) for x in val.detach().cpu().tolist()]
+        if not all(math.isfinite(x) for x in rgb):
+            raise ValueError(f"{WHO}: phase0_baseline values must be finite numbers, got {val!r}")
+        return rgb
+    if isinstance(val, Sequence) and not isinstance(val, (bytes, bytearray)):
+        if len(val) != 3 or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in val):
+            raise ValueError(
+                f"{WHO}: invalid phase0_baseline {val!r}; expected 'auto', 'none', or a 3-element numeric [r, g, b] sequence"
+            )
+        rgb = [float(x) for x in val]
+        if not all(math.isfinite(x) for x in rgb):
+            raise ValueError(f"{WHO}: phase0_baseline values must be finite numbers, got {val!r}")
+        return rgb
+    raise ValueError(
+        f"{WHO}: invalid phase0_baseline {val!r}; expected 'auto', 'none', or a 3-element numeric [r, g, b] sequence"
+    )
+
+
 def normalize_deflicker_config(spec: Any) -> dict[str, Any] | None:
     """Validate and normalize an opt-in deflicker specification into a canonical dict (or None when disabled)."""
     if spec is None or spec is False:
@@ -137,6 +175,8 @@ def normalize_deflicker_config(spec: Any) -> dict[str, Any] | None:
             if stat not in PHOTOMETRY_STATS:
                 raise ValueError(f"{WHO}: stat must be one of {PHOTOMETRY_STATS}, got {stat!r}")
             out["stat"] = stat
+        if "phase0_baseline" in spec:
+            out["phase0_baseline"] = _normalize_phase0_baseline_config(spec["phase0_baseline"])
         return out
     raise ValueError(f"{WHO}: invalid deflicker specification {spec!r}")
 
@@ -415,6 +455,9 @@ def _estimate_phase0_rgb_baseline(
     offset relative to 4-frame Phase-1..4 tokens even when decoded pixel brightness is completely flat.
     Prefer frozen carried-prefix Phase-0 tokens when present (continuing clips); otherwise use the
     clip-wide median Phase-0 offset so native VAE encoding is preserved while excess breathing is caught.
+    Note: on a fresh clip with no frozen prefix, a perfectly constant uniform Phase-0 offset across every
+    cycle is treated as the native baseline rather than flicker; pass `phase0_baseline="none"` or `None`
+    for synthetic zero-baseline latents where uniform Phase-0 offsets should be removed.
     """
     bsz = int(mu_cpu.shape[0])
     out = torch.zeros((bsz, 3), dtype=torch.float32)
@@ -435,7 +478,7 @@ def _estimate_phase0_rgb_baseline(
 
 
 def _resolve_phase0_baseline(
-    phase0_baseline: torch.Tensor | str | None,
+    phase0_baseline: Sequence[float] | torch.Tensor | str | None,
     mu_cpu: torch.Tensor,
     centroids_cpu: torch.Tensor,
     p0_indices: list[int],
@@ -472,7 +515,7 @@ def equalize_h3_phase_pulse(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
-    phase0_baseline: torch.Tensor | str | None = None,
+    phase0_baseline: Sequence[float] | torch.Tensor | str | None = "auto",
     out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Notch-equalize H3's periodic 5-token `(1, 4, 4, 4, 4)` Phase-0 vs Phase-1..4 breathing pulse.
@@ -483,6 +526,11 @@ def equalize_h3_phase_pulse(
     Huber gating so genuine 1-frame camera flashes / lightning strikes and step cuts are preserved, and
     lifts strictly through H3's `(24, 3)` linear-RGB pseudoinverse (`0.0` spatial gradient blur and
     `< 1e-6` perturbation in the 21D orthogonal geometry/motion nullspace).
+
+    Defaults to `phase0_baseline="auto"` to preserve real MiniMax H3 Video VAE native Phase-0 offsets.
+    On a fresh clip with no frozen prefix, pure `"auto"` median estimation treats a perfectly constant
+    uniform Phase-0 offset across every cycle as the native baseline rather than flicker; pass
+    `phase0_baseline="none"` or `None` to disable baseline estimation on synthetic zero-baseline latents.
     """
     _validate_video_latent(video)
     target_dtype = video.dtype if out_dtype is None else out_dtype
@@ -820,7 +868,7 @@ def rts_smooth_latent_photometry(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
-    phase0_baseline: torch.Tensor | str | None = None,
+    phase0_baseline: Sequence[float] | torch.Tensor | str | None = "auto",
     out_dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Zero-phase bidirectional Rauch-Tung-Striebel (RTS) / Robust Kalman photometric trajectory smoother.
@@ -835,6 +883,9 @@ def rts_smooth_latent_photometry(
       - Enforces exact Bayesian boundary conditions + bit-exact preservation on frozen endpoint anchors.
       - Lifts spatially uniform `[B, 24, T, 1, 1]` corrections strictly through H3's `(24, 3)` linear-RGB
         pseudoinverse (`0.0` spatial gradient blur and `< 1e-6` 21D geometry/motion nullspace perturbation).
+      - Defaults to `phase0_baseline="auto"` to preserve native H3 VAE Phase-0 offsets (note: on a fresh
+        clip with no frozen prefix, a perfectly constant uniform Phase-0 offset across all cycles is
+        treated as native baseline; pass `phase0_baseline="none"` or `None` to opt out).
     """
     _validate_video_latent(video)
     target_dtype = video.dtype if out_dtype is None else out_dtype
@@ -933,13 +984,16 @@ def deflicker_h3_latent(
     freeze_start: bool | int = False,
     freeze_end: bool | int = False,
     frozen_mask: torch.Tensor | None = None,
-    phase0_baseline: torch.Tensor | str | None = None,
+    phase0_baseline: Sequence[float] | torch.Tensor | str | None = "auto",
     out_dtype: torch.dtype | None = None,
 ) -> Any:
     """Apply 5-token phase-pulse notch equalization followed by zero-phase RTS photometric smoothing.
 
     Accepts a 5D video tensor `[B, 24, T, H, W]`, a ComfyUI `NestedTensor((video, audio))`, or a latent
     dict `{"samples": NestedTensor((video, audio)), ...}` (leaving audio latents and metadata untouched).
+    Defaults to `phase0_baseline="auto"` so native MiniMax H3 VAE Phase-0 offsets are preserved (on a
+    fresh clip with no frozen prefix, a perfectly constant uniform Phase-0 offset across every cycle is
+    treated as native baseline rather than flicker; pass `phase0_baseline="none"` or `None` to opt out).
     """
     if isinstance(latent_or_video, torch.Tensor):
         z = latent_or_video
