@@ -845,6 +845,120 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
         self.assertEqual(cont_model.patches, [])
         self.assertEqual(base_clip.patches, [])
 
+    def test_clip_lora_router_execute_applies_freenoise_and_stg_in_order(self):
+        env = _make_fake_comfy_modules({
+            "stack_a.safetensors": "/loras/stack_a.safetensors",
+            "clip_b.safetensors": "/loras/clip_b.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_model = env["FakeModelPatcher"]("base")
+        cont_model = env["FakeModelPatcher"]("cont")
+        base_clip = env["FakeClip"]("clip")
+
+        freenoise_calls = []
+        seam_calls = []
+        stg_calls = []
+
+        def fake_patch_freenoise(model, *, window_frames=0, **_kw):
+            freenoise_calls.append((model.tag, window_frames))
+            cloned = model.clone()
+            cloned.patches.append(("__freenoise__", window_frames))
+            return cloned
+
+        def fake_apply_seam(model, *, strength=1.0, seam_scoped=False, **_kw):
+            seam_calls.append((model.tag, strength, seam_scoped))
+            cloned = model.clone()
+            cloned.patches.append(("__seam_lora__", strength, seam_scoped))
+            return cloned
+
+        def fake_apply_stg(model, segment, *, stg_scale=0.0, stg_mode="context_contrast",
+                           stg_blocks="28", stg_start=0.10, stg_end=0.38):
+            stg_calls.append((model.tag, stg_scale, stg_mode, stg_blocks, stg_start, stg_end))
+            if float(stg_scale or 0.0) <= 0.0:
+                return model
+            cloned = model.clone()
+            cloned.patches.append(("__stg__", stg_scale, stg_mode, stg_blocks, stg_start, stg_end))
+            return cloned
+
+        fake_fn = types.ModuleType("h3_continuity.freenoise")
+        fake_fn.patch_model_freenoise = fake_patch_freenoise
+        fake_lc = types.ModuleType("h3_continuity.learned_continuity")
+        fake_lc.apply_seam_continuity_lora = fake_apply_seam
+        fake_stg = types.ModuleType("h3_continuity.continuity_stg")
+        fake_stg.STG_MODES = ("context_contrast", "temporal_skip", "hybrid")
+        fake_stg.apply_continuity_stg = fake_apply_stg
+
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+            "h3_continuity.freenoise": fake_fn,
+            "h3_continuity.learned_continuity": fake_lc,
+            "h3_continuity.continuity_stg": fake_stg,
+        }
+
+        cont_seg_loras = types.SimpleNamespace(
+            carried_video=object(),
+            freenoise_window=39,
+            lora_overrides=[{"name": "clip_b.safetensors", "strength_model": 0.7, "strength_clip": 0.3}],
+        )
+        cont_seg_no_loras = types.SimpleNamespace(
+            carried_video=object(),
+            freenoise_window=22,
+            lora_overrides=[],
+        )
+        stack = [("stack_a.safetensors", 0.9, 0.2)]
+
+        with mock.patch.dict(sys.modules, patch_mods), \
+             mock.patch.object(sys.modules["h3_continuity"], "freenoise", fake_fn, create=True), \
+             mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", fake_lc, create=True), \
+             mock.patch.object(sys.modules["h3_continuity"], "continuity_stg", fake_stg, create=True):
+            # 1. Continuing segment with FreeNoise + seam LoRA + stack + clip LoRA + STG applies in exact order.
+            out_full = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_loras, clip=base_clip, continuation_model=cont_model,
+                lora_stack=stack, seam_lora_strength=0.6, seam_lora_scoped=True,
+                stg_scale=1.1, stg_mode="hybrid", stg_blocks="24-28", stg_start=0.15, stg_end=0.45,
+            )
+            self.assertEqual(
+                out_full.args[0].patches,
+                [
+                    ("__freenoise__", 39),
+                    ("__seam_lora__", 0.6, True),
+                    ("/loras/stack_a.safetensors", 0.9, 0.2),
+                    ("/loras/clip_b.safetensors", 0.7, 0.3),
+                    ("__stg__", 1.1, "hybrid", "24-28", 0.15, 0.45),
+                ],
+            )
+            # 2. Continuing segment with NO LoRAs still applies FreeNoise and STG.
+            out_no_lora = nodes_mod.H3C_ClipLoraRouter.execute(
+                base_model, cont_seg_no_loras, clip=base_clip, continuation_model=cont_model,
+                stg_scale=0.8, stg_mode="context_contrast", stg_blocks="28", stg_start=0.10, stg_end=0.38,
+            )
+            self.assertEqual(
+                out_no_lora.args[0].patches,
+                [
+                    ("__freenoise__", 22),
+                    ("__stg__", 0.8, "context_contrast", "28", 0.10, 0.38),
+                ],
+            )
+            self.assertIs(out_no_lora.args[1], base_clip)
+            # Shared upstream model/clip objects are never mutated.
+            self.assertEqual(base_model.patches, [])
+            self.assertEqual(cont_model.patches, [])
+            self.assertEqual(base_clip.patches, [])
+
+            # 3. validate_inputs mirrors H3C_ContinuationModel rules for stg_*.
+            self.assertTrue(nodes_mod.H3C_ClipLoraRouter.validate_inputs(
+                seam_lora_strength=0.0, seam_lora_scoped=False,
+                stg_scale=1.1, stg_mode="hybrid", stg_start=0.10, stg_end=0.38,
+            ))
+            self.assertIsInstance(nodes_mod.H3C_ClipLoraRouter.validate_inputs(stg_scale=9.0), str)
+            self.assertIsInstance(nodes_mod.H3C_ClipLoraRouter.validate_inputs(stg_mode="invalid_mode"), str)
+            self.assertIsInstance(nodes_mod.H3C_ClipLoraRouter.validate_inputs(stg_start=-0.1), str)
+            self.assertIsInstance(nodes_mod.H3C_ClipLoraRouter.validate_inputs(stg_end=1.5), str)
+
 
 class RunRecordClipLorasTest(unittest.TestCase):
     def test_generation_records_router_stack_and_per_clip_overrides(self):
@@ -1906,6 +2020,30 @@ class ProfilesClipLorasTest(unittest.TestCase):
         }
         self.assertFalse(profiles._upstream_has_connected_router(clip_slot_api, ["37", 1], "24"))
         self.assertTrue(profiles._upstream_has_connected_router(clip_slot_api, ["37", 0], "24"))
+
+    def test_router_is_safely_bypassable_rejects_active_or_linked_stg_scale(self):
+        base_api = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "video.safetensors"}},
+            "2": {"class_type": "PrimitiveFloat", "inputs": {"value": 0.9}},
+            "24": {"class_type": "H3C_Timeline", "inputs": {}},
+            "37": {
+                "class_type": "H3C_ClipLoraRouter",
+                "inputs": {"model": ["1", 0], "segment": ["24", 3]},
+            },
+        }
+        self.assertTrue(profiles._router_is_safely_bypassable(base_api, "37"))
+
+        zero_stg = copy.deepcopy(base_api)
+        zero_stg["37"]["inputs"]["stg_scale"] = 0.0
+        self.assertTrue(profiles._router_is_safely_bypassable(zero_stg, "37"))
+
+        for bad_stg in (0.5, 1.1, ["2", 0], True, "bad", float("nan")):
+            active_stg = copy.deepcopy(base_api)
+            active_stg["37"]["inputs"]["stg_scale"] = bad_stg
+            self.assertFalse(
+                profiles._router_is_safely_bypassable(active_stg, "37"),
+                f"Expected router with stg_scale={bad_stg!r} not to be bypassable",
+            )
 
     def test_inject_lora_overrides_ignores_disconnected_and_foreign_continuation_models(self):
         # When no H3C_SaveSegment exists (_active_save_subgraph returns None), disconnected or foreign-timeline

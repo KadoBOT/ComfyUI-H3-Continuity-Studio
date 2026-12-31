@@ -1289,7 +1289,62 @@ def _decode_overlap(overlap_path, target_space, width, height, rate, color_mod):
     return np.stack(decoded, axis=0) if decoded else None
 
 
-def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
+def _apply_exposure_gain(rgb, gain, space="sRGB", color_mod=None):
+    """Apply scalar exposure `gain` to float32 `[..., 3]` RGB in `space` (`'sRGB'`, `'HDR'`, or `'HDR PQ'`).
+
+    For sRGB, performs fast float32 scaling. For HDR (HLG/PQ), applies gain in perceptual sRGB projection and
+    transfers the delta back to `space`, matching `ClipColorGrader.grade_in_space` so highlights above SDR white
+    are preserved instead of multiplying raw non-linear transfer code values."""
+    arr = np.asarray(rgb, dtype=np.float32)
+    if arr.size == 0 or abs(float(gain) - 1.0) < 1e-7:
+        return np.clip(arr, 0.0, 1.0)
+    hdr_spaces = getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if space not in hdr_spaces:
+        return np.clip(arr * np.float32(gain), 0.0, 1.0)
+    if color_mod is None:
+        from . import color as color_mod
+    t_in = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+    sdr_before = color_mod.convert(t_in, space, "sRGB").clamp(0.0, 1.0)
+    sdr_after = (sdr_before * float(gain)).clamp(0.0, 1.0)
+    hdr_delta = (
+        color_mod.convert(sdr_after, "sRGB", space)
+        - color_mod.convert(sdr_before, "sRGB", space)
+    ).numpy()
+    return np.clip(arr + hdr_delta, 0.0, 1.0)
+
+
+def _grader_affects_overlap(next_grader):
+    """Return True when `next_grader` has a non-identity LUT or an active frame-0 boundary ramp."""
+    if next_grader is None:
+        return False
+    has_ramp = (
+        next_grader.boundary_ramp_frames > 0
+        and any(abs(v) > 1e-4 for v in next_grader.boundary_delta_lab)
+    )
+    return (not next_grader.is_identity) or has_ramp
+
+
+def _grade_overlap_frames(overlap_rgb, next_grader, space, color_mod, total_frames=1):
+    """Grade decoded continuation overlap frames at frame 0 of the incoming clip.
+
+    Applies `next_grader.grade_in_space(..., frame_idx=0, total_frames=...)` whenever `next_grader` has a
+    non-identity LUT or an active boundary ramp (`boundary_ramp_frames > 0` and non-zero `boundary_delta_lab`),
+    so `_blend_continuation_seam` measures only residual luminance deltas after the frame-0 boundary ramp."""
+    if overlap_rgb is None or len(overlap_rgb) == 0 or not _grader_affects_overlap(next_grader):
+        return overlap_rgb
+    clip_frames = max(1, int(total_frames))
+    return np.stack(
+        [
+            next_grader.grade_in_space(
+                o_frame, space, color_mod, frame_idx=0, total_frames=clip_frames
+            )
+            for o_frame in overlap_rgb
+        ],
+        axis=0,
+    )
+
+
+def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr, *, space=None, color_mod=None):
     """Blend `tail_frames` (end of Box A) into `overlap_frames` (Box B's decoded overlap right before trim).
 
     Replaces Box A's trailing `k - 1` duplicate/pad frames with Box B's true cross-seam interpolated midpoints,
@@ -1312,9 +1367,26 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
     a_match = np.stack(tail_frames[a_start:a_end], axis=0)
     o_match = carried[-blend_len:]
 
-    weights = _BT2020 if hdr else _BT709
-    y_a = float((a_match @ weights).mean())
-    y_o = float((o_match @ weights).mean())
+    target_space = space if space is not None else ("HDR" if hdr else "sRGB")
+    is_hdr = target_space in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if is_hdr:
+        if color_mod is None:
+            from . import color as color_mod
+        a_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(a_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        o_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(o_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        y_a = float((a_luma_rgb @ _BT709).mean())
+        y_o = float((o_luma_rgb @ _BT709).mean())
+    else:
+        y_a = float((a_match @ _BT709).mean())
+        y_o = float((o_match @ _BT709).mean())
     if y_a >= 0.02 and y_o >= 0.02:
         gain = float(np.clip(y_a / y_o, OVERLAP_EXPOSURE_GAIN_MIN, OVERLAP_EXPOSURE_GAIN_MAX))
         if abs(gain - 1.0) < 0.005:
@@ -1322,7 +1394,7 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
     else:
         gain = 1.0
 
-    o_adj = np.clip(o_match * gain, 0.0, 1.0)
+    o_adj = _apply_exposure_gain(o_match, gain, target_space, color_mod)
     aligned_mad = float(np.abs(a_match - o_adj).mean())
     raw_mad = float(np.abs(a_match - o_match).mean())
     if aligned_mad > OVERLAP_MAX_ALIGNED_MAD or raw_mad > OVERLAP_MAX_RAW_MAD:
@@ -1333,7 +1405,7 @@ def _blend_continuation_seam(tail_frames, overlap_frames, k, hdr):
         alpha = (j + 1) / (blend_len + 1)
         out[a_start + j] = np.clip((1.0 - alpha) * a_match[j] + alpha * o_adj[j], 0.0, 1.0)
     if replace_tail > 0:
-        o_mid = np.clip(overlap_frames[m - replace_tail:] * gain, 0.0, 1.0)
+        o_mid = _apply_exposure_gain(overlap_frames[m - replace_tail:], gain, target_space, color_mod)
         for r in range(replace_tail):
             out[a_end + r] = o_mid[r]
     return out, gain, True
@@ -1636,7 +1708,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                     if needs_gain:
                                         w_decay = 0.5 * (1.0 + math.cos(math.pi * (position + 1) / (decay_len + 1)))
                                         frame_gain = 1.0 + (incoming_gain - 1.0) * w_decay
-                                        rgb = np.clip(rgb * frame_gain, 0.0, 1.0)
+                                        rgb = _apply_exposure_gain(rgb, frame_gain, space, color)
                                     last_visible_rgb = rgb
                                     if in_tr_tail:
                                         tr_tail_buf.append(rgb.copy())
@@ -1705,18 +1777,20 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                 if (window_graders is not None and idx + 1 < len(window_graders))
                                 else None
                             )
-                            if overlap_rgb is not None and next_grader is not None and not next_grader.is_identity:
-                                steady_idx = max(0, int(next_grader.boundary_ramp_frames))
-                                overlap_rgb = np.stack(
-                                    [
-                                        next_grader.grade_in_space(
-                                            o_frame, space, color, frame_idx=steady_idx, total_frames=steady_idx + 1
-                                        )
-                                        for o_frame in overlap_rgb
-                                    ],
-                                    axis=0,
+                            if overlap_rgb is not None and _grader_affects_overlap(next_grader):
+                                if pre_picks is not None and idx + 1 < len(pre_picks):
+                                    next_total_frames = len(pre_picks[idx + 1])
+                                elif idx + 1 < len(windows):
+                                    next_video, next_start, next_frames = windows[idx + 1]
+                                    next_total_frames = _source_frames(next_video, next_start, next_frames)
+                                else:
+                                    next_total_frames = 1
+                                overlap_rgb = _grade_overlap_frames(
+                                    overlap_rgb, next_grader, space, color, total_frames=next_total_frames
                                 )
-                            blended, incoming_gain, applied = _blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
+                            blended, incoming_gain, applied = _blend_continuation_seam(
+                                tail_buf, overlap_rgb, k_mult, hdr, space=space, color_mod=color
+                            )
                             if applied:
                                 blended_seams += 1
                             for rgb_idx, rgb in enumerate(blended):
@@ -1799,3 +1873,351 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                       + (f" ({', '.join(details)})" if details else "") + ".")
         note = (joined + " " + note).strip()
     return written, note
+
+
+def stitch_extended_waveform(
+    base_waveform,
+    base_sample_rate,
+    ext_waveform,
+    ext_sample_rate,
+    *,
+    direction: str,
+    base_frames: int,
+    anchor_context_frames: int,
+    stitched_frames: int,
+    crossfade_seconds: float = CROSSFADE_SECONDS,
+):
+    """Stitch prior take waveform and generative-extend waveform with a raised-cosine crossfade across the anchor seam.
+
+    Returns `(stitched_waveform [C, S], target_sample_rate)` or `(None, None)` when neither side has audio.
+    """
+    if direction not in ("head", "tail"):
+        raise ValueError(f"stitch_extended_waveform: direction must be 'head' or 'tail', got {direction!r}")
+    if base_waveform is None and ext_waveform is None:
+        return None, None
+    target_sr = int(ext_sample_rate or base_sample_rate or 0)
+    if target_sr <= 0:
+        return None, None
+
+    def _chan_count(w):
+        if w.ndim == 1:
+            return 1
+        return int(w.shape[-2])
+
+    channels = min(2, max(_chan_count(w) for w in (base_waveform, ext_waveform) if w is not None))
+
+    def _prep(w, sr):
+        if w is None:
+            return None
+        t = w.float().cpu()
+        if t.ndim == 1:
+            t = t.unsqueeze(0)
+        elif t.ndim == 3:
+            t = t[0]
+        if sr and int(sr) > 0 and int(sr) != target_sr and t.shape[-1] > 0:
+            import comfy.audio
+            t = comfy.audio.resample(t, int(sr), target_sr)
+        if t.shape[0] >= channels:
+            t = t[:channels]
+        else:
+            t = t.repeat(math.ceil(channels / t.shape[0]), 1)[:channels]
+        return t
+
+    base_w = _prep(base_waveform, base_sample_rate)
+    ext_w = _prep(ext_waveform, ext_sample_rate)
+    target_samples = sample_at_frame(int(stitched_frames), target_sr)
+    out = torch.zeros((channels, target_samples), dtype=torch.float32)
+
+    if direction == "tail":
+        seam = min(target_samples, sample_at_frame(int(base_frames), target_sr))
+        base_ticks = ticks_for_frames(int(base_frames))
+        tail_start_tick = audio_tail_start(int(base_frames), base_ticks, int(anchor_context_frames))
+        tail_start_sample = round(tail_start_tick * target_sr / AUDIO_TICKS_PER_SECOND)
+        if base_w is not None and tail_start_sample <= base_w.shape[1] < seam:
+            seam = base_w.shape[1]
+        ext_local = max(0, seam - tail_start_sample)
+        if base_w is not None:
+            n_base = min(seam, base_w.shape[1])
+            if n_base > 0:
+                out[:, :n_base] = base_w[:, :n_base]
+        if ext_w is not None:
+            tail_avail = max(0, ext_w.shape[1] - ext_local)
+            tail_want = max(0, target_samples - seam)
+            n_tail = min(tail_avail, tail_want)
+            if n_tail > 0:
+                out[:, seam:seam + n_tail] = ext_w[:, ext_local:ext_local + n_tail]
+            if base_w is not None and crossfade_seconds > 0 and ext_w.shape[1] >= ext_local and base_w.shape[1] >= seam:
+                xf = min(
+                    round(float(crossfade_seconds) * target_sr),
+                    ext_local,
+                    seam,
+                )
+                if xf > 0:
+                    t = (torch.arange(xf, dtype=torch.float32) + 0.5) / xf
+                    w = 0.5 * (1.0 - torch.cos(math.pi * t))
+                    ext_pre = ext_w[:, ext_local - xf:ext_local]
+                    out[:, seam - xf:seam] = out[:, seam - xf:seam] * (1.0 - w) + ext_pre * w
+    else:
+        added_frames = max(0, int(stitched_frames) - int(base_frames))
+        ext_run_frames = added_frames + int(anchor_context_frames)
+        ext_run_ticks = ticks_for_frames(ext_run_frames)
+        anchor_start_tick = audio_tail_start(ext_run_frames, ext_run_ticks, int(anchor_context_frames))
+        ext_anchor_sample = min(target_samples, round(anchor_start_tick * target_sr / AUDIO_TICKS_PER_SECOND))
+        if ext_w is not None:
+            n_pre = min(ext_anchor_sample, ext_w.shape[1])
+            if n_pre > 0:
+                out[:, :n_pre] = ext_w[:, :n_pre]
+        if base_w is not None:
+            base_want = max(0, target_samples - ext_anchor_sample)
+            n_base = min(base_want, base_w.shape[1])
+            if n_base > 0:
+                out[:, ext_anchor_sample:ext_anchor_sample + n_base] = base_w[:, :n_base]
+            if ext_w is not None and crossfade_seconds > 0 and ext_w.shape[1] > ext_anchor_sample:
+                ext_post_avail = max(0, ext_w.shape[1] - ext_anchor_sample)
+                xf = min(
+                    round(float(crossfade_seconds) * target_sr),
+                    ext_post_avail,
+                    n_base,
+                    sample_at_frame(int(anchor_context_frames), target_sr),
+                )
+                if xf > 0:
+                    t = (torch.arange(xf, dtype=torch.float32) + 0.5) / xf
+                    w = 0.5 * (1.0 - torch.cos(math.pi * t))
+                    ext_post = ext_w[:, ext_anchor_sample:ext_anchor_sample + xf]
+                    out[:, ext_anchor_sample:ext_anchor_sample + xf] = (
+                        ext_post * (1.0 - w) + out[:, ext_anchor_sample:ext_anchor_sample + xf] * w
+                    )
+
+    return out, target_sr
+
+
+def _blend_head_extend_seam(head_frames, suffix_overlap, hdr, *, space=None, color_mod=None):
+    """Blend `suffix_overlap` (extension's decoded suffix anchor) into `head_frames` (opening of prior take).
+
+    Symmetric counterpart to `_blend_continuation_seam`: aligns exposure across the head-extend seam with a bounded
+    gain (`[0.88, 1.12]`), linearly crossfades the overlapping frames into `head_frames`, and skips cleanly when
+    the overlap does not match. Returns `(blended_head_frames, precursor_gain, applied)`.
+    """
+    if not head_frames or suffix_overlap is None or len(suffix_overlap) == 0:
+        return head_frames, 1.0, False
+    blend_len = min(len(head_frames), len(suffix_overlap))
+    if blend_len < 1:
+        return head_frames, 1.0, False
+
+    p_match = np.stack(head_frames[:blend_len], axis=0)
+    e_match = suffix_overlap[:blend_len]
+
+    target_space = space if space is not None else ("HDR" if hdr else "sRGB")
+    is_hdr = target_space in getattr(color_mod, "HDR_SPACES", ("HDR", "HDR PQ"))
+    if is_hdr:
+        if color_mod is None:
+            from . import color as color_mod
+        p_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(p_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        e_luma_rgb = color_mod.convert(
+            torch.from_numpy(np.ascontiguousarray(e_match, dtype=np.float32)),
+            target_space,
+            "sRGB",
+        ).clamp(0.0, 1.0).numpy()
+        y_p = float((p_luma_rgb @ _BT709).mean())
+        y_e = float((e_luma_rgb @ _BT709).mean())
+    else:
+        y_p = float((p_match @ _BT709).mean())
+        y_e = float((e_match @ _BT709).mean())
+    if y_p >= 0.02 and y_e >= 0.02:
+        gain = float(np.clip(y_p / y_e, OVERLAP_EXPOSURE_GAIN_MIN, OVERLAP_EXPOSURE_GAIN_MAX))
+        if abs(gain - 1.0) < 0.005:
+            gain = 1.0
+    else:
+        gain = 1.0
+
+    e_adj = _apply_exposure_gain(e_match, gain, target_space, color_mod)
+    aligned_mad = float(np.abs(p_match - e_adj).mean())
+    raw_mad = float(np.abs(p_match - e_match).mean())
+    if aligned_mad > OVERLAP_MAX_ALIGNED_MAD or raw_mad > OVERLAP_MAX_RAW_MAD:
+        return head_frames, 1.0, False
+
+    out = list(head_frames)
+    for j in range(blend_len):
+        alpha = (j + 1) / (blend_len + 1)
+        out[j] = np.clip((1.0 - alpha) * e_adj[j] + alpha * p_match[j], 0.0, 1.0)
+    return out, gain, True
+
+
+def stitch_extended_video_frames(
+    prior_video_path: str,
+    ext_images: torch.Tensor,
+    *,
+    direction: str,
+    fps: float,
+    anchor_context_frames: int,
+    generated_new_frames: int,
+    base_played: int | None = None,
+    color_space: str = "sRGB",
+    notes: list[str] | None = None,
+    check_cancel=None,
+):
+    """Read `prior_video_path`, normalize finishing mismatches if needed, and stitch with `ext_images`.
+
+    For `direction == 'tail'`, preserves all prior take frames and appends only the new frames after
+    `anchor_context_frames` with seam blending across the anchor boundary.
+    For `direction == 'head'`, prepends only the new precursor frames before `anchor_context_frames` onto the
+    prior take with seam blending across the suffix anchor boundary, keeping all prior pixels intact after the seam.
+    Returns `(stitched_images [N, H, W, 3] float32, prior_frame_count)`.
+    """
+    if direction not in ("head", "tail"):
+        raise ValueError(f"stitch_extended_video_frames: direction must be 'head' or 'tail', got {direction!r}")
+    if not prior_video_path or not os.path.isfile(prior_video_path):
+        raise ValueError(
+            f"H3 Save Segment: prior take video {os.path.basename(prior_video_path) if prior_video_path else None!r} "
+            f"is missing on disk; cannot stitch generative {direction} extend video."
+        )
+    if check_cancel is not None:
+        check_cancel()
+
+    from . import color
+    from .timing import frames_at_fps
+
+    _, _, prior_w, prior_h, prior_rate, prior_space = _signature(prior_video_path)
+    ext_t = ext_images[..., :3].float().clamp(0.0, 1.0).cpu()
+    ext_h, ext_w = int(ext_t.shape[1]), int(ext_t.shape[2])
+    pad_h, pad_w = ext_h % 2, ext_w % 2
+    out_w, out_h = ext_w + pad_w, ext_h + pad_h
+    if pad_h or pad_w:
+        ext_t = torch.nn.functional.pad(
+            ext_t.permute(0, 3, 1, 2), (0, pad_w, 0, pad_h), mode="replicate"
+        ).permute(0, 2, 3, 1)
+
+    target_rate = Fraction(fps).limit_denominator(1001)
+    prior_rate_frac = Fraction(prior_rate) if prior_rate else Fraction(24)
+    mismatches = []
+    if (prior_w, prior_h) != (out_w, out_h):
+        mismatches.append(f"size {prior_w}x{prior_h} -> {out_w}x{out_h}")
+    if abs(float(prior_rate_frac) - float(target_rate)) > 1e-2:
+        mismatches.append(f"fps {float(prior_rate_frac):g} -> {float(target_rate):g}")
+    if prior_space != color_space:
+        mismatches.append(f"color_space {prior_space} -> {color_space}")
+    if mismatches and notes is not None:
+        notes.append(
+            f"Normalized prior take video ({', '.join(mismatches)}) during generative {direction} extend stitch."
+        )
+
+    src_count = _source_frames(prior_video_path, 0, None)
+    if src_count < 1:
+        raise ValueError(
+            f"H3 Save Segment: prior take video {os.path.basename(prior_video_path)!r} has no frames."
+        )
+    picks, _ = _picks(0, src_count, prior_rate_frac, target_rate, Fraction(0))
+    prior_frames = []
+    with av.open(prior_video_path) as container:
+        stream = container.streams.video[0]
+        pos = 0
+        last_rgb = None
+        for number, frame in enumerate(container.decode(stream)):
+            if check_cancel is not None and (number % _CANCEL_CHECK_INTERVAL == 0):
+                check_cancel()
+            if pos >= len(picks):
+                break
+            if number < picks[pos]:
+                continue
+            rgb = _frame_to_rgb(frame, prior_space, color_space, out_w, out_h, color)
+            last_rgb = rgb
+            while pos < len(picks) and picks[pos] == number:
+                prior_frames.append(rgb.copy())
+                pos += 1
+        while pos < len(picks) and last_rgb is not None:
+            prior_frames.append(last_rgb.copy())
+            pos += 1
+    if not prior_frames:
+        raise ValueError(
+            f"H3 Save Segment: could not decode any frames from prior take video {os.path.basename(prior_video_path)!r}."
+        )
+
+    anchor_n = frames_at_fps(int(anchor_context_frames), fps)
+    ext_np = ext_t.numpy()
+    hdr = color_space in color.HDR_SPACES
+    k = _fps_multiplier(float(fps))
+    decay_len = max(1, round(OVERLAP_EXPOSURE_DECAY_SECONDS * float(fps)))
+    if base_played is not None:
+        expected_prior_frames = frames_at_fps(int(base_played), fps)
+        if abs(len(prior_frames) - expected_prior_frames) > 1:
+            raise ValueError(
+                f"H3 Save Segment: prior take video {os.path.basename(prior_video_path)!r} decoded to "
+                f"{len(prior_frames)} frames at {float(fps):g} fps, expected {expected_prior_frames} (±1) for "
+                f"{int(base_played)} base frames; cannot stitch generative {direction} extend video."
+            )
+        need_new = max(1, frames_at_fps(int(base_played) + int(generated_new_frames), fps) - len(prior_frames))
+        prior_shortfall = max(0, expected_prior_frames - len(prior_frames))
+        max_shortfall = max(1, k - 1) + min(max(1, k - 1), prior_shortfall)
+    else:
+        need_new = max(1, frames_at_fps(int(generated_new_frames), fps))
+        max_shortfall = max(1, k - 1)
+
+    if direction == "tail":
+        if ext_np.shape[0] <= anchor_n:
+            raise ValueError(
+                f"H3 Save Segment: generative tail extend received {ext_np.shape[0]} images, "
+                f"which does not exceed the {anchor_n}-frame anchor window."
+            )
+        ext_anchor = ext_np[:anchor_n]
+        ext_new = ext_np[anchor_n:]
+        if ext_new.shape[0] + max_shortfall < need_new:
+            raise ValueError(
+                f"H3 Save Segment: generative tail extend decoded {ext_new.shape[0]} new frames, "
+                f"fewer than expected {need_new}."
+            )
+        if ext_new.shape[0] != need_new:
+            if notes is not None:
+                fix = "repeated the last frame" if ext_new.shape[0] < need_new else "dropped the extra frames"
+                notes.append(f"{ext_new.shape[0]} new images for {need_new} frames: {fix}.")
+            ext_new = fit_frame_count(torch.from_numpy(ext_new), need_new).numpy().copy()
+        else:
+            ext_new = ext_new.copy()
+        overlap_count = min(ext_anchor.shape[0], max(4, k * 4))
+        tail_keep = min(len(prior_frames), 3 * k + max(0, k - 1))
+        if overlap_count > 0 and tail_keep > 0:
+            blended_tail, incoming_gain, applied = _blend_continuation_seam(
+                prior_frames[-tail_keep:], ext_anchor[-overlap_count:], k, hdr,
+                space=color_space, color_mod=color,
+            )
+            prior_frames[-tail_keep:] = blended_tail
+            if applied and abs(incoming_gain - 1.0) >= 1e-4:
+                for j in range(min(ext_new.shape[0], decay_len)):
+                    g = 1.0 + (incoming_gain - 1.0) * (1.0 - j / decay_len)
+                    ext_new[j] = _apply_exposure_gain(ext_new[j], g, color_space, color)
+        stitched_np = np.concatenate([np.stack(prior_frames, axis=0), ext_new], axis=0)
+    else:
+        if ext_np.shape[0] + max_shortfall < need_new:
+            raise ValueError(
+                f"H3 Save Segment: generative head extend decoded {ext_np.shape[0]} frames, "
+                f"fewer than expected {need_new} precursor frames."
+            )
+        raw_pre = ext_np[:need_new]
+        ext_suffix = ext_np[need_new:]
+        if raw_pre.shape[0] != need_new:
+            if notes is not None:
+                fix = "repeated the last frame" if raw_pre.shape[0] < need_new else "dropped the extra frames"
+                notes.append(f"{raw_pre.shape[0]} new images for {need_new} frames: {fix}.")
+            ext_precursor = fit_frame_count(torch.from_numpy(raw_pre), need_new).numpy().copy()
+        else:
+            ext_precursor = raw_pre.copy()
+        head_keep = min(len(prior_frames), ext_suffix.shape[0], max(4, 3 * k))
+        if head_keep > 0:
+            blended_head, pre_gain, applied = _blend_head_extend_seam(
+                prior_frames[:head_keep], ext_suffix[:head_keep], hdr,
+                space=color_space, color_mod=color,
+            )
+            prior_frames[:head_keep] = blended_head
+            if applied and abs(pre_gain - 1.0) >= 1e-4:
+                n_decay = min(ext_precursor.shape[0], decay_len)
+                for j in range(n_decay):
+                    idx = ext_precursor.shape[0] - 1 - j
+                    g = 1.0 + (pre_gain - 1.0) * (1.0 - j / decay_len)
+                    ext_precursor[idx] = _apply_exposure_gain(ext_precursor[idx], g, color_space, color)
+        stitched_np = np.concatenate([ext_precursor, np.stack(prior_frames, axis=0)], axis=0)
+
+    return torch.from_numpy(stitched_np), len(prior_frames)
+
