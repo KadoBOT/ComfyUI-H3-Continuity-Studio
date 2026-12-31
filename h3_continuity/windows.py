@@ -179,11 +179,24 @@ def chain_latent(
         entry = entries.get(index)
         if entry is None:
             raise ValueError(f"H3 Join Chain: segment {index} is not saved")
-        if index < last and entry["frames"] - entry.get("context_frames", 0) != store.played_frames(entry):
-            raise ValueError(f"H3 Join Chain: segment {index} dropped generated frames, so segment {index + 1} "
-                             "can't continue it")
+        context_frames = int(entry.get("context_frames", 0) or 0)
+        if index == first and context_frames != 0:
+            raise ValueError(
+                f"H3 Join Chain: segment {first} continues a previous segment ({context_frames} context frames); "
+                "start at a fresh segment with 0 context frames"
+            )
+        if entry["frames"] - context_frames != store.played_frames(entry):
+            if index < last:
+                raise ValueError(
+                    f"H3 Join Chain: segment {index} dropped generated frames, so segment {index + 1} "
+                    "can't continue it"
+                )
+            raise ValueError(
+                f"H3 Join Chain: segment {index} dropped generated tail frames, so its saved latent "
+                "cannot be joined without keeping those trimmed frames"
+            )
         video, audio = store.load_segment_latents(folder, entry)
-        parts.append((video, audio, entry.get("context_frames", 0) if index > first else 0))
+        parts.append((video, audio, context_frames))
         played += store.played_frames(entry)
     joined = latents.join_chain(parts)
     info = f"H3 Join Chain: segments {first}-{last}, {played} frames"
