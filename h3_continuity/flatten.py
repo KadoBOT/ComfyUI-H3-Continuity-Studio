@@ -393,9 +393,12 @@ def flatten_instant_cpu(
         raise ValueError(f"H3 Timeline: box index {index} is out of range")
     cleared_patch_ids = [p["id"] for p in stacks._box_patches(timeline, index)]
     with nodes.sequence_lock(folder):
-        live_manifest = store.load_manifest(folder) if os.path.isfile(os.path.join(folder, store.MANIFEST)) else manifest
-        if live_manifest is not manifest:
-            store.align(live_manifest, [b.id for b in timeline.boxes])
+        live_manifest = (
+            store.load_manifest(folder)
+            if os.path.isfile(os.path.join(folder, store.MANIFEST))
+            else copy.deepcopy(manifest)
+        )
+        store.align(live_manifest, [b.id for b in timeline.boxes])
         eligibility = patches.check_flatten_eligibility(timeline, index, folder, live_manifest)
         if eligibility.mode != "instant":
             raise ValueError(f"H3 Timeline: clip {index + 1} cannot use instant CPU flatten: {eligibility.reason}")
@@ -615,6 +618,8 @@ def flatten_instant_cpu(
         if src_overlap is not None:
             ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
             os.close(ofd)
+        new_stem = None
+        takes_before = None
         try:
             shutil.copy2(src_mp4, staged_mp4)
             if staged_overlap is not None and src_overlap is not None:
@@ -626,20 +631,6 @@ def flatten_instant_cpu(
             last_rgb = edge_frames[last_idx]
 
             store.align(live_manifest, [b.id for b in timeline.boxes])
-            store.archive_box(folder, live_manifest, box.id, now)
-            if cleared_patch_ids and live_manifest.get("patches"):
-                cleared_set = set(cleared_patch_ids)
-                kept_patches = []
-                for p_entry in live_manifest["patches"]:
-                    if p_entry.get("patch") in cleared_set:
-                        rel = store.move_take(folder, p_entry["stem"], now)
-                        live_manifest.setdefault("takes", []).append(
-                            {"patch": p_entry["patch"], "archived": created, "folder": rel}
-                        )
-                    else:
-                        kept_patches.append(p_entry)
-                live_manifest["patches"] = kept_patches
-
             new_stem = store.free_stem(folder, live_manifest, index + 1)
             dst_file = new_stem + ".mp4"
             dst_mp4 = os.path.join(folder, dst_file)
@@ -736,6 +727,22 @@ def flatten_instant_cpu(
             store.save_first_frame(folder, entry, torch.from_numpy(first_rgb.astype("float32") / 255.0))
             store.save_last_frame(folder, entry, torch.from_numpy(last_rgb.astype("float32") / 255.0))
             store.save_segment(folder, entry, out_video, out_audio, out_wave)
+
+            takes_before = len(live_manifest.get("takes") or [])
+            store.archive_box(folder, live_manifest, box.id, now)
+            if cleared_patch_ids and live_manifest.get("patches"):
+                cleared_set = set(cleared_patch_ids)
+                kept_patches = []
+                for p_entry in live_manifest["patches"]:
+                    if p_entry.get("patch") in cleared_set:
+                        rel = store.move_take(folder, p_entry["stem"], now)
+                        live_manifest.setdefault("takes", []).append(
+                            {"patch": p_entry["patch"], "archived": created, "folder": rel}
+                        )
+                    else:
+                        kept_patches.append(p_entry)
+                live_manifest["patches"] = kept_patches
+
             for key in ("full_video", "draft_video", "preview_video", "partial_video"):
                 live_manifest.pop(key, None)
             live_manifest["segments"].append(entry)
@@ -744,6 +751,17 @@ def flatten_instant_cpu(
             if live_manifest is not manifest:
                 manifest.clear()
                 manifest.update(live_manifest)
+        except BaseException:
+            if takes_before is not None:
+                archived_relatives = [
+                    t["folder"] for t in (live_manifest.get("takes") or [])[takes_before:]
+                    if isinstance(t, dict) and t.get("folder")
+                ]
+                if archived_relatives:
+                    store.restore_takes(folder, archived_relatives)
+            if new_stem:
+                store.remove_stem_files(folder, new_stem)
+            raise
         finally:
             if staged_mp4 and os.path.exists(staged_mp4):
                 os.remove(staged_mp4)
