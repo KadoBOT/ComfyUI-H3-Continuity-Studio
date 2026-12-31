@@ -2,7 +2,7 @@
 // Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (F / toggle),
 // with optional Continuity Lead-In Audition ("Pre-roll last 1.0s of Clip N-1"), Audio Solo A / B / Mute, synchronous
 // 1-frame stepping (',' / '.'), inline star rating, 1-click Use Take B, and Send Range [In, Out] to Comp.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {
   isEditableTarget,
@@ -11,7 +11,7 @@ import {
   matchesCharacterShortcut,
   normalizeShortcutMode,
 } from './h3c_shortcuts.mjs?v=170573f7fdcc';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=c93afea6fd7c';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';

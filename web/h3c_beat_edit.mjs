@@ -2,9 +2,9 @@
 // 1. Stamp / clear musical beat & bar markers on the Timeline ruler (preserving manual user markers).
 // 2. Auto-conform or subdivide unrendered/selected clips to detected beat/bar intervals (H3 17k+5/17k grid or exact: true).
 // 3. 1-click J-Cut & L-Cut split-edit presets (±0.25s / 6f, ±0.5s / 12f, ±1.0s / 24f) across multi-track overlaps & adjacent cuts.
-import {ensureThemeStyle} from './h3c_theme.mjs?v=4c27dec7b1ef';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=51de5e61ad5a';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=c93afea6fd7c';
 import {pruneWindows, resolveWindows} from './h3c_audio_windows.mjs?v=f5d57cea93c3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 
