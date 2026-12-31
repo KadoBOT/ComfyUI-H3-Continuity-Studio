@@ -16,7 +16,7 @@ import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
 import {
   batchProgressText,
   createBatch,
@@ -33,7 +33,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=6f3a2a304096';
+} from './h3c_batch_client.mjs?v=72c3f1013d9f';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -46,17 +46,17 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=902baf7c5ab4';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
+import { studio } from './h3c_studio.mjs?v=aabef8e224be';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=44204508bac3';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7649a2f85288';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=387ff865c281';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6f800b646033';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=3b79e4feb587';
 import { pictureRefs } from './h3c_pictures.mjs?v=53ec2dca1924';
 import { voiceRefs } from './h3c_voices.mjs?v=8df6cc6b532b';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=f340d62c8579';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=a40c065393e2';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=9e6844e7936b';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=f9c276a1248d';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=9416af25c847';
@@ -493,6 +493,7 @@ export class TimelineHost {
       retrySingleClipFailure: () => this.retrySingleClipFailure(),
       dismissSingleClipFailure: () => this.dismissSingleClipFailure(),
       canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
+      failedSingleClipBox: () => this.failedSingleClipBox(),
       modelPreflightState: () => this.modelPreflight,
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
@@ -1009,6 +1010,55 @@ export class TimelineHost {
       return false;
     }
     return Boolean(this.watch()?.failure && this._lastDirectRender);
+  }
+
+  failedSingleClipBox() {
+    const saved = this._lastDirectRender;
+    if (!saved) return null;
+    const boxes = Array.isArray(this.editor?.state?.boxes) ? this.editor.state.boxes : [];
+    if (saved.kind === 'steps') {
+      const step = Array.isArray(saved.steps) ? saved.steps[0] : null;
+      if (!step) return null;
+      if (step.kind === 'box' || step.kind === 'bridge') {
+        return typeof step.id === 'string' && step.id.trim() ? step.id.trim() : null;
+      }
+      if (step.kind === 'layer') {
+        return typeof step.box_id === 'string' && step.box_id.trim() ? step.box_id.trim() : null;
+      }
+      return null;
+    }
+    if (saved.kind === 'queue' && Array.isArray(saved.args)) {
+      const [, box, bridge, , layer, patch] = saved.args;
+      if (typeof box === 'number' && Number.isInteger(box) && box >= 1) {
+        return boxes[box - 1]?.id ?? null;
+      }
+      if (typeof box === 'string' && box.trim()) {
+        const trimmed = box.trim();
+        const directMatch = boxes.find((item) => item?.id === trimmed);
+        if (directMatch) return directMatch.id;
+        const parsed = Number(trimmed);
+        if (Number.isInteger(parsed) && parsed >= 1 && boxes[parsed - 1]?.id) {
+          return boxes[parsed - 1].id;
+        }
+        return trimmed;
+      }
+      if (typeof bridge === 'string' && bridge.trim()) {
+        return bridge.trim();
+      }
+      if (typeof layer === 'string' && layer.trim()) {
+        const owner = boxes.find((item) => item?.layers?.some?.((entry) => entry?.id === layer));
+        return owner?.id ?? null;
+      }
+      if (patch != null) {
+        if (typeof patch?.boxId === 'string' && patch.boxId.trim()) return patch.boxId.trim();
+        const patchId = typeof patch === 'string' ? patch : patch?.id;
+        if (patchId) {
+          const owner = boxes.find((item) => item?.patches?.some?.((entry) => entry?.id === patchId));
+          return owner?.id ?? null;
+        }
+      }
+    }
+    return null;
   }
 
   dismissSingleClipFailure() {

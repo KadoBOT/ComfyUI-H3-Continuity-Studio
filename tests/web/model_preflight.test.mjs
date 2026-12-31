@@ -12,6 +12,7 @@ import {
 } from '../../web/h3c_model_preflight.mjs';
 import {
   classifyRenderFailure,
+  formatRenderFailureForCopy,
   idleWatch,
   progressText,
   watchEvent,
@@ -718,6 +719,7 @@ test('TimelineHost end-to-end preflight blocks missing starter models, refreshes
   };
   try {
     mock.objectInfoFail = false;
+    assert.equal(host.failedSingleClipBox(), host.editor.state.boxes[0].id, 'failedSingleClipBox must resolve the queued clip box id');
     await assert.rejects(() => host.retrySingleClipFailure(), /Queue backend overloaded|500/);
     assert.equal(host.lastEndedPromptId, 'p-9', 'lastEndedPromptId must be preserved when retry queuing fails');
     assert.equal(host.canRetrySingleClipFailure(), true, 'retry context must remain available after queue failure');
@@ -941,6 +943,336 @@ test('Studio _showRecoveryError surfaces dismissible error toast even when host.
   await flush();
   assert.equal(studio.errorToast.hidden, false);
   assert.match(studio.errorToastText.textContent, /Could not queue render: Queue full/);
+
+  studio.close();
+});
+
+test('classifyRenderFailure returns structured recovery actions and formatRenderFailureForCopy formats clipboard text', () => {
+  const oomWithNode = classifyRenderFailure({
+    node: '7',
+    type: 'KSampler',
+    message: 'CUDA out of memory. Tried to allocate 4.00 GiB',
+  });
+  assert.deepEqual(
+    oomWithNode.actions,
+    [
+      { id: 'edit_clip', label: 'Edit clip' },
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const oomNoNode = classifyRenderFailure({
+    node: '',
+    type: 'KSampler',
+    message: 'CUDA out of memory',
+  });
+  assert.deepEqual(
+    oomNoNode.actions.map((a) => a.id),
+    ['edit_clip', 'copy_error', 'diagnostics'],
+  );
+
+  const missingWithNode = classifyRenderFailure({
+    node: '1',
+    type: 'UNETLoader',
+    message: "Value not in list: unet_name: 'missing.safetensors'",
+  });
+  assert.deepEqual(
+    missingWithNode.actions,
+    [
+      { id: 'check_models', label: 'Check models' },
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const missingNoNode = classifyRenderFailure({
+    node: '   ',
+    type: 'UNETLoader',
+    message: 'File not found: missing.safetensors',
+  });
+  assert.deepEqual(
+    missingNoNode.actions.map((a) => a.id),
+    ['check_models', 'copy_error', 'diagnostics'],
+  );
+
+  const nodeErrWithNode = classifyRenderFailure({
+    node: '12',
+    type: 'CustomNode',
+    message: 'RuntimeError: shape mismatch',
+  });
+  assert.deepEqual(
+    nodeErrWithNode.actions,
+    [
+      { id: 'jump_node', label: 'Jump to failing node' },
+      { id: 'copy_error', label: 'Copy error' },
+      { id: 'diagnostics', label: 'Diagnostics' },
+    ],
+  );
+
+  const nullFailure = classifyRenderFailure(null);
+  assert.deepEqual(
+    nullFailure.actions.map((a) => a.id),
+    ['copy_error', 'diagnostics'],
+  );
+
+  const formatted = formatRenderFailureForCopy(
+    { node: '7', type: 'KSampler', message: 'CUDA out of memory' },
+    { titleOf: () => 'Main Sampler', box: 2 },
+  );
+  assert.match(formatted, /^Render failed \(CUDA out of memory\)/);
+  assert.match(formatted, /Clip: 2/);
+  assert.match(formatted, /Node: Main Sampler \(KSampler\) \[#7\]/);
+  assert.match(formatted, /Error: CUDA out of memory/);
+  assert.match(formatted, /Hint: Lower resolution/);
+  assert.equal(formatRenderFailureForCopy(null), '');
+});
+
+test('Studio activity bar wires structured single-clip render failure recovery actions and preserves batch exclusivity', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let currentWatch = idleWatch();
+  let currentBatch = null;
+  let failedBoxId = 'clip-b';
+  let activeBox = { id: 'clip-active' };
+  const focusedNodes = [];
+  const recheckCalls = [];
+  const inspected = [];
+  const selectedIndices = [];
+  const diagnosticsCalls = [];
+  const toasts = [];
+  let rejectRecheck = null;
+
+  studio.inspect = (target) => { inspected.push(target); };
+  studio.downloadDiagnostics = async (opts) => { diagnosticsCalls.push(opts); return { ok: true }; };
+  studio.showStatusToast = (msg) => { toasts.push(msg); };
+
+  const host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => currentWatch,
+    batchState: () => currentBatch,
+    batchActive: () => false,
+    runningBox: () => 2,
+    titleOf: (id) => (id === '9' ? 'H3 Sampler' : id === '1' ? '1. Load H3 Diffusion Model' : ''),
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    canRetrySingleClipFailure: () => Boolean(currentWatch.failure && !currentBatch),
+    failedSingleClipBox: () => failedBoxId,
+    focusWorkflowNode: (id) => { focusedNodes.push(id); return true; },
+    recheckModelPreflight: (opts) => {
+      recheckCalls.push(opts);
+      return new Promise((resolve, reject) => {
+        if (rejectRecheck) {
+          const err = rejectRecheck;
+          rejectRecheck = null;
+          reject(err);
+        } else {
+          resolve({ ok: true });
+        }
+      });
+    },
+    retrySingleClipFailure: async () => {},
+    dismissSingleClipFailure: () => { currentWatch = idleWatch(); studio.refresh(); },
+    editor: {
+      host: { projectAttached: false },
+      selected: 0,
+      state: { boxes: [{ id: 'clip-active' }, { id: 'clip-b' }] },
+      select: (idx) => { selectedIndices.push(idx); host.editor.selected = idx; },
+      box: () => activeBox,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+
+  // 1) CUDA OOM shows Edit clip, Jump to failing node, Copy error, Diagnostics (and hides Check models).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-oom-1',
+    node_id: '9',
+    node_type: 'KSampler',
+    exception_message: 'CUDA out of memory. Tried to allocate 2.00 GiB',
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, false);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // Jump to failing node calls host.focusWorkflowNode(failure.node).
+  studio.jumpFailedNodeButton.click();
+  assert.deepEqual(focusedNodes, ['9']);
+
+  // Edit clip selects failed box from failedSingleClipBox() and inspects it.
+  studio.editFailedClipButton.click();
+  assert.deepEqual(selectedIndices, [1]);
+  assert.deepEqual(inspected[0], { kind: 'clip', box: 'clip-b', reveal: true });
+
+  // Edit clip falls back to active editor clip when failedSingleClipBox() returns null.
+  failedBoxId = null;
+  studio.editFailedClipButton.click();
+  assert.deepEqual(inspected[1], { kind: 'clip', box: 'clip-active', reveal: true });
+
+  // Diagnostics calls downloadDiagnostics with buttonEl.
+  studio.failureDiagnosticsButton.click();
+  await flush();
+  assert.equal(diagnosticsCalls.length, 1);
+  assert.equal(diagnosticsCalls[0].buttonEl, studio.failureDiagnosticsButton);
+
+  // Copy error writes formatted summary to navigator.clipboard.writeText and shows toast.
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const copied = [];
+  const setNavigator = (val) => Object.defineProperty(globalThis, 'navigator', {
+    value: val,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    setNavigator({
+      clipboard: {
+        writeText: async (text) => { copied.push(text); },
+      },
+    });
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(copied.length, 1);
+    assert.match(copied[0], /CUDA out of memory/);
+    assert.match(copied[0], /H3 Sampler \(KSampler\) \[#9\]/);
+    assert.ok(toasts.some((t) => /copied/i.test(t)));
+
+    // Missing clipboard surfaces _showRecoveryError.
+    studio.hideErrorNotice();
+    setNavigator({});
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(studio.errorToast.hidden, false);
+    assert.match(studio.errorToastText.textContent, /Could not copy error/i);
+
+    // Rejected clipboard surfaces _showRecoveryError.
+    studio.hideErrorNotice();
+    setNavigator({
+      clipboard: {
+        writeText: async () => { throw new Error('Permission denied'); },
+      },
+    });
+    studio.copyFailureButton.click();
+    await flush();
+    assert.equal(studio.errorToast.hidden, false);
+    assert.match(studio.errorToastText.textContent, /Could not copy error: Permission denied/);
+  } finally {
+    if (origNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+
+  // 2) Missing model shows Check models, Jump to failing node, Copy error, Diagnostics (hides Edit clip).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-miss-1',
+    node_id: '1',
+    node_type: 'UNETLoader',
+    exception_message: "Value not in list: unet_name: 'missing.safetensors'",
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, false);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // Check models calls recheckModelPreflight({ retry: false }).
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.deepEqual(recheckCalls, [{ retry: false }]);
+
+  // Check models rejection surfaces _showRecoveryError.
+  studio.hideErrorNotice();
+  rejectRecheck = new Error('Server offline');
+  studio.checkFailedModelsButton.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not check models: Server offline/);
+
+  // 3) Generic node_error shows Jump to failing node, Copy error, Diagnostics (hides Edit clip & Check models).
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-node-1',
+    node_id: '12',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: shape mismatch',
+  });
+  studio.refresh();
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, false);
+  assert.equal(studio.copyFailureButton.hidden, false);
+  assert.equal(studio.failureDiagnosticsButton.hidden, false);
+
+  // 4) Empty failure.node or absent focusWorkflowNode hides Jump to failing node.
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-nonode',
+    node_id: '',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: failed',
+  });
+  studio.refresh();
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, false);
+
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'p-nofocus',
+    node_id: '12',
+    node_type: 'CustomNode',
+    exception_message: 'RuntimeError: failed',
+  });
+  const savedFocus = host.focusWorkflowNode;
+  delete host.focusWorkflowNode;
+  studio.refresh();
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  host.focusWorkflowNode = savedFocus;
+
+  // 5) Batch recovery exclusivity hides all single-clip recovery buttons.
+  currentBatch = {
+    id: 'b-fail-2',
+    state: 'failed',
+    mode: 'steps',
+    total_steps: 2,
+    current_index: 0,
+    completed_steps: 0,
+    error: { code: 'execution_error', message: 'CUDA OOM' },
+  };
+  currentWatch = watchEvent(idleWatch(), 'execution_error', {
+    prompt_id: 'bp-99',
+    node_id: '9',
+    node_type: 'KSampler',
+    exception_message: 'CUDA out of memory',
+  });
+  studio.refresh();
+  assert.equal(studio.retryBatchButton.hidden, false);
+  assert.equal(studio.editFailedClipButton.hidden, true);
+  assert.equal(studio.checkFailedModelsButton.hidden, true);
+  assert.equal(studio.jumpFailedNodeButton.hidden, true);
+  assert.equal(studio.copyFailureButton.hidden, true);
+  assert.equal(studio.failureDiagnosticsButton.hidden, true);
+  assert.equal(studio.retryClipButton.hidden, true);
+  assert.equal(studio.dismissClipButton.hidden, true);
 
   studio.close();
 });

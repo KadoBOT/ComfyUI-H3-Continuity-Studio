@@ -5,9 +5,9 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6f3a2a304096';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=f340d62c8579';
+import { classifyRenderFailure, estimateRemainingMs, formatDuration, formatRenderFailureForCopy, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=778a7265822b';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=72c3f1013d9f';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a40c065393e2';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0416a49f95e5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -1060,6 +1060,16 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
   const canRetryClip = singleClipFailed && (host.canRetrySingleClipFailure ? Boolean(host.canRetrySingleClipFailure()) : true);
   if (studio.retryClipButton) studio.retryClipButton.hidden = !canRetryClip;
+  const failureActions = singleClipFailed
+    ? new Set((classifyRenderFailure(watch.failure)?.actions ?? []).map((action) => action.id))
+    : new Set();
+  const hasFailingNode = Boolean(String(watch.failure?.node ?? '').trim()) && typeof host.focusWorkflowNode === 'function';
+  const canCheckModels = typeof host.recheckModelPreflight === 'function';
+  if (studio.editFailedClipButton) studio.editFailedClipButton.hidden = !(singleClipFailed && failureActions.has('edit_clip'));
+  if (studio.checkFailedModelsButton) studio.checkFailedModelsButton.hidden = !(singleClipFailed && failureActions.has('check_models') && canCheckModels);
+  if (studio.jumpFailedNodeButton) studio.jumpFailedNodeButton.hidden = !(singleClipFailed && failureActions.has('jump_node') && hasFailingNode);
+  if (studio.copyFailureButton) studio.copyFailureButton.hidden = !(singleClipFailed && failureActions.has('copy_error'));
+  if (studio.failureDiagnosticsButton) studio.failureDiagnosticsButton.hidden = !(singleClipFailed && failureActions.has('diagnostics'));
   if (studio.dismissClipButton) studio.dismissClipButton.hidden = !singleClipFailed;
   studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn || singleClipFailed));
   studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || singleClipFailed || studio._activityOverride?.error));
@@ -1424,6 +1434,21 @@ export class Studio {
       })
     ), 'h3ct-primary h3cx-retry-clip');
     this.retryClipButton.hidden = true;
+    this.editFailedClipButton = button('Edit clip', 'Open the failed clip in the Inspector to adjust settings before retrying',
+      () => this._editFailedClip(), 'h3cx-failure-edit-clip');
+    this.editFailedClipButton.hidden = true;
+    this.checkFailedModelsButton = button('Check models', 'Refresh installed ComfyUI model metadata and check for missing models',
+      () => this._checkFailedModels(), 'h3cx-failure-check-models');
+    this.checkFailedModelsButton.hidden = true;
+    this.jumpFailedNodeButton = button('Jump to failing node', 'Center the ComfyUI canvas on the failing node',
+      () => this._jumpToFailedNode(), 'h3cx-failure-jump-node');
+    this.jumpFailedNodeButton.hidden = true;
+    this.copyFailureButton = button('Copy error', 'Copy render failure details to the clipboard',
+      () => this._copyRenderFailure(), 'h3cx-failure-copy-error');
+    this.copyFailureButton.hidden = true;
+    this.failureDiagnosticsButton = button('Diagnostics', 'Download a redacted diagnostics bundle for troubleshooting',
+      () => this.downloadDiagnostics({ buttonEl: this.failureDiagnosticsButton }), 'h3cx-failure-diagnostics');
+    this.failureDiagnosticsButton.hidden = true;
     this.dismissClipButton = button('Dismiss', 'Dismiss this render error',
       () => this.host?.dismissSingleClipFailure?.(), 'h3cx-dismiss-clip');
     this.dismissClipButton.hidden = true;
@@ -1566,7 +1591,7 @@ export class Studio {
     const preflightActions = el('div', 'h3cx-preflight-actions');
     this._preflightLock = createAsyncLock();
     const syncPreflightBusy = (busy) => {
-      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn]) {
+      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.checkFailedModelsButton]) {
         if (btn) btn.disabled = busy;
       }
     };
@@ -1787,7 +1812,7 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.editFailedClipButton, this.checkFailedModelsButton, this.jumpFailedNodeButton, this.copyFailureButton, this.failureDiagnosticsButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -3591,6 +3616,62 @@ export class Studio {
     }
   }
 
+  _jumpToFailedNode() {
+    const nodeId = String(this.host?.watch?.()?.failure?.node ?? '').trim();
+    if (!nodeId || typeof this.host?.focusWorkflowNode !== 'function') return false;
+    return this.host.focusWorkflowNode(nodeId);
+  }
+
+  async _copyRenderFailure() {
+    const failure = this.host?.watch?.()?.failure;
+    if (!failure) return false;
+    const text = formatRenderFailureForCopy(failure, {
+      titleOf: (id) => this.host?.titleOf?.(id) ?? '',
+      box: this.host?.runningBox?.() ?? null,
+    });
+    if (!text) return false;
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard || typeof clipboard.writeText !== 'function') {
+      this._showRecoveryError('Could not copy error', new Error('Clipboard access is unavailable in this browser.'));
+      return false;
+    }
+    try {
+      await clipboard.writeText(text);
+      this.showStatusToast?.('Render error copied to clipboard.');
+      return true;
+    } catch (error) {
+      this._showRecoveryError('Could not copy error', error);
+      return false;
+    }
+  }
+
+  _checkFailedModels() {
+    this._preflightLock ??= createAsyncLock();
+    return runAsyncAction(
+      { button: this.checkFailedModelsButton, busyLabel: 'Checking…', lock: this._preflightLock },
+      async () => {
+        this.hideErrorNotice();
+        try {
+          return await this.host?.recheckModelPreflight?.({ retry: false });
+        } catch (error) {
+          this._showRecoveryError('Could not check models', error);
+          return null;
+        }
+      },
+    );
+  }
+
+  _editFailedClip() {
+    const box = this.host?.failedSingleClipBox?.() ?? this.host?.editor?.box?.()?.id ?? null;
+    if (this.focusPage) this.backToViewer?.();
+    const editor = this.host?.editor;
+    if (box && Array.isArray(editor?.state?.boxes)) {
+      const idx = editor.state.boxes.findIndex((item) => item?.id === box);
+      if (idx >= 0 && editor.selected !== idx) editor.select?.(idx);
+    }
+    this.inspect({ kind: 'clip', box, reveal: true });
+  }
+
   _syncActivityVisibility() {
     if (!this.activity) return;
     const hasLiveJob = !(this.stopButton?.hidden ?? true)
@@ -3617,6 +3698,11 @@ export class Studio {
       && (this.continueBatchButton?.hidden ?? true)
       && (this.dismissBatchButton?.hidden ?? true)
       && (this.retryClipButton?.hidden ?? true)
+      && (this.editFailedClipButton?.hidden ?? true)
+      && (this.checkFailedModelsButton?.hidden ?? true)
+      && (this.jumpFailedNodeButton?.hidden ?? true)
+      && (this.copyFailureButton?.hidden ?? true)
+      && (this.failureDiagnosticsButton?.hidden ?? true)
       && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
