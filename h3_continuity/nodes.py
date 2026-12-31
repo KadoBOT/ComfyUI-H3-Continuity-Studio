@@ -775,12 +775,21 @@ def apply_clip_loras(
     lora_stack=None,
     seam_lora_strength=0.0,
     seam_lora_scoped=False,
+    stg_scale=0.0,
+    stg_mode="context_contrast",
+    stg_blocks="28",
+    stg_start=0.10,
+    stg_end=0.38,
 ):
-    """Select base vs continuation model, apply optional bundled seam LoRA on continuing clips,
-    and apply optional lora_stack + per-clip lora_overrides in order without mutating the
-    shared upstream base model."""
+    """Select base vs continuation model, apply FreeNoise rescheduling, optional bundled seam LoRA
+    on continuing clips, optional lora_stack + per-clip lora_overrides, and optional Context-Contrastive
+    STG guidance in order without mutating the shared upstream base model or clip."""
     continues = getattr(segment, "carried_video", None) is not None
     active_model = continuation_model if continues and continuation_model is not None else model
+    fn_win = int(getattr(segment, "freenoise_window", 0) or 0)
+    if fn_win > 0 and hasattr(active_model, "clone"):
+        from . import freenoise
+        active_model = freenoise.patch_model_freenoise(active_model, window_frames=fn_win)
     if continues and float(seam_lora_strength or 0.0) > 0.0:
         from . import learned_continuity
         active_model = learned_continuity.apply_seam_continuity_lora(
@@ -796,30 +805,40 @@ def apply_clip_loras(
         if strength_model == 0.0 and eff_clip_strength == 0.0:
             continue
         effective_entries.append((lora_name, strength_model, eff_clip_strength))
-    if not effective_entries:
-        return active_model, active_clip
-    import comfy.sd
-    for lora_name, strength_model, eff_clip_strength in effective_entries:
-        lora_path = folder_paths.get_full_path("loras", lora_name)
-        if not lora_path:
-            raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
-        lora_sd = _load_clip_lora_cached(lora_path)
-        active_model, active_clip = comfy.sd.load_lora_for_models(
-            active_model, active_clip, lora_sd, strength_model, eff_clip_strength
-        )
+    if effective_entries:
+        import comfy.sd
+        for lora_name, strength_model, eff_clip_strength in effective_entries:
+            lora_path = folder_paths.get_full_path("loras", lora_name)
+            if not lora_path:
+                raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
+            lora_sd = _load_clip_lora_cached(lora_path)
+            active_model, active_clip = comfy.sd.load_lora_for_models(
+                active_model, active_clip, lora_sd, strength_model, eff_clip_strength
+            )
+    from . import continuity_stg
+    active_model = continuity_stg.apply_continuity_stg(
+        active_model,
+        segment,
+        stg_scale=stg_scale,
+        stg_mode=stg_mode,
+        stg_blocks=stg_blocks,
+        stg_start=stg_start,
+        stg_end=stg_end,
+    )
     return active_model, active_clip
 
 
 class H3C_ClipLoraRouter(io.ComfyNode):
     @classmethod
     def define_schema(cls):
+        from . import continuity_stg
         return io.Schema(
             node_id="H3C_ClipLoraRouter",
             display_name="H3 Clip LoRA Router",
             category=CATEGORY,
-            description="Routes fresh vs. continuing models like H3 Continuation Model and applies an optional "
-                        "LORA_STACK followed by the active clip's per-box LoRA overrides without mutating the "
-                        "shared base model.",
+            description="Routes fresh vs. continuing models like H3 Continuation Model (including FreeNoise and "
+                        "optional Context-Contrastive STG) and applies an optional LORA_STACK followed by the active "
+                        "clip's per-box LoRA overrides without mutating the shared base model.",
             inputs=[
                 io.Model.Input("model", tooltip="The model for boxes that start fresh or cut."),
                 SegmentType.Input("segment", tooltip="From H3 Timeline or H3 Continue."),
@@ -836,6 +855,24 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
                                  tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
                                          "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
+                io.Float.Input("stg_scale", default=continuity_stg.DEFAULT_STG_SCALE, min=0.0, max=5.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Veda-compatible Context-Contrastive STG strength for CFG=1 distilled H3 "
+                                       "(0.0 = off, exact pass-through; try 0.5-1.2)."),
+                io.Combo.Input("stg_mode", options=list(continuity_stg.STG_MODES),
+                               default=continuity_stg.DEFAULT_STG_MODE, optional=True, advanced=True,
+                               tooltip="context_contrast: steers toward strict prefix continuity and away from "
+                                       "unanchored pop-ins. temporal_skip: classic video STG residual skip on "
+                                       "generated tokens. hybrid: combines prefix contrast and temporal skip."),
+                io.String.Input("stg_blocks", default=continuity_stg.DEFAULT_STG_BLOCKS,
+                                optional=True, advanced=True,
+                                tooltip="DiT double_block indices or ranges perturbed during STG (default '28')."),
+                io.Float.Input("stg_start", default=continuity_stg.DEFAULT_STG_START, min=0.0, max=1.0, step=0.01,
+                               optional=True, advanced=True,
+                               tooltip="Normalized step/sigma progress where STG begins (default 0.10)."),
+                io.Float.Input("stg_end", default=continuity_stg.DEFAULT_STG_END, min=0.0, max=1.0, step=0.01,
+                               optional=True, advanced=True,
+                               tooltip="Normalized step/sigma progress where STG ends (default 0.38; ~2 of 8 steps)."),
             ],
             outputs=[
                 io.Model.Output(display_name="model"),
@@ -845,7 +882,9 @@ class H3C_ClipLoraRouter(io.ComfyNode):
         )
 
     @classmethod
-    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None,
+                        stg_scale=None, stg_mode=None, stg_start=None, stg_end=None, **kwargs):
+        from . import continuity_stg
         scoped_err = (
             f"H3 Clip LoRA Router: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
             if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
@@ -857,6 +896,22 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 node="H3 Clip LoRA Router",
             ),
             scoped_err,
+            validation.validate_float_range(
+                stg_scale, label="stg_scale", min_value=0.0, max_value=5.0,
+                node="H3 Clip LoRA Router",
+            ),
+            validation.validate_choice(
+                stg_mode, continuity_stg.STG_MODES, label="stg_mode",
+                node="H3 Clip LoRA Router",
+            ),
+            validation.validate_float_range(
+                stg_start, label="stg_start", min_value=0.0, max_value=1.0,
+                node="H3 Clip LoRA Router",
+            ),
+            validation.validate_float_range(
+                stg_end, label="stg_end", min_value=0.0, max_value=1.0,
+                node="H3 Clip LoRA Router",
+            ),
         )
 
     @classmethod
@@ -912,14 +967,32 @@ class H3C_ClipLoraRouter(io.ComfyNode):
         return validation.safe_fingerprint(_compute)
 
     @classmethod
-    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None,
-                seam_lora_strength=0.0, seam_lora_scoped=False) -> io.NodeOutput:
+    def execute(
+        cls,
+        model,
+        segment,
+        clip=None,
+        continuation_model=None,
+        lora_stack=None,
+        seam_lora_strength=0.0,
+        seam_lora_scoped=False,
+        stg_scale=0.0,
+        stg_mode="context_contrast",
+        stg_blocks="28",
+        stg_start=0.10,
+        stg_end=0.38,
+    ) -> io.NodeOutput:
         patched_model, patched_clip = apply_clip_loras(
             model, clip, segment,
             continuation_model=continuation_model,
             lora_stack=lora_stack,
             seam_lora_strength=seam_lora_strength,
             seam_lora_scoped=seam_lora_scoped,
+            stg_scale=stg_scale,
+            stg_mode=stg_mode,
+            stg_blocks=stg_blocks,
+            stg_start=stg_start,
+            stg_end=stg_end,
         )
         return io.NodeOutput(patched_model, patched_clip)
 
