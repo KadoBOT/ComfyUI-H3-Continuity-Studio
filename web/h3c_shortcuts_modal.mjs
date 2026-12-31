@@ -381,6 +381,71 @@ const CSS = `
   gap: 10px;
   flex-wrap: wrap;
 }
+@media (max-width: 560px) {
+  .h3c-shortcuts-dialog .h3c-dialog-head.h3cx-shortcuts-header {
+    gap: 5px;
+    padding: 8px 10px;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-head {
+    gap: 6px;
+    margin-bottom: 0;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-head .h3c-dialog-title {
+    font-size: 14px;
+    line-height: 1.25;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-head-actions {
+    gap: 6px;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-mode {
+    margin: 0;
+    padding: 4px 8px;
+    gap: 4px 8px;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-mode-group {
+    gap: 3px;
+    max-width: 100%;
+  }
+  .h3c-shortcuts-dialog .h3cx-shortcuts-mode-btn {
+    min-height: var(--h3c-target-min, 24px);
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+  .h3c-shortcuts-dialog .h3cx-note {
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-head {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-search {
+    min-height: 28px;
+    padding: 4px 28px 4px 26px;
+    font-size: 12px;
+  }
+  .h3c-shortcuts-dialog .h3c-dialog-body.h3cx-shortcuts-body {
+    padding: 6px 10px 10px;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 6px 8px;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-item-main {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-keys {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .h3c-shortcuts-dialog .h3c-sc-foot {
+    padding: 6px 10px;
+    gap: 4px 8px;
+  }
+}
 `;
 
 function injectStyle() {
