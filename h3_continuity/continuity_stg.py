@@ -518,6 +518,21 @@ def _unpack_video_stream(tensor, shapes):
     return tensor, (), "direct"
 
 
+def _unpack_video_denoise_mask(denoise_mask, shapes):
+    """Extract a 5D video denoise mask from plain, nested, or packed AV masks."""
+    if denoise_mask is None:
+        return None
+    if getattr(denoise_mask, "is_nested", False) and not getattr(denoise_mask, "tensors", None):
+        return None
+    try:
+        vid_mask, _, _ = _unpack_video_stream(denoise_mask, shapes)
+    except (IndexError, RuntimeError, ValueError):
+        return None
+    if torch.is_tensor(vid_mask) and vid_mask.ndim == 5:
+        return vid_mask
+    return None
+
+
 def _repack_video_stream(video: torch.Tensor, rest, pack_kind: str):
     if pack_kind == "nested":
         from comfy.nested_tensor import NestedTensor
@@ -667,7 +682,7 @@ def apply_continuity_stg(
             return clean_out
 
         has_calc_denoised = callable(getattr(getattr(core, "model_sampling", None), "calculate_denoised", None))
-        denoise_mask = c.get("denoise_mask")
+        denoise_mask = _unpack_video_denoise_mask(c.get("denoise_mask"), shapes)
         sigma_eff = sigma_val / 1000.0 if sigma_val > 1.0 + 1e-5 else sigma_val
 
         if has_calc_denoised and sigma_eff > 1e-6:
