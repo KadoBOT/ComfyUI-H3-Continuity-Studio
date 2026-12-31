@@ -547,10 +547,30 @@ def _round_or_none(value: float | None, digits: int = 4) -> float | None:
     return round(float(value), digits)
 
 
+def _unavailable_seam_block(reason: str) -> dict[str, Any]:
+    return {
+        "vignette_step": None,
+        "adjacent_luma_step": None,
+        "adjacent_chroma_step": None,
+        "seam_freeze": None,
+        "motion_speed_ratio": None,
+        "video_join": (
+            seam_checks._unavailable_video(reason)
+            if seam_checks is not None
+            else {"status": "unavailable", "reason": reason}
+        ),
+        "audio_join": _unavailable_audio_join(reason),
+        "overlap_lag": _unavailable_overlap_lag(reason),
+        "phase_drift": _unavailable_phase_drift(reason),
+        "latent_overlap_mismatch": _unavailable_latent_overlap(reason),
+    }
+
+
 def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float | None]) -> dict[str, Any]:
     if not segments:
         return {
             "segment_count": 0,
+            "evaluated_seam_count": 0,
             "mean_delta_e76": None,
             "max_delta_e76": None,
             "mean_lightness": None,
@@ -592,6 +612,7 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
     vignettes = [s["vignette"] for s in segments]
 
     total_holds = sum(len(s["holds"]) for s in segments)
+    evaluated_seam_count = 0
     freeze_count = 0
     flash_count = 0
     stale_count = 0
@@ -612,6 +633,13 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
     motion_ratios: list[float] = []
 
     for s in segments:
+        if "joined" in s:
+            is_joined = bool(s["joined"])
+        else:
+            is_joined = (not bool(s.get("new_scene"))) and (s.get("segment") != s.get("anchor_segment"))
+        if not is_joined:
+            continue
+        evaluated_seam_count += 1
         seam = s.get("seam") or {}
         sf = seam.get("seam_freeze")
         vj = seam.get("video_join") or {}
@@ -683,6 +711,7 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
 
     return {
         "segment_count": len(segments),
+        "evaluated_seam_count": int(evaluated_seam_count),
         "mean_delta_e76": round(float(np.mean(de_pool)), 4),
         "max_delta_e76": round(float(np.max(des)), 4),
         "mean_lightness": round(float(np.mean(lumas)), 4),
@@ -712,6 +741,67 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
         "motion_speed_flag_count": int(motion_flag_count),
         "slopes": slopes,
     }
+
+
+_SLOPE_METRICS: tuple[tuple[str, Callable[[dict[str, Any]], float | None], int], ...] = (
+    ("delta_e76", lambda r: r["delta_e76"], 6),
+    ("lightness", lambda r: r["lab"]["L"], 6),
+    ("texture", lambda r: r["texture"][0], 6),
+    ("crackle", lambda r: r["crackle"], 8),
+    ("saturation", lambda r: r["saturation"], 6),
+    ("crush16", lambda r: r["crush16"], 6),
+)
+
+
+def _partition_scenes(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group contiguous segment rows sharing the same `anchor_segment` into scenes."""
+    scenes: list[list[dict[str, Any]]] = []
+    for row in rows:
+        if not scenes or row.get("anchor_segment") != scenes[-1][0].get("anchor_segment"):
+            scenes.append([row])
+        else:
+            scenes[-1].append(row)
+    return scenes
+
+
+def _aggregate_scene_slopes(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, float | None], list[dict[str, Any]]]:
+    """Compute per-scene drift slopes, segment-weighted top-level slopes, and scene summaries."""
+    scene_groups = _partition_scenes(rows)
+    weighted_terms: dict[str, list[tuple[int, float]]] = {key: [] for key, _, _ in _SLOPE_METRICS}
+    scene_summaries: list[dict[str, Any]] = []
+
+    for scene_idx, scene_rows in enumerate(scene_groups, start=1):
+        raw_slopes: dict[str, float | None] = {}
+        rounded_slopes: dict[str, float | None] = {}
+        weight = len(scene_rows)
+        for key, getter, digits in _SLOPE_METRICS:
+            val = linear_slope([getter(r) for r in scene_rows]) if weight >= 2 else None
+            raw_slopes[key] = val
+            rounded_slopes[key] = _round_or_none(val, digits)
+            if weight >= 2 and val is not None and math.isfinite(float(val)):
+                weighted_terms[key].append((weight, float(val)))
+
+        scene_summaries.append({
+            "scene": scene_idx,
+            "anchor_segment": scene_rows[0]["anchor_segment"],
+            "segments": [r["segment"] for r in scene_rows],
+            "segment_count": weight,
+            "slopes": rounded_slopes,
+            "summary": _summarize_segments(scene_rows, rounded_slopes),
+        })
+
+    top_slopes: dict[str, float | None] = {}
+    for key, _getter, digits in _SLOPE_METRICS:
+        terms = weighted_terms[key]
+        if terms:
+            total_w = sum(w for w, _ in terms)
+            top_slopes[key] = _round_or_none(sum(w * val for w, val in terms) / total_w, digits)
+        else:
+            top_slopes[key] = None
+
+    return top_slopes, scene_summaries
 
 
 def evaluate_sequence(
@@ -767,7 +857,8 @@ def evaluate_sequence(
         sat = saturation_mean(sample) if sample else 0.0
         crush = shadow_crush_mean(sample) if sample else 0.0
 
-        if anchor_lab is None or _is_new_scene(entry):
+        is_new_scene = _is_new_scene(entry)
+        if anchor_lab is None or is_new_scene:
             anchor_index = seg_idx
             anchor_lab = lab
             anchor_tex = tex
@@ -777,7 +868,13 @@ def evaluate_sequence(
         tex_ratio = [round(float(v / b), 3) if b > 0 else None for v, b in zip(tex, anchor_tex)]
         words = check_frames.drift_words(lab, anchor_lab, tex, anchor_tex)
 
-        joined = bool(entry.get("context_frames")) and prev_tail is not None and len(prev_tail) > 0
+        joined = (
+            (not is_new_scene)
+            and bool(entry.get("context_frames"))
+            and prev_entry is not None
+            and prev_tail is not None
+            and len(prev_tail) > 0
+        )
         hold_frames = ([prev_tail[-1]] if joined else []) + frames
         found_holds = check_frames.holds(hold_frames) if hold_frames else []
         hold_recs = check_frames.hold_records(found_holds, joined)
@@ -788,23 +885,15 @@ def evaluate_sequence(
         curr_tail = frames[-side_cap:]
 
         if prev_entry is None or prev_tail is None:
-            no_prev = "First segment has no predecessor."
-            seam_block: dict[str, Any] = {
-                "vignette_step": None,
-                "adjacent_luma_step": None,
-                "adjacent_chroma_step": None,
-                "seam_freeze": None,
-                "motion_speed_ratio": None,
-                "video_join": (
-                    seam_checks._unavailable_video(no_prev)
-                    if seam_checks is not None
-                    else {"status": "unavailable", "reason": no_prev}
-                ),
-                "audio_join": _unavailable_audio_join(no_prev),
-                "overlap_lag": _unavailable_overlap_lag(no_prev),
-                "phase_drift": _unavailable_phase_drift(no_prev),
-                "latent_overlap_mismatch": _unavailable_latent_overlap(no_prev),
-            }
+            seam_block = _unavailable_seam_block("First segment has no predecessor.")
+        elif is_new_scene:
+            seam_block = _unavailable_seam_block(
+                "Segment starts a new scene (intentional scene cut; cross-scene seam check skipped)."
+            )
+        elif not joined:
+            seam_block = _unavailable_seam_block(
+                "Segment is an unjoined hard cut (context_frames=0; seam check skipped)."
+            )
         else:
             v_step = check_frames.vignette_step(prev_tail, curr_head)
             l_step = check_frames.adjacent_luma_step(prev_tail, curr_head, fps=sampled_fps)
@@ -842,6 +931,8 @@ def evaluate_sequence(
         row: dict[str, Any] = {
             "segment": seg_idx,
             "anchor_segment": anchor_index,
+            "new_scene": bool(is_new_scene),
+            "joined": bool(joined),
             "frames": count,
             "fps": fps,
             "lab": {"L": round(float(lab[0]), 4), "a": round(float(lab[1]), 4), "b": round(float(lab[2]), 4)},
@@ -864,14 +955,7 @@ def evaluate_sequence(
         prev_tail = curr_tail
         prev_fps = sampled_fps
 
-    slopes = {
-        "delta_e76": _round_or_none(linear_slope([r["delta_e76"] for r in rows]), 6),
-        "lightness": _round_or_none(linear_slope([r["lab"]["L"] for r in rows]), 6),
-        "texture": _round_or_none(linear_slope([r["texture"][0] for r in rows]), 6),
-        "crackle": _round_or_none(linear_slope([r["crackle"] for r in rows]), 8),
-        "saturation": _round_or_none(linear_slope([r["saturation"] for r in rows]), 6),
-        "crush16": _round_or_none(linear_slope([r["crush16"] for r in rows]), 6),
-    }
+    slopes, scene_summaries = _aggregate_scene_slopes(rows)
 
     plugin_summary: dict[str, dict[str, Any]] = {}
     if resolved_plugins:
@@ -911,6 +995,7 @@ def evaluate_sequence(
         "name": manifest.get("name") or os.path.basename(os.path.normpath(folder_path)),
         "every": every,
         "segments": rows,
+        "scenes": scene_summaries,
         "slopes": slopes,
         "summary": _summarize_segments(rows, slopes),
     }
@@ -1482,6 +1567,7 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         "| Metric | Value |",
         "|---|---:|",
         f"| Segments | {summary.get('segment_count', 0)} |",
+        f"| Evaluated Seams | {summary.get('evaluated_seam_count', 0)} |",
         f"| Mean ΔE76 | {_fmt(summary.get('mean_delta_e76'), '.3f')} |",
         f"| Max ΔE76 | {_fmt(summary.get('max_delta_e76'), '.3f')} |",
         f"| Mean L* | {_fmt(summary.get('mean_lightness'), '.2f')} |",
@@ -1520,19 +1606,37 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---|",
     ]
 
-    for seg in segments:
+    for seg_pos, seg in enumerate(segments):
         lab = seg["lab"]
         seam = seg.get("seam") or {}
         vj = seam.get("video_join") or {}
         aj = seam.get("audio_join") or {}
         lom = seam.get("latent_overlap_mismatch") or {}
+        is_new_scene = bool(seg.get("new_scene"))
+        is_unjoined_cut = (not is_new_scene) and (seg.get("joined") is False) and seg_pos > 0
+        if is_new_scene:
+            seg_label = f"{seg['segment']} (new scene)"
+        elif is_unjoined_cut:
+            seg_label = f"{seg['segment']} (cut)"
+        else:
+            seg_label = str(seg["segment"])
         tex_str = " / ".join(f"{r:.2f}" if r is not None else "n/a" for r in seg.get("texture_ratio", []))
         bmae = vj.get("boundary_frame_mae") if vj.get("status") == "ok" else None
         lstep = seam.get("adjacent_luma_step")
         audio_status = aj.get("status", "unavailable")
         latent_status = lom.get("status", "unavailable")
+        if is_new_scene:
+            if audio_status == "unavailable":
+                audio_status = "scene cut"
+            if latent_status == "unavailable":
+                latent_status = "scene cut"
+        elif is_unjoined_cut:
+            if audio_status == "unavailable":
+                audio_status = "cut"
+            if latent_status == "unavailable":
+                latent_status = "cut"
         lines.append(
-            f"| {seg['segment']} | {lab['L']:.2f} | {lab['a']:+.2f} | {lab['b']:+.2f} "
+            f"| {seg_label} | {lab['L']:.2f} | {lab['a']:+.2f} | {lab['b']:+.2f} "
             f"| {seg['delta_e76']:.3f} | {seg['saturation']:.3f} | {_fmt_pct(seg['crush16'])} "
             f"| {seg['crackle'] * 1000:.3f} | {seg['vignette']:.4f} | {tex_str} "
             f"| {_fmt(bmae, '.2f')} | {_fmt(lstep, '.2f', signed=True)} | {len(seg.get('holds', []))} "

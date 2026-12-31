@@ -264,11 +264,309 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             new_scene_third=True,
         )
         report = benchmark.evaluate_sequence(seq_dir, every=4)
+        self.assertEqual(report["summary"]["segment_count"], 3)
+        self.assertEqual(report["summary"]["evaluated_seam_count"], 1)
+        self.assertTrue(report["segments"][1]["joined"])
+        self.assertFalse(report["segments"][1]["new_scene"])
         self.assertTrue(report["segments"][1]["seam"]["latent_overlap_mismatch"]["stale"])
         self.assertEqual(report["summary"]["stale_overlap_count"], 1)
-        # Segment 3 started a new scene, so its anchor is itself and ΔE76 resets to 0.
-        self.assertEqual(report["segments"][2]["anchor_segment"], 3)
-        self.assertEqual(report["segments"][2]["delta_e76"], 0.0)
+
+        # Segment 3 started a new scene: anchor resets, ΔE76 resets to 0, and cross-scene seams are skipped.
+        s3 = report["segments"][2]
+        self.assertEqual(s3["anchor_segment"], 3)
+        self.assertEqual(s3["delta_e76"], 0.0)
+        self.assertTrue(s3["new_scene"])
+        self.assertFalse(s3["joined"])
+        s3_seam = s3["seam"]
+        for scalar_key in (
+            "vignette_step",
+            "adjacent_luma_step",
+            "adjacent_chroma_step",
+            "seam_freeze",
+            "motion_speed_ratio",
+        ):
+            self.assertIsNone(s3_seam[scalar_key], f"Expected {scalar_key} to be None on new_scene cut")
+        for check_key in (
+            "video_join",
+            "audio_join",
+            "overlap_lag",
+            "phase_drift",
+            "latent_overlap_mismatch",
+        ):
+            self.assertEqual(s3_seam[check_key]["status"], "unavailable")
+            self.assertIn("new scene", s3_seam[check_key]["reason"].lower())
+
+        # Per-scene partition exposes 2 scenes; single-segment Scene 2 has None slopes so top-level slopes match Scene 1.
+        self.assertEqual(len(report["scenes"]), 2)
+        self.assertEqual(report["scenes"][0]["segments"], [1, 2])
+        self.assertEqual(report["scenes"][1]["segments"], [3])
+        self.assertTrue(all(v is None for v in report["scenes"][1]["slopes"].values()))
+        self.assertEqual(report["slopes"], report["scenes"][0]["slopes"])
+
+    def test_multi_scene_cut_gates_seams_aggregates_per_scene_slopes_and_passes_tight_gates(self):
+        folder = self.tmp / "seq_multi_scene"
+        folder.mkdir(parents=True, exist_ok=True)
+        fps = 24
+        sr = 8000
+        context_frames = 22
+        ctx_tokens = timing.tokens_for_frames(context_frames)
+        seg_tokens = 12
+        played = 24
+
+        # 4 segments across 2 scenes:
+        # Scene 1 (segs 1-2): dark neutral (100,100,100) -> (94,94,94), quiet audio (amp 0.05)
+        # Scene 2 (segs 3-4): sharp new_scene cut to bright magenta (235,45,215) -> (231,45,211), loud audio (amp 0.8)
+        specs = [
+            {"rgb": (100, 100, 100), "new_scene": False, "ctx": 0, "amp": 0.05, "noise": 0.0},
+            {"rgb": (94, 94, 94), "new_scene": False, "ctx": context_frames, "amp": 0.05, "noise": 0.5},
+            {"rgb": (235, 45, 215), "new_scene": True, "ctx": 0, "amp": 0.80, "noise": 0.0},
+            {"rgb": (231, 45, 211), "new_scene": False, "ctx": context_frames, "amp": 0.80, "noise": 0.5},
+        ]
+
+        t_total = np.arange(timing.sample_at_frame(160, sr), dtype=np.float64) / sr
+        base_chirp = np.sin(2.0 * np.pi * (220.0 + 250.0 * t_total) * t_total).astype(np.float32)
+
+        segments = []
+        prev_latent = None
+        prev_wave = None
+        for seg_i, spec in enumerate(specs):
+            idx = seg_i + 1
+            st = store.stem(idx)
+            vid_name = f"{st}.mp4"
+            ctx = spec["ctx"]
+            frames = _moving_color_frames(
+                played,
+                base_rgb=spec["rgb"],
+                noise_sigma=spec["noise"],
+                seed=20 + seg_i,
+                bar_offset=seg_i * 48,
+            )
+            _write_rgb_mp4(folder / vid_name, frames, fps=fps)
+
+            entry = {
+                "index": idx,
+                "stem": st,
+                "frames": played + ctx,
+                "played": played,
+                "context_frames": ctx,
+                "carried_audio": bool(ctx > 0),
+                "audio_sample_rate": sr,
+                "video": {"file": vid_name, "fps": fps, "frames": played, "width": 96, "height": 64},
+                "timeline": {"box": f"b{idx:03d}", "new_scene": spec["new_scene"]},
+            }
+            segments.append(entry)
+
+            torch.manual_seed(200 + seg_i)
+            vid_lat = torch.randn(1, 8, seg_tokens, 4, 4, dtype=torch.float32) * 0.5
+            if prev_latent is not None and ctx > 0:
+                vid_lat[:, :, :ctx_tokens] = prev_latent[:, :, -ctx_tokens:].clone()
+            aud_lat = torch.zeros(1, 4, 2, 10, dtype=torch.float32)
+
+            total_samples = timing.sample_at_frame(played + ctx, sr)
+            overlap_samples = timing.sample_at_frame(ctx, sr)
+            start_off = seg_i * timing.sample_at_frame(played, sr)
+            if prev_wave is not None and ctx > 0:
+                ref_tail = prev_wave[:, -overlap_samples:]
+                new_part = torch.from_numpy(
+                    spec["amp"] * base_chirp[start_off:start_off + (total_samples - overlap_samples)]
+                ).unsqueeze(0)
+                wave = torch.cat([ref_tail, new_part], dim=-1)
+            else:
+                wave = torch.from_numpy(
+                    spec["amp"] * base_chirp[start_off:start_off + total_samples]
+                ).unsqueeze(0)
+
+            store.save_segment(str(folder), entry, vid_lat, aud_lat, wave)
+            prev_latent = vid_lat
+            prev_wave = wave
+
+        manifest = {"version": 1, "name": "multi-scene", "segments": segments, "takes": []}
+        (folder / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+        report = benchmark.evaluate_sequence(folder, every=4)
+        segs = report["segments"]
+        self.assertEqual([s["new_scene"] for s in segs], [False, False, True, False])
+        self.assertEqual([s["joined"] for s in segs], [False, True, False, True])
+
+        # Segment 3 (new_scene cut) has unavailable seam payloads and None scalar seam steps.
+        s3_seam = segs[2]["seam"]
+        for scalar_key in (
+            "vignette_step",
+            "adjacent_luma_step",
+            "adjacent_chroma_step",
+            "seam_freeze",
+            "motion_speed_ratio",
+        ):
+            self.assertIsNone(s3_seam[scalar_key])
+        for check_key in (
+            "video_join",
+            "audio_join",
+            "overlap_lag",
+            "phase_drift",
+            "latent_overlap_mismatch",
+        ):
+            self.assertEqual(s3_seam[check_key]["status"], "unavailable")
+            self.assertIn("new scene", s3_seam[check_key]["reason"].lower())
+
+        # Summary seam maxima and flag counts reflect ONLY joined within-scene seams (segs 2 & 4).
+        summary = report["summary"]
+        self.assertEqual(summary["segment_count"], 4)
+        self.assertEqual(summary["evaluated_seam_count"], 2)
+        self.assertEqual(summary["seam_flash_count"], 0)
+        self.assertEqual(summary["seam_freeze_count"], 0)
+        self.assertEqual(summary["seam_chroma_flag_count"], 0)
+        self.assertEqual(summary["motion_speed_flag_count"], 0)
+        self.assertLess(summary["max_abs_luma_step"], 5.0)
+        self.assertLess(summary["max_chroma_step"], 5.0)
+        self.assertLess(summary["max_wb_shift"], 0.1)
+        self.assertLess(summary["max_audio_rms_step_db"], 3.0)
+
+        # Per-scene summaries & segment-weighted slopes reflect within-scene darkening (negative L* slope)
+        # instead of being inverted by the bright scene-3 jump.
+        self.assertEqual(len(report["scenes"]), 2)
+        sc1, sc2 = report["scenes"]
+        self.assertEqual(sc1["anchor_segment"], 1)
+        self.assertEqual(sc1["segments"], [1, 2])
+        self.assertEqual(sc1["summary"]["evaluated_seam_count"], 1)
+        self.assertEqual(sc2["anchor_segment"], 3)
+        self.assertEqual(sc2["segments"], [3, 4])
+        self.assertEqual(sc2["summary"]["evaluated_seam_count"], 1)
+        self.assertLess(sc1["slopes"]["lightness"], 0.0)
+        self.assertLess(sc2["slopes"]["lightness"], 0.0)
+        expected_luma_slope = round((2 * sc1["slopes"]["lightness"] + 2 * sc2["slopes"]["lightness"]) / 4.0, 6)
+        self.assertAlmostEqual(report["slopes"]["lightness"], expected_luma_slope, places=5)
+        self.assertLess(report["slopes"]["lightness"], 0.0)
+
+        # Tight seam gates pass because cross-scene jumps were gated out.
+        gate_res = benchmark.evaluate_gates(
+            report,
+            {
+                "max_seam_luma_step": 5.0,
+                "max_chroma_step": 5.0,
+                "max_wb_shift": 0.1,
+                "max_audio_rms_step_db": 3.0,
+                "max_seam_flashes": 0,
+                "max_seam_freezes": 0,
+                "max_seam_chroma_flags": 0,
+                "max_motion_speed_flags": 0,
+            },
+        )
+        self.assertTrue(gate_res["passed"], gate_res["failures"])
+
+        # Markdown report clearly labels the new_scene cut row.
+        md = benchmark.format_markdown(report)
+        self.assertIn("| Evaluated Seams | 2 |", md)
+        self.assertIn("| 3 (new scene) |", md)
+        self.assertIn("| scene cut | scene cut |", md)
+
+    def test_all_cut_and_unjoined_hard_cut_sequences_skip_seams_and_fail_closed_in_gates(self):
+        # All-cut sequence: every segment after segment 1 is a new_scene with context_frames=0.
+        all_cut_dir = self.tmp / "seq_all_cuts"
+        all_cut_dir.mkdir(parents=True, exist_ok=True)
+        colors = [(40, 40, 40), (220, 30, 30), (30, 220, 220)]
+        segments = []
+        for idx, rgb in enumerate(colors, start=1):
+            st = store.stem(idx)
+            vid_name = f"{st}.mp4"
+            _write_rgb_mp4(all_cut_dir / vid_name, _moving_color_frames(24, base_rgb=rgb, seed=idx), fps=24)
+            segments.append({
+                "index": idx,
+                "stem": st,
+                "frames": 24,
+                "played": 24,
+                "context_frames": 0,
+                "carried_audio": False,
+                "audio_sample_rate": None,
+                "video": {"file": vid_name, "fps": 24, "frames": 24, "width": 96, "height": 64},
+                "timeline": {"box": f"b{idx:03d}", "new_scene": idx > 1},
+            })
+        (all_cut_dir / "manifest.json").write_text(
+            json.dumps({"version": 1, "name": "all-cuts", "segments": segments, "takes": []}, indent=2),
+            encoding="utf-8",
+        )
+
+        report = benchmark.evaluate_sequence(all_cut_dir, every=4)
+        summary = report["summary"]
+        self.assertEqual(summary["segment_count"], 3)
+        self.assertEqual(summary["evaluated_seam_count"], 0)
+        self.assertEqual(len(report["scenes"]), 3)
+        self.assertTrue(all(v is None for v in report["slopes"].values()))
+        for max_key in (
+            "max_boundary_frame_mae",
+            "max_abs_luma_step",
+            "max_overlap_mad",
+            "max_chroma_step",
+            "max_wb_shift",
+            "max_abs_vignette_step",
+            "max_audio_rms_step_db",
+            "max_audio_sample_jump",
+            "max_audio_overlap_lag_ms",
+            "min_audio_overlap_correlation",
+            "max_phase_mean_delta",
+            "max_phase_spread_delta",
+            "max_motion_speed_ratio",
+            "min_motion_speed_ratio",
+        ):
+            self.assertIsNone(summary[max_key], f"Expected {max_key} to be None on all-cut sequence")
+        for count_key in (
+            "seam_freeze_count",
+            "seam_flash_count",
+            "stale_overlap_count",
+            "seam_chroma_flag_count",
+            "motion_speed_flag_count",
+        ):
+            self.assertEqual(summary[count_key], 0)
+
+        # Fail-closed when allow_missing=False, skipped when allow_missing=True.
+        res_closed = benchmark.evaluate_gates(
+            report,
+            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0},
+            allow_missing=False,
+        )
+        self.assertFalse(res_closed["passed"])
+        self.assertEqual(len(res_closed["failures"]), 2)
+
+        res_opt = benchmark.evaluate_gates(
+            report,
+            {"max_boundary_frame_mae": 10.0, "max_seam_luma_step": 5.0},
+            allow_missing=True,
+        )
+        self.assertTrue(res_opt["passed"])
+        self.assertTrue(all(c.get("skipped") for c in res_opt["checks"]))
+
+        # Unjoined hard cut (context_frames=0, new_scene=False) also skips cross-cut seams.
+        hard_cut_dir = self.tmp / "seq_hard_cut"
+        hard_cut_dir.mkdir(parents=True, exist_ok=True)
+        hc_segments = []
+        for idx, rgb in enumerate([(60, 60, 60), (210, 210, 40)], start=1):
+            st = store.stem(idx)
+            vid_name = f"{st}.mp4"
+            _write_rgb_mp4(hard_cut_dir / vid_name, _moving_color_frames(24, base_rgb=rgb, seed=30 + idx), fps=24)
+            hc_segments.append({
+                "index": idx,
+                "stem": st,
+                "frames": 24,
+                "played": 24,
+                "context_frames": 0,
+                "carried_audio": False,
+                "audio_sample_rate": None,
+                "video": {"file": vid_name, "fps": 24, "frames": 24, "width": 96, "height": 64},
+                "timeline": {"box": f"b{idx:03d}", "new_scene": False},
+            })
+        (hard_cut_dir / "manifest.json").write_text(
+            json.dumps({"version": 1, "name": "hard-cut", "segments": hc_segments, "takes": []}, indent=2),
+            encoding="utf-8",
+        )
+        hc_report = benchmark.evaluate_sequence(hard_cut_dir, every=4)
+        self.assertFalse(hc_report["segments"][1]["new_scene"])
+        self.assertFalse(hc_report["segments"][1]["joined"])
+        self.assertEqual(hc_report["segments"][1]["seam"]["video_join"]["status"], "unavailable")
+        self.assertIn("context_frames=0", hc_report["segments"][1]["seam"]["video_join"]["reason"])
+        self.assertIsNone(hc_report["segments"][1]["seam"]["adjacent_luma_step"])
+        self.assertEqual(hc_report["summary"]["evaluated_seam_count"], 0)
+        hc_md = benchmark.format_markdown(hc_report)
+        self.assertIn("| 2 (cut) |", hc_md)
+        self.assertIn("| cut | cut |", hc_md)
 
     def test_compare_reports_and_markdown_include_full_seam_and_plugin_deltas(self):
         base_dir = _build_sequence_fixture(self.tmp / "cmp_base", name="cmp_base", include_artifacts=True, drift_step=18)
