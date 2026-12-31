@@ -966,8 +966,7 @@ async def _read_multipart_field_bounded(
     buf = bytearray()
     total = 0
     while True:
-        remaining = max_bytes - total
-        chunk = await field.read_chunk(min(chunk_size, remaining + 1))
+        chunk = await field.read_chunk(chunk_size)
         if not chunk:
             break
         chunk_len = len(chunk)

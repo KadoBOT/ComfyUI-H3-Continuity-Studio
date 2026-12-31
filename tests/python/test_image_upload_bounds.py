@@ -1,5 +1,6 @@
 """Unit tests for bounded chunked multipart reads on image upload routes."""
 
+import asyncio
 import importlib.util
 import io
 import json
@@ -17,6 +18,12 @@ from PIL import Image
 
 def _ensure_optional_comfy_stubs():
     """Install minimal stubs for ComfyUI-only runtime deps when running outside a ComfyUI checkout."""
+    if os.environ.get("COMFY_ROOT"):
+        from tests.continuity_support import enable_comfy_cpu
+
+        enable_comfy_cpu()
+        return
+
     missing_roots = set()
     stub_names = (
         "folder_paths",
@@ -86,10 +93,11 @@ def _ensure_optional_comfy_stubs():
             elif mod_name == "comfy_extras.nodes_audio":
                 mod.load = lambda *args, **kwargs: None
             elif mod_name == "folder_paths":
-                mod.get_system_user_directory = lambda name: os.path.join("/tmp", name)
-                mod.get_temp_directory = lambda: "/tmp"
-                mod.get_input_directory = lambda: "/tmp"
-                mod.get_output_directory = lambda: "/tmp"
+                tmp_dir = tempfile.gettempdir()
+                mod.get_system_user_directory = lambda name, _tmp=tmp_dir: os.path.join(_tmp, name)
+                mod.get_temp_directory = lambda _tmp=tmp_dir: _tmp
+                mod.get_input_directory = lambda _tmp=tmp_dir: _tmp
+                mod.get_output_directory = lambda _tmp=tmp_dir: _tmp
                 mod.get_filename_list = lambda name: []
                 mod.get_folder_paths = lambda name: []
                 mod.is_within_directory = (
@@ -296,7 +304,8 @@ class BoundedImageUploadRoutesTest(unittest.IsolatedAsyncioTestCase):
                     resp = await handler(_StubRequest(part))
                 self.assertEqual(resp.status, 413)
                 self.assertFalse(part.used_unbounded_read)
-                self.assertEqual(part.bytes_read, cap + 1)
+                self.assertGreater(part.bytes_read, cap)
+                self.assertLessEqual(part.bytes_read, cap + routes._IMAGE_UPLOAD_CHUNK_BYTES)
                 mock_import.assert_not_called()
                 body = json.loads(resp.text)
                 self.assertFalse(body["ok"])
@@ -397,6 +406,75 @@ class BoundedImageUploadRoutesTest(unittest.IsolatedAsyncioTestCase):
                                 content_type="image/png",
                             )
                             async with session.post(f"{base}{path}", data=form) as resp:
+                                self.assertEqual(resp.status, 413)
+                                body = await resp.json()
+                                self.assertFalse(body["ok"])
+                                self.assertIn("exceeds maximum size", body["error"])
+        finally:
+            await runner.cleanup()
+
+    async def test_real_aiohttp_streamed_multipart_without_part_content_length(self):
+        app = web.Application()
+        app.router.add_post("/h3c/patches/mask-upload", routes.patch_mask_upload)
+        app.router.add_post("/h3c/stills/import", routes.still_import)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            base = f"http://127.0.0.1:{port}"
+            png = _make_png_bytes(size=(32, 32))
+            cap = len(png)
+            boundary = "----h3c-stream-no-content-length-boundary-9876543210"
+            # Leave fewer remaining bytes than len(b"--" + boundary) after the first streamed chunk
+            # so aiohttp's BodyPartReader._read_chunk_from_stream would hit AssertionError if read_chunk
+            # shrunk its size argument below self._boundary_len.
+            first_split = cap - 4
+            self.assertGreater(first_split, 0)
+            self.assertLess(cap - first_split, len(boundary) + 2)
+
+            def _make_stream(field_name: str, payload: bytes):
+                header = (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="{field_name}"; filename="stream.png"\r\n'
+                    f"Content-Type: image/png\r\n"
+                    f"\r\n"
+                ).encode("utf-8")
+                trailer = f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+                async def _gen():
+                    yield header + payload[:first_split]
+                    await asyncio.sleep(0.02)
+                    yield payload[first_split:] + trailer
+
+                return _gen()
+
+            headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+            async with aiohttp.ClientSession() as session:
+                for path, field_name in (
+                    ("/h3c/patches/mask-upload", "mask"),
+                    ("/h3c/stills/import", "image"),
+                ):
+                    with self.subTest(path=path, case="exact_cap"):
+                        with mock.patch.object(routes, "_IMAGE_UPLOAD_MAX_BYTES", cap):
+                            async with session.post(
+                                f"{base}{path}",
+                                data=_make_stream(field_name, png),
+                                headers=headers,
+                            ) as resp:
+                                self.assertEqual(resp.status, 200)
+                                body = await resp.json()
+                                self.assertTrue(body["ok"])
+                                self.assertIn("filename", body["file"])
+
+                    with self.subTest(path=path, case="cap_plus_one"):
+                        with mock.patch.object(routes, "_IMAGE_UPLOAD_MAX_BYTES", cap):
+                            async with session.post(
+                                f"{base}{path}",
+                                data=_make_stream(field_name, png + b"X"),
+                                headers=headers,
+                            ) as resp:
                                 self.assertEqual(resp.status, 413)
                                 body = await resp.json()
                                 self.assertFalse(body["ok"])
