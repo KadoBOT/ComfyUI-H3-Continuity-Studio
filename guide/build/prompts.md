@@ -1,12 +1,12 @@
 # Writing prompts
 
-Each clip has its own beat and prompt in the Right Inspector's **Write** tab.
+Each clip has its own beat and prompt in the Right Inspector's **Clip** tab.
 
-[![The Write tab](../assets/screens/clip-prompt.png){ align=right width=280 }](../assets/screens/clip-prompt.png)
+[![The Clip tab](../assets/screens/clip-prompt.png){ align=right width=280 }](../assets/screens/clip-prompt.png)
 
 ## Clip beat, Structured Prompt JSON (`prompt_spec` v1) & compiled prose
 
-At the top of **Write**, you see the clip's **Story Beat** (a free-text beat with AI actions for **Expand beat**, **Revise clip with AI** with optional Cast creation/updates and Stage bounding-box visual feedback on rendered clips, and **Update downstream**) and the **Sections** / **Raw text** prompt workspace. Both work without opening the **Story** tab.
+At the top of **Clip**, you see the clip's **Story Beat** (a free-text beat with AI actions for **Expand beat**, **Revise clip with AI** with optional Cast creation/updates and Stage bounding-box visual feedback on rendered clips, and **Update downstream**) and the **Sections** / **Raw text** prompt workspace. Both work without opening the **Story** tab.
 
 ### Visual feedback boxes in `Revise clip with AI`
 
@@ -73,7 +73,7 @@ Inside **Structured cues & dialogue**, **Effective H3 prompt** (when available, 
 
 ## Shots inside a clip
 
-A clip can hold several `[Shot N]` stages, each with its own timing. A single simple action needs only one. **Split before Shot N** (in the **Shots** tab, or **S** at the playhead) turns a shot boundary into two clips. The **Story** writer prefers **short, independently editable clips**, even for a continuous take; for example a 15 s take might be written as 2 + 3 + 4 + 4 + 2 s clips that each continue the last. This is a default, not a rule. You can draw clips of any length.
+A clip can hold several `[Shot N]` stages, each with its own timing. A single simple action needs only one. **Split before Shot N** (in the **Still shots** tab, or **S** at the playhead) turns a shot boundary into two clips. The **Story** writer prefers **short, independently editable clips**, even for a continuous take; for example a 15 s take might be written as 2 + 3 + 4 + 4 + 2 s clips that each continue the last. This is a default, not a rule. You can draw clips of any length.
 
 ## Writing for continuity
 
