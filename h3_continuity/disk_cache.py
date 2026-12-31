@@ -751,6 +751,13 @@ class GraphHasher:
         elif class_type == "H3C_ClipLoraRouter":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
+            fn_win = int(getattr(segment, 'freenoise_window', 0) or 0)
+            stg_raw = inputs.get('stg_scale', 0.0)
+            stg_active = is_link(stg_raw) or (
+                isinstance(stg_raw, (int, float)) and not isinstance(stg_raw, bool) and float(stg_raw) > 0.0
+            )
+            if fn_win > 0 or stg_active:
+                extra_desc = {'continues': continues, 'freenoise_window': fn_win}
             resolved = continuity_resolution.resolve_clip_lora_router(
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )
