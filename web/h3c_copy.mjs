@@ -55,6 +55,8 @@ export const BRIDGE_COPY = Object.freeze({
   flfInsertedState(frames) {
     return `${frames}f first-to-last inserted`;
   },
+  motionBlurTooltip: 'Brief kinetic motion blur at the peak of the camera move (clean positive prompt)',
+  inspectSeamTooltip: 'Open Seam A/B Split-Wipe, Onion-Skin & Brightness Frame Inspector',
 });
 
 export const PROMPT_MODE_LABELS = Object.freeze({
@@ -229,6 +231,190 @@ export const CONTINUOUS_EXPORT_COPY = Object.freeze({
   exportingNotice: 'Exporting seamless MP4 master…',
   defaultError: 'Continuous Export failed. Try again or check the ComfyUI console for details.',
 });
+
+export const CUTAWAY_ASSISTANT_COPY = Object.freeze({
+  promptLabel: 'Cutaway Prompt (Positive description)',
+  negationTip: 'Prompt tip: prefer positive physical cues (e.g. "lips gently closed") over negations ("not speaking").',
+  positiveDescriptionHint: 'Positive description matched to active scene lighting, room, and cast references.',
+});
+
+export const CONTINUITY_SHEET_COPY = Object.freeze({
+  matrixTabTooltip: 'Inspect cast & location identity drift scores, drift onset clips, and 1-click visual memory anchor pins',
+  matrixSubtitle: 'Cast & location perceptual fidelity, drift onset detection, and 1-click visual memory anchor pinning.',
+  driftOnsetKpiLabel: 'Drift Onset',
+  driftOnsetBadge(clipNumber) {
+    return `Drift onset · Clip ${clipNumber}`;
+  },
+  driftScoreColumnLabel: 'Drift Score',
+  driftOnsetStatus: 'Drift onset',
+});
+
+export const CHECKPOINT_DIFF_COPY = Object.freeze({
+  clipTitle(clip) {
+    if (clip?.status === 'removed') {
+      return `Snapshot clip #${(clip.snapshot_index ?? 0) + 1}`;
+    }
+    if (clip?.snapshot_index !== null && clip?.snapshot_index !== undefined && clip.snapshot_index !== clip.current_index) {
+      return `Clip #${(clip.current_index ?? 0) + 1} (was #${clip.snapshot_index + 1})`;
+    }
+    return `Clip #${(clip?.current_index ?? 0) + 1}`;
+  },
+});
+
+export const CLIP_RETIME_COPY = Object.freeze({
+  reverseTooltip: 'Play this clip backward (non-destructive; original clip stays intact)',
+  preservePitchTooltip: 'Preserve audio pitch when changing clip speed (uncheck for tape-style pitch shift)',
+});
+
+export const SEAM_METRIC_COPY = Object.freeze({
+  brightnessShiftLabel: 'Brightness shift',
+  meanBrightnessShiftLabel: 'Mean Brightness Shift',
+  inspectSeamTooltip: BRIDGE_COPY.inspectSeamTooltip,
+});
+
+export const CONTINUITY_PROMPT_COPY = Object.freeze({
+  entranceCueTitle(names) {
+    return `Prepend a natural entrance cue in Shot 1 for ${names}`;
+  },
+  insertEyelineTitle: 'Insert positive screen-direction & eyeline clause into this clip’s prompt',
+  anchorRationale(memoryMode, prevClipNumber) {
+    return `Sets visual memory to "${memoryMode}", carries Clip ${prevClipNumber}'s on-set place/cast schedule, and injects a positive Shot 1 continuity anchor for the next take.`;
+  },
+  unsolicitedScreenFxMessage(matched, token) {
+    return `Unsolicited screen-FX trigger '${matched}' (${token}); without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`;
+  },
+});
+
+const PROMPT_SECTION_HEADER_RE = /(?:^|\s)(subject_definitions|summary|retention_analysis|integrated_multimodal_description|detailed_description|overall_soundscape|non_diegetic_music)\s*:/gi;
+
+function isPlaceholderPromptValue(text) {
+  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return !cleaned || /^(?:n\/a|none|null|-|—)$/i.test(cleaned);
+}
+
+function ensureSentence(text) {
+  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return /[.!?…]$/.test(cleaned) ? cleaned : `${cleaned}.`;
+}
+
+function stripShotMarkers(text) {
+  return String(text ?? '')
+    .replace(/\[Shot\s+\d+\]\s*/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatPromptSpecPreview(spec) {
+  const parts = [];
+  const shots = Array.isArray(spec.shots) ? spec.shots : [];
+  for (const shot of shots) {
+    if (!shot || typeof shot !== 'object') continue;
+    const comp = shot.composition && typeof shot.composition === 'object' ? shot.composition : {};
+    const state = shot.subject_state && typeof shot.subject_state === 'object' ? shot.subject_state : {};
+    const act = shot.action_chain && typeof shot.action_chain === 'object' ? shot.action_chain : {};
+    const light = shot.lighting && typeof shot.lighting === 'object' ? shot.lighting : {};
+    const shotParts = [];
+    const framing = String(comp.shot_size || comp.framing || '').trim();
+    if (framing) shotParts.push(ensureSentence(framing));
+    const subjectSummary = String(state.summary || '').trim();
+    if (subjectSummary) shotParts.push(ensureSentence(subjectSummary));
+    const primaryAction = String(act.primary_action || act.initial_state || act.trigger || act.final_state || '').trim();
+    if (primaryAction) shotParts.push(ensureSentence(primaryAction));
+    const lighting = String(light.lighting || '').trim();
+    if (!shotParts.length && lighting) shotParts.push(ensureSentence(lighting));
+    if (Array.isArray(shot.dialogue)) {
+      for (const dlg of shot.dialogue) {
+        const line = String(dlg?.text ?? dlg?.line ?? '').trim();
+        if (!line) continue;
+        const speaker = String(dlg?.speaker ?? '').trim();
+        shotParts.push(speaker ? `${speaker}: "${line}"` : `"${line}"`);
+      }
+    }
+    const sceneSound = String(shot.scene_sound || '').trim();
+    if (!shotParts.length && !isPlaceholderPromptValue(sceneSound)) {
+      shotParts.push(ensureSentence(sceneSound));
+    }
+    if (shotParts.length) parts.push(shotParts.join(' '));
+  }
+  if (parts.length) return parts.join(' ').replace(/\s+/g, ' ').trim();
+
+  const summary = String(spec.summary || '').replace(/\s+/g, ' ').trim();
+  if (!isPlaceholderPromptValue(summary)) return summary;
+
+  const style = String(spec.style || '').replace(/\s+/g, ' ').trim();
+  if (!isPlaceholderPromptValue(style)) return style;
+
+  const soundscape = String(spec.overall_soundscape || '').replace(/\s+/g, ' ').trim();
+  if (!isPlaceholderPromptValue(soundscape)) return soundscape;
+
+  const music = String(spec.non_diegetic_music || '').replace(/\s+/g, ' ').trim();
+  if (!isPlaceholderPromptValue(music)) return music;
+
+  return '';
+}
+
+function formatRawPromptStringPreview(rawText) {
+  const source = String(rawText ?? '').trim();
+  if (!source) return '';
+
+  // Parse structured section blocks (works for both multi-line and whitespace-collapsed strings).
+  const matches = [];
+  PROMPT_SECTION_HEADER_RE.lastIndex = 0;
+  let m;
+  while ((m = PROMPT_SECTION_HEADER_RE.exec(source)) !== null) {
+    matches.push({
+      key: m[1].toLowerCase(),
+      start: m.index,
+      bodyStart: m.index + m[0].length,
+    });
+  }
+
+  if (matches.length > 0) {
+    const sections = new Map();
+    const preamble = source.slice(0, matches[0].start).replace(/\s+/g, ' ').trim();
+    for (let i = 0; i < matches.length; i += 1) {
+      const end = i + 1 < matches.length ? matches[i + 1].start : source.length;
+      const body = source.slice(matches[i].bodyStart, end).replace(/\s+/g, ' ').trim();
+      if (!body) continue;
+      const prev = sections.get(matches[i].key);
+      sections.set(matches[i].key, prev ? `${prev} ${body}` : body);
+    }
+
+    for (const key of ['integrated_multimodal_description', 'detailed_description']) {
+      const visual = stripShotMarkers(sections.get(key) || '');
+      if (!isPlaceholderPromptValue(visual)) return visual;
+    }
+
+    const summary = stripShotMarkers(sections.get('summary') || '');
+    if (!isPlaceholderPromptValue(summary)) return summary;
+
+    for (const key of ['overall_soundscape', 'non_diegetic_music']) {
+      const audio = stripShotMarkers(sections.get(key) || '');
+      if (!isPlaceholderPromptValue(audio)) return audio;
+    }
+
+    if (!isPlaceholderPromptValue(preamble)) return stripShotMarkers(preamble);
+    return '';
+  }
+
+  const cleaned = stripShotMarkers(source);
+  return isPlaceholderPromptValue(cleaned) ? '' : cleaned;
+}
+
+export function formatPromptPreview(promptOrSpec, { maxLength = 0 } = {}) {
+  let out = '';
+  if (promptOrSpec && typeof promptOrSpec === 'object' && !Array.isArray(promptOrSpec)) {
+    out = formatPromptSpecPreview(promptOrSpec);
+  } else if (promptOrSpec != null) {
+    out = formatRawPromptStringPreview(promptOrSpec);
+  }
+  out = out.replace(/\s+/g, ' ').trim();
+  if (maxLength > 0 && out.length > maxLength) {
+    return `${out.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+  }
+  return out;
+}
 
 export const OPTIONAL_SOCKET_COPY = Object.freeze({
   showSocketsLabel: 'Show sockets',

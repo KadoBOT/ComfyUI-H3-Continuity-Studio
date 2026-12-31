@@ -2,8 +2,9 @@
 // Pure continuity health scoring, scene trajectory math, and crisp SVG/DOM HUD builders
 // over existing `/h3c/timeline/status` telemetry (`check` + `seam_warnings`).
 import { ensureThemeStyle } from './h3c_theme.mjs?v=4c27dec7b1ef';
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=d3d06d5c6d8c';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
+import { SEAM_METRIC_COPY } from './h3c_copy.mjs?v=8269e23369bf';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const CONTINUITY_BADGES_STYLE_ID = 'h3c-continuity-badges-style';
@@ -747,7 +748,7 @@ function buildScorecard(item) {
   const lines = [
     `${heading} — ${verdict}`,
     `Seam Status: ${seamStatus}`,
-    `ΔLuma: ${deltaLuma}`,
+    `${SEAM_METRIC_COPY.brightnessShiftLabel}: ${deltaLuma}`,
     `Drift: ${drift}`,
     `Contrast Ratio: ${contrastRatio}`,
     `Vignette: ${vignette}`,
@@ -759,7 +760,7 @@ function buildScorecard(item) {
   }
   lines.push('Click to open Continuity check');
 
-  const ariaLabel = `Clip ${clipNum} continuity: ${verdict}. Seam ${seamStatus}. ΔLuma ${deltaLuma}. Click to open Continuity check`;
+  const ariaLabel = `Clip ${clipNum} continuity: ${verdict}. Seam ${seamStatus}. ${SEAM_METRIC_COPY.brightnessShiftLabel} ${deltaLuma}. Click to open Continuity check`;
 
   return {
     heading,
@@ -1082,7 +1083,7 @@ function renderScorecardDom(portal, payload) {
   };
 
   addRow('Seam', sc.seamStatus, tones.seam || '');
-  addRow('ΔLuma', sc.deltaLuma, tones.luma || '');
+  addRow(SEAM_METRIC_COPY.brightnessShiftLabel, sc.deltaLuma, tones.luma || '');
   addRow('Drift', sc.drift, tones.drift || '');
   addRow('Contrast', sc.contrastRatio, tones.contrast || '');
   addRow('Vignette', sc.vignette, tones.vignette || '');

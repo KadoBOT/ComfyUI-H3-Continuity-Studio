@@ -3,7 +3,7 @@
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {canonicalJson} from './h3c_project_switch.mjs?v=569955732464';
-import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=d89bc6b31170';
+import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=8269e23369bf';
 
 const MAX_ERROR_REASON_LEN = 160;
 // Fallback retry delays when no Retry-After header is present; when the server sends

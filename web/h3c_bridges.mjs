@@ -1,14 +1,14 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=6f800b646033';
+import * as model from './h3c_timeline_model.mjs?v=d3d06d5c6d8c';
 import * as tracks from './h3c_tracks.mjs?v=59007ed75699';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=2ea3cf769469';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=b2784980dd53';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=c9c682cc0e3e';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=ead651da54c7';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
-import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=d89bc6b31170';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=3ff752d8c94f';
+import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=8269e23369bf';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -69,7 +69,7 @@ export const BRIDGE_QUICK_MOVEMENT_IDS = [
 
 export const SEAM_MODE_OPTIONS = [
   { value: 'auto', label: 'Auto (H3)', title: 'Let MiniMax-H3 resolve the transition naturally between both anchor frames' },
-  { value: 'motion_blur', label: 'Motion blur', title: 'Brief kinetic motion blur at the peak of the camera move (CFG=1-safe)' },
+  { value: 'motion_blur', label: 'Motion blur', title: BRIDGE_COPY.motionBlurTooltip },
   { value: 'rack_focus', label: 'Rack focus', title: 'Brief soft optical defocus through the midpoint, then sharpen onto Clip B' },
   { value: 'foreground_pass', label: 'Foreground pass', title: 'Pass briefly behind a foreground silhouette or edge to motivate a clean wipe' },
 ];
@@ -341,7 +341,7 @@ export class BridgePanel {
       const region = editor.joinPreviewRegion?.();
       if (region) this.root.dispatchEvent(new CustomEvent('h3c-play-region', {bubbles: true, detail: region}));
     });
-    this.inspectSeamButton = button('Inspect A/B seam', 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector',
+    this.inspectSeamButton = button('Inspect A/B seam', BRIDGE_COPY.inspectSeamTooltip,
       () => this.openSeamInspector());
     this.removeButton = button('Remove bridge', 'Take the bridge out, so the join plays as a cut', () => {
       model.removeBridge(editor.state, editor.selected);
@@ -893,7 +893,7 @@ export class BridgePanel {
     const seamCheck = canInspectSeam(this.editor, index);
     this.fieldInspectSeamButton.disabled = !seamCheck.ok;
     this.fieldInspectSeamButton.title = seamCheck.ok
-      ? 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector'
+      ? BRIDGE_COPY.inspectSeamTooltip
       : seamCheck.reason;
 
     let hint = '';
@@ -1141,7 +1141,7 @@ export class BridgePanel {
     this.inspectSeamButton.hidden = replacing;
     this.inspectSeamButton.disabled = !seamCheck.ok;
     this.inspectSeamButton.title = seamCheck.ok
-      ? 'Open Seam A/B Split-Wipe, Onion-Skin & ΔLuma Frame Inspector'
+      ? BRIDGE_COPY.inspectSeamTooltip
       : seamCheck.reason;
   }
 }
