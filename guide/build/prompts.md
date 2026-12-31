@@ -56,9 +56,13 @@ Curated creative fields (**Style**, **Composition**, **Camera movement**, **Ligh
 
 ## Mention references with `@`
 
+[![Clip prompt in Raw text mode showing clickable @image reference chips](../assets/screens/clip-prompt-raw.png){ align=right width=260 }](../assets/screens/clip-prompt-raw.png)
+
 Refer to a connected or uploaded reference in the prompt as `@image1`, `@video1`, `@video_audio1` or `@audio1`; the placeholder in an empty prompt reminds you. Under **References in this prompt**, every reference appears as a chip with its thumbnail and name. Click a chip to insert its mention at the cursor.
 
 Mentions turn into H3's native reference tags when the clip is prepared. A reference that is **disabled** (or not connected) is not sent to H3, and its mentions read as a plain description of the subject or sound instead of a reference. See [References and pictures](references.md).
+
+<div style="clear: both"></div>
 
 ## The shared prompt
 

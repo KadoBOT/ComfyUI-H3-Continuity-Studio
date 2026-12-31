@@ -83,19 +83,24 @@ nav:
       - The Studio tour: getting-started/studio-tour.md
   - Build:
       - build/index.md
-      - Timeline and clips: build/timeline.md
-      - Editing clips, patches, and audio: build/video-editing.md
-      - Importing external videos: build/import-videos.md
-      - Writing prompts: build/prompts.md
-      - References and pictures: build/references.md
-      - First and last frames: build/frame-guides.md
-      - Stills with your own image workflow: build/own-image-workflow-stills.md
-      - Scene maps: build/scene-maps.md
-      - Stills with P-H3-Image: build/p-h3-image-stills.md
-      - Stills with MiniMax H3 Image: build/minimax-h3-image-stills.md
-      - Videos in one clip: build/video-layers.md
-      - Exact lengths and long edits: build/exact-lengths.md
-      - Long clips with context windows: build/long-clips.md
+      - Timeline and editing:
+          - Timeline and clips: build/timeline.md
+          - Expanded timeline and Composer: build/expanded-timeline.md
+          - Editing clips, patches, and audio: build/video-editing.md
+          - Importing external videos: build/import-videos.md
+      - Prompts, references, and scenes:
+          - Writing prompts: build/prompts.md
+          - References and pictures: build/references.md
+          - First and last frames: build/frame-guides.md
+          - Scene maps: build/scene-maps.md
+      - Still image workflows:
+          - Stills with your own image workflow: build/own-image-workflow-stills.md
+          - Stills with P-H3-Image: build/p-h3-image-stills.md
+          - Stills with MiniMax H3 Image: build/minimax-h3-image-stills.md
+      - Advanced clip layouts:
+          - Videos in one clip: build/video-layers.md
+          - Exact lengths and long edits: build/exact-lengths.md
+          - Long clips with context windows: build/long-clips.md
   - Continuity:
       - continuity/index.md
       - Visual memory: continuity/visual-memory.md
