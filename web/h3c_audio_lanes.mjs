@@ -10,7 +10,7 @@ import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3
 import {freeAudioSlot} from './h3c_voices.mjs?v=8df6cc6b532b';
 import {BeatEditControls} from './h3c_beat_edit.mjs?v=34ad125257fa';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=e2199d9c7b98';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1e640b051fde';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=8ae2d097e19d';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -24,7 +24,7 @@ import {
   nudgeAudioClipGain,
   nudgeAudioClipFade,
   clearAudioClipKeyframes,
-} from './h3c_audio_mix_overlay.mjs?v=446b3b21107a';
+} from './h3c_audio_mix_overlay.mjs?v=bcc27cc12ef9';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -197,6 +197,9 @@ export class AudioLanes {
   // Whether clip edges snap: the box is ticked and some clip's beats are found.
   get snapping() { return this.snapInput.checked && this.beatFrames().length > 0; }
 
+  // Detected beat frames when snapping is enabled, or an empty list without scanning beats when unchecked.
+  snapBeatFrames() { return this.snapInput.checked ? this.beatFrames() : []; }
+
   // The file a clip plays from: its connected source, or its upload; null while a replacement has none.
   sourceFile(clip) {
     const reference = this.editor.host.connected().audios.find(ref => ref.name === clip?.slot);
@@ -211,12 +214,19 @@ export class AudioLanes {
   // Each enabled clip's found beats inside its window, as Timeline frames.
   beatFrames() {
     const frames = [];
+    let spans = null;
     for (const clip of this.clips) {
       const beats = this.beats.get(this.sourceUrl(clip));
-      if (!beats || !model.referenceEnabled(this.editor.state, clip.slot)) continue;
+      if (!beats?.length || !model.referenceEnabled(this.editor.state, clip.slot)) continue;
+      spans ??= model.audioBoxSpans(this.editor.state);
+      const windows = resolveWindows(clip, spans);
+      if (!windows.length) continue;
       for (const beat of beats) {
-        for(const window of resolveWindows(clip,model.audioBoxSpans(this.editor.state)))
-          if(beat>=window.source_start && beat<window.source_start+window.duration)frames.push((window.start+beat-window.source_start)*model.FPS);
+        for (const window of windows) {
+          if (beat >= window.source_start && beat < window.source_start + window.duration) {
+            frames.push((window.start + beat - window.source_start) * model.FPS);
+          }
+        }
       }
     }
     return frames;
