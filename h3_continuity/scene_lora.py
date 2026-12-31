@@ -1722,10 +1722,12 @@ def _prune_old_anchors(anchors_dir: str, safe_id: str, keep_path: str) -> None:
 
 def _is_within_root(real_root: str, real_candidate: str) -> bool:
     """Return True iff canonical ``real_candidate`` is strictly inside canonical ``real_root``."""
+    norm_root = os.path.normcase(real_root)
+    norm_candidate = os.path.normcase(real_candidate)
     try:
         return (
-            os.path.commonpath([real_root, real_candidate]) == real_root
-            and real_candidate != real_root
+            os.path.commonpath([norm_root, norm_candidate]) == norm_root
+            and norm_candidate != norm_root
         )
     except ValueError:
         return False
@@ -1736,11 +1738,32 @@ def _is_within_scene_anchors(real_seq_root: str, real_candidate: str) -> bool:
     if not _is_within_root(real_seq_root, real_candidate):
         return False
     try:
-        rel = os.path.relpath(real_candidate, real_seq_root)
+        rel = os.path.relpath(os.path.normcase(real_candidate), os.path.normcase(real_seq_root))
     except ValueError:
         return False
     parts = Path(rel).parts
-    return len(parts) >= 3 and parts[1] == ANCHORS_DIR
+    return len(parts) >= 3 and os.path.normcase(parts[1]) == os.path.normcase(ANCHORS_DIR)
+
+
+_WIN32_DEVICE_PREFIX_RE = re.compile(r"^[/\\]{2}[.?](?:[/\\]|$)")
+
+
+def _has_win32_device_prefix(path: str) -> bool:
+    """Return True for Win32 device / extended-length path prefixes (``\\\\.\\``, ``\\\\?\\``, ``//./``, ``//?/``)."""
+    return bool(_WIN32_DEVICE_PREFIX_RE.match(path))
+
+
+def _is_unc_share(drive: str) -> bool:
+    """Return True if ``ntpath.splitdrive(...)[0]`` represents a UNC share prefix."""
+    return len(drive) >= 2 and drive[0] in ("\\", "/") and drive[1] in ("\\", "/")
+
+
+def _normalize_unc_share(drive: str) -> str:
+    return os.path.normcase(ntpath.normcase(drive))
+
+
+def _is_filesystem_root(path: str) -> bool:
+    return os.path.dirname(path) == path
 
 
 def _allowed_lora_roots(folder_paths_mod) -> tuple[str, ...]:
@@ -1816,6 +1839,8 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
     resolved = raw_path.strip()
     if not resolved:
         raise ValueError(f"{WHO}: lora_path must not be empty.")
+    if _has_win32_device_prefix(resolved):
+        raise ValueError(f"{WHO}: lora_path must not use a Windows device path prefix.")
     if not _is_safetensors_path(resolved):
         raise ValueError(f"{WHO}: lora_path must point to a .safetensors file.")
 
@@ -1827,16 +1852,39 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
     except Exception:
         folder_paths_mod = None
 
+    has_get_folder_paths = (
+        callable(getattr(folder_paths_mod, "get_folder_paths", None))
+        if folder_paths_mod is not None
+        else False
+    )
     lora_roots = _allowed_lora_roots(folder_paths_mod)
     seq_roots = _allowed_sequence_roots(folder_paths_mod)
 
+    drive = ntpath.splitdrive(resolved)[0]
     is_absolute = (
         os.path.isabs(resolved)
         or ntpath.isabs(resolved)
-        or bool(ntpath.splitdrive(resolved)[0])
+        or bool(drive)
     )
 
     if is_absolute:
+        all_roots = (*lora_roots, *seq_roots)
+        if not all_roots:
+            raise ValueError(
+                f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+            )
+        if _is_unc_share(drive):
+            cand_share = _normalize_unc_share(drive)
+            allowed_shares = {
+                _normalize_unc_share(root_drive)
+                for root in all_roots
+                for root_drive in (ntpath.splitdrive(root)[0],)
+                if _is_unc_share(root_drive)
+            }
+            if cand_share not in allowed_shares:
+                raise ValueError(
+                    f"{WHO}: lora_path must be inside ComfyUI's loras folder or a sequence scene_anchors directory."
+                )
         real_candidate = os.path.realpath(resolved)
         if not _is_safetensors_path(real_candidate):
             raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
@@ -1850,29 +1898,67 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
 
     rel_parts = [part for part in re.split(r"[/\\]+", resolved) if part and part != "."]
     has_parent_traversal = any(part == ".." for part in rel_parts)
+    if not rel_parts or has_parent_traversal:
+        raise ValueError(
+            f"{WHO}: lora_path must not contain parent directory traversal ('..')."
+        )
 
     get_full_path = getattr(folder_paths_mod, "get_full_path", None) if folder_paths_mod is not None else None
-    if callable(get_full_path) and not has_parent_traversal:
+    if callable(get_full_path):
         try:
             cand = get_full_path("loras", resolved)
         except Exception:
             cand = None
         if isinstance(cand, str) and cand and "\x00" not in cand:
-            real_candidate = os.path.realpath(cand)
-            if not _is_safetensors_path(real_candidate):
-                raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
-            if lora_roots:
+            if _has_win32_device_prefix(cand):
+                raise ValueError(f"{WHO}: lora_path must not resolve to a Windows device path.")
+            cand_drive = ntpath.splitdrive(cand)[0]
+            if has_get_folder_paths:
+                if not lora_roots:
+                    raise ValueError(
+                        f"{WHO}: lora_path must stay within ComfyUI's loras folder (no loras directories configured)."
+                    )
+                if _is_unc_share(cand_drive):
+                    allowed_lora_shares = {
+                        _normalize_unc_share(root_drive)
+                        for root in lora_roots
+                        for root_drive in (ntpath.splitdrive(root)[0],)
+                        if _is_unc_share(root_drive)
+                    }
+                    if _normalize_unc_share(cand_drive) not in allowed_lora_shares:
+                        raise ValueError(
+                            f"{WHO}: lora_path must stay within ComfyUI's loras folder (symlinks outside are not allowed)."
+                        )
+                real_candidate = os.path.realpath(cand)
+                if not _is_safetensors_path(real_candidate):
+                    raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
                 if any(_is_within_root(root, real_candidate) for root in lora_roots):
                     return real_candidate
                 raise ValueError(
                     f"{WHO}: lora_path must stay within ComfyUI's loras folder (symlinks outside are not allowed)."
                 )
             # Minimal test stubs may expose get_full_path without get_folder_paths:
-            # derive the implied base directory by stripping the clean relative suffix.
+            # derive the implied base directory by verifying and stripping the clean relative suffix.
             implied_root = os.path.abspath(cand)
-            for _ in rel_parts:
-                implied_root = os.path.dirname(implied_root)
+            for expected_part in reversed(rel_parts):
+                parent, tail = os.path.split(implied_root)
+                if parent == implied_root or os.path.normcase(tail) != os.path.normcase(expected_part):
+                    raise ValueError(
+                        f"{WHO}: lora_path resolved outside the expected loras directory."
+                    )
+                implied_root = parent
+            if _is_filesystem_root(implied_root):
+                raise ValueError(
+                    f"{WHO}: lora_path must stay within ComfyUI's loras folder."
+                )
+            real_candidate = os.path.realpath(cand)
+            if not _is_safetensors_path(real_candidate):
+                raise ValueError(f"{WHO}: lora_path must resolve to a .safetensors file.")
             real_implied_root = os.path.realpath(implied_root)
+            if _is_filesystem_root(real_implied_root):
+                raise ValueError(
+                    f"{WHO}: lora_path must stay within ComfyUI's loras folder."
+                )
             if _is_within_root(real_implied_root, real_candidate):
                 return real_candidate
             raise ValueError(
@@ -1881,13 +1967,13 @@ def _resolve_explicit_lora_path(raw_path: str) -> str:
 
     contained_candidates: list[str] = []
     for root in lora_roots:
-        real_candidate = os.path.realpath(os.path.join(root, resolved))
+        real_candidate = os.path.realpath(os.path.join(root, *rel_parts))
         if _is_safetensors_path(real_candidate) and _is_within_root(root, real_candidate):
             if os.path.isfile(real_candidate):
                 return real_candidate
             contained_candidates.append(real_candidate)
     for root in seq_roots:
-        real_candidate = os.path.realpath(os.path.join(root, resolved))
+        real_candidate = os.path.realpath(os.path.join(root, *rel_parts))
         if _is_safetensors_path(real_candidate) and _is_within_scene_anchors(root, real_candidate):
             if os.path.isfile(real_candidate):
                 return real_candidate
