@@ -86,18 +86,39 @@ def assign_sequence_splits(
     return {s: ("test" if s in test_set else "train") for s in unique}
 
 
+def _resolve_bundle_manifest_path(bundle_dir: Path, meta: dict[str, Any]) -> Path | None:
+    """Resolve ``meta['manifest_file']`` confined to ``bundle_dir``, or return ``None``."""
+    raw_manifest = meta.get("manifest_file")
+    if raw_manifest is None:
+        rel = H3C_MANIFEST_FILENAME
+    else:
+        if not isinstance(raw_manifest, str) or not raw_manifest.strip():
+            return None
+        rel = raw_manifest.strip()
+        if Path(rel).is_absolute():
+            return None
+    try:
+        bundle_root = bundle_dir.resolve()
+        candidate = (bundle_dir / rel).resolve()
+        candidate.relative_to(bundle_root)
+        return candidate if candidate.is_file() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def is_h3c_dataset_bundle(path: str | Path) -> bool:
     """Return ``True`` if ``path`` is a valid ``h3c-dataset-v1`` bundle directory."""
     p = Path(path)
     meta_path = p / H3C_METADATA_FILENAME
-    manifest_path = p / H3C_MANIFEST_FILENAME
-    if not (p.is_dir() and meta_path.is_file() and manifest_path.is_file()):
+    if not (p.is_dir() and meta_path.is_file()):
         return False
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(meta, dict) and meta.get("format") == H3C_DATASET_FORMAT
+    if not (isinstance(meta, dict) and meta.get("format") == H3C_DATASET_FORMAT):
+        return False
+    return _resolve_bundle_manifest_path(p, meta) is not None
 
 
 def discover_h3c_bundles(root: str | Path) -> list[Path]:
@@ -452,11 +473,13 @@ def _load_h3c_bundles(
             or _clean_label(proj.get("title"))
             or bdir.name
         )
-        manifest_name = str(meta.get("manifest_file") or H3C_MANIFEST_FILENAME)
         samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
-        manifest_path = bdir / manifest_name
-        if not manifest_path.is_file():
-            continue
+        manifest_path = _resolve_bundle_manifest_path(bdir, meta)
+        if manifest_path is None:
+            raise ValueError(
+                f"Invalid or out-of-bundle manifest_file {meta.get('manifest_file')!r} "
+                f"in dataset bundle {bdir.name!r}."
+            )
 
         meta_splits_obj = meta.get("splits") if isinstance(meta.get("splits"), dict) else {}
         meta_seq_splits = (
