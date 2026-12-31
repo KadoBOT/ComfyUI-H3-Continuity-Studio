@@ -29,8 +29,6 @@ BUNDLED_SUITE_RECIPES: tuple[str, ...] = (
     "configs/training/seam_continuity_lora.yaml",
 )
 
-VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
-
 DEPRECATION_NOTICE = """\
 WARNING: tools/colab_continuity_training/train_and_eval_colab.py is deprecated.
 Use the canonical `python -m tools.training` CLI with configs/training/*.yaml instead:
@@ -161,9 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    if args.resume and not args.configs:
+    if args.resume and (not args.configs or len(args.configs) != 1):
         print(
-            "Error: --resume requires an explicit DiT LoRA --config "
+            "Error: --resume requires a single explicit DiT LoRA --config "
             "(for example: `python -m tools.training train --config configs/training/antiburn_universal_lora.yaml "
             "--dataset <bundle.pt> --resume latest`).",
             file=sys.stderr,
@@ -171,6 +169,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     from tools.training import cli as training_cli
+    from tools.training.config import load_recipe
 
     recipes = (
         [_resolve_recipe_path(cfg) for cfg in args.configs]
@@ -180,13 +179,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     trained_calibrator: str | None = None
     for recipe_path in recipes:
-        is_calibrator = Path(recipe_path).name == "vae_roundtrip_calibrator.yaml"
+        recipe_obj = load_recipe(recipe_path)
+        is_calibrator = recipe_obj.kind == "vae_calibrator"
         cal_override = None if is_calibrator else trained_calibrator
         rc = training_cli.main(_build_train_argv(recipe_path, args, calibrator_path=cal_override))
         if rc != 0:
             return int(rc)
-        if is_calibrator and not args.dry_run and args.output_dir:
-            candidate_cal = Path(args.output_dir) / VAE_CALIBRATOR_FILENAME
+        if is_calibrator and not args.dry_run:
+            cal_out_dir = (
+                Path(args.output_dir)
+                if args.output_dir
+                else Path(str(recipe_obj.runtime.get("output_dir", f".tmp/training_out/{recipe_obj.name}")))
+            )
+            candidate_cal = cal_out_dir / recipe_obj.artifact_filename
             if candidate_cal.is_file():
                 trained_calibrator = str(candidate_cal)
 

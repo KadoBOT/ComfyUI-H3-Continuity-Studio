@@ -61,9 +61,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
 
     unsupported: list[str] = []
-    if args.sequences:
+    if args.sequences is not None:
         unsupported.append("--sequences")
-    if args.held_out:
+    if args.held_out is not None:
         unsupported.append("--held-out")
     if unsupported:
         flags = ", ".join(unsupported)

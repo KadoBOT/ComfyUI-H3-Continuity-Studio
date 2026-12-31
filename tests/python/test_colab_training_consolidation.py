@@ -124,6 +124,104 @@ class ColabTrainingConsolidationTests(unittest.TestCase):
         payload = json.loads(stdout_buf.getvalue())
         self.assertEqual(payload["recipe"], "antiburn_universal_lora")
 
+    def test_colab_shim_forwards_stage1_calibrator_with_and_without_output_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # Case 1: --output-dir provided
+            explicit_out = tmp_path / "explicit_out"
+            explicit_out.mkdir()
+            calls_with_out: list[list[str]] = []
+
+            def fake_cli_with_out(argv: list[str]) -> int:
+                calls_with_out.append(list(argv))
+                if len(calls_with_out) == 1:
+                    (explicit_out / "h3_vae_roundtrip_calibrator_v1.safetensors").write_bytes(b"cal")
+                return 0
+
+            with mock.patch.object(training_cli, "main", side_effect=fake_cli_with_out):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc = colab_train.main(["--dataset", "/tmp/fake.pt", "--output-dir", str(explicit_out)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls_with_out), 3)
+            self.assertNotIn("--calibrator-path", calls_with_out[0])
+            expected_explicit_cal = str(explicit_out / "h3_vae_roundtrip_calibrator_v1.safetensors")
+            for stage_argv in calls_with_out[1:]:
+                idx = stage_argv.index("--calibrator-path")
+                self.assertEqual(stage_argv[idx + 1], expected_explicit_cal)
+
+            # Case 2: --output-dir omitted, using custom-named vae_calibrator recipe with runtime.output_dir
+            default_cal_out = tmp_path / "recipe_default_out"
+            default_cal_out.mkdir()
+            custom_recipe = tmp_path / "custom_cal_recipe.yaml"
+            custom_recipe.write_text(
+                (CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+                .read_text(encoding="utf-8")
+                .replace(
+                    "output_dir: .tmp/training_out/vae_roundtrip_calibrator",
+                    f"output_dir: {default_cal_out}",
+                )
+                .replace(
+                    "filename: h3_vae_roundtrip_calibrator_v1.safetensors",
+                    "filename: custom_calibrator_v2.safetensors",
+                ),
+                encoding="utf-8",
+            )
+            calls_without_out: list[list[str]] = []
+
+            def fake_cli_without_out(argv: list[str]) -> int:
+                calls_without_out.append(list(argv))
+                if len(calls_without_out) == 1:
+                    (default_cal_out / "custom_calibrator_v2.safetensors").write_bytes(b"cal2")
+                return 0
+
+            with mock.patch.object(training_cli, "main", side_effect=fake_cli_without_out):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    rc = colab_train.main(
+                        [
+                            "--config",
+                            str(custom_recipe),
+                            "--config",
+                            str(CONFIGS_DIR / "seam_transition_adapter.yaml"),
+                            "--config",
+                            str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                            "--dataset",
+                            "/tmp/fake.pt",
+                        ]
+                    )
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(calls_without_out), 3)
+            self.assertNotIn("--calibrator-path", calls_without_out[0])
+            expected_default_cal = str(default_cal_out / "custom_calibrator_v2.safetensors")
+            for stage_argv in calls_without_out[1:]:
+                idx = stage_argv.index("--calibrator-path")
+                self.assertEqual(stage_argv[idx + 1], expected_default_cal)
+
+    def test_colab_shim_rejects_resume_without_single_config(self) -> None:
+        # Missing --config
+        err_no_cfg = io.StringIO()
+        with contextlib.redirect_stderr(err_no_cfg):
+            rc_none = colab_train.main(["--dataset", "/tmp/fake.pt", "--resume", "latest"])
+        self.assertEqual(rc_none, 2)
+        self.assertIn("--resume", err_no_cfg.getvalue())
+
+        # Multiple --config values
+        err_multi_cfg = io.StringIO()
+        with contextlib.redirect_stderr(err_multi_cfg):
+            rc_multi = colab_train.main(
+                [
+                    "--dataset",
+                    "/tmp/fake.pt",
+                    "--resume",
+                    "latest",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                ]
+            )
+        self.assertEqual(rc_multi, 2)
+        self.assertIn("--resume", err_multi_cfg.getvalue())
+
     def test_colab_shim_rejects_multi_sequence_split_leakage_via_tools_training(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bundle_path = Path(tmp) / "leaked_multi_seq.pt"
@@ -208,6 +306,21 @@ class ColabTrainingConsolidationTests(unittest.TestCase):
         self.assertIn("python -m tools.training extract", err_buf.getvalue())
         self.assertIn("held_out_sequences", err_buf.getvalue())
 
+        # Bare --held-out with 0 values must also be rejected (not silently ignored)
+        err_bare = io.StringIO()
+        with contextlib.redirect_stderr(err_bare):
+            rc_bare = colab_extract.main(
+                [
+                    "--sequences-root",
+                    "/tmp/seqs",
+                    "--output",
+                    "/tmp/out.pt",
+                    "--held-out",
+                ]
+            )
+        self.assertEqual(rc_bare, 2)
+        self.assertIn("--held-out", err_bare.getvalue())
+
     def test_colab_directory_contains_no_unsafe_torch_load_or_clip_fallback(self) -> None:
         colab_dir = REPO_ROOT / "tools" / "colab_continuity_training"
         py_files = sorted(colab_dir.glob("*.py"))
@@ -218,6 +331,11 @@ class ColabTrainingConsolidationTests(unittest.TestCase):
                 src,
                 r"weights_only\s*=\s*False",
                 f"{path.name} must not call torch.load(..., weights_only=False)",
+            )
+            self.assertNotRegex(
+                src,
+                r"\btorch\.load\s*\(",
+                f"{path.name} must not call torch.load(...) directly",
             )
             self.assertNotIn(
                 "0.75",
