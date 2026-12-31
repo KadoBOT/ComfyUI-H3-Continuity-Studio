@@ -10,8 +10,8 @@ import {
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=4a06eded0c81';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=1961883f6a25';
+} from './h3c_project_store.mjs?v=39a68c6059a6';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject, resetHostProjectClients, abortHostStoryJobs } from './h3c_project_switch.mjs?v=48dd0ae1f265';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { freezeContinuityWeights } from './h3c_continuity_weights.mjs?v=24a5c4cbe455';
@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=3457985f34fd';
+import { studio } from './h3c_studio.mjs?v=43c6d9d5dca0';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -2151,7 +2151,9 @@ export class TimelineHost {
     );
     const busy = this.project?.busy || this.project?.project?.active_job || this.project?.project?.active_operation
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
-      || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feeding?.()) || Boolean(this.feed)
+      || Boolean(this.editor?.queueBatch) || Boolean(this.editor?.batchBusy)
+      || Boolean(this.editor?.flattening) || Boolean(this.editor?.importingVideos)
+      || Boolean(this.submitting) || Boolean(this.feeding?.()) || Boolean(this.feed)
       || (this.directPromptIds?.size ?? 0) > 0
       || videoBuilding
       || Boolean(this.continuousExportClient?.busy)

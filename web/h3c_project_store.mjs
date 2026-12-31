@@ -2,7 +2,7 @@
 // Uses debounced event-driven writes (zero polling timers), serialized in-flight saves,
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {canonicalJson} from './h3c_project_switch.mjs?v=1961883f6a25';
+import {canonicalJson} from './h3c_project_switch.mjs?v=48dd0ae1f265';
 import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const MAX_ERROR_REASON_LEN = 160;

@@ -86,7 +86,11 @@ export function resetEditorForProject(editor) {
   editor.lastGoodStatus = null;
   editor.followNote = '';
   editor._loraOpenForBox = null;
-  editor.loraError = null;
+  editor.loraError = '';
+  editor.pendingGpuFlattens?.clear?.();
+  editor.rangeIn = null;
+  editor.rangeOut = null;
+  editor.loopRange = false;
   if (editor.takes) {
     editor.takes.ticket = (editor.takes.ticket ?? 0) + 1;
     editor.takes.list = null;
@@ -245,9 +249,13 @@ export async function switchTimelineProject(host, projectId, opts = {}) {
         host.saved?.syncConflictBanner?.();
         throw new Error('Resolve the saved draft conflict before switching stories.');
       }
+      const busyAfterFlush = host.newProjectBusy?.('switch');
+      if (busyAfterFlush) throw new Error(busyAfterFlush);
     }
     const data = await host.projectStore.loadProject(targetId);
     if (host.removed) return null;
+    const busyAfterLoad = host.newProjectBusy?.('switch');
+    if (busyAfterLoad) throw new Error(busyAfterLoad);
     const proj = data?.project ?? data;
     if (!proj || typeof proj !== 'object') throw new Error(`Project ${targetId} could not be loaded.`);
     const pid = String(proj.id ?? proj.project_id ?? targetId).trim();
@@ -281,10 +289,15 @@ export async function createTimelineProject(host, title = '', opts = {}) {
       host.saved?.syncConflictBanner?.();
       throw new Error('Resolve the saved draft conflict before creating a new story.');
     }
+    const busyAfterFlush = host.newProjectBusy?.('create');
+    if (busyAfterFlush) throw new Error(busyAfterFlush);
     const cleanTitle = String(title ?? '').trim().slice(0, 120);
     const cleanFolder = String(opts?.folder ?? '').trim();
     if (opts?.createFolder && cleanFolder && typeof host.libraryRequest === 'function') {
       await host.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
+      if (host.removed) return null;
+      const busyAfterFolder = host.newProjectBusy?.('create');
+      if (busyAfterFolder) throw new Error(busyAfterFolder);
     }
     if (!cleanTitle) {
       return resetToBlankDraft(host, {...opts, folder: cleanFolder});
@@ -354,6 +367,8 @@ export async function handleCurrentProjectRemoved(host, ids = [], action = 'tras
   host.projectStore?.cancelPending?.();
   resetHostProjectClients(host);
   abortHostStoryJobs(host);
+  host._resetBatchState?.();
+  resetEditorForProject(host.editor);
   host.projectStore?.bind?.(null, null);
 
   const removedSet = new Set((Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String));
