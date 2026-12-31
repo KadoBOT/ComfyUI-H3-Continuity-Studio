@@ -1813,7 +1813,6 @@ class LearnedContinuityTests(unittest.TestCase):
         self.assertIn("carryErr=0.0", info)
 
     def test_list_bundled_safetensors_filters_by_kind_allows_custom_and_handles_missing_manifest(self) -> None:
-        import json
         import shutil
         from h3_continuity import weights_manifest
 
@@ -1961,9 +1960,21 @@ class LearnedContinuityTests(unittest.TestCase):
             outside_txt = outside_dir / "secret.txt"
             outside_txt.write_text("secret", encoding="utf-8")
 
+            custom_nodes_dir = root / "comfy_custom_nodes"
+            custom_nodes_dir.mkdir(parents=True)
+            custom_node_weight = custom_nodes_dir / "sneaky.safetensors"
+            custom_node_weight.write_bytes(b"sneaky")
+
             fake_folder_paths = types.ModuleType("folder_paths")
-            fake_folder_paths.get_folder_paths = lambda name: [str(models_loras)] if name == "loras" else []  # type: ignore[attr-defined]
-            fake_folder_paths.folder_names_and_paths = {"loras": ([str(models_loras)], {".safetensors"})}  # type: ignore[attr-defined]
+            fake_folder_paths.get_folder_paths = (  # type: ignore[attr-defined]
+                lambda name: [str(models_loras)]
+                if name == "loras"
+                else ([str(custom_nodes_dir)] if name == "custom_nodes" else [])
+            )
+            fake_folder_paths.folder_names_and_paths = {  # type: ignore[attr-defined]
+                "loras": ([str(models_loras)], {".safetensors"}),
+                "custom_nodes": ([str(custom_nodes_dir)], set()),
+            }
 
             with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
                 # 1. Standalone (no folder_paths): only WEIGHTS_DIR is allowed
@@ -1990,9 +2001,17 @@ class LearnedContinuityTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         lc._resolve_weight_file(str(custom_in_loras), lc.SEAM_LORA_FILENAME)
 
-                    # Relative traversal rejected
-                    with self.assertRaises(ValueError):
-                        lc._resolve_weight_file("../outside/escape.safetensors", lc.SEAM_LORA_FILENAME)
+                    # Relative traversal, subdirectories, separators, Windows drive prefixes, and absolute '..' rejected
+                    for bad_rel in (
+                        "../outside/escape.safetensors",
+                        "sub/custom_cal.safetensors",
+                        r"sub\custom_cal.safetensors",
+                        "C:custom_cal.safetensors",
+                        r"C:\weights\custom_cal.safetensors",
+                        f"{w_dir}/sub/../custom_cal.safetensors",
+                    ):
+                        with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_rel!r}"):
+                            lc._resolve_weight_file(bad_rel, lc.VAE_CALIBRATOR_FILENAME)
 
                     # Mismatched manifest/built-in kind rejected
                     with self.assertRaises(ValueError):
@@ -2030,15 +2049,52 @@ class LearnedContinuityTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         lc._resolve_weight_file(str(outside_safetensors), lc.SEAM_LORA_FILENAME, expected_kind="dit_lora")
 
-                    # Intermediate symlink directory inside models/loras rejected
+                    # Non-weight ComfyUI folders like custom_nodes must NOT be admitted by _allowed_weight_roots
+                    allowed_canons = {os.path.normcase(os.path.realpath(r)) for r in lc._allowed_weight_roots()}
+                    self.assertIn(os.path.normcase(os.path.realpath(models_loras)), allowed_canons)
+                    self.assertNotIn(os.path.normcase(os.path.realpath(custom_nodes_dir)), allowed_canons)
+                    with self.assertRaises(ValueError):
+                        lc._resolve_weight_file(str(custom_node_weight), lc.SEAM_LORA_FILENAME)
+
+                    # Intermediate symlink directory inside models/loras (both escaping and intra-root) rejected
+                    real_sub = models_loras / "real_sub"
+                    real_sub.mkdir(parents=True)
+                    real_sub_weight = real_sub / "nested_lora.safetensors"
+                    real_sub_weight.write_bytes(b"nested-lora")
+                    self.assertEqual(
+                        lc._resolve_weight_file(str(real_sub_weight), lc.SEAM_LORA_FILENAME, expected_kind="dit_lora"),
+                        (Path(os.path.realpath(real_sub_weight)), "nested_lora.safetensors"),
+                    )
+
+                    # Mocked _is_link_or_junction rejects intermediate NTFS junction even without OS symlink support
+                    real_is_link = weights_manifest._is_link_or_junction
+                    with mock.patch.object(
+                        weights_manifest,
+                        "_is_link_or_junction",
+                        side_effect=lambda p: Path(p) == Path(os.path.abspath(real_sub)) or real_is_link(p),
+                    ):
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file(str(real_sub_weight), lc.SEAM_LORA_FILENAME)
+
                     try:
                         sym_sub = models_loras / "link_sub"
                         os.symlink(outside_dir, sym_sub)
+                        intra_sym_sub = models_loras / "intra_link_sub"
+                        os.symlink(real_sub, intra_sym_sub)
+                        ext_junction_to_root = outside_dir / "link_to_loras"
+                        os.symlink(models_loras, ext_junction_to_root)
                     except OSError:
                         sym_sub = None
-                    if sym_sub is not None:
+                        intra_sym_sub = None
+                        ext_junction_to_root = None
+                    if sym_sub is not None and intra_sym_sub is not None and ext_junction_to_root is not None:
                         with self.assertRaises(ValueError):
                             lc._resolve_weight_file(str(sym_sub / "escape.safetensors"), lc.SEAM_LORA_FILENAME)
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file(str(intra_sym_sub / "nested_lora.safetensors"), lc.SEAM_LORA_FILENAME)
+                        # External symlink/junction pointing into an allowed root must be rejected
+                        with self.assertRaises(ValueError):
+                            lc._resolve_weight_file(str(ext_junction_to_root / "custom_lora.safetensors"), lc.SEAM_LORA_FILENAME)
 
     def test_weight_stamp_and_cache_descriptors_use_5_tuple_and_invalidate_on_atomic_replace(self) -> None:
         from h3_continuity import weights_manifest

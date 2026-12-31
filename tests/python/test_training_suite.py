@@ -3176,9 +3176,23 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             ext_custom = ext_dir / "custom_unmanifested_lora.safetensors"
             save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.ones(4, 8)}, str(ext_custom))
 
+            # Bundled artifact inside WEIGHTS_DIR vs. freshly retrained external file sharing the bundled filename
+            bundled_in_weights = w_dir / lc.SEAM_LORA_FILENAME
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.zeros(4, 8)}, str(bundled_in_weights))
+            bundled_digest = hashlib.sha256(bundled_in_weights.read_bytes()).hexdigest()
+
+            retrained_external_same_name = ext_dir / lc.SEAM_LORA_FILENAME
+            save_file({"diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight": torch.full((4, 8), 2.5)}, str(retrained_external_same_name))
+
             manifest = {
                 "manifest_version": 1,
                 "artifacts": {
+                    lc.SEAM_LORA_FILENAME: {
+                        "filename": lc.SEAM_LORA_FILENAME,
+                        "kind": "dit_lora",
+                        "storage": "bundled",
+                        "sha256": bundled_digest,
+                    },
                     "published_ext_lora.safetensors": {
                         "filename": "published_ext_lora.safetensors",
                         "kind": "dit_lora",
@@ -3198,7 +3212,30 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             (w_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
             with mock.patch.object(lc, "WEIGHTS_DIR", w_dir):
-                # External path matching a manifest artifact with a non-empty sha256 MUST be verified
+                # Bundled file inside WEIGHTS_DIR is verified against bundled sha256
+                self.assertTrue(lc._should_verify_weight_hash(bundled_in_weights, bundled_in_weights, None, entry=None))
+                self.assertIn(
+                    "diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight",
+                    lc.load_seam_continuity_lora_tensors(path=bundled_in_weights, use_cache=False),
+                )
+
+                # Retrained external weight sharing a bundled filename MUST NOT be checked against bundled sha256
+                self.assertFalse(
+                    lc._should_verify_weight_hash(
+                        retrained_external_same_name, retrained_external_same_name, None, entry=None
+                    )
+                )
+                retrained_loaded = lc.load_seam_continuity_lora_tensors(
+                    path=retrained_external_same_name, use_cache=False
+                )
+                self.assertIn("diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight", retrained_loaded)
+                self.assertAlmostEqual(
+                    float(retrained_loaded["diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight"][0, 0].item()),
+                    2.5,
+                    places=5,
+                )
+
+                # External path matching a manifest artifact with storage="external" and a non-empty sha256 MUST be verified
                 self.assertTrue(lc._should_verify_weight_hash(ext_published, ext_published, None, entry=None))
                 loaded = lc.load_seam_continuity_lora_tensors(path=ext_published, use_cache=False)
                 self.assertIn("diffusion_model.blocks.20.attn.qkv_proj.lora_down.weight", loaded)

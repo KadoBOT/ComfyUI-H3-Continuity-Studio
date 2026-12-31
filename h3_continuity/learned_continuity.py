@@ -101,7 +101,12 @@ def _should_verify_weight_hash(
         return bool(verify_hash)
     if entry is not None:
         sha = entry.get("sha256")
-        return isinstance(sha, str) and bool(sha.strip())
+        if not (isinstance(sha, str) and bool(sha.strip())):
+            return False
+        storage = str(entry.get("storage") or "bundled")
+        if storage == "external":
+            return True
+        return _is_bundled_weight_path(src)
     manifest_path = Path(WEIGHTS_DIR) / MANIFEST_FILENAME
     if not manifest_path.is_file():
         return False
@@ -111,7 +116,12 @@ def _should_verify_weight_hash(
         if not isinstance(candidate, dict):
             return False
         sha = candidate.get("sha256")
-        return isinstance(sha, str) and bool(sha.strip())
+        if not (isinstance(sha, str) and bool(sha.strip())):
+            return False
+        storage = str(candidate.get("storage") or "bundled")
+        if storage == "external":
+            return True
+        return _is_bundled_weight_path(src)
     except (OSError, ValueError, TypeError):
         return False
 
@@ -1509,17 +1519,15 @@ def _allowed_weight_roots() -> list[Path]:
     if folder_paths is not None:
         get_folder_paths = getattr(folder_paths, "get_folder_paths", None)
         folder_map = getattr(folder_paths, "folder_names_and_paths", None)
-        folder_names: list[str] = list(_COMFY_WEIGHT_FOLDER_NAMES)
         if isinstance(folder_map, dict):
-            for name, spec in folder_map.items():
-                if isinstance(name, str) and name not in folder_names:
-                    folder_names.append(name)
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
+                spec = folder_map.get(name)
                 if isinstance(spec, (tuple, list)) and spec and isinstance(spec[0], (list, tuple)):
                     for dir_entry in spec[0]:
                         if isinstance(dir_entry, (str, os.PathLike)) and str(dir_entry).strip():
                             raw_roots.append(Path(dir_entry))
         if callable(get_folder_paths):
-            for name in folder_names:
+            for name in _COMFY_WEIGHT_FOLDER_NAMES:
                 try:
                     dirs = get_folder_paths(name)
                 except Exception:
@@ -1609,13 +1617,15 @@ def _resolve_weight_file(
         return None, default_filename
     raw = str(selected).strip()
     cand = Path(raw)
+    if ".." in cand.parts:
+        raise ValueError(f"H3 continuity weight path must not contain '..' segments: {raw!r}")
     if cand.is_absolute():
         target = cand
     else:
-        if ".." in cand.parts or cand.drive or raw.startswith(("/", "\\")):
-            raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {raw!r}")
-        # Prevent relative path traversal outside WEIGHTS_DIR
-        target = WEIGHTS_DIR / cand.name
+        has_win_drive = bool(cand.drive) or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha())
+        if len(cand.parts) != 1 or "/" in raw or "\\" in raw or has_win_drive:
+            raise ValueError(f"Relative H3 continuity weight selection must be a plain filename: {raw!r}")
+        target = WEIGHTS_DIR / cand.parts[0]
 
     if target.suffix.lower() != ".safetensors":
         raise ValueError(f"H3 continuity weight file must have a .safetensors extension: {raw!r}")
@@ -1637,13 +1647,19 @@ def _resolve_weight_file(
         raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
 
     # Reject symlinks or NTFS junctions on intermediate components below the matched root.
-    abs_root = Path(os.path.abspath(matched_root))
     abs_target = Path(os.path.abspath(target))
-    try:
-        rel_parts = abs_target.relative_to(abs_root).parts
-    except ValueError:
-        rel_parts = ()
-    cur = abs_root
+    base_root: Path | None = None
+    rel_parts: tuple[str, ...] = ()
+    for candidate_root in (Path(os.path.abspath(matched_root)), Path(os.path.realpath(matched_root))):
+        try:
+            rel_parts = abs_target.relative_to(candidate_root).parts
+            base_root = candidate_root
+            break
+        except ValueError:
+            continue
+    if base_root is None:
+        raise ValueError(f"H3 continuity weight path escapes allowed weight directories: {target}")
+    cur = base_root
     for part in rel_parts:
         cur = cur / part
         if weights_manifest._is_link_or_junction(cur):
