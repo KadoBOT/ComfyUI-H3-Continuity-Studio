@@ -882,6 +882,13 @@ const CSS = `
 .h3cx-preflight-node { font-weight:600; color:#fff2f0; }
 .h3cx-preflight-missing { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#ffb8b0; word-break:break-all; }
 .h3cx-preflight-choices { font-size:11px; color:#d7dfec; word-break:break-word; }
+.h3cx-preflight-relink { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:4px; }
+.h3cx-preflight-select { flex:1 1 220px; min-width:0; max-width:100%; min-height:26px; padding:3px 8px;
+  font-size:11px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:#eef2f8;
+  background:#14171e; border:1px solid #444c5c; border-radius:4px; }
+.h3cx-preflight-select:focus-visible { outline:2px solid #7aa2ff; outline-offset:1px; }
+.h3cx-preflight-select:disabled { opacity:.6; cursor:not-allowed; }
+.h3cx-preflight-apply { flex:0 0 auto; }
 .h3cx-preflight-jump { flex:0 0 auto; align-self:center; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
@@ -1565,12 +1572,39 @@ export class Studio {
     this.preflightTitle = el('span', 'h3cx-preflight-title', '');
     const preflightActions = el('div', 'h3cx-preflight-actions');
     this._preflightLock = createAsyncLock();
+    this._preflightRowControls = [];
+    this._preflightMissing = [];
     const syncPreflightBusy = (busy) => {
-      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn]) {
-        if (btn) btn.disabled = busy;
+      for (const ctrl of [
+        this.preflightRelinkAllBtn,
+        this.preflightRetryBtn,
+        this.preflightRefreshBtn,
+        this.preflightProceedBtn,
+        ...this._preflightRowControls,
+      ]) {
+        if (ctrl) ctrl.disabled = busy;
       }
     };
     this._preflightLock.subscribe(syncPreflightBusy);
+    this.preflightRelinkAllBtn = button('Relink All Suggested', 'Apply the top suggested installed model to every missing loader', () => (
+      runAsyncAction({ button: this.preflightRelinkAllBtn, busyLabel: 'Relinking…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
+        const updates = (this._preflightMissing || [])
+          .filter((entry) => Array.isArray(entry.suggestions) && entry.suggestions.length > 0)
+          .map((entry) => ({
+            nodeId: entry.nodeId,
+            inputName: entry.inputName,
+            value: entry.suggestions[0],
+          }));
+        if (!updates.length) return;
+        try {
+          await this.host?.relinkWorkflowModels?.(updates);
+        } catch (error) {
+          this._showRecoveryError('Could not relink models', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-relink-all');
+    this.preflightRelinkAllBtn.hidden = true;
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
       runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
         this.hideErrorNotice();
@@ -1609,7 +1643,7 @@ export class Studio {
     this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
       this.host?.dismissModelPreflight?.();
     }, 'h3cx-preflight-dismiss');
-    preflightActions.append(this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightActions.append(this.preflightRelinkAllBtn, this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
     preflightHead.append(this.preflightTitle, preflightActions);
     this.preflightList = el('ul', 'h3cx-preflight-list');
     this.preflightBanner.append(preflightHead, this.preflightList);
@@ -3092,7 +3126,10 @@ export class Studio {
     if (!report || report.ok) {
       this.preflightBanner.hidden = true;
       this.preflightBanner.classList.remove('is-warn');
+      if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
       if (this.preflightList) this.preflightList.replaceChildren();
+      this._preflightRowControls = [];
+      this._preflightMissing = [];
       this._lastPreflightKey = '';
       return;
     }
@@ -3101,20 +3138,30 @@ export class Studio {
     const renderKey = JSON.stringify({
       unavailable,
       warning: report.warning || '',
-      missing: missing.map((item) => [item.nodeId, item.nodeTitle, item.inputName, item.missingFile, item.suggestions]),
+      missing: missing.map((item) => [
+        item.nodeId,
+        item.nodeTitle,
+        item.inputName,
+        item.missingFile,
+        item.suggestions,
+        item.installedModels,
+      ]),
     });
     if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
     this._lastPreflightKey = renderKey;
+    this._preflightMissing = missing;
     this.preflightBanner.classList.toggle('is-warn', unavailable);
     this.preflightBanner.hidden = false;
     if (unavailable) {
       setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
+      if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
       if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
       if (this.preflightRefreshBtn) {
         this.preflightRefreshBtn.hidden = false;
         setText(this.preflightRefreshBtn, 'Re-check');
       }
       if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = false;
+      this._preflightRowControls = [];
       if (this.preflightList) {
         this.preflightList.hidden = true;
         this.preflightList.replaceChildren();
@@ -3123,18 +3170,22 @@ export class Studio {
       return;
     }
     const count = missing.length;
+    const hasSuggested = missing.some((entry) => Array.isArray(entry.suggestions) && entry.suggestions.length > 0);
     setText(
       this.preflightTitle,
-      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Select installed models in ComfyUI, then re-check.`,
+      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Relink installed models below or jump to a node, then re-check.`,
     );
+    if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = !hasSuggested;
     if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = false;
     if (this.preflightRefreshBtn) {
       this.preflightRefreshBtn.hidden = false;
       setText(this.preflightRefreshBtn, 'Refresh models');
     }
     if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+    const rowControls = [];
     if (this.preflightList) {
       this.preflightList.hidden = false;
+      const busy = Boolean(this._preflightLock?.busy);
       const items = missing.map((entry) => {
         const li = el('li', 'h3cx-preflight-item');
         const body = el('div', 'h3cx-preflight-item-body');
@@ -3143,10 +3194,43 @@ export class Studio {
           : `${entry.classType || entry.nodeTitle} · ${entry.inputName}`;
         body.append(el('span', 'h3cx-preflight-node', heading));
         body.append(el('span', 'h3cx-preflight-missing', `Missing: ${entry.missingFile}`));
-        const choicesText = entry.suggestions?.length
-          ? `Compatible installed: ${entry.suggestions.join(', ')}${entry.totalInstalled > entry.suggestions.length ? ` (+${entry.totalInstalled - entry.suggestions.length} more)` : ''}`
-          : 'No compatible models installed in this ComfyUI folder.';
-        body.append(el('span', 'h3cx-preflight-choices', choicesText));
+        const installedModels = Array.isArray(entry.installedModels)
+          ? entry.installedModels
+          : (Array.isArray(entry.suggestions) ? entry.suggestions : []);
+        if (installedModels.length > 0) {
+          const relinkRow = el('div', 'h3cx-preflight-relink');
+          const select = el('select', 'h3cx-preflight-select');
+          select.setAttribute('aria-label', `Select installed model for ${entry.nodeTitle || entry.classType} (${entry.inputName})`);
+          const defaultModel = entry.suggestions?.[0] ?? installedModels[0];
+          for (const model of installedModels) {
+            const opt = el('option', null, model);
+            opt.value = model;
+            if (model === defaultModel) opt.selected = true;
+            select.append(opt);
+          }
+          select.value = defaultModel;
+          select.disabled = busy;
+          const applyBtn = button('Apply', `Relink ${entry.nodeTitle || entry.classType} to the selected model`, () => (
+            runAsyncAction({ button: applyBtn, busyLabel: 'Applying…', lock: this._preflightLock }, async () => {
+              this.hideErrorNotice();
+              try {
+                await this.host?.relinkWorkflowModels?.([{
+                  nodeId: entry.nodeId,
+                  inputName: entry.inputName,
+                  value: select.value,
+                }]);
+              } catch (error) {
+                this._showRecoveryError('Could not relink model', error);
+              }
+            })
+          ), 'h3ct-primary h3cx-preflight-apply');
+          applyBtn.disabled = busy;
+          rowControls.push(select, applyBtn);
+          relinkRow.append(select, applyBtn);
+          body.append(relinkRow);
+        } else {
+          body.append(el('span', 'h3cx-preflight-choices', 'No compatible models installed in this ComfyUI folder.'));
+        }
         const jumpBtn = button('Jump to node', `Select ${entry.nodeTitle || entry.classType} on the ComfyUI canvas`, () => {
           this.host?.focusWorkflowNode?.(entry.nodeId);
         }, 'h3cx-preflight-jump');
@@ -3155,12 +3239,16 @@ export class Studio {
       });
       this.preflightList.replaceChildren(...items);
     }
+    this._preflightRowControls = rowControls;
     this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
   }
 
   hideModelPreflightBanner() {
     this._lastPreflightKey = '';
+    this._preflightRowControls = [];
+    this._preflightMissing = [];
     if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightRelinkAllBtn) this.preflightRelinkAllBtn.hidden = true;
     if (this.preflightList) this.preflightList.replaceChildren();
   }
 

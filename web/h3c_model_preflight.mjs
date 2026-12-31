@@ -195,6 +195,20 @@ export function runModelPreflight({
         nodeTitle,
         inputName,
       });
+      const installedModels = [];
+      const seenInstalled = new Set();
+      for (const candidate of suggestions) {
+        if (typeof candidate === 'string' && candidate.trim() !== '' && !seenInstalled.has(candidate)) {
+          seenInstalled.add(candidate);
+          installedModels.push(candidate);
+        }
+      }
+      for (const candidate of installedChoices) {
+        if (typeof candidate === 'string' && candidate.trim() !== '' && !seenInstalled.has(candidate)) {
+          seenInstalled.add(candidate);
+          installedModels.push(candidate);
+        }
+      }
       missing.push({
         nodeId: String(nodeId),
         classType: String(classType),
@@ -202,6 +216,7 @@ export function runModelPreflight({
         inputName,
         missingFile: value,
         suggestions,
+        installedModels,
         totalInstalled,
       });
     }

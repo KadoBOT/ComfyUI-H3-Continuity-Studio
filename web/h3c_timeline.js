@@ -46,7 +46,7 @@ import {
   queueAhead,
 } from './h3c_queue_feed.mjs?v=21397ccc972f';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=5130148a4442';
-import { studio } from './h3c_studio.mjs?v=902baf7c5ab4';
+import { studio } from './h3c_studio.mjs?v=ed791522e523';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=fff22ef624dd';
 import { computeStudioCapabilities, optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9072a9a557d5';
 import { CACHED_REF_COPY, formatUserError, readJsonResponseSafe, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=d89bc6b31170';
@@ -72,7 +72,7 @@ import {
   fallbackOutputNodeDefinitions,
   formatPreflightSummary,
   runModelPreflight,
-} from './h3c_model_preflight.mjs?v=4bf7eebe9098';
+} from './h3c_model_preflight.mjs?v=a3f95b710705';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -497,6 +497,7 @@ export class TimelineHost {
       recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
       proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
       dismissModelPreflight: () => this.dismissModelPreflight(),
+      relinkWorkflowModels: (updates) => this.relinkWorkflowModels(updates),
       focusWorkflowNode: (nodeId) => this.focusWorkflowNode(nodeId),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
@@ -1120,6 +1121,108 @@ export class TimelineHost {
       }
     }
     return null;
+  }
+
+  _resolveWorkflowNode(nodeId) {
+    const root = app.rootGraph ?? app.graph;
+    const parts = String(nodeId ?? '').split(':').filter(Boolean);
+    if (!root || !parts.length) return { node: null, graph: root ?? null };
+    let graph = root;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      const numericId = Number(part);
+      const found = (Number.isFinite(numericId) ? graph.getNodeById?.(numericId) : null)
+        ?? graph.getNodeById?.(part)
+        ?? null;
+      if (!found) return { node: null, graph };
+      if (i === parts.length - 1) return { node: found, graph };
+      const nextGraph = found.subgraph ?? found.innerGraph ?? null;
+      if (!nextGraph || typeof nextGraph.getNodeById !== 'function') {
+        return { node: null, graph };
+      }
+      graph = nextGraph;
+    }
+    return { node: null, graph };
+  }
+
+  async relinkWorkflowModels(updates) {
+    const list = Array.isArray(updates) ? updates : (updates ? [updates] : []);
+    const pendingAction = this._pendingPreflightAction;
+    const root = app.rootGraph ?? app.graph;
+    const dirtyGraphs = new Set();
+    const failures = [];
+    let updatedCount = 0;
+
+    for (const item of list) {
+      const nodeId = String(item?.nodeId ?? '').trim();
+      const inputName = String(item?.inputName ?? '').trim();
+      const value = item?.value;
+      if (!nodeId || !inputName || typeof value !== 'string' || !value.trim()) {
+        failures.push(`Invalid model relink update for node ${nodeId || 'unknown'}.`);
+        continue;
+      }
+      const { node, graph } = this._resolveWorkflowNode(nodeId);
+      if (!node) {
+        failures.push(`Could not find node ${nodeId} in the current workflow. Use "Jump to node" to update it on the ComfyUI canvas.`);
+        continue;
+      }
+      const widgets = Array.isArray(node.widgets) ? node.widgets : [];
+      const widget = widgets.find((w) => w?.name === inputName);
+      if (!widget) {
+        const label = node.title || node.type || `Node ${nodeId}`;
+        failures.push(`Could not find widget "${inputName}" on ${label}. Use "Jump to node" to update it on the ComfyUI canvas.`);
+        continue;
+      }
+      widget.value = value;
+      if (typeof widget.callback === 'function') {
+        widget.callback(value, app.canvas, node, [0, 0], null);
+      }
+      node.setDirtyCanvas?.(true, true);
+      if (graph) dirtyGraphs.add(graph);
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) {
+      for (const g of dirtyGraphs) {
+        g.setDirtyCanvas?.(true, true);
+      }
+      if (root && !dirtyGraphs.has(root)) {
+        root.setDirtyCanvas?.(true, true);
+      }
+      app.canvas?.setDirty?.(true, true);
+    }
+
+    let report = null;
+    if (updatedCount > 0) {
+      try {
+        const meta = this._lastObjectInfoMeta ?? await this.loadObjectInfoMetadata();
+        const snapshot = await app.graphToPrompt();
+        const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+        const outputs = videoOutputs(snapshot, id, meta.outputNodes);
+        const prompt = isolateVideoPrompt(snapshot, id, outputs);
+        report = runModelPreflight({
+          promptOutput: prompt.output,
+          workflow: prompt.workflow,
+          objectInfoMeta: meta,
+          titleOf: (nodeId) => this.titleOf(nodeId),
+        });
+      } catch (error) {
+        const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
+        this._setModelPreflight(unavailable, pendingAction);
+        throw error;
+      }
+      if (!report.ok) {
+        this._setModelPreflight(report, pendingAction);
+      } else {
+        this.feedMessage = null;
+        this._setModelPreflight(null, null);
+      }
+    }
+
+    if (failures.length > 0) {
+      throw new Error(failures[0]);
+    }
+    return { updatedCount, report };
   }
 
   focusWorkflowNode(nodeId) {
