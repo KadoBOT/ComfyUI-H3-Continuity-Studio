@@ -958,12 +958,17 @@ function link(className, text, title) {
   return node;
 }
 
+function deliveryFileSignature(dv) {
+  if (!dv?.file) return '';
+  return `${dv.file.subfolder || ''}|${dv.file.filename || ''}|${dv.file.v || ''}`;
+}
+
 function deliveryVideoSignature(dv) {
   if (!dv) return '';
   const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
   const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
   const lufs = dv.loudness?.output_lufs ?? '';
-  return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
+  return `${Boolean(dv.building)}|${dv.error || ''}|${deliveryFileSignature(dv)}|${stems}|${subs}|${lufs}`;
 }
 
 function syncProgressControls(studio, host, watch, {batch, batchActive, batchPaused, batchPausedError = false, batchWarn, managed}) {
@@ -1133,6 +1138,8 @@ export class Studio {
     this._dismissedExportError = '';
     this._lastExportError = '';
     this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
     this._lastDeliverySig = '';
     this._deliveryCompletedSig = '';
     this._dismissedDeliverySig = '';
@@ -3857,7 +3864,7 @@ export class Studio {
 
   _teardownExportUi() {
     this.closeExportMenu?.();
-    this.closeExportDialog?.({restoreFocus: false});
+    this.closeExportDialog?.({restoreFocus: false, resyncToast: false});
     this.closeExportConfirmDialog?.(false);
     this.datasetExportDialog?.close?.();
     this._continuousExportNotice = null;
@@ -3865,12 +3872,27 @@ export class Studio {
     this._dismissedExportError = '';
     this._lastExportError = '';
     this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
     this._lastDeliverySig = '';
     this._deliveryCompletedSig = '';
     this._dismissedDeliverySig = '';
     this._activeDeliveryToastSig = '';
     this._lastPrimaryExportToast = null;
     this._lastExportAnnouncement = '';
+    if (this.exportMessage) setText(this.exportMessage, '');
+    if (this.exportProgress) this.exportProgress.hidden = true;
+    if (this.exportDownloadLink) {
+      this.exportDownloadLink.removeAttribute('href');
+      this.exportDownloadLink.removeAttribute('download');
+      this.exportDownloadLink.hidden = true;
+    }
+    if (this.exportReopenBtn) this.exportReopenBtn.hidden = true;
+    if (this.exportDismissBtn) this.exportDismissBtn.hidden = true;
+    if (this.exportStatus) {
+      this.exportStatus.classList?.remove?.('is-error');
+      this.exportStatus.hidden = true;
+    }
   }
 
   onProjectSwitched() {
@@ -5232,14 +5254,23 @@ export class Studio {
     const dv = status?.delivery_video ?? null;
     if (!dv) {
       this._deliveryWasBuilding = false;
+      this._deliveryBuildBaseFileSig = '';
+      this._lastDeliveryFileSig = '';
       this._lastDeliverySig = '';
       this._deliveryCompletedSig = '';
       return null;
     }
     const sig = deliveryVideoSignature(dv);
+    const fileSig = deliveryFileSignature(dv);
     if (dv.building) {
+      if (!this._deliveryWasBuilding) {
+        this._deliveryBuildBaseFileSig = fileSig || this._lastDeliveryFileSig || '';
+      } else if (!this._deliveryBuildBaseFileSig && fileSig) {
+        this._deliveryBuildBaseFileSig = fileSig;
+      }
       this._deliveryWasBuilding = true;
       this._lastDeliverySig = sig;
+      if (fileSig) this._lastDeliveryFileSig = fileSig;
       this._deliveryCompletedSig = '';
       this._dismissedDeliverySig = '';
       return {
@@ -5252,7 +5283,9 @@ export class Studio {
     }
     if (dv.error) {
       this._deliveryWasBuilding = false;
+      this._deliveryBuildBaseFileSig = '';
       this._deliveryCompletedSig = '';
+      if (fileSig) this._lastDeliveryFileSig = fileSig;
       if (sig !== this._lastDeliverySig) {
         if (this._dismissedDeliverySig && this._dismissedDeliverySig !== sig) {
           this._dismissedDeliverySig = '';
@@ -5269,7 +5302,11 @@ export class Studio {
     }
     if (dv.file) {
       if (this._deliveryWasBuilding) {
+        if (this._deliveryBuildBaseFileSig && fileSig === this._deliveryBuildBaseFileSig) {
+          return null;
+        }
         this._deliveryWasBuilding = false;
+        this._deliveryBuildBaseFileSig = '';
         this._deliveryCompletedSig = sig;
         if (this._dismissedDeliverySig && this._dismissedDeliverySig !== sig) {
           this._dismissedDeliverySig = '';
@@ -5278,6 +5315,7 @@ export class Studio {
         this._deliveryCompletedSig = '';
       }
       this._lastDeliverySig = sig;
+      this._lastDeliveryFileSig = fileSig;
       if (this._deliveryCompletedSig === sig) {
         const downloadUrl = this.host?.viewUrl?.(dv.file) ?? '';
         const downloadName = dv.file.filename || '';
@@ -5292,6 +5330,8 @@ export class Studio {
       return null;
     }
     this._deliveryWasBuilding = false;
+    this._deliveryBuildBaseFileSig = '';
+    this._lastDeliveryFileSig = '';
     this._lastDeliverySig = sig;
     this._deliveryCompletedSig = '';
     return null;
@@ -5399,6 +5439,7 @@ export class Studio {
     } else {
       this._lastExportAnnouncement = '';
     }
+    return primaryMessage;
   }
 
   openFullView() {
@@ -5855,8 +5896,8 @@ export class Studio {
     try { dlg.close?.(); } catch {}
     dlg.open = false;
     dlg.remove?.();
-    focus?.deactivate?.({restoreFocus: Boolean(restoreFocus)});
     if (resyncToast) this._resyncExportToast?.();
+    focus?.deactivate?.({restoreFocus: Boolean(restoreFocus)});
   }
 
   syncExportDialog(status) {
@@ -7024,6 +7065,7 @@ export class Studio {
       if (activeTab !== 'video') setActiveTab('video');
       const opts = collectOptions();
       const state = tabState.video;
+      const preBuildFileSig = deliveryFileSignature(editor.status?.delivery_video) || this._lastDeliveryFileSig || '';
       const controller = startTabRequest('video', 'Encoding delivery video');
       setTabStatus('video', 'Starting delivery export…', {error: false, links: []});
       updateBusyState();
@@ -7045,6 +7087,8 @@ export class Studio {
         if (dv?.building) {
           state.pending = true;
           this._deliveryWasBuilding = true;
+          this._deliveryBuildBaseFileSig = deliveryFileSignature(dv) || preBuildFileSig;
+          this._deliveryCompletedSig = '';
           this._dismissedDeliverySig = '';
           lastRenderedDeliverySig = deliverySignature(dv);
           setTabStatus('video', 'Encoding delivery video in background…', {
@@ -7455,8 +7499,8 @@ export class Studio {
     updateRangeReadiness();
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
-    this._resyncExportToast?.();
     focusManager.activate({initialFocus: initialFocusTarget});
+    this._resyncExportToast?.();
     return dialog;
   }
 
@@ -8048,14 +8092,6 @@ export class Studio {
     }
     this._pauseSyncNoticeTimer?.();
     this._pauseActivityTimer?.();
-    this._dismissedExportError = '';
-    this._lastExportError = '';
-    this._deliveryWasBuilding = false;
-    this._lastDeliverySig = '';
-    this._deliveryCompletedSig = '';
-    this._dismissedDeliverySig = '';
-    this._activeDeliveryToastSig = '';
-    this._lastPrimaryExportToast = null;
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this.closeToolsMenu?.();
@@ -11577,7 +11613,7 @@ export class Studio {
       : exportError;
     this._lastPrimaryExportToast = {building: building || contBusy, exportError, message: exportMsg};
     const deliveryToast = this._resolveDeliveryToast(editor.status);
-    this._syncExportToast({building: building || contBusy, exportError, message: exportMsg, delivery: deliveryToast});
+    const primaryExportMessage = this._syncExportToast({building: building || contBusy, exportError, message: exportMsg, delivery: deliveryToast});
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
@@ -11602,7 +11638,7 @@ export class Studio {
         : 'Play all rendered clips instantaneously in the browser')
       : fullUrl ? 'Play the whole Timeline'
       : canClickFull ? 'Build a fast preview and play the Timeline'
-      : this.exportMessage.textContent || 'No video yet: render the first clip to watch the video so far.';
+      : primaryExportMessage || 'No video yet: render the first clip to watch the video so far.';
     let masterExportBusy = false;
     if (this.exportMasterButton) {
       const isFullExport = exportState?.mode === 'full';
@@ -11837,7 +11873,7 @@ export class Studio {
           this.pendingFullPlay = false;
           this.pendingRegion = null;
         }
-        this.showMessage(view === 'full' ? (this.exportMessage.textContent
+        this.showMessage(view === 'full' ? (primaryExportMessage
           || (canClickFull ? 'Timeline changed — click Full video to build a fast preview.'
             : 'No video yet: render the first clip to watch the video so far.')) : 'Not rendered yet');
       }

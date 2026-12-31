@@ -1961,7 +1961,7 @@ test('TimelineHost.buildVideo skips 15s fallback schedule when stale, edited, or
     assert.equal(scheduled.length, 0);
   }
 
-  // 3. Active fast refresh timer (this.timer) or in-flight refresh (this.statusInFlight) prevents 15s schedule override
+  // 3. Active fast refresh timer (this.timer) prevents 15s override, while an in-flight pre-build poll is aborted/superseded and 15s fallback is scheduled
   {
     const {host, statuses, scheduled} = makeHost();
     comfyMock.fetchHandler = async () => ({
@@ -1975,10 +1975,17 @@ test('TimelineHost.buildVideo skips 15s fallback schedule when stale, edited, or
     assert.equal(scheduled.length, 0, 'existing timer must not be overwritten by 15s fallback');
 
     host.timer = null;
-    host.statusInFlight = {request: 1};
+    const staleAbort = new AbortController();
+    host.statusAbort = staleAbort;
+    host.statusInFlight = {request: host.request};
+    const prevRequest = host.request;
     await host.buildVideo('master', {profile: 'h264_mp4'});
     assert.equal(statuses.length, 2);
-    assert.equal(scheduled.length, 0, 'in-flight refresh must not be invalidated by 15s fallback');
+    assert.equal(staleAbort.signal.aborted, true, 'in-flight pre-build status poll must be aborted before applying build status');
+    assert.equal(host.statusInFlight, null, 'in-flight pre-build status entry must be cleared');
+    assert.equal(host.statusAbort, null, 'in-flight pre-build status abort controller must be cleared');
+    assert.equal(host.request, prevRequest + 1, 'request counter must increment to supersede stale pre-build poll');
+    assert.deepEqual(scheduled, [{delay: 15000, opts: {force: true}}], '15s fallback must be scheduled after superseding stale in-flight poll');
   }
 });
 
@@ -2363,5 +2370,161 @@ test('Standard video export toast retains priority over delivery toast when both
   assert.equal(studio.exportStatus.hidden, false);
   assert.equal(studio.exportMessage.textContent, 'Encoding delivery video…');
   assert.equal(studio.exportReopenBtn.hidden, false);
+});
+
+test('_teardownExportUi clears and hides shell export toast without flashing outgoing project toast or announcing mid-switch', () => {
+  const {studio, editor, announcements} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: true},
+  });
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+
+  // Transition to completed so Download/Reopen/Dismiss and href/download are all populated
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'old_project.mov', subfolder: 'h3_sequences/old', type: 'output', v: '1'},
+    },
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportDownloadLink.hidden, false);
+  assert.equal(studio.exportDownloadLink.href, '/view/old_project.mov');
+
+  // Open dialog while completed delivery exists, then trigger _teardownExportUi() as on project switch
+  studio.openExportDialog();
+  assert.equal(studio.exportStatus.hidden, true);
+  const announcementsBefore = announcements.length;
+
+  // Also test teardown when toast is actively visible (e.g. error state with dialog closed)
+  studio._teardownExportUi();
+  assert.equal(studio.exportDialog, null);
+  assert.equal(announcements.length, announcementsBefore, 'teardown must not fire outgoing project toast announcements');
+  assert.equal(studio.exportStatus.hidden, true);
+  assert.equal(studio.exportMessage.textContent, '');
+  assert.equal(studio.exportProgress.hidden, true);
+  assert.equal(studio.exportDownloadLink.hidden, true);
+  assert.equal(studio.exportDownloadLink.getAttribute('href'), null);
+  assert.equal(studio.exportDownloadLink.getAttribute('download'), null);
+  assert.equal(studio.exportReopenBtn.hidden, true);
+  assert.equal(studio.exportDismissBtn.hidden, true);
+  assert.equal(studio.exportStatus.classList.contains('is-error'), false);
+
+  // Re-populate error toast while dialog is closed and verify _teardownExportUi clears it too
+  editor.status = {
+    ok: true,
+    delivery_video: {building: false, error: 'encoder failed'},
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportStatus.classList.contains('is-error'), true);
+
+  studio._teardownExportUi();
+  assert.equal(studio.exportStatus.hidden, true);
+  assert.equal(studio.exportStatus.classList.contains('is-error'), false);
+  assert.equal(studio.exportMessage.textContent, '');
+  assert.equal(studio.exportReopenBtn.hidden, true);
+  assert.equal(studio.exportDismissBtn.hidden, true);
+});
+
+test('Reopen -> Close restores keyboard focus back to exportReopenBtn', () => {
+  const {studio, editor} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: true},
+  });
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportReopenBtn.hidden, false);
+
+  // Focus Reopen button and activate it
+  studio.exportReopenBtn.focus();
+  assert.equal(document.activeElement, studio.exportReopenBtn);
+  clickEl(studio.exportReopenBtn);
+  assert.ok(studio.exportDialog, 'Reopen opens export dialog');
+  assert.equal(studio.exportStatus.hidden, true, 'toast hides while export dialog is open');
+  assert.notEqual(document.activeElement, studio.exportReopenBtn, 'focus moves inside export dialog');
+
+  // Closing the dialog must unhide exportReopenBtn before restoring focus to it
+  studio.closeExportDialog();
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportReopenBtn.hidden, false);
+  assert.equal(document.activeElement, studio.exportReopenBtn, 'focus must return to exportReopenBtn on close');
+});
+
+test('Delivery toast text does not leak into fullButton.title or empty Full-view stage message', () => {
+  const {studio, editor} = makeRealExportToastStudio({
+    ok: true,
+    delivery_video: {building: true},
+  });
+  // Make timeline unrendered so fullButton is disabled and Full-view has no playable video
+  editor.statusOf = () => ({status: 'empty'});
+  studio.view = 'full';
+  const watch = idleWatch();
+  studio.refreshPlayer(watch);
+
+  assert.equal(studio.exportStatus.hidden, false);
+  assert.equal(studio.exportMessage.textContent, 'Encoding delivery video…');
+  assert.doesNotMatch(studio.fullButton.title, /Encoding delivery video/i);
+  assert.match(studio.fullButton.title, /No video yet/i);
+  const stageMsg = findAll(studio.screen, n => n.classList?.contains('h3cx-message'))[0];
+  assert.ok(stageMsg, 'empty Full-view stage message should be rendered');
+  assert.doesNotMatch(stageMsg.textContent, /Encoding delivery video/i);
+  assert.match(stageMsg.textContent, /No video yet/i);
+});
+
+test('Stale pre-build delivery snapshot with same file signature does not falsely mark completion, while updated dv.file.v does', async () => {
+  let resolveBuild;
+  const {studio, editor, announcements} = makeRealExportToastStudio(
+    {
+      ok: true,
+      delivery_video: {
+        building: false,
+        file: {filename: 'master.mov', subfolder: 'h3_sequences/demo', type: 'output', v: '1'},
+      },
+    },
+    {buildVideo: () => new Promise(r => { resolveBuild = r; })},
+  );
+  const watch = idleWatch();
+  // Initial hydration with prior file v='1' -> no toast
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true);
+
+  // Open modal and start a rebuild
+  const dialog = studio.openExportDialog();
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  clickEl(exportVideoBtn);
+  resolveBuild({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+  studio.closeExportDialog();
+
+  // Stale pre-build poll arrives carrying building: false and the old file v='1'
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'master.mov', subfolder: 'h3_sequences/demo', type: 'output', v: '1'},
+    },
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, true, 'stale pre-build file snapshot must not falsely show Delivery export ready');
+  assert.equal(announcements.some(a => /Delivery export ready/i.test(a.text)), false);
+
+  // Real completion arrives with same filename/subfolder but updated v='2'
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'master.mov', subfolder: 'h3_sequences/demo', type: 'output', v: '2'},
+    },
+  };
+  studio.refreshPlayer(watch);
+  assert.equal(studio.exportStatus.hidden, false, 'updated dv.file.v must surface completion toast');
+  assert.equal(studio.exportMessage.textContent, 'Delivery export ready.');
+  assert.equal(studio.exportDownloadLink.hidden, false);
+  assert.equal(announcements.at(-1).text, 'Delivery export ready.');
 });
 
