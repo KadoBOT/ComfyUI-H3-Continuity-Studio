@@ -171,9 +171,15 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
     return override
 
 
-def _is_prefixless_patch(segment):
+_PREFIXLESS_MODES = frozenset(('patch_prefixless', 'generative_extend_head'))
+
+
+def _is_prefixless_mode(segment):
     info = getattr(segment, 'protection_source', None) or {}
-    return info.get('mode') == 'patch_prefixless' or info.get('has_prefix_pin') is False
+    return info.get('mode') in _PREFIXLESS_MODES or info.get('has_prefix_pin') is False
+
+
+_is_prefixless_patch = _is_prefixless_mode
 
 
 def effective_protection_source(segment):
@@ -442,6 +448,61 @@ def patch_source_info(parsed, index, base_entry, *, base_dir=None, folder=None, 
         folder is None or os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.path.abspath(folder))
     ):
         info['source_dir'] = base_dir
+    return info
+
+
+def generative_extend_source_info(parsed, index, prior_entry, direction, base_info=None, *,
+                                  prior_dir=None, folder=None):
+    """Build `protection_source` for a Generative Extend run (`head` or `tail`).
+
+    Preserves a ready upstream scene root from `base_info` (e.g. continuing clips), falling back to
+    `prior_entry` as a `same_shot=True` anchor when `base_info` returns `status='skip'` (such as
+    Box 1 or a new-scene root). For `direction == 'head'`, marks the source as suffix-pinned
+    (`mode='generative_extend_head'`, `has_prefix_pin=False`) with late capstone suppression.
+    For `direction == 'tail'` on a same-scene cut (`mode='cut_memory'`), switches to
+    `mode='continuation'` since the tail extension carries prefix video from `prior_entry`.
+    """
+    ge_dir = str(direction or '').strip().lower()
+    if ge_dir not in ('head', 'tail'):
+        raise ValueError(f"{WHO}: invalid generative extend direction {direction!r}; expected 'head' or 'tail'.")
+    if isinstance(base_info, dict) and base_info.get('status') == 'ready':
+        info = copy.deepcopy(base_info)
+    elif isinstance(base_info, dict) and base_info.get('status') == 'error':
+        return copy.deepcopy(base_info)
+    else:
+        if not isinstance(prior_entry, dict):
+            return dict(status='skip', reason='Generative extend has no saved native take to anchor protection.')
+        check_dir = prior_dir if prior_dir is not None else folder
+        if (prior_entry.get('imported')
+                or (prior_entry.get('timeline') or {}).get('imported')
+                or prior_entry.get('has_latents') is False
+                or (check_dir is not None and not store.has_segment_latents(check_dir, prior_entry))):
+            return dict(status='skip', reason='Imported clip has no native H3 latents; protection skipped.')
+        info = dict(
+            status='ready',
+            mode='continuation',
+            same_shot=True,
+            source=copy.deepcopy(prior_entry),
+            context_noise=False if ge_dir == 'head' else bool(getattr(parsed, 'context_noise', False)),
+            capstone_suppressed='',
+        )
+        if prior_dir is not None and (
+            folder is None or os.path.normcase(os.path.abspath(prior_dir)) != os.path.normcase(os.path.abspath(folder))
+        ):
+            info['source_dir'] = prior_dir
+    if ge_dir == 'head':
+        was_cut_memory = info.get('mode') == 'cut_memory'
+        info['mode'] = 'generative_extend_head'
+        info['has_prefix_pin'] = False
+        info['context_noise'] = False
+        if not info.get('capstone_suppressed') or (
+            was_cut_memory and info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.'
+        ):
+            info['capstone_suppressed'] = 'Generative head extend holds the ending.'
+    elif ge_dir == 'tail' and info.get('mode') == 'cut_memory':
+        info['mode'] = 'continuation'
+        if info.get('capstone_suppressed') == 'Cut memory clip: anchor statistical protection active.':
+            info['capstone_suppressed'] = ''
     return info
 
 
@@ -3237,6 +3298,8 @@ class H3C_ContinuityProtection(io.ComfyNode):
             mode_note = 'video layer'
         elif desc_mode == 'cut_memory':
             mode_note = 'cut memory'
+        elif desc_mode == 'generative_extend_head':
+            mode_note = 'generative head extend'
         elif desc_mode == 'patch_prefixless' or _is_prefixless_patch(owned):
             mode_note = 'prefixless patch'
         else:
